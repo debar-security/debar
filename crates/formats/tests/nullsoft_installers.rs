@@ -316,6 +316,95 @@ fn damage_in_a_block_leaves_the_blocks_behind_it_whole() {
     assert_eq!(read.named, [Limit::DamagedStructure]);
 }
 
+fn damaged_in_its_large_file(file: &[u8]) -> (Read, Vec<u8>, Vec<u8>) {
+    let mut damaged = file.to_vec();
+    for at in (file.len() / 2..file.len() - 2_000).step_by(7) {
+        damaged[at] ^= 0x55;
+        let read = read(&damaged);
+        let longest = |parts: Vec<&[u8]>| {
+            let longest = parts.into_iter().max_by_key(|part| part.len());
+            longest.unwrap_or_default().to_vec()
+        };
+        let (short, long) = (
+            longest(read.by_the_reference()),
+            longest(read.by_debar_alone()),
+        );
+        if read.named.contains(&Limit::DamagedStructure) && short.len() < long.len() {
+            return (read, short, long);
+        }
+        damaged[at] ^= 0x55;
+    }
+    panic!("no change damages the file");
+}
+
+#[test]
+fn the_last_pass_of_a_damaged_lzma_stream_is_found_by_debar_alone() {
+    const PIECE: usize = 8 * 1024;
+    const LONGEST_COPY: usize = 273;
+    let large = noise(90_000);
+    let files: [&[u8]; 3] = [HEADER, &large, TEXT];
+    let builds: [Build; 2] = [installer, solid_installer];
+    for (is_solid, build) in [false, true].into_iter().zip(builds) {
+        let file = build(&files, Method::USUAL_LZMA).unwrap();
+        let (read, short, long) = damaged_in_its_large_file(&file);
+        assert!(long.starts_with(&short), "solid: {is_solid}");
+        assert!(!short.is_empty(), "solid: {is_solid}");
+        assert!(
+            short.len() % PIECE < LONGEST_COPY,
+            "solid: {is_solid}, {}",
+            short.len()
+        );
+        assert!(long.len() - short.len() < PIECE, "solid: {is_solid}");
+        assert_eq!(read.by_the_reference()[0], HEADER, "solid: {is_solid}");
+        let is_last_found = read.by_the_reference().contains(&TEXT);
+        assert_eq!(is_last_found, !is_solid, "solid: {is_solid}");
+    }
+}
+
+#[test]
+fn what_a_window_holds_where_a_deflate_stream_is_damaged_is_found_by_debar_alone() {
+    const DAMAGE: [u8; 4] = [0b110; 4];
+    let large = noise(50_000);
+    let stored = |bytes: &[u8]| {
+        let length = u16::try_from(bytes.len()).unwrap().to_le_bytes();
+        [&[0], &length[..], bytes, &DAMAGE].concat()
+    };
+    let mut blocks = block(HEADER, Method::Deflate).unwrap();
+    blocks.extend(packed_block(&stored(&large)));
+    let in_blocks = installer_around(&blocks, HEADER.len(), 0, CHECKSUM);
+    let mut run = block(HEADER, Method::Stored).unwrap();
+    run.extend(60_000_u32.to_le_bytes());
+    run.extend_from_slice(&large);
+    let as_one = installer_around(&stored(&run), HEADER.len(), 0, CHECKSUM);
+    for file in [in_blocks, as_one] {
+        let read = read(&file);
+        assert_eq!(read.by_the_reference(), [HEADER, &large[..24_576]]);
+        assert_eq!(read.by_debar_alone(), [HEADER, &large]);
+        assert_eq!(read.named, [Limit::DamagedStructure]);
+    }
+}
+
+#[test]
+fn the_piece_a_last_run_without_its_count_ends_in_is_found_by_debar_alone() {
+    for length in [100, 8_188, 8_189, 20_000] {
+        let mut coded: Vec<u8> = (b'a'..=b'w').cycle().take(length).collect();
+        coded.extend_from_slice(b"zzzz");
+        let packed = bzip2_files::bzip2_block_of_coded_runs_without_checksums(&coded);
+        let mut blocks = block(HEADER, Method::Bzip2).unwrap();
+        blocks.extend(packed_block(&packed));
+        blocks.extend(block(TEXT, Method::Bzip2).unwrap());
+        let read = read(&installer_around(&blocks, HEADER.len(), 0, CHECKSUM));
+        let long = read.by_debar_alone()[1];
+        assert!(long.starts_with(&coded), "{length}");
+        let kept = (long.len() - 1) / 8_192 * 8_192;
+        let mut wanted = vec![HEADER];
+        wanted.extend((kept > 0).then(|| &long[..kept]));
+        wanted.push(TEXT);
+        assert_eq!(read.by_the_reference(), wanted, "{length}");
+        assert_eq!(read.named, [Limit::DamagedStructure], "{length}");
+    }
+}
+
 #[test]
 fn a_mark_among_other_signatures_is_no_installer_and_names_nothing() {
     let table = [

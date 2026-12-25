@@ -115,6 +115,7 @@ pub struct BlockRead {
     pub starts_at_bit: u64,
     pub ends_at_bit: u64,
     pub words_reach: u64,
+    pub states_more_selectors_than_fit: bool,
     randomised: bool,
 }
 
@@ -307,6 +308,13 @@ impl<'o> Bzip2<'o> {
                     && block.flipped.is_none()
                     && !matches!(self.heads, BlockHeads::OneByte)
             }
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
+        }
+    }
+
+    pub const fn a_count_was_missing(&self) -> bool {
+        match &self.state {
+            State::Emitting(block) => block.a_count_was_missing,
             State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
         }
     }
@@ -565,6 +573,8 @@ impl<'o> Bzip2<'o> {
         if count < 1 {
             return Ok(Some(Read::Invalid));
         }
+        self.last_block.states_more_selectors_than_fit =
+            usize::try_from(count).unwrap_or(usize::MAX) > MOST_SELECTORS_KEPT;
         let mut order: Vec<u8> = (0..groups)
             .map(|group| u8::try_from(group).unwrap_or(0))
             .collect();

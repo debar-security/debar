@@ -139,6 +139,15 @@ pub fn bzip2_blocks_without_checksums(contents: &[u8], largest_coded_block: usiz
     out.finish()
 }
 
+#[must_use]
+pub fn bzip2_block_of_coded_runs_without_checksums(coded: &[u8]) -> Vec<u8> {
+    let mut out = HighBitsFirst::default();
+    out.bits(BLOCK_BYTE, 8);
+    write_block(&mut out, coded, 0);
+    out.bits(END_OF_STREAM_BYTE, 8);
+    out.finish()
+}
+
 fn write_block_head(out: &mut HighBitsFirst, crc: u32) {
     out.bits(BLOCK_MAGIC, MAGIC_BITS);
     out.bits(u64::from(crc), 32);

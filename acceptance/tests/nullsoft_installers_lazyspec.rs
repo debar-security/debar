@@ -429,6 +429,18 @@ fn an_nsis_installer_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_rea
             "{REQUIREMENT}: {method:?}"
         );
     }
+    for build in EACH_BY_ITSELF_AND_ALL_AS_ONE {
+        let mut file = build(&[SCRIPT, FIRST, HOLDING, &long], Method::USUAL_LZMA).unwrap();
+        let middle = file.len() / 2;
+        file[middle..middle + 64].fill(0xff);
+        let longest = |options: &[&str]| {
+            let found = objects(&directory, &compiled.image, &file, options);
+            let files = found.iter().skip(1);
+            files.filter_map(|file| file["size"].as_u64()).max()
+        };
+        let [proved, every] = [longest(&[]), longest(&[UNPROVED])];
+        assert!(proved < every, "{REQUIREMENT}: {proved:?}, {every:?}");
+    }
     let table_of_signatures = [b"@@@@", MARK, &[0; 4], b"lzma", &[0; 400]].concat();
     let scan = scanned(&directory, &compiled.image, &table_of_signatures);
     let named = ["damaged-structure"];

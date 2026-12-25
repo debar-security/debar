@@ -31,6 +31,7 @@ pub struct LzmaBlock {
     branches: Option<FilterChain>,
     undone: FilterUndone,
     needed_the_last_bytes_at: Option<u64>,
+    is_refused: bool,
     _tables: HistoryCharged,
 }
 
@@ -104,6 +105,7 @@ impl LzmaBlock {
             branches,
             undone,
             needed_the_last_bytes_at,
+            is_refused: false,
             _tables: tables,
         })))
     }
@@ -114,6 +116,19 @@ impl LzmaBlock {
 
     pub const fn needed_the_last_bytes_at(&self) -> Option<u64> {
         self.needed_the_last_bytes_at
+    }
+
+    pub const fn is_refused(&self) -> bool {
+        self.is_refused
+    }
+
+    pub fn bytes_left_of_a_copy(&self) -> u64 {
+        self.decoder.bytes_left_of_a_copy()
+    }
+
+    pub fn taken_up_to_its_last_symbol(&self, packed: &Packed<'_>) -> u64 {
+        let behind = self.decoder.bytes_read_behind_the_symbol_looked_at();
+        packed.taken().saturating_sub(behind)
     }
 
     pub fn decode(
@@ -148,7 +163,11 @@ impl LzmaBlock {
         let ended = match decoded.stop {
             LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => None,
             LzmaStop::EndMarker => Some(StreamEnd::WhereItSaysSo),
-            LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt => Some(StreamEnd::Damaged),
+            LzmaStop::EndMarkerUnfinished => Some(StreamEnd::Damaged),
+            LzmaStop::Corrupt => {
+                self.is_refused = true;
+                Some(StreamEnd::Damaged)
+            }
             LzmaStop::HistoryOutgrown => return Err(history_outgrown()),
             LzmaStop::InputShort => match packed.more()? {
                 MoreInput::Came => None,

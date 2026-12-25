@@ -44,6 +44,7 @@ What a scan finds inside an installer made with NSIS, the Nullsoft Scriptable In
 ## An NSIS Installer That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named
 
 - A file whose data breaks off or is damaged is scanned as far as it unpacks, and the files behind it are scanned where each file is compressed by itself.
+- A comparison report holds of a file no more than the reference scanner hands on of it, which can be less than unpacks, or nothing. Where it is less, the file as far as it unpacks is extra content beside it.
 - The installer names `damaged-structure`, and is not wholly scanned. It does so too where data compressed as one stops without saying that it ends, and where its first header sets a flag no installer sets.
 - The mark of an NSIS installer inside a program that holds none, as in a table of signatures, names nothing. An object that is taken for an installer by itself and is none names `damaged-structure`.
 

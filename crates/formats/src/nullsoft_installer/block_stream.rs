@@ -3,18 +3,26 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::bzip2_stream::{Bzip2, Event};
 use crate::context::ModuleContext;
-use crate::deflate_decoder::{DeflateDecoder, DeflateStop, StoredLengths, WindowLeft};
+use crate::deflate_decoder::{
+    DeflateDecoder, DeflateStop, EndOfAnInstallersData, StoredLengths, WindowLeft,
+};
 use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::nullsoft_installer::compression::Coding;
 use crate::nullsoft_installer::lzma_block::{LzmaBlock, LzmaStart};
 use crate::nullsoft_installer::packed::{MoreInput, Packed};
 use crate::nullsoft_installer::read_ahead::ReadAhead;
+use crate::nullsoft_installer::the_references_end::{
+    FileRead, KeptOfAFile, TheReferencesEnd, last_piece_before,
+};
 use crate::object::Object;
 
 pub const UNITS_TO_SET_A_DECODER_UP: u64 = 200;
 const FEWEST_BYTES_LEFT_FOR_ANOTHER_FILE: u64 = 5;
 pub const OUTPUT_AT_ONCE: usize = 16 * 1024;
+const BYTES_LEFT_WHEN_EACH_SYMBOL_IS_A_PASS: u64 = 20;
+const SMALLEST_DICTIONARY: u64 = 4096;
+const DICTIONARY_BEHIND_A_BYTE: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamEnd {
@@ -27,10 +35,12 @@ pub struct BlockStream<'o> {
     decoder: Decoder<'o>,
     packed: Packed<'o>,
     window: ObjectWindow,
+    coding: Coding,
     work: WorkMeter,
     produced: u64,
     ended: Option<StreamEnd>,
     read_ahead: ReadAhead,
+    the_references_end: Option<TheReferencesEnd>,
 }
 
 enum Decoder<'o> {
@@ -38,11 +48,6 @@ enum Decoder<'o> {
     Bzip2(Box<Bzip2<'o>>),
     Lzma(Box<LzmaBlock>),
     None,
-}
-
-pub struct AfterTheStream {
-    pub window: Option<WindowLeft>,
-    pub first_complement_at: Option<u64>,
 }
 
 fn inflating<'o>(
@@ -97,10 +102,12 @@ impl<'o> BlockStream<'o> {
             decoder,
             packed,
             window,
+            coding,
             work,
             produced: 0,
             ended,
             read_ahead: ReadAhead::of(coding),
+            the_references_end: None,
         })
     }
 
@@ -110,14 +117,17 @@ impl<'o> BlockStream<'o> {
         stored_lengths: StoredLengths,
     ) -> Self {
         let work = object.work();
+        let coding = Coding::Deflate(stored_lengths);
         Self {
             decoder: inflating(stored_lengths, &WindowLeft::default(), &work),
             packed: Packed::of(object.clone(), window, None),
             window,
+            coding,
             work,
             produced: 0,
             ended: None,
-            read_ahead: ReadAhead::of(Coding::Deflate(stored_lengths)),
+            read_ahead: ReadAhead::of(coding),
+            the_references_end: None,
         }
     }
 
@@ -127,6 +137,82 @@ impl<'o> BlockStream<'o> {
 
     pub const fn read_ahead(&self) -> &ReadAhead {
         &self.read_ahead
+    }
+
+    pub fn the_references_end(&self) -> Option<TheReferencesEnd> {
+        match &self.decoder {
+            Decoder::Deflate(decoder) => decoder.end_in_an_installer().map(|end| match end {
+                EndOfAnInstallersData::RunsDry { at } => TheReferencesEnd::KeepsAllBefore { at },
+                EndOfAnInstallersData::IsRefused { at, after_a_block } => {
+                    TheReferencesEnd::LosesWhatItsWindowHolds { at, after_a_block }
+                }
+            }),
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => self.the_references_end,
+        }
+    }
+
+    pub fn kept_by_the_reference(
+        &self,
+        file: FileRead,
+        kept: &dyn OutputSoFar,
+        context: &ModuleContext,
+    ) -> Result<KeptOfAFile, ModuleError> {
+        match self.the_references_end() {
+            None => Ok(KeptOfAFile::Whole),
+            Some(end) => end.kept_of(file, |starts, at| {
+                self.last_pass_began(starts, at, kept, context)
+            }),
+        }
+    }
+
+    fn last_pass_began(
+        &self,
+        file_starts: u64,
+        at: u64,
+        kept: &dyn OutputSoFar,
+        context: &ModuleContext,
+    ) -> Result<u64, ModuleError> {
+        let mut dictionary = [0; 4];
+        let written_at = self.window.offset.saturating_add(DICTIONARY_BEHIND_A_BYTE);
+        self.packed.object().read_at(written_at, &mut dictionary)?;
+        let dictionary = u64::from(u32::from_le_bytes(dictionary)).max(SMALLEST_DICTIONARY);
+        let into_the_dictionary = at.checked_rem(dictionary).unwrap_or(0);
+        let boundary =
+            last_piece_before(file_starts, at).max(at.saturating_sub(into_the_dictionary));
+        let before_the_last_passes = self
+            .window
+            .length
+            .saturating_sub(BYTES_LEFT_WHEN_EACH_SYMBOL_IS_A_PASS);
+        let window = ObjectWindow {
+            offset: self.window.offset,
+            length: before_the_last_passes,
+        };
+        let window_left = WindowLeft::default();
+        let object = self.packed.object();
+        let mut again = Self::starting(object, window, self.coding, &window_left, context)?;
+        again.pull_exactly(boundary, kept)?;
+        let began = match &again.decoder {
+            Decoder::Lzma(block) => boundary.saturating_add(block.bytes_left_of_a_copy()),
+            Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::None => boundary,
+        };
+        again.pull_exactly(at, kept)?;
+        let is_before_the_last_passes = again.produced >= at
+            && match &again.decoder {
+                Decoder::Lzma(block) => {
+                    block.taken_up_to_its_last_symbol(&again.packed) < before_the_last_passes
+                }
+                Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::None => false,
+            };
+        Ok(if is_before_the_last_passes { began } else { at })
+    }
+
+    fn pull_exactly(&mut self, until: u64, kept: &dyn OutputSoFar) -> Result<(), ModuleError> {
+        let mut fresh = Vec::new();
+        while self.ended.is_none() && self.produced < until {
+            let left = usize::try_from(until.saturating_sub(self.produced)).unwrap_or(usize::MAX);
+            self.pull(&mut fresh, left.min(OUTPUT_AT_ONCE), kept)?;
+        }
+        Ok(())
     }
 
     pub fn read(&self) -> ObjectWindow {
@@ -147,14 +233,10 @@ impl<'o> BlockStream<'o> {
         }
     }
 
-    pub fn finished(self) -> AfterTheStream {
-        let first_complement_at = self.first_complement_at();
-        AfterTheStream {
-            window: match self.decoder {
-                Decoder::Deflate(decoder) => Some(decoder.window_left()),
-                Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => None,
-            },
-            first_complement_at,
+    pub fn window_left(self) -> Option<WindowLeft> {
+        match self.decoder {
+            Decoder::Deflate(decoder) => Some(decoder.window_left()),
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => None,
         }
     }
 
@@ -197,6 +279,7 @@ impl<'o> BlockStream<'o> {
             DeflateStop::WorkSpent => return Err(InputError::WorkSpent.into()),
             DeflateStop::InputShort => match self.packed.more()? {
                 MoreInput::Came => None,
+                MoreInput::NoneLeft if decoder.goes_on_without_looking_ahead() => None,
                 MoreInput::NoneLeft => Some(StreamEnd::InputUsedUp),
                 MoreInput::PausedBefore => {
                     let produced = self.produced.saturating_add(fresh.as_slice().length());
@@ -222,6 +305,10 @@ impl<'o> BlockStream<'o> {
         if !blocks.is_emitting() {
             return Ok(match blocks.next_event()? {
                 Event::BlockDecoded => {
+                    if blocks.last_block().states_more_selectors_than_fit {
+                        self.the_references_end
+                            .get_or_insert(TheReferencesEnd::KeepsAllBefore { at: self.produced });
+                    }
                     let read = blocks.last_block().ends_at_bit.div_ceil(8);
                     let left = self.window.length.saturating_sub(read);
                     if left < FEWEST_BYTES_LEFT_FOR_ANOTHER_FILE {
@@ -239,6 +326,11 @@ impl<'o> BlockStream<'o> {
         let written = blocks.emit(fresh);
         fresh.truncate(written);
         if blocks.block_emitted() {
+            if blocks.a_count_was_missing() {
+                let at = self.produced.saturating_add(fresh.as_slice().length());
+                self.the_references_end
+                    .get_or_insert(TheReferencesEnd::LosesThePieceItEndsIn { at });
+            }
             blocks.close_block();
         }
         Ok(None)
@@ -254,6 +346,10 @@ impl<'o> BlockStream<'o> {
             return Ok(Some(StreamEnd::Damaged));
         };
         let ended = block.decode(&mut self.packed, fresh, room, kept, &self.work)?;
+        if block.is_refused() {
+            let at = self.produced.saturating_add(fresh.as_slice().length());
+            self.the_references_end = Some(TheReferencesEnd::LosesItsLastPass { at });
+        }
         if let Some(at) = block.needed_the_last_bytes_at() {
             self.read_ahead.needs_the_last_bytes_at(at, at);
         }

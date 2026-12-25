@@ -1,6 +1,5 @@
 use crate::nullsoft_installer::compression::Coding;
-
-const WINDOW_READ_AHEAD: u64 = 32 * 1024;
+use crate::nullsoft_installer::the_references_end::{INFLATING_WINDOW, read_ahead_of};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
@@ -42,7 +41,7 @@ impl ReadAhead {
 
     pub const fn bytes_past_a_file(&self) -> u64 {
         match self.reach {
-            Reach::FillsItsWindowUpToTheEndOfABlock => WINDOW_READ_AHEAD,
+            Reach::FillsItsWindowUpToTheEndOfABlock => INFLATING_WINDOW,
             Reach::TakesABlockWhole => 1,
             Reach::TakesWhatItNeeds => 0,
         }
@@ -57,14 +56,8 @@ impl ReadAhead {
         }
         match self.reach {
             Reach::FillsItsWindowUpToTheEndOfABlock => {
-                let at_the_start_of_the_window = produced.is_multiple_of(WINDOW_READ_AHEAD);
-                let ahead = if at_the_start_of_the_window {
-                    WINDOW_READ_AHEAD
-                } else {
-                    WINDOW_READ_AHEAD - 1
-                };
                 produced >= needed.after_a_block_that_ended_at
-                    && needed.at.saturating_sub(produced) <= ahead
+                    && needed.at.saturating_sub(produced) <= read_ahead_of(produced)
             }
             Reach::TakesABlockWhole => produced >= needed.at,
             Reach::TakesWhatItNeeds => produced > needed.at,
@@ -74,10 +67,11 @@ impl ReadAhead {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadAhead, WINDOW_READ_AHEAD};
+    use super::ReadAhead;
     use crate::deflate_decoder::StoredLengths;
     use crate::nullsoft_installer::compression::Coding;
     use crate::nullsoft_installer::lzma_block::FilterByte;
+    use crate::nullsoft_installer::the_references_end::INFLATING_WINDOW;
 
     fn needing(coding: Coding, at: u64, after: u64) -> ReadAhead {
         let mut read_ahead = ReadAhead::of(coding);
@@ -89,13 +83,13 @@ mod tests {
     #[test]
     fn a_window_is_filled_as_far_as_it_holds_and_no_further_than_a_block() {
         let deflate = Coding::Deflate(StoredLengths::Alone);
-        let at = 3 * WINDOW_READ_AHEAD;
+        let at = 3 * INFLATING_WINDOW;
         let one_block = needing(deflate, at, 0);
-        assert!(one_block.leaves_no_file_from(at - WINDOW_READ_AHEAD));
-        assert!(!one_block.leaves_no_file_from(at - WINDOW_READ_AHEAD - 1));
+        assert!(one_block.leaves_no_file_from(at - INFLATING_WINDOW));
+        assert!(!one_block.leaves_no_file_from(at - INFLATING_WINDOW - 1));
         let one_block = needing(deflate, at + 9, 0);
-        assert!(!one_block.leaves_no_file_from(at + 9 - WINDOW_READ_AHEAD));
-        assert!(one_block.leaves_no_file_from(at + 10 - WINDOW_READ_AHEAD));
+        assert!(!one_block.leaves_no_file_from(at + 9 - INFLATING_WINDOW));
+        assert!(one_block.leaves_no_file_from(at + 10 - INFLATING_WINDOW));
         let all_of_it = needing(deflate, 9, 0);
         assert!(!all_of_it.leaves_no_file_from(0));
         assert!(all_of_it.leaves_no_file_from(1));

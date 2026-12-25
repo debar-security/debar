@@ -12,6 +12,7 @@ mod packed;
 mod parts;
 mod read_ahead;
 mod script;
+mod the_references_end;
 mod uninstaller;
 
 use std::collections::VecDeque;

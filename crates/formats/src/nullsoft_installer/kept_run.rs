@@ -7,8 +7,9 @@ use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::folder_kept::{FolderKept, FolderSoFar};
 use crate::limits::Limit;
-use crate::module::ModuleError;
+use crate::module::{ModuleError, ObjectWindow};
 use crate::nullsoft_installer::block_stream::{BlockStream, OUTPUT_AT_ONCE};
+use crate::nullsoft_installer::the_references_end::{FileRead, KeptOfAFile};
 use crate::solid_blocks::SolidBlockKept;
 
 const FIRST_UNIT_BYTES: u64 = 64 * 1024;
@@ -116,6 +117,19 @@ impl<'o> KeptRun<'o> {
         }
         self.kept.extended_by(production.finished());
         written
+    }
+
+    pub fn kept_by_the_reference(
+        &self,
+        file: ObjectWindow,
+        context: &ModuleContext,
+    ) -> Result<KeptOfAFile, ModuleError> {
+        let kept = FolderSoFar {
+            kept: &self.kept,
+            producing: None,
+        };
+        let file = FileRead::InAStream(file);
+        self.stream.kept_by_the_reference(file, &kept, context)
     }
 
     pub fn word_at(&self, at: u64) -> Result<Option<u32>, ModuleError> {

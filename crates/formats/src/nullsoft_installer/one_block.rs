@@ -11,6 +11,7 @@ use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::nullsoft_installer::block_stream::{BlockStream, OUTPUT_AT_ONCE, StreamEnd};
 use crate::nullsoft_installer::compression::Coding;
+use crate::nullsoft_installer::the_references_end::{FileRead, KeptOfAFile};
 use crate::object::Object;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,13 +27,40 @@ impl BlockEnd {
     }
 }
 
-pub struct OneBlock {
+pub struct OneBlock<'o> {
     pub kept: Option<Rc<dyn ObjectBytes>>,
     pub length: u64,
     pub read: ObjectWindow,
     pub ended: BlockEnd,
-    pub window_left: Option<WindowLeft>,
     pub first_complement_at: Option<u64>,
+    stream: BlockStream<'o>,
+}
+
+impl OneBlock<'_> {
+    pub fn window_left(self) -> Option<WindowLeft> {
+        self.stream.window_left()
+    }
+
+    pub fn length_kept_by_the_reference(
+        &self,
+        context: &ModuleContext,
+    ) -> Result<u64, ModuleError> {
+        let mut output = FolderKept::default();
+        if let Some(kept) = &self.kept {
+            output.extended_by(Rc::clone(kept));
+        }
+        let kept = FolderSoFar {
+            kept: &output,
+            producing: None,
+        };
+        let file = FileRead::ByItself;
+        Ok(
+            match self.stream.kept_by_the_reference(file, &kept, context)? {
+                KeptOfAFile::Whole => self.length,
+                KeptOfAFile::UpToTheEnd(kept) => kept.min(self.length),
+            },
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,14 +69,14 @@ pub enum WhenItDoesNotFit {
     IsMeasured,
 }
 
-pub fn decode(
-    installer: &Object<'_>,
+pub fn decode<'o>(
+    installer: &Object<'o>,
     window: ObjectWindow,
     coding: Coding,
     window_left: &WindowLeft,
     when_it_does_not_fit: WhenItDoesNotFit,
     context: &ModuleContext,
-) -> Result<OneBlock, ModuleError> {
+) -> Result<OneBlock<'o>, ModuleError> {
     let mut output = KeptOutput::into(context.produce())?;
     let most_written = context.room_to_decode().unwrap_or(u64::MAX);
     let mut stream = BlockStream::starting(installer, window, coding, window_left, context)?;
@@ -83,14 +111,12 @@ pub fn decode(
         output.dropped();
         None
     };
-    let read = stream.read();
-    let after = stream.finished();
     Ok(OneBlock {
         kept,
         length,
-        read,
+        read: stream.read(),
         ended,
-        window_left: after.window,
-        first_complement_at: after.first_complement_at,
+        first_complement_at: stream.first_complement_at(),
+        stream,
     })
 }

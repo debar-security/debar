@@ -22,10 +22,11 @@ use crate::nullsoft_installer::script::{
     AfterAnUninstaller, FileNamed, Left, LeftByTheWalk, NamedByTheScript, ReadAtNamedPlaces,
     UninstallerNamed, holds_a_script_that_extracts, taken_up_to,
 };
+use crate::nullsoft_installer::the_references_end::KeptOfAFile;
 use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy};
 use crate::object::Object;
 
-const UNITS_FOR_A_FILE: u64 = 8;
+const UNITS_FOR_A_FILE: u64 = 16;
 const UNITS_TO_HAND_A_FILE_ON: u64 = 24;
 
 pub struct OneStream<'o> {
@@ -37,6 +38,7 @@ pub struct OneStream<'o> {
     number: u64,
     the_reference_reads_on: bool,
     the_header_was_handed_on: bool,
+    kept_by_the_reference: KeptOfAFile,
     known_already: u64,
     every_reading_before_is_damaged: bool,
     stated_past_its_end: u64,
@@ -80,6 +82,7 @@ impl<'o> OneStream<'o> {
             number: 0,
             the_reference_reads_on: read_by != ReadBy::DebarAlone && window.length > WORD_BYTES,
             the_header_was_handed_on: false,
+            kept_by_the_reference: KeptOfAFile::Whole,
             known_already: 0,
             every_reading_before_is_damaged: true,
             stated_past_its_end: 0,
@@ -434,6 +437,12 @@ impl<'o> OneStream<'o> {
         let file = FileIs::numbered(self.number);
         let starts = self.at.saturating_add(WORD_BYTES);
         let ends = starts.saturating_add(length);
+        if self.the_reference_reads_on && self.the_reference_ends_before(starts, context)? {
+            self.the_reference_reads_on = false;
+            if self.account.is_none() {
+                return Ok(false);
+            }
+        }
         if self.is_refused(length, context) {
             return Ok(false);
         }
@@ -446,6 +455,15 @@ impl<'o> OneStream<'o> {
             offset: starts,
             length: ends.min(self.run.end()).saturating_sub(starts),
         };
+        if self.the_reference_reads_on {
+            let past = self.run.stream().read_ahead().bytes_past_a_file();
+            self.decoded_up_to(ends.saturating_add(past), context)?;
+            let as_stated = ObjectWindow {
+                offset: starts,
+                length,
+            };
+            self.kept_by_the_reference = self.run.kept_by_the_reference(as_stated, context)?;
+        }
         if window.end() <= self.known_already || !file.is_handed_on_at(window.length) {
             self.holds_no_file_in(window);
         } else {
@@ -473,10 +491,24 @@ impl<'o> OneStream<'o> {
             return Ok(());
         }
         let past = self.run.stream().read_ahead().bytes_past_a_file();
-        self.decoded_up_to(self.at.saturating_add(past.max(WORD_BYTES)), context)?;
+        let starts = self.at.saturating_add(WORD_BYTES);
+        self.decoded_up_to(starts.saturating_add(past), context)?;
         let read_ahead = self.run.stream().read_ahead();
         self.the_reference_reads_on = !read_ahead.leaves_no_file_from(self.at);
         Ok(())
+    }
+
+    fn the_reference_ends_before(
+        &self,
+        file_starts: u64,
+        context: &ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        let first_byte = ObjectWindow {
+            offset: file_starts,
+            length: 1,
+        };
+        let kept = self.run.kept_by_the_reference(first_byte, context)?;
+        Ok(kept == KeptOfAFile::UpToTheEnd(0))
     }
 
     fn is_refused(&self, length: u64, context: &mut ModuleContext) -> bool {
@@ -512,14 +544,19 @@ impl<'o> OneStream<'o> {
         self.run
             .work()
             .charge_within_the_budget(UNITS_TO_HAND_A_FILE_ON)?;
-        let Some(kept) = self.run.window(window.offset, window.length) else {
+        let Some(whole) = self.run.window(window.offset, window.length) else {
             return Ok(());
         };
         if file == FileIs::TheHeader {
-            *header_block = Some(HeaderBlock::Decoded(std::rc::Rc::clone(&kept)));
+            *header_block = Some(HeaderBlock::Decoded(std::rc::Rc::clone(&whole)));
         }
+        let kept = std::mem::replace(&mut self.kept_by_the_reference, KeptOfAFile::Whole);
+        let shorter = match kept {
+            KeptOfAFile::UpToTheEnd(kept) if kept < window.length => Some(kept),
+            KeptOfAFile::UpToTheEnd(_) | KeptOfAFile::Whole => None,
+        };
         let bytes = PartBytes::Decoded {
-            kept,
+            kept: whole,
             from: match &self.account {
                 Some(run) => ReadFrom::ARun {
                     run: run.clone(),
@@ -529,11 +566,25 @@ impl<'o> OneStream<'o> {
             },
             ended: DecodingEnd::WhereTheFormatEndsIt,
         };
+        let by_the_reference = |bytes| file.part(bytes, FoundBy::TheReference);
         if self.the_reference_reads_on {
-            let part = file.part(bytes, FoundBy::TheReference);
-            ready.push_back(context.content_owed().handed_on_as(part));
-            self.the_header_was_handed_on = file == FileIs::TheHeader;
-            return Ok(());
+            let Some(length) = shorter else {
+                let part = by_the_reference(bytes);
+                ready.push_back(context.content_owed().handed_on_as(part));
+                self.the_header_was_handed_on = file == FileIs::TheHeader;
+                self.the_reference_reads_on = kept == KeptOfAFile::Whole;
+                return Ok(());
+            };
+            self.the_reference_reads_on = false;
+            let kept = self.run.window(window.offset, length);
+            if let Some(kept) = kept.filter(|_| file.is_handed_on_at(length)) {
+                let part = by_the_reference(PartBytes::Decoded {
+                    kept,
+                    from: ReadFrom::BytesOtherPartsHold,
+                    ended: DecodingEnd::WhereTheFormatEndsIt,
+                });
+                ready.push_back(context.content_owed().handed_on_as(part));
+            }
         }
         hand_on_beyond_the_reference(context, ready, holds_nothing, |_| {
             Ok(Some(file.part(bytes, FoundBy::DebarAlone)))

@@ -36,6 +36,10 @@ impl<'o> Packed<'o> {
         }
     }
 
+    pub const fn object(&self) -> &Object<'o> {
+        &self.object
+    }
+
     pub fn unread(&self) -> &[u8] {
         self.piece.get(self.used..).unwrap_or_default()
     }

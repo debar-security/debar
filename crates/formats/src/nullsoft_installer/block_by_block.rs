@@ -3,13 +3,14 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::beyond_the_reference::{
     hand_on_beyond_the_reference, read_beyond_the_reference, refused,
 };
 use crate::byte_store::StoreError;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 use crate::deflate_decoder::{StoredLengths, WindowLeft};
+use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::nullsoft_installer::compression::{COMPRESSED, Coding, FIRST_BYTES_LOOKED_AT};
@@ -30,7 +31,7 @@ use crate::nullsoft_installer::script::{
 use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy, is_a_list_of_patches};
 use crate::object::Object;
 
-const UNITS_FOR_A_BLOCK: u64 = 8;
+const UNITS_FOR_A_BLOCK: u64 = 12;
 const UNITS_FOR_WHAT_A_BLOCK_HOLDS: u64 = 12;
 const CHECKSUM_LENGTH: u32 = 4;
 const LEAST_ROOM_THAT_ENDS_THE_REFERENCES_WALK: u64 = 8 * 1024;
@@ -42,7 +43,7 @@ pub struct BlockByBlock {
     header: FirstHeader,
     the_references: Option<TheReferencesWalk>,
     own: Option<OwnWalk>,
-    to_read_by_itself: Option<ReadOnce>,
+    left_of_the_block: Option<LeftOfABlock>,
     script: Option<NamedByTheScript>,
     left: Option<LeftByTheWalk>,
     read_at_named_places: ReadAtNamedPlaces,
@@ -69,9 +70,21 @@ struct Block {
     file: FileIs,
 }
 
-struct ReadOnce {
+struct LeftOfABlock {
     block: Block,
+    is_written: bool,
     before: Option<Reading>,
+    longer: Option<LongerReading>,
+}
+
+struct LongerReading {
+    kept: Rc<dyn ObjectBytes>,
+    from: ReadFrom,
+}
+
+struct ReadByTheReference {
+    reading: Reading,
+    longer: Option<LongerReading>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +125,7 @@ impl BlockByBlock {
                 window: WindowLeft::default(),
             }),
             own: None,
-            to_read_by_itself: None,
+            left_of_the_block: None,
             script: None,
             left: None,
             read_at_named_places: ReadAtNamedPlaces::none_yet(),
@@ -408,11 +421,20 @@ impl BlockByBlock {
         context: &mut ModuleContext,
         ready: &mut Ready<'o>,
     ) -> Result<bool, ModuleError> {
-        if let Some(ReadOnce { block, before }) = self.to_read_by_itself.take() {
+        if let Some(left) = self.left_of_the_block.take() {
+            let LeftOfABlock { block, before, .. } = left;
             if before.is_some() && matches!(context.last_part(), Some(PartOutcome::Refused(_))) {
                 self.the_references = None;
             }
-            self.read_as_written(block, before, installer, header_block, context, ready)?;
+            if let Some(LongerReading { kept, from }) = left.longer {
+                hand_on_beyond_the_reference(context, ready, holds_nothing, |_| {
+                    let bytes = decoded(kept, from);
+                    Ok(Some(block.file.part(bytes, FoundBy::DebarAlone)))
+                })?;
+            }
+            if left.is_written {
+                self.read_as_written(block, before, installer, header_block, context, ready)?;
+            }
             return Ok(true);
         }
         installer
@@ -461,8 +483,25 @@ impl BlockByBlock {
         } else {
             None
         };
-        if is_written.is_some() {
-            self.to_read_by_itself = Some(ReadOnce { block, before });
+        let (before, mut longer) = match before {
+            Some(ReadByTheReference { reading, longer }) => (Some(reading), longer),
+            None => (None, None),
+        };
+        let is_written = is_written.is_some();
+        if block.file == FileIs::TheHeader && is_written {
+            let own = self.own_coding(block, installer)?;
+            let is_handed_on_later = own
+                .zip(before)
+                .is_some_and(|(own, before)| own.is_the_same_form_as(before.coding));
+            longer = longer.filter(|_| !is_handed_on_later);
+        }
+        if is_written || longer.is_some() {
+            self.left_of_the_block = Some(LeftOfABlock {
+                block,
+                is_written,
+                before,
+                longer,
+            });
         }
         Ok(true)
     }
@@ -533,7 +572,7 @@ impl BlockByBlock {
         header_block: &mut Option<HeaderBlock>,
         context: &mut ModuleContext,
         ready: &mut Ready<'o>,
-    ) -> Result<Option<Reading>, ModuleError> {
+    ) -> Result<Option<ReadByTheReference>, ModuleError> {
         let admitted = if self.own.is_some() {
             context.admit_a_part(block.window.length)
         } else {
@@ -561,7 +600,7 @@ impl BlockByBlock {
             } else {
                 holds_too_little(block.window, context);
             }
-            return Ok(Some(Reading::sound(coding)));
+            return Ok(Some(Reading::sound(coding).alone()));
         }
         let owed = context.content_owed();
         let window_left = std::mem::take(&mut walk.window);
@@ -580,46 +619,41 @@ impl BlockByBlock {
             made => made?,
         };
         let reading = Reading::of(coding, &made);
-        walk.window = made.window_left.unwrap_or_default();
         match made.ended {
             BlockEnd::Refused(limit) => {
                 context.left_out_under(limit).settles(owed);
+                walk.window = made.window_left().unwrap_or_default();
                 return Ok(None);
             }
             BlockEnd::PastTheMostWritten => {
                 let room = context.room_to_decode().unwrap_or(u64::MAX);
-                if room >= LEAST_ROOM_THAT_ENDS_THE_REFERENCES_WALK {
-                    self.the_references = None;
-                }
                 let limit = context
                     .admit(made.length)
                     .err()
                     .unwrap_or(Limit::LargestFile);
                 context.left_out_under(limit).settles(owed);
-                return Ok((limit == Limit::LargestFile).then_some(Reading::sound(coding)));
+                if room >= LEAST_ROOM_THAT_ENDS_THE_REFERENCES_WALK {
+                    self.the_references = None;
+                } else {
+                    walk.window = made.window_left().unwrap_or_default();
+                }
+                let reading = Reading::sound(coding).alone();
+                return Ok((limit == Limit::LargestFile).then_some(reading));
             }
             BlockEnd::OfTheStream(_) => {}
         }
         let is_as_written = own.is_some_and(|own| own.is_the_same_form_as(coding));
-        match made.kept {
-            Some(kept) if block.file.is_handed_on_at(made.length) => {
-                let from = if is_as_written {
-                    read_from(all_but_a_few_bytes(block.window, made.read), context)
-                } else {
-                    ReadFrom::BytesOtherPartsHold
-                };
-                block.is_the_header(header_block, &kept);
-                let bytes = decoded(kept, from);
-                let part = block.file.part(bytes, FoundBy::TheReference);
-                ready.push_back(owed.handed_on_as(part));
-            }
-            _ if is_as_written => {
-                holds_too_little(block.window, context);
-                holds_nothing(owed);
-            }
-            _ => reads_as_nothing_here(owed),
+        if let Some(whole) = &made.kept
+            && block.file.is_handed_on_at(made.length)
+        {
+            block.is_the_header(header_block, whole);
         }
-        Ok(Some(reading))
+        let longer =
+            block.hand_on_as_the_reference_does(&made, is_as_written, owed, context, ready)?;
+        if let Some(walk) = &mut self.the_references {
+            walk.window = made.window_left().unwrap_or_default();
+        }
+        Ok(Some(ReadByTheReference { reading, longer }))
     }
 
     fn own_coding(
@@ -796,6 +830,48 @@ impl Beyond<'_, '_, '_, '_> {
 }
 
 impl Block {
+    fn hand_on_as_the_reference_does(
+        self,
+        made: &OneBlock<'_>,
+        is_as_written: bool,
+        owed: ContentOwed,
+        context: &ModuleContext,
+        ready: &mut Ready<'_>,
+    ) -> Result<Option<LongerReading>, ModuleError> {
+        let from = if is_as_written {
+            read_from(all_but_a_few_bytes(self.window, made.read), context)
+        } else {
+            ReadFrom::BytesOtherPartsHold
+        };
+        let is_handed_on = |length| self.file.is_handed_on_at(length);
+        let Some(whole) = made.kept.as_ref().filter(|_| is_handed_on(made.length)) else {
+            if is_as_written {
+                holds_too_little(self.window, context);
+                holds_nothing(owed);
+            } else {
+                reads_as_nothing_here(owed);
+            }
+            return Ok(None);
+        };
+        let hand_on = |owed: ContentOwed, kept, from, ready: &mut Ready<'_>| {
+            let part = self.file.part(decoded(kept, from), FoundBy::TheReference);
+            ready.push_back(owed.handed_on_as(part));
+        };
+        let length = made.length_kept_by_the_reference(context)?;
+        if length == made.length {
+            hand_on(owed, Rc::clone(whole), from, ready);
+            return Ok(None);
+        }
+        match KeptWindow::of(whole, 0, length).filter(|_| is_handed_on(length)) {
+            Some(kept) => hand_on(owed, Rc::new(kept), ReadFrom::BytesOtherPartsHold, ready),
+            None => reads_as_nothing_here(owed),
+        }
+        Ok(Some(LongerReading {
+            kept: Rc::clone(whole),
+            from,
+        }))
+    }
+
     fn is_the_header(self, header_block: &mut Option<HeaderBlock>, kept: &Rc<dyn ObjectBytes>) {
         if self.file == FileIs::TheHeader {
             *header_block = Some(HeaderBlock::Decoded(Rc::clone(kept)));
@@ -819,7 +895,14 @@ impl Reading {
         }
     }
 
-    fn of(coding: Coding, made: &OneBlock) -> Self {
+    const fn alone(self) -> ReadByTheReference {
+        ReadByTheReference {
+            reading: self,
+            longer: None,
+        }
+    }
+
+    fn of(coding: Coding, made: &OneBlock<'_>) -> Self {
         Self {
             coding,
             first_complement_at: made.first_complement_at,
