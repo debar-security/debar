@@ -50,7 +50,7 @@ pub struct ReadBefore<'r, 'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageStep {
-    On { was_read_whole: bool },
+    On,
     Ended { every_package_was_opened: bool },
 }
 
@@ -106,13 +106,11 @@ impl<'o> EncryptedPackages<'o> {
                 }
             },
         };
-        let mut was_read_whole = true;
         if let Some(mut opened) = opened
             && let Some(chain) = opened.packages.pop_first()
         {
             match self.read_alone(chain, before.otherwise, context)? {
                 Some(package) => {
-                    was_read_whole = package.is_read_whole;
                     for cipher in &opened.ciphers {
                         let is_whole =
                             handed_over(&package, chain, cipher, before, context, pending)?;
@@ -123,7 +121,7 @@ impl<'o> EncryptedPackages<'o> {
             }
             self.opened = Some(opened);
         }
-        Ok(PackageStep::On { was_read_whole })
+        Ok(PackageStep::On)
     }
 
     fn opened_by_its_information(

@@ -3,7 +3,7 @@ use super::default_password_document::{
 };
 use super::{
     ENCRYPTED, databases, deciphered_as_a_package, hash_line, hashes_reported, marked, scanned,
-    sorted_hashes, text,
+    sorted_hashes, text, zlib,
 };
 
 const ENTRY: usize = 128;
@@ -213,35 +213,62 @@ pub fn assert_what_two_readings_put_at_one_place_is_scanned_both_ways(requiremen
     );
 }
 
-pub fn assert_what_only_the_reference_reads_is_scanned_as_it_is_stored(requirement: &str) {
+pub fn read_in_two_places(
+    (name, by_the_format): (&str, &[u8]),
+    by_the_header: &[u8],
+    name_of_the_information: &str,
+) -> Vec<u8> {
+    const MINI_SECTOR: usize = 64;
     const FIRST_SECTOR_THE_HEADER_GIVES: usize = 8;
-    let short = text("short by the format", 1016);
-    let information = Information::default().bytes();
-    let placed = Layout {
-        stated_cutoff: 64,
+    let layout = Layout {
+        mini_sector: MINI_SECTOR,
+        stated_cutoff: MINI_SECTOR,
         begins_with_the_mini_stream: true,
         ..Layout::default()
+    };
+    let before = text("before", SECTOR);
+    let between = text(
+        "between",
+        2 * SECTOR - by_the_format.len().next_multiple_of(64),
+    );
+    let information = Information::default().bytes();
+    let held_before = 3 * SECTOR + information.len().next_multiple_of(MINI_SECTOR);
+    let mut behind = text(
+        "behind",
+        FIRST_SECTOR_THE_HEADER_GIVES * SECTOR - held_before,
+    );
+    behind.extend(by_the_header);
+    let mut streams = vec![("Before", before.as_slice()), (name, by_the_format)];
+    if !between.is_empty() {
+        streams.push(("Between", &between));
     }
-    .document(&[
-        ("Before", &text("before", 512)),
-        ("Short", &short),
-        ("Notes", &information),
-        ("Behind", &text("behind", 4000)),
-    ]);
-    let stored = &placed[SECTOR * (FIRST_SECTOR_THE_HEADER_GIVES + 1)..][..short.len()];
+    streams.push((name_of_the_information, &information));
+    streams.push(("Behind", &behind));
+    layout.document(&streams)
+}
+
+pub fn assert_what_only_the_reference_reads_is_scanned_as_it_is_stored(requirement: &str) {
+    let short = text("short by the format", 1016);
+    let inflated = text("compressed where the header puts it", 700);
+    let mut stored = 700u32.to_le_bytes().to_vec();
+    stored.extend(zlib(&inflated));
+    stored.resize(short.len(), 0);
     let hashes = [
-        hash_line(stored, "Test.Stored"),
-        hash_line(&deciphered_as_a_package(stored), "Test.Deciphered"),
+        hash_line(&stored, "Test.Stored"),
+        hash_line(&inflated, "Test.Inflated"),
+        hash_line(&deciphered_as_a_package(&stored), "Test.Deciphered"),
         hash_line(&short, "Test.ByTheFormat"),
     ]
     .concat();
     let (directory, compiled) = databases("default-password-only-one", &[("all.hsb", &hashes)]);
+    let placed = read_in_two_places(("Short", &short), &stored, "Notes");
     let result = scanned(&directory, &compiled.image, &placed);
     assert_eq!(
         result.found,
         [
             "Test.ByTheFormat.UNOFFICIAL",
             "Test.Deciphered.UNOFFICIAL",
+            "Test.Inflated.UNOFFICIAL",
             "Test.Stored.UNOFFICIAL"
         ],
         "{requirement}"

@@ -476,10 +476,7 @@ impl<'o> StreamsLeftOut<'o> {
         };
         let keys = &mut self.by_the_reference.keys;
         match packages.next(&before, keys, context, pending)? {
-            PackageStep::On { was_read_whole } => {
-                self.lost_something |= !was_read_whole;
-                self.packages = Packages::LeftToOpen(packages);
-            }
+            PackageStep::On => self.packages = Packages::LeftToOpen(packages),
             PackageStep::Ended {
                 every_package_was_opened,
             } => self.findings.package.was_opened = every_package_was_opened,

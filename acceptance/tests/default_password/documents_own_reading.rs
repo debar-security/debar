@@ -1,7 +1,8 @@
 use super::default_password_document::{
-    ANOTHER_SALT, Information, KEY_OF_ANOTHER_PASSWORD, KEY_WITH_ANOTHER_SALT, Layout, document,
-    package, package_under, protected_document,
+    ANOTHER_SALT, Information, KEY_OF_ANOTHER_PASSWORD, KEY_WITH_A_SALT_OF_100_BYTES,
+    KEY_WITH_ANOTHER_SALT, Layout, document, package, package_under, protected_document,
 };
+use super::references_reading::read_in_two_places;
 use super::{ENCRYPTED, Named, databases, hash_line, marked, scanned, text, zlib};
 
 const MOST_TRIED: usize = 8;
@@ -103,6 +104,14 @@ fn documents_opened(plain: &[u8]) -> Vec<Named> {
             the_same_document_in_storages(MOST_TRIED, &information, &ciphered),
         ),
         (
+            "a storage of information without a package",
+            document(&[
+                ("EncryptionInfo", &information),
+                ("EncryptedPackage", &ciphered),
+                ("Held/EncryptionInfo", &agile_information()),
+            ]),
+        ),
+        (
             "two storages of one key",
             document(&[
                 ("EncryptionInfo", &information),
@@ -142,7 +151,8 @@ fn documents_misleading(plain: &[u8]) -> Vec<Named> {
         ..under_another_password()
     };
     let with_a_salt_the_format_does_not_allow = Information {
-        salt_size: u32::MAX,
+        salt_size: 100,
+        key: KEY_WITH_A_SALT_OF_100_BYTES,
         ..Information::default()
     };
     let of_another_version = Information {
@@ -192,14 +202,17 @@ fn documents_misleading(plain: &[u8]) -> Vec<Named> {
             protected_document(&opened_by_what_its_name_ends_at, &not_opened, &[]),
         ),
         (
-            "a salt of four gigabytes",
+            "a longer salt than the format allows",
             document(&[
                 ("Before", &text("before", 900)),
                 (
                     "EncryptionInfo",
                     &with_a_salt_the_format_does_not_allow.bytes(),
                 ),
-                ("EncryptedPackage", &ciphered),
+                (
+                    "EncryptedPackage",
+                    &package_under(&KEY_WITH_A_SALT_OF_100_BYTES, length, plain),
+                ),
             ]),
         ),
         (
@@ -254,6 +267,22 @@ pub fn assert_only_its_own_information_opens_a_package(requirement: &str) {
         assert_eq!(result.left_out, [ENCRYPTED], "{requirement}: {case}");
         assert_eq!(result.verdict, "incomplete", "{requirement}: {case}");
     }
+
+    let own = marked("the package itself", 1008);
+    let elsewhere = package(&text("a package of the same length", 1008));
+    let hash = hash_line(&own, "Test.WholePackage");
+    let (directory, compiled) = databases("default-password-places", &[("own.hsb", &hash)]);
+    let placed = read_in_two_places(
+        ("EncryptedPackage", &package(&own)),
+        &elsewhere,
+        "EncryptionInfo",
+    );
+    let result = scanned(&directory, &compiled.image, &placed);
+    assert_eq!(
+        result.found,
+        ["Test.Mark.UNOFFICIAL", "Test.WholePackage.UNOFFICIAL"],
+        "{requirement}: another package where the header puts it"
+    );
 
     let mut inflating = 9000u32.to_le_bytes().to_vec();
     inflating.extend(zlib(&marked("a compressed package", 9000)));
