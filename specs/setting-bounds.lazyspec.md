@@ -229,12 +229,17 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.container-reading`.
 - An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `container-reading` is named among the limits reached and the scan is not wholly scanned.
-- A ZIP archive's list of members is held within `memory.container-reading` until its members are extracted.
+- A ZIP archive's list of members, and its list of the members its directory names that were not read, are held within `memory.container-reading` until its members are extracted.
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A mail message's plan of its parts is held within `memory.container-reading` until its parts are scanned.
 - A multipart mail message whose plan does not fit scans the parts that fit, and `container-reading` is named among the limits reached.
-- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
+- The pages of a PDF kept to be read again, as many of 16 KiB as a quarter of the room left holds, from 1 to 16, its table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
+- A PDF for which not even one such page fits is not looked into for its objects; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- An RTF document's record of each group opened inside object data, and of each piece an object's bytes are kept in, is held within `memory.container-reading` while an inner object is scanned.
+- An RTF document whose records do not fit scans the objects read before they stopped fitting, and `container-reading` is named among the limits reached.
+- A web page's list of the files its data URIs hold, a part of the page at a time, and the arguments of a script's tag are held within `memory.container-reading`.
+- A web page whose list does not fit scans the files that fit, one whose script's tag does not fit is matched with the arguments that fit, and either way `container-reading` is named among the limits reached and the page's own bytes are still matched.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

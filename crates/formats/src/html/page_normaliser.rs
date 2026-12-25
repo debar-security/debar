@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use debar_matching::{LinkFoundIn, PageStep};
 
+use crate::charged_list::ChargedList;
 use crate::context::CharacterReferences;
+use crate::held_bytes::{BoundedMemory, bytes_held_by};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
@@ -12,6 +14,8 @@ use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
+const ARGUMENTS_ASKED_FOR: [&[u8]; 5] = [b"href", b"title", b"action", b"src", b"dynsrc"];
+const ALLOCATION_BOOKKEEPING_BYTES: u64 = 16;
 const MOST_ENTITY_NAME_BYTES: usize = 1024;
 const MOST_GROUPED_HIGH_BYTES: usize = 3;
 const FIRST_HIGH_BYTE: u8 = 0x80;
@@ -143,10 +147,69 @@ struct Argument {
     has_a_value: bool,
 }
 
-#[derive(Default)]
+impl Argument {
+    fn bytes_held_beside_it(&self) -> u64 {
+        [&self.name, &self.value]
+            .map(bytes_held_by)
+            .into_iter()
+            .filter(|&bytes| bytes > 0)
+            .fold(0, |held, bytes| {
+                held.saturating_add(bytes)
+                    .saturating_add(ALLOCATION_BOOKKEEPING_BYTES)
+            })
+    }
+}
+
+struct TagArguments {
+    asked_for: Vec<Argument>,
+    of_a_script: ChargedList<Argument>,
+    of_a_script_are_whole: bool,
+    a_script_tag_was_rewritten_in_part: bool,
+    memory: BoundedMemory,
+}
+
+impl TagArguments {
+    fn within(memory: BoundedMemory) -> Self {
+        Self {
+            asked_for: Vec::new(),
+            of_a_script: ChargedList::within(&memory),
+            of_a_script_are_whole: true,
+            a_script_tag_was_rewritten_in_part: false,
+            memory,
+        }
+    }
+
+    fn forget_every_argument(&mut self) {
+        self.asked_for.clear();
+        if self.of_a_script.capacity() > 0 {
+            self.of_a_script = ChargedList::within(&self.memory);
+        }
+        self.of_a_script_are_whole = true;
+    }
+
+    fn keep(&mut self, tag: &[u8], argument: Argument) {
+        if tag == b"script" {
+            self.of_a_script_are_whole = self.of_a_script_are_whole
+                && self.of_a_script.room_for_one_more()
+                && self
+                    .of_a_script
+                    .holds_beside_its_items(argument.bytes_held_beside_it())
+                && self.of_a_script.pushed(argument);
+        } else if ARGUMENTS_ASKED_FOR.contains(&argument.name.as_slice())
+            && self.asked_for(&argument.name).is_none()
+        {
+            self.asked_for.push(argument);
+        }
+    }
+
+    fn asked_for(&self, name: &[u8]) -> Option<&Argument> {
+        self.asked_for.iter().find(|argument| argument.name == name)
+    }
+}
+
 struct Tag {
     name: Vec<u8>,
-    arguments: Vec<Argument>,
+    arguments: TagArguments,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -156,13 +219,42 @@ struct Tag {
 }
 
 impl Tag {
+    fn within(memory: BoundedMemory) -> Self {
+        Self {
+            name: Vec::new(),
+            arguments: TagArguments::within(memory),
+            argument_name: Vec::new(),
+            argument_name_ended: false,
+            value: Vec::new(),
+            quote: None,
+            quoting_ended: false,
+            skipping_whitespace_in_value: false,
+        }
+    }
+
+    fn start_over(&mut self) {
+        self.name.clear();
+        self.arguments.forget_every_argument();
+        self.argument_name.clear();
+        self.argument_name_ended = false;
+        self.value.clear();
+        self.quote = None;
+        self.quoting_ended = false;
+        self.skipping_whitespace_in_value = false;
+    }
+
+    fn keep(&mut self, argument: Argument) {
+        self.arguments.keep(&self.name, argument);
+    }
+
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            self.arguments.push(Argument {
+            let argument = Argument {
                 name: std::mem::take(&mut self.argument_name),
                 value: Vec::new(),
                 has_a_value: false,
-            });
+            };
+            self.keep(argument);
         }
         self.argument_name_ended = false;
     }
@@ -176,23 +268,21 @@ impl Tag {
             value.remove(0);
             value.pop();
         }
-        self.arguments.push(Argument {
+        let argument = Argument {
             name: std::mem::take(&mut self.argument_name),
             value,
             has_a_value: true,
-        });
+        };
+        self.keep(argument);
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
     }
 
-    fn argument(&self, name: &[u8]) -> Option<&Argument> {
-        self.arguments.iter().find(|argument| argument.name == name)
-    }
-
     fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
-        self.argument(name)
+        self.arguments
+            .asked_for(name)
             .filter(|argument| argument.has_a_value)
             .map(|argument| argument.value.as_slice())
     }
@@ -294,7 +384,7 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(references: CharacterReferences, work: &ViewWork) -> Self {
+    pub fn new(references: CharacterReferences, memory: BoundedMemory, work: &ViewWork) -> Self {
         Self {
             references,
             state: State::Text,
@@ -302,7 +392,7 @@ impl PageNormaliser {
             space_written: false,
             text_group: HighByteGroup::default(),
             value_group: HighByteGroup::default(),
-            tag: Tag::default(),
+            tag: Tag::within(memory),
             entity_name: Vec::new(),
             entity_value: 0,
             script_text_awaited: false,
@@ -319,6 +409,17 @@ impl PageNormaliser {
             work: work.clone(),
             link_events: None,
         }
+    }
+
+    pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
+        self.tag.arguments.a_script_tag_was_rewritten_in_part
+    }
+
+    pub fn give_back_its_buffers(&mut self) {
+        self.without_comments.give_back_its_buffer();
+        self.without_tags.give_back_its_buffer();
+        self.data_uri_files.give_back_its_buffers();
+        self.style.give_back_its_buffer();
     }
 
     pub fn noting_its_links(mut self) -> Self {
@@ -531,7 +632,7 @@ impl PageNormaliser {
                 self.note(|_| Some(LinkEvent::MarkupOpens { at }));
                 self.without_comments.write(b'<');
                 self.separate_in_text_without_tags();
-                self.tag = Tag::default();
+                self.tag.start_over();
                 self.state = State::TagOpening;
             }
             b'&' => {
@@ -901,7 +1002,8 @@ impl PageNormaliser {
     fn write_link_without_tags(&mut self, argument: &[u8]) {
         let Some(link) = self
             .tag
-            .argument(argument)
+            .arguments
+            .asked_for(argument)
             .map(|argument| argument.value.clone())
             .filter(|value| !value.is_empty())
         else {
@@ -916,6 +1018,8 @@ impl PageNormaliser {
         let Some(language) = self
             .tag
             .arguments
+            .of_a_script
+            .as_mut_slice()
             .iter_mut()
             .find(|argument| argument.name == b"language")
         else {
@@ -928,10 +1032,12 @@ impl PageNormaliser {
             return;
         };
         language.value = decoded.to_vec();
+        self.tag.arguments.a_script_tag_was_rewritten_in_part |=
+            !self.tag.arguments.of_a_script_are_whole;
         self.without_comments.write(b'<');
         let name = self.tag.name.clone();
         self.without_comments.write_all(&name);
-        for argument in &self.tag.arguments {
+        for argument in self.tag.arguments.of_a_script.as_slice() {
             self.without_comments.write(b' ');
             self.without_comments.write_all(&argument.name);
             if !argument.value.is_empty() {

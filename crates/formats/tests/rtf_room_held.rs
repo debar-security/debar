@@ -6,9 +6,10 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError, StoreFault,
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -150,6 +151,7 @@ fn context<'s>(
     store: &'s BytesKept,
     deepest: u64,
     held: &ProducedBytesHeld,
+    reading: &BoundedMemory,
 ) -> ModuleContext<'s> {
     ModuleContext::new(
         ContextOfTheObject {
@@ -174,7 +176,7 @@ fn context<'s>(
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
-        &debar_formats::BoundedMemory::default(),
+        reading,
     )
     .watching_the_room_of(room)
     .keeping_produced_bytes_in(store)
@@ -186,9 +188,19 @@ fn pulled(
     deepest: u64,
     each_child: &mut dyn FnMut(u64, &BytesKept, &WatchedRoom),
 ) -> Result<Pulled, ModuleError> {
+    pulled_within(&BoundedMemory::default(), rtf, room, deepest, each_child)
+}
+
+fn pulled_within(
+    reading: &BoundedMemory,
+    rtf: String,
+    room: &WatchedRoom,
+    deepest: u64,
+    each_child: &mut dyn FnMut(u64, &BytesKept, &WatchedRoom),
+) -> Result<Pulled, ModuleError> {
     let held = ProducedBytesHeld::default();
     let store = BytesKept::default();
-    let mut opening = context(room, &store, deepest, &held);
+    let mut opening = context(room, &store, deepest, &held, reading);
     let mut objects = RTF_DOCUMENTS.open(
         Object::held(rtf.into_bytes(), WorkMeter::unlimited()),
         &mut opening,
@@ -198,9 +210,9 @@ fn pulled(
         reached: opening.into_refusals(),
     };
     loop {
-        let mut reading = context(room, &store, deepest, &held);
-        let output = objects.next(&mut reading);
-        found.reached.extend(reading.into_refusals());
+        let mut pulling = context(room, &store, deepest, &held, reading);
+        let output = objects.next(&mut pulling);
+        found.reached.extend(pulling.into_refusals());
         match output? {
             None => return Ok(found),
             Some(ModuleOutput::Part(part)) => {
@@ -339,26 +351,25 @@ fn a_group_past_the_object_data_depth_names_the_depth_whatever_room_is_left()
 }
 
 #[test]
-fn group_records_refused_under_an_unbounded_scan_size_name_the_file_size() -> Result<(), ModuleError>
-{
+fn group_records_stop_at_the_memory_for_container_reading_and_let_go_of_it()
+-> Result<(), ModuleError> {
     let groups = 200_000;
     let rtf = format!(
         "{{\\rtf1{{\\object{{\\*\\objdata {}}}}}}}",
         "{\\objdata ".repeat(groups)
     );
-    let room = WatchedRoom {
-        largest_file: Some(0),
-        room_to_hold: None,
-        held: Cell::new(0),
-        kept_beyond: Cell::new(0),
-    };
+    let room = unbounded_room();
+    let reading = BoundedMemory::bounded_by(Some(1 << 20));
 
-    let found = pulled(rtf, &room, u64::MAX, &mut |_, _, _| {})?;
+    let found = pulled_within(&reading, rtf, &room, u64::MAX, &mut |_, _, _| {})?;
+
+    assert_eq!(reading.held(), 0);
+    assert_eq!(room.held.get(), 0);
 
     assert!(
         found
             .reached
-            .contains(&Reached::Silently(Limit::LargestFile)),
+            .contains(&Reached::Silently(Limit::RegeneratedReadingMemory)),
         "{:?}",
         found.reached
     );

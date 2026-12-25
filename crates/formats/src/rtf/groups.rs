@@ -1,11 +1,14 @@
+use std::fmt;
+
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::rtf::embedded_objects::{EmbeddedObjects, FinishedObject};
 use crate::rtf::stored_native::StoredNative;
 
-#[derive(Debug, Default)]
 pub struct Groups {
     object_word_seen: bool,
     current: Group,
-    paused: Vec<Group>,
+    paused: ChargedList<Group>,
     open_inside_object_data: u64,
     open_production_at_depth: Option<usize>,
 }
@@ -24,12 +27,19 @@ enum ObjectData {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooManyGroupsInsideObjectData;
+pub enum GroupRefused {
+    TooManyInsideObjectData,
+    ItsRecordDoesNotFit,
+}
 
-const FEWEST_RECORDS_KEPT: usize = 4;
-
-fn bytes_of_records(records: usize) -> u64 {
-    u64::try_from(records.saturating_mul(std::mem::size_of::<Group>())).unwrap_or(u64::MAX)
+impl fmt::Debug for Groups {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Groups")
+            .field("current", &self.current)
+            .field("paused", &self.paused.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Group {
@@ -53,35 +63,48 @@ pub enum AfterTheClose {
 }
 
 impl Groups {
-    pub fn has_depth_for_one_more_group(&self, deepest: u64) -> bool {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            object_word_seen: false,
+            current: Group::default(),
+            paused: ChargedList::within(memory),
+            open_inside_object_data: 0,
+            open_production_at_depth: None,
+        }
+    }
+
+    fn has_depth_for_one_more_group(&self, deepest: u64) -> bool {
         !self.inside_object_data() || self.open_inside_object_data < deepest
     }
 
-    pub fn open_a_group(&mut self, deepest: u64) -> Result<(), TooManyGroupsInsideObjectData> {
+    pub fn open_a_group(&mut self, deepest: u64) -> Result<(), GroupRefused> {
         if !self.has_depth_for_one_more_group(deepest) {
-            return Err(TooManyGroupsInsideObjectData);
+            return Err(GroupRefused::TooManyInsideObjectData);
+        }
+        let keeps_a_record = !matches!(self.current.object_data, ObjectData::NotRead);
+        if keeps_a_record && !self.paused.room_for_one_more() {
+            return Err(GroupRefused::ItsRecordDoesNotFit);
         }
         if self.inside_object_data() {
             self.open_inside_object_data = self.open_inside_object_data.saturating_add(1);
         }
-        if matches!(self.current.object_data, ObjectData::NotRead) {
+        if !keeps_a_record {
             self.current.groups_opened_without_object_data = self
                 .current
                 .groups_opened_without_object_data
                 .saturating_add(1);
             return Ok(());
         }
-        if self.paused.len() == self.paused.capacity() {
-            self.paused
-                .reserve_exact(self.records_once_grown().saturating_sub(self.paused.len()));
+        if self.paused.pushed(std::mem::take(&mut self.current)) {
+            Ok(())
+        } else {
+            Err(GroupRefused::ItsRecordDoesNotFit)
         }
-        self.paused.push(std::mem::take(&mut self.current));
-        Ok(())
     }
 
     pub fn close_a_group(&mut self) -> AfterTheClose {
         let finished = self.finish_the_current_object();
-        if !self.paused.is_empty() {
+        if self.paused.len() > 0 {
             self.open_inside_object_data = self.open_inside_object_data.saturating_sub(1);
         }
         if self.current.groups_opened_without_object_data > 0 {
@@ -92,9 +115,12 @@ impl Groups {
             self.current.object_data = ObjectData::NotRead;
         } else if let Some(outer) = self.paused.pop() {
             self.current = outer;
-            self.give_back_unused_records();
+            self.paused.give_back_what_most_items_left();
         } else {
-            *self = Self::default();
+            self.object_word_seen = false;
+            self.current = Group::default();
+            self.open_inside_object_data = 0;
+            self.open_production_at_depth = None;
         }
         match finished {
             Some(finished) => AfterTheClose::Finished(finished),
@@ -102,39 +128,8 @@ impl Groups {
         }
     }
 
-    pub fn bytes_of_records_kept(&self) -> u64 {
-        bytes_of_records(self.paused.capacity())
-    }
-
-    pub fn bytes_of_records_kept_once_one_more_is_opened(&self) -> u64 {
-        if self.paused.len() < self.paused.capacity() {
-            return self.bytes_of_records_kept();
-        }
-        bytes_of_records(self.records_once_grown())
-    }
-
-    fn records_once_grown(&self) -> usize {
-        self.paused
-            .capacity()
-            .saturating_mul(2)
-            .max(FEWEST_RECORDS_KEPT)
-    }
-
-    fn give_back_unused_records(&mut self) {
-        let capacity = self.paused.capacity();
-        if self.paused.is_empty() {
-            self.paused = Vec::new();
-        } else if capacity > FEWEST_RECORDS_KEPT && self.paused.len() <= capacity / 4 {
-            self.paused.shrink_to(capacity / 2);
-        }
-    }
-
-    pub const fn opening_a_group_keeps_a_record(&self) -> bool {
-        !matches!(self.current.object_data, ObjectData::NotRead)
-    }
-
     pub fn inside_object_data(&self) -> bool {
-        !self.paused.is_empty() || matches!(self.current.object_data, ObjectData::Read(_))
+        self.paused.len() > 0 || matches!(self.current.object_data, ObjectData::Read(_))
     }
 
     pub fn object_word(&mut self) -> Option<FinishedObject> {
@@ -217,7 +212,7 @@ impl Groups {
         let Some(group) = self.paused.pop() else {
             return PausedObject::NoneLeft;
         };
-        self.give_back_unused_records();
+        self.paused.give_back_what_most_items_left();
         let finished = match group.object_data {
             ObjectData::Read(objects) => objects.and_then(EmbeddedObjects::finished),
             ObjectData::NotRead => None,

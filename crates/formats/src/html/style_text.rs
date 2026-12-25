@@ -52,6 +52,10 @@ impl StyleText {
         }
     }
 
+    pub fn give_back_its_buffer(&mut self) {
+        self.spans = Vec::new();
+    }
+
     pub fn spans(&self) -> &[Range<usize>] {
         &self.spans
     }

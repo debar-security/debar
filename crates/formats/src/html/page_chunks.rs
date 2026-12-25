@@ -4,6 +4,7 @@ use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::CharacterReferences;
+use crate::held_bytes::BoundedMemory;
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
@@ -56,15 +57,17 @@ struct OpenScript {
     text_started: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PageReading {
     pub references: CharacterReferences,
     pub scripts: ScriptsOfThePage,
+    pub memory: BoundedMemory,
 }
 
 impl PageReading {
-    pub const fn passing_over_scripts(references: CharacterReferences) -> Self {
+    pub fn passing_over_scripts(references: CharacterReferences, memory: &BoundedMemory) -> Self {
         Self {
+            memory: memory.clone(),
             references,
             scripts: ScriptsOfThePage::PassedOver,
         }
@@ -84,7 +87,7 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(reading.references, &work),
+            normaliser: PageNormaliser::new(reading.references, reading.memory, &work),
             open_script: None,
             scripts: Output::new(work.clone()),
             being_written: VecDeque::new(),
@@ -99,8 +102,14 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub fn for_its_links(page: Object<'o>, references: CharacterReferences) -> Self {
-        let mut chunks = Self::new(page, PageReading::passing_over_scripts(references));
-        chunks.normaliser = PageNormaliser::new(references, &chunks.work).noting_its_links();
+        let nothing_kept_of_script_tags = BoundedMemory::bounded_by(Some(0));
+        let mut chunks = Self::new(
+            page,
+            PageReading::passing_over_scripts(references, &nothing_kept_of_script_tags),
+        );
+        chunks.normaliser =
+            PageNormaliser::new(references, nothing_kept_of_script_tags, &chunks.work)
+                .noting_its_links();
         chunks
     }
 
@@ -137,6 +146,18 @@ impl<'o> PageInChunks<'o> {
 
     pub const fn a_script_was_left_out_for_its_memory(&self) -> bool {
         self.a_script_was_left_out_for_its_memory
+    }
+
+    pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
+        self.normaliser.a_script_tag_was_cut_for_its_memory()
+    }
+
+    pub fn give_back_its_buffers(&mut self) {
+        self.raw = Vec::new();
+        self.chunk = Vec::new();
+        self.style_text = Vec::new();
+        self.scripts.give_back_its_buffer();
+        self.normaliser.give_back_its_buffers();
     }
 
     pub fn unpacking_was_stopped(&self) -> bool {

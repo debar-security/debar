@@ -41,15 +41,33 @@ impl<T> ChargedList<T> {
     #[must_use]
     pub fn grown(&mut self) -> bool {
         let more = self.items.capacity().max(FIRST_CAPACITY);
-        let bytes = u64::try_from(more)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(u64::try_from(size_of::<T>()).unwrap_or(u64::MAX));
-        if !self.room.grown_by(bytes) {
+        if !self.room.grown_by(Self::bytes_of(more)) {
             return false;
         }
         let free = self.items.capacity().saturating_sub(self.items.len());
         self.items.reserve_exact(more.saturating_add(free));
         true
+    }
+
+    #[must_use]
+    pub fn holds_beside_its_items(&mut self, bytes: u64) -> bool {
+        self.room.grown_by(bytes)
+    }
+
+    pub fn give_back_what_most_items_left(&mut self) {
+        let capacity = self.items.capacity();
+        if self.items.is_empty() {
+            self.items.shrink_to_fit();
+        } else if capacity > FIRST_CAPACITY && self.items.len() <= capacity / 4 {
+            self.items.shrink_to(capacity / 2);
+        }
+        self.room.given_back(Self::bytes_of(
+            capacity.saturating_sub(self.items.capacity()),
+        ));
+    }
+
+    fn bytes_of(items: usize) -> u64 {
+        u64::try_from(items.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
     }
 
     pub fn pop(&mut self) -> Option<T> {

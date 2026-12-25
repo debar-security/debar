@@ -6,10 +6,12 @@ use debar_matching::{PageStep, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use super::{
-    CharacterReferences, Normalising, Object, PageReading, Reread, ScriptBounds, ScriptsOfThePage,
-    UnpackingBound, View, produce_a_view,
+    Normalising, Object, PageReading, Reread, ScriptBounds, ScriptsOfThePage, UnpackingBound, View,
+    produce_a_view,
 };
 use crate::byte_store::ProducedInMemory;
+use crate::context::CharacterReferences;
+use crate::held_bytes::BoundedMemory;
 use crate::html::page_chunks::PageInChunks;
 
 const PACKED: &str = "function x(p,a,c,k,e,d){}";
@@ -150,6 +152,7 @@ impl ObjectBytes for CountingReads {
 fn scripts_normalised() -> PageReading {
     PageReading {
         references: CharacterReferences::NamedAndNumeric,
+        memory: BoundedMemory::default(),
         scripts: ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound::NONE,
@@ -158,7 +161,10 @@ fn scripts_normalised() -> PageReading {
 }
 
 fn scripts_passed_over() -> PageReading {
-    PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric)
+    PageReading::passing_over_scripts(
+        CharacterReferences::NamedAndNumeric,
+        &BoundedMemory::default(),
+    )
 }
 
 fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {

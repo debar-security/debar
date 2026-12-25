@@ -5,12 +5,14 @@ use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memmem};
 
-use crate::object::Object;
+use crate::context::ModuleContext;
+use crate::object::{Object, ReadingCharged};
 use crate::pdf::encryption::EncryptKeyWatch;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
+const PART_OF_THE_ROOM_LEFT_FOR_PAGES: u64 = 4;
 const FINDERS_KEPT: usize = 16;
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
@@ -20,12 +22,39 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
     pages: RefCell<Vec<Page>>,
+    most_pages_kept: usize,
+    held_for_the_pages: Option<ReadingCharged>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
     finders: RefCell<Vec<memmem::Finder<'static>>>,
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
+}
+
+pub struct RoomForPages {
+    pages: usize,
+    held: ReadingCharged,
+}
+
+impl RoomForPages {
+    pub fn of(document: &Object<'_>, context: &mut ModuleContext) -> Option<Self> {
+        let memory = context.regenerated_reading();
+        let share = memory.most().map_or(u64::MAX, |most| {
+            most.saturating_sub(memory.held()) / PART_OF_THE_ROOM_LEFT_FOR_PAGES
+        });
+        let pages = usize::try_from(share / PAGE_BYTES)
+            .unwrap_or(usize::MAX)
+            .clamp(1, PAGES_KEPT);
+        let bytes = u64::try_from(pages)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(PAGE_BYTES)
+            .min(document.length());
+        Some(Self {
+            pages,
+            held: context.regenerated_reading_charged(bytes)?,
+        })
+    }
 }
 
 struct Page {
@@ -38,6 +67,8 @@ impl<'o> DocumentBytes<'o> {
         Self {
             document,
             pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
+            most_pages_kept: PAGES_KEPT,
+            held_for_the_pages: None,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
             finders: RefCell::new(Vec::new()),
@@ -47,10 +78,13 @@ impl<'o> DocumentBytes<'o> {
         }
     }
 
-    pub fn watching_for_an_encrypt_key(document: Object<'o>) -> Self {
-        let mut watching = Self::new(document);
-        watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
-        watching
+    pub fn keep_its_pages_in(&mut self, room: RoomForPages) {
+        self.most_pages_kept = room.pages;
+        self.held_for_the_pages = Some(room.held);
+    }
+
+    pub fn watch_for_an_encrypt_key(&mut self) {
+        self.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -110,7 +144,7 @@ impl<'o> DocumentBytes<'o> {
         if let Some(watch) = &self.encrypt_key_watch {
             watch.borrow_mut().read(number, &bytes);
         }
-        if pages.len() >= PAGES_KEPT {
+        if pages.len() >= self.most_pages_kept {
             pages.remove(0);
         }
         let bytes: Rc<[u8]> = Rc::from(bytes);

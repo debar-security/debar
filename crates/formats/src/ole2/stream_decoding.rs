@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -20,6 +19,7 @@ use crate::ole2::compressed_container::{
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::packaged_files::file_packaged_in;
+use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
@@ -141,7 +141,7 @@ pub fn inflated_stream<'o>(
         not_whole,
     }: Compressed<'_>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<Option<InflatedUpTo>, ModuleError> {
     if stream.length() == 0 {
         return Ok(None);
@@ -228,7 +228,7 @@ pub fn inflated_stream<'o>(
 pub fn file_of_the_package<'o>(
     stream: ChainedStream<'o>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<(), ModuleError> {
     let Some(reading_charged) =
         context.regenerated_reading_charged(stream.most_reading_state_bytes())
@@ -259,12 +259,13 @@ pub fn project_text_of<'o>(
     beside_them: &mut dyn ModuleStreams,
     decoding: Decoding,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<AsciiInTheText, ModuleError> {
     let mut losses = Losses::default();
     let mut written = None;
     let mut owed_for_the_text = None;
     let mut length = 0u64;
+    let mut lacking_unicode_names = LackOfUnicodeNames::NotNamed;
     for directory in directories {
         let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
             continue;
@@ -287,7 +288,7 @@ pub fn project_text_of<'o>(
                 continue;
             }
             ProjectRecords::Unread(unread) => {
-                name_an_unread_project(unread, context, pending);
+                name_an_unread_project(unread, &mut lacking_unicode_names, context, pending);
                 continue;
             }
         };
@@ -409,10 +410,17 @@ fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LackOfUnicodeNames {
+    NotNamed,
+    Named,
+}
+
 fn name_an_unread_project(
     unread: ProjectUnread,
+    lacking_unicode_names: &mut LackOfUnicodeNames,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'_>>,
+    pending: &mut PendingOutputs<'_>,
 ) {
     let owed = context.content_owed();
     match unread {
@@ -420,10 +428,16 @@ fn name_an_unread_project(
             .left_out_under(Limit::DamagedStructure)
             .settles(owed),
         ProjectUnread::WithoutUnicodeModuleNames => {
-            if context.records_wanted() || context.facts_wanted() {
-                pending.push_back(owed.named_by(Fact::Unsupported(
-                    Unsupported::VbaProjectWithoutUnicodeModuleNames,
-                )));
+            if !(context.records_wanted() || context.facts_wanted()) {
+                return;
+            }
+            match std::mem::replace(lacking_unicode_names, LackOfUnicodeNames::Named) {
+                LackOfUnicodeNames::NotNamed => {
+                    pending.push_back(owed.named_by(Fact::Unsupported(
+                        Unsupported::VbaProjectWithoutUnicodeModuleNames,
+                    )));
+                }
+                LackOfUnicodeNames::Named => owed.settled_by_the_scan(),
             }
         }
     }
@@ -482,7 +496,7 @@ fn records_of_a_project(
 pub fn listing_and_pictures_of<'o>(
     workbook: &ChainedStream<'o>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<(), ModuleError> {
     match listing(workbook, context)? {
         Listing::Damaged => {
@@ -494,7 +508,10 @@ pub fn listing_and_pictures_of<'o>(
             pending.push_back(ModuleOutput::Part(matched_as_a_script(listing)));
         }
     }
-    drawing_group_pictures(workbook, context, pending)
+    if let Some(pictures) = drawing_group_pictures(workbook, context)? {
+        pending.push_back_pictures(pictures);
+    }
+    Ok(())
 }
 
 enum Listing {

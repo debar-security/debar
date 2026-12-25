@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -8,7 +8,7 @@ use crate::charged_list::ChargedList;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, PartBytes};
+use crate::module::{ModuleError, PartBytes};
 use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
@@ -17,6 +17,7 @@ use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTOR
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
 use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
+use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
     CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
@@ -292,7 +293,7 @@ impl<'o> StreamsLeftOut<'o> {
     pub fn step(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<LeftOutStep, ModuleError> {
         let mut stepped = Ok(LeftOutStep::On);
         while pending.is_empty() && matches!(stepped, Ok(LeftOutStep::On)) {
@@ -316,7 +317,7 @@ impl<'o> StreamsLeftOut<'o> {
     fn next_part(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<LeftOutStep, ModuleError> {
         if self.places == Places::NoneLeft {
             return Ok(LeftOutStep::Ended);
@@ -371,7 +372,7 @@ impl<'o> StreamsLeftOut<'o> {
     fn next_hangul_stream(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<bool, ModuleError> {
         if self.hangul_document.is_none() {
             let findings = self.by_the_reference.findings.and(self.findings);
@@ -462,7 +463,7 @@ impl<'o> StreamsLeftOut<'o> {
     fn next_entry(
         &mut self,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<(), ModuleError> {
         let Some(place) = self.directory.next_place(&self.sectors)? else {
             self.lost_something |=
@@ -508,7 +509,7 @@ impl<'o> StreamsLeftOut<'o> {
         entry: &DirectoryEntry,
         name: Option<&str>,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<(), ModuleError> {
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
         if let Some(name) = name {
@@ -736,7 +737,7 @@ impl<'o> StreamsLeftOut<'o> {
         name: Option<&str>,
         left: LeftToHandOver,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<(), ModuleError> {
         if stream.length() > LARGEST_OBJECT_LEFT_UNSCANNED
             && !left.is_nothing()

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes as _};
@@ -6,7 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::context::ModuleContext;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, PartBytes};
+use crate::module::{ModuleError, PartBytes};
 use crate::ole2::distributed_stream::{
     BYTES_BEFORE_THE_CIPHERED, DistributedStream, starts_as_a_distributed_stream,
 };
@@ -16,6 +16,7 @@ use crate::ole2::hangul_documents::{
     EntriesOfAHangulDocument, HangulHeader, StreamsBeginning, is_named_as_compressed,
     number_of_a_binary_item,
 };
+use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, ReadAlone, StreamChain, UnitsRead};
 use crate::ole2::stream_decoding::{
@@ -103,7 +104,7 @@ impl HangulStreamsLeftOut {
         sectors: &Rc<Sectors<'o>>,
         units_read: &mut UnitsRead,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
+        pending: &mut PendingOutputs<'o>,
     ) -> Result<bool, ModuleError> {
         let Some((chain, noted)) = self.streams.pop_first() else {
             return Ok(false);

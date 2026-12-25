@@ -7850,6 +7850,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
     builder.add_type_magic(MagicTable::Files, 0, RAR5_MAGIC, ObjectKind::Rar);
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     for kind in ObjectKind::ALL {
         builder.describe_object_kind(
             kind,
@@ -8918,6 +8919,121 @@ fn zip_file_of_deflated_members(members: &[Vec<u8>]) -> Vec<u8> {
     file
 }
 
+fn page_of_data_files(files: usize, last: &[u8]) -> Vec<u8> {
+    [
+        b"<html><a ".as_slice(),
+        &b"src=\"data:,nothing\" ".repeat(files.saturating_sub(1)),
+        b"src=\"data:,",
+        last,
+        b"\">a page</a>",
+    ]
+    .concat()
+}
+
+fn page_whose_script_tag_names(arguments: usize) -> Vec<u8> {
+    format!(
+        "<html><script language=jscript.encode {}>MEMBER-END-MARK</script>",
+        "defer ".repeat(arguments)
+    )
+    .into_bytes()
+}
+
+const LITTLE_READING: [(&str, &str); 1] = [("memory.container-reading", "1KiB")];
+
+fn what_a_pdf_keeps_is_held(image: &Image, pdf: &[u8], requirement: &str) {
+    let pdf_pages_refused = scanned_reading_within(image, pdf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&pdf_pages_refused)
+            && pdf_pages_refused
+                .reported
+                .iter()
+                .all(|reported| reported.layer == LayerId(0)),
+        "{requirement}: a PDF of which not even one page fits: {:?} {:?}",
+        pdf_pages_refused.limits,
+        pdf_pages_refused.reported
+    );
+    let one_page_and_little_of_its_table =
+        format!("{}B", pdf.len().min(16 * 1024).saturating_add(1024));
+    let pdf_cut = scanned_reading_within(
+        image,
+        pdf,
+        &[(
+            "memory.container-reading",
+            one_page_and_little_of_its_table.as_str(),
+        )],
+    );
+    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
+        "{requirement}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
+        pdf_cut.limits,
+        pdf_cut.reported
+    );
+}
+
+fn what_an_rtf_document_keeps_is_held(requirement: &str) {
+    const OPEN_GROUPS: usize = 100;
+    let rtf_image = rtf_image();
+    let rtf_image = Image::open(&rtf_image).unwrap();
+    let rtf = rtf_with_object_data_groups_open(OPEN_GROUPS);
+    let packaged_file_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_AN_RTF_OBJECT)
+    };
+    let rtf_cut = scanned_reading_within(&rtf_image, &rtf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&rtf_cut)
+            && rtf_cut.verdict == Verdict::NotWhollyScanned
+            && !packaged_file_detected(&rtf_cut),
+        "{requirement}: an RTF document whose records do not fit: {:?} {:?}",
+        rtf_cut.limits,
+        rtf_cut.reported
+    );
+    let rtf_whole = scanned_reading_within(&rtf_image, &rtf, &[]);
+    assert!(
+        !regenerated_reading_named(&rtf_whole) && packaged_file_detected(&rtf_whole),
+        "{requirement}: an RTF document whose records fit: {:?} {:?}",
+        rtf_whole.limits,
+        rtf_whole.reported
+    );
+}
+
+fn what_a_web_page_keeps_is_held(image: &Image, page: &[u8], requirement: &str) {
+    const SCRIPT_ARGUMENTS: usize = 100;
+    let tagged = page_whose_script_tag_names(SCRIPT_ARGUMENTS);
+    let page_cut = scanned_reading_within(image, page, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&page_cut) && !detected_inside(&page_cut),
+        "{requirement}: a web page whose list of data files does not fit: {:?} {:?}",
+        page_cut.limits,
+        page_cut.reported
+    );
+    let tag_cut = scanned_reading_within(image, &tagged, &LITTLE_READING);
+    let own_bytes_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_A_MEMBER && reported.layer == LayerId(0))
+    };
+    assert!(
+        regenerated_reading_named(&tag_cut) && own_bytes_detected(&tag_cut),
+        "{requirement}: a page whose script's tag does not fit: {:?} {:?}",
+        tag_cut.limits,
+        tag_cut.reported
+    );
+    let tag_kept = scanned_reading_within(image, &tagged, &[]);
+    assert!(
+        !regenerated_reading_named(&tag_kept) && own_bytes_detected(&tag_kept),
+        "{requirement}: a page whose script's tag fits: {:?} {:?}",
+        tag_kept.limits,
+        tag_kept.reported
+    );
+}
+
 #[test]
 fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const REQUIREMENT: &str =
@@ -8925,6 +9041,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const MEMBERS: usize = 200;
     const MAIL_PARTS: usize = 2000;
     const OBJECTS: usize = 2000;
+    const DATA_FILES: usize = 100;
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
@@ -8972,16 +9089,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     ));
     let mail = multipart_mail("plan-of-parts", &parts);
     let pdf = pdf_of_streams(OBJECTS);
-    let pdf_cut = scanned_reading_within(&image, &pdf, &list_too_large);
-    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
-        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
-    });
-    assert!(
-        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
-        "{REQUIREMENT}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
-        pdf_cut.limits,
-        pdf_cut.reported
-    );
+    what_a_pdf_keeps_is_held(&image, &pdf, REQUIREMENT);
     let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
     let first_part_detected = mail_cut.reported.iter().any(|reported| {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
@@ -8999,11 +9107,15 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
         "{REQUIREMENT}: an OLE2 document whose walk stops before its first stream scans no stream: {:?}",
         document_without_reading.limits
     );
+    let page = page_of_data_files(DATA_FILES, b"the last file MEMBER-END-MARK");
+    what_an_rtf_document_keeps_is_held(REQUIREMENT);
+    what_a_web_page_keeps_is_held(&image, &page, REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
     ] {
         for (container, file) in [
+            ("page of data files", &page),
             ("ZIP", &archive),
             ("OLE2", &document),
             ("mail", &mail),

@@ -115,7 +115,10 @@ impl StyleImages {
     pub fn of_the_page(page: &Object<'_>, context: &ModuleContext) -> Result<Self, ModuleError> {
         let mut chunks = PageInChunks::new(
             page.clone(),
-            PageReading::passing_over_scripts(context.content_switches().character_references),
+            PageReading::passing_over_scripts(
+                context.content_switches().character_references,
+                context.regenerated_reading(),
+            ),
         );
         let mut style = StyleCollector::new(context.produce()?);
         while chunks.normalise_a_chunk(Reread::Yes)? {

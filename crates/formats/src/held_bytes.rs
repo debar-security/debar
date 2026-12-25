@@ -116,6 +116,12 @@ impl GrowingRoom {
         true
     }
 
+    pub fn given_back(&mut self, bytes: u64) {
+        let given_back = bytes.min(self.charged);
+        self.memory.held.release(given_back);
+        self.charged = self.charged.saturating_sub(given_back);
+    }
+
     #[must_use]
     pub const fn charged(&self) -> u64 {
         self.charged

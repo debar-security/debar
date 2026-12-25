@@ -19,7 +19,7 @@ use crate::module::{
 use crate::object::Object;
 use crate::ole1_package::whole_blocks_of;
 use crate::rtf::embedded_objects::{FinishedObject, NativeKind, ObjectClass, Progress};
-use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
+use crate::rtf::groups::{AfterTheClose, GroupRefused, Groups, PausedObject};
 use crate::rtf::package::{PackagedFile, packaged_file};
 use crate::rtf::stored_native::{ChildBytes, ProductionBudget, StoredNative};
 use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
@@ -62,10 +62,10 @@ impl FormatModule for RtfDocuments {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let signed = signed(&object)?;
-        let mut objects = EmbeddedObjectsOfAnRtf::new(object);
+        let mut objects = EmbeddedObjectsOfAnRtf::new(object, context);
         if !signed {
             objects.step = Step::Finished;
         }
@@ -117,7 +117,7 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
             }
             let finished = match self.step {
                 Step::Reading => self.read_on(context)?,
-                Step::FinishingPausedObjects => self.finish_a_paused_object(context),
+                Step::FinishingPausedObjects => self.finish_a_paused_object(),
                 Step::Finished => return Ok(None),
             };
             let Some(finished) = finished else {
@@ -152,14 +152,14 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
 }
 
 impl<'o> EmbeddedObjectsOfAnRtf<'o> {
-    fn new(source: Object<'o>) -> Self {
+    fn new(source: Object<'o>, context: &ModuleContext) -> Self {
         Self {
             source,
             window: Vec::new(),
             window_start: 0,
             read_in_window: 0,
             tokeniser: Tokeniser::default(),
-            groups: Groups::default(),
+            groups: Groups::within(context.regenerated_reading()),
             decoded_run: Vec::new(),
             taken_from_run: 0,
             budget: ProductionBudget::default(),
@@ -221,23 +221,13 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.source.length()
     }
 
-    fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
-        let deepest = context.deepest_rtf_object_data();
-        if !self.groups.has_depth_for_one_more_group(deepest) {
-            return Err(Limit::RtfObjectDataDepth);
-        }
-        if self.groups.opening_a_group_keeps_a_record() {
-            self.budget.room_for_group_records(
-                self.groups.bytes_of_records_kept_once_one_more_is_opened(),
-                context,
-            )?;
-        }
+    fn open_a_group(&mut self, context: &ModuleContext) -> Result<(), Limit> {
         self.groups
-            .open_a_group(deepest)
-            .map_err(|_| Limit::RtfObjectDataDepth)?;
-        self.budget
-            .hold_group_records(self.groups.bytes_of_records_kept(), context);
-        Ok(())
+            .open_a_group(context.deepest_rtf_object_data())
+            .map_err(|refused| match refused {
+                GroupRefused::TooManyInsideObjectData => Limit::RtfObjectDataDepth,
+                GroupRefused::ItsRecordDoesNotFit => Limit::RegeneratedReadingMemory,
+            })
     }
 
     fn follow(
@@ -255,15 +245,10 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 self.note_content_outside_object_data(context);
                 Ok(None)
             }
-            Token::GroupClosed => {
-                let after = self.groups.close_a_group();
-                self.budget
-                    .hold_group_records(self.groups.bytes_of_records_kept(), context);
-                Ok(match after {
-                    AfterTheClose::Finished(finished) => Some(finished),
-                    AfterTheClose::NothingFinished => None,
-                })
-            }
+            Token::GroupClosed => Ok(match self.groups.close_a_group() {
+                AfterTheClose::Finished(finished) => Some(finished),
+                AfterTheClose::NothingFinished => None,
+            }),
             Token::ObjectWord => Ok(self.groups.object_word()),
             Token::ObjectDataWord => {
                 if !self.groups.object_data_words_start_object_data() {
@@ -320,11 +305,8 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         })
     }
 
-    fn finish_a_paused_object(&mut self, context: &mut ModuleContext) -> Option<FinishedObject> {
-        let paused = self.groups.finish_the_innermost_paused_object();
-        self.budget
-            .hold_group_records(self.groups.bytes_of_records_kept(), context);
-        match paused {
+    fn finish_a_paused_object(&mut self) -> Option<FinishedObject> {
+        match self.groups.finish_the_innermost_paused_object() {
             PausedObject::Finished(finished) => Some(finished),
             PausedObject::NothingFinished => None,
             PausedObject::NoneLeft => {

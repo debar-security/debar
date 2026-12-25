@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use acceptance::bzip2_files::bzip2_file;
+use acceptance::excel_workbook::{picture_record, workbook_with_pictures};
 use acceptance::largest_file::{
     EXPRESSIONS_TO_THE_END, LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end,
 };
@@ -15,6 +16,7 @@ use acceptance::read_ahead_memory::{
     DEFAULT_READ_AHEAD_BYTES, PAGE_BYTES, pages_and_bookkeeping_kept_open,
 };
 use acceptance::root_trusted_executable::RootTrustedExecutable;
+use acceptance::rtf_document::{hex, ole1_header};
 use acceptance::seven_zip_archive::start_header;
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -1314,6 +1316,55 @@ fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() 
     );
 }
 
+const CONTAINER_READING_OF_THE_DOCUMENTS: &str = "2MiB";
+const FIXED_STATE_AND_CONTAINER_READING_OF_THE_DOCUMENTS: u64 = (8 + 2) << 20;
+
+fn at_the_least_but_container_reading() -> Vec<(&'static str, &'static str)> {
+    SETTINGS_AT_THE_LEAST
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != "memory.container-reading")
+        .chain([(
+            "memory.container-reading",
+            CONTAINER_READING_OF_THE_DOCUMENTS,
+        )])
+        .collect()
+}
+
+fn peaks_passed(
+    profile: &str,
+    given: &[(&str, &str)],
+    files: &[MeasuredFile],
+    requirement: &str,
+) -> Vec<String> {
+    let peak = computed_peak(given, requirement);
+    peaks_past(peak, profile, given, files, peak)
+}
+
+fn peaks_past(
+    peak: u64,
+    profile: &str,
+    given: &[(&str, &str)],
+    files: &[MeasuredFile],
+    computed: u64,
+) -> Vec<String> {
+    let mut passed = Vec::new();
+    for file in files {
+        let measured = measured_peak(file, given, computed);
+        println!(
+            "{profile}, {}: measured {measured} bytes of peak heap, of at most {peak}",
+            file.name
+        );
+        if measured > peak {
+            passed.push(format!(
+                "{profile}, {}: {measured} bytes measured, more than {peak}",
+                file.name
+            ));
+        }
+    }
+    passed
+}
+
 #[test]
 fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
@@ -1337,6 +1388,7 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     }
     let mut files = files_measured_against_their_peak();
     files.extend(worst_cases_measured_against_their_peak());
+    let documents = documents_measured_against_their_peak();
     let held_positions = held_positions_measured_against_their_peak();
     let mut passed_the_peak = Vec::new();
     for (profile, settings) in [
@@ -1355,24 +1407,20 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
             .collect();
         for (given, measured_files) in [
             (settings, &files),
+            (settings, &documents),
             (&holding_their_matching_state[..], &held_positions),
         ] {
-            let peak = computed_peak(given, REQUIREMENT);
-            for file in measured_files {
-                let measured = measured_peak(file, given, peak);
-                println!(
-                    "{profile}, {}: measured {measured} bytes of peak heap, computed peak {peak} bytes",
-                    file.name
-                );
-                if measured > peak {
-                    passed_the_peak.push(format!(
-                        "{profile}, {}: {measured} bytes measured, more than the {peak} computed",
-                        file.name
-                    ));
-                }
-            }
+            passed_the_peak.extend(peaks_passed(profile, given, measured_files, REQUIREMENT));
         }
     }
+    let given = at_the_least_but_container_reading();
+    passed_the_peak.extend(peaks_past(
+        FIXED_STATE_AND_CONTAINER_READING_OF_THE_DOCUMENTS,
+        "every setting but memory.container-reading at the least",
+        &given,
+        &documents,
+        computed_peak(&given, REQUIREMENT),
+    ));
     assert!(
         passed_the_peak.is_empty(),
         "{REQUIREMENT}: {passed_the_peak:#?}"
@@ -1471,7 +1519,7 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -1682,87 +1730,140 @@ fn mailbox_of_messages(messages: usize, parts: usize) -> Vec<u8> {
     mailbox.into_bytes()
 }
 
+fn workbook_of_pictures(pictures: usize) -> Vec<u8> {
+    let store = picture_record(b"x").repeat(pictures);
+    ole2_document(&[Node::stream("Workbook", &workbook_with_pictures(&store))])
+}
+
+fn rtf_of_groups_each_keeping_a_piece(groups: usize) -> Vec<u8> {
+    let object_begun = format!("{}41414141", hex(&ole1_header(b"Package\0", 4_000)));
+    let opened = format!("{object_begun}{{\\objdata ").repeat(groups);
+    let closed = "}".repeat(groups);
+    format!("{{\\rtf1{{\\object{{\\*\\objdata {opened}{closed}}}}}}}").into_bytes()
+}
+
+fn page_of_a_tag_naming_arguments(tag: &str, arguments: usize) -> Vec<u8> {
+    format!("<html><{tag} {}>x</{tag}></html>", "b ".repeat(arguments)).into_bytes()
+}
+
 fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
-    let directory =
-        std::sync::Arc::new(scratch_directory("peak-from-settings-worst-cases").unwrap());
+    measured_with_the_worst_case_databases(
+        "peak-from-settings-worst-cases",
+        vec![
+            (
+                "a PDF of 65,536 objects each naming 64 filters",
+                "objects.pdf",
+                pdf_of_objects_each_naming_filters(),
+            ),
+            (
+                "a PDF stream behind 64 Flate filters",
+                "filters.pdf",
+                pdf_stream_behind_flate_filters(),
+            ),
+            (
+                "a PDF of 10,000 object streams through 64 filters, decoded again",
+                "streams.pdf",
+                pdf_of_object_streams_decoded_again(10_000),
+            ),
+            (
+                "those 10,000 object streams enciphered with AES-256",
+                "enciphered-streams.pdf",
+                encrypted_pdf_of_object_streams_decoded_again(10_000),
+            ),
+            (
+                "a CAB of 65,535 folders and files",
+                "catalogue.cab",
+                cabinet_of_records(u16::MAX),
+            ),
+            (
+                "a 7z header listing 200,000 named files",
+                "header.7z",
+                seven_zip_header_listing_named_files(200_000),
+            ),
+            (
+                "a file of 200,000 self-extracting CAB marks",
+                "marks.bin",
+                CABINET_SELF_EXTRACTING_MARK.repeat(200_000),
+            ),
+            (
+                "a file of 1 MiB repeating an anchor 2,000 signatures share",
+                "anchors.bin",
+                SHARED_ANCHOR.repeat(262_144),
+            ),
+            (
+                "a ZIP of 65,535 members",
+                "members.zip",
+                zip_of_empty_members(65_535),
+            ),
+            (
+                "an OLE2 document of 150 storages of 150 streams of a byte each",
+                "storages.ole2",
+                ole2_of_storages_of_streams(150, 150),
+            ),
+            (
+                "a mail message of 10,000 parts",
+                "parts.eml",
+                mail_of_parts("b", 10_000).into_bytes(),
+            ),
+            (
+                "an mbox of 200 messages of 50 parts each",
+                "messages.mbox",
+                mailbox_of_messages(200, 50),
+            ),
+        ],
+    )
+}
+
+fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {
+    measured_with_the_worst_case_databases(
+        "peak-from-settings-documents",
+        vec![
+            (
+                "an Excel workbook of 200,000 pictures of a byte each",
+                "pictures.xls",
+                workbook_of_pictures(200_000),
+            ),
+            (
+                "an RTF document of 65,000 groups open inside object data, each keeping a piece of an object",
+                "groups.rtf",
+                rtf_of_groups_each_keeping_a_piece(65_000),
+            ),
+            (
+                "a web page whose one tag names 4,000,000 arguments",
+                "arguments.html",
+                page_of_a_tag_naming_arguments("a", 4_000_000),
+            ),
+            (
+                "a web page whose script tag does",
+                "script-arguments.html",
+                page_of_a_tag_naming_arguments("script", 4_000_000),
+            ),
+        ],
+    )
+}
+
+fn measured_with_the_worst_case_databases(
+    scratch: &str,
+    cases: Vec<(&'static str, &str, Vec<u8>)>,
+) -> Vec<MeasuredFile> {
+    let directory = std::sync::Arc::new(scratch_directory(scratch).unwrap());
     let image = worst_case_databases(&directory);
     let unscanned = directory.join("unscanned");
     write_file(&unscanned, b"MARK").unwrap();
-    [
-        (
-            "a PDF of 65,536 objects each naming 64 filters",
-            "objects.pdf",
-            pdf_of_objects_each_naming_filters(),
-        ),
-        (
-            "a PDF stream behind 64 Flate filters",
-            "filters.pdf",
-            pdf_stream_behind_flate_filters(),
-        ),
-        (
-            "a PDF of 10,000 object streams through 64 filters, decoded again",
-            "streams.pdf",
-            pdf_of_object_streams_decoded_again(10_000),
-        ),
-        (
-            "those 10,000 object streams enciphered with AES-256",
-            "enciphered-streams.pdf",
-            encrypted_pdf_of_object_streams_decoded_again(10_000),
-        ),
-        (
-            "a CAB of 65,535 folders and files",
-            "catalogue.cab",
-            cabinet_of_records(u16::MAX),
-        ),
-        (
-            "a 7z header listing 200,000 named files",
-            "header.7z",
-            seven_zip_header_listing_named_files(200_000),
-        ),
-        (
-            "a file of 200,000 self-extracting CAB marks",
-            "marks.bin",
-            CABINET_SELF_EXTRACTING_MARK.repeat(200_000),
-        ),
-        (
-            "a file of 1 MiB repeating an anchor 2,000 signatures share",
-            "anchors.bin",
-            SHARED_ANCHOR.repeat(262_144),
-        ),
-        (
-            "a ZIP of 65,535 members",
-            "members.zip",
-            zip_of_empty_members(65_535),
-        ),
-        (
-            "an OLE2 document of 150 storages of 150 streams of a byte each",
-            "storages.ole2",
-            ole2_of_storages_of_streams(150, 150),
-        ),
-        (
-            "a mail message of 10,000 parts",
-            "parts.eml",
-            mail_of_parts("b", 10_000).into_bytes(),
-        ),
-        (
-            "an mbox of 200 messages of 50 parts each",
-            "messages.mbox",
-            mailbox_of_messages(200, 50),
-        ),
-    ]
-    .into_iter()
-    .map(|(name, file_name, bytes)| {
-        let input = directory.join(file_name);
-        write_file(&input, &bytes).unwrap();
-        MeasuredFile {
-            name,
-            image: image.clone(),
-            input,
-            unscanned: unscanned.clone(),
-            directory: directory.clone(),
-        }
-    })
-    .collect()
+    cases
+        .into_iter()
+        .map(|(name, file_name, bytes)| {
+            let input = directory.join(file_name);
+            write_file(&input, &bytes).unwrap();
+            MeasuredFile {
+                name,
+                image: image.clone(),
+                input,
+                unscanned: unscanned.clone(),
+                directory: directory.clone(),
+            }
+        })
+        .collect()
 }
 
 const SIGNATURES_HELD_AT_ONE_POSITION: u32 = 20_000;
