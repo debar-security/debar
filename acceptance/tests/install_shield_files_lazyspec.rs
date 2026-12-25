@@ -1772,6 +1772,28 @@ fn packages_within_files_already_read(scanner: &Scanner, requirement: &str) {
     scanner.finds_the_member_and_names_no_fault(&behind_a_program(&stream), &case);
 }
 
+fn installers_whose_files_reach_a_limit(scanner: &Scanner, requirement: &str) {
+    let contents = unlike_anything(1, 3_000);
+    let files = [record("a.exe", &contents), record("b.exe", &contents)].concat();
+    let stream = setup_stream(&[("c.exe", &contents)]);
+    let program = program_with_resources(&[]);
+    let claimed_from = program.len();
+    let mut installer = [program.as_slice(), &files, &stream].concat();
+    for (at, field) in [(0, claimed_from), (4, files.len())] {
+        installer[CERTIFICATE_TABLE_AT + at..][..4]
+            .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
+    }
+    let native = scanner.native(&installer, &["--limits.objects=2"]);
+    let case = format!("{requirement}: a limit reached by the files before a setup");
+    for named in ["objects", INSTALLER] {
+        assert!(
+            native.named.iter().any(|name| name == named),
+            "{case}: {:?}",
+            native.findings
+        );
+    }
+}
+
 fn setups_left_unread_behind_two_places(scanner: &Scanner, requirement: &str) {
     let first = unlike_anything(1, 3_000);
     let second = holding_the_member(2, 2_000);
@@ -2161,6 +2183,7 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
     installers_within_another_program_not_read_whole(&scanner, REQUIREMENT);
     setups_left_unread_behind_weak_records(&scanner, REQUIREMENT);
     packages_within_files_already_read(&scanner, REQUIREMENT);
+    installers_whose_files_reach_a_limit(&scanner, REQUIREMENT);
     setups_left_unread_behind_two_places(&scanner, REQUIREMENT);
     setups_that_read_like_an_empty_file(&scanner, REQUIREMENT);
     bytes_and_sizes_that_do_not_fit(&scanner, REQUIREMENT);
