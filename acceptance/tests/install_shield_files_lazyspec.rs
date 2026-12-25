@@ -1867,7 +1867,7 @@ fn files_of_a_package_past_a_limit(scanner: &Scanner, requirement: &str) {
         EncodedFile::holding("b.dll", &second),
     ]);
     for (setting, named) in [
-        ("--limits.files=2", "files"),
+        ("--limits.objects=2", "objects"),
         ("--limits.file-size=20KiB", "file-size"),
     ] {
         let native = scanner.native(&package, &[setting]);
