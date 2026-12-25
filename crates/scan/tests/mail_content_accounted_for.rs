@@ -728,6 +728,16 @@ Content-Type: text/plain\n\n{MARKER_IN_QUOTED_PRINTABLE}\n"
             Detected,
         ),
         (
+            "base64 that begins past one separator and ends before the next",
+            format!(
+                "{DATED}Content-Type: multipart/digest; boundary=\"abcd\"\n{another}\
+Content-Type: multipart/mixed; boundary=\"b\"\n\n--b \n\n{FIRST_LINE_IN_BASE64}\n\
+{DATED}{HEAD}\n--abcd\nContent-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n\
+{DATED}Content-Transfer-Encoding: base64\n"
+            ),
+            Detected,
+        ),
+        (
             "an attached message that states an encoding nobody knows",
             format!(
                 "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: words\n\n\

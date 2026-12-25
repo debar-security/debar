@@ -1209,7 +1209,8 @@ impl<'o> GenerousReader<'o> {
     ) -> Result<(), InputError> {
         let is_a_message = part.holds == Holds::AMessage;
         let base64_ends = part.base64.ended_at.unwrap_or(to).min(to);
-        if part.encodings.base64 && separator < base64_ends {
+        let begins_past_a_separator = self.first_separator.is_some_and(|first| first < part.from);
+        if part.encodings.base64 && (begins_past_a_separator || separator < base64_ends) {
             self.account_for(
                 ContentLeft {
                     from: part.from,
