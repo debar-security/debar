@@ -3510,6 +3510,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = self.description(kind)?.own_bytes
         else {
             self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
+            if self.found_where_an_unmatched_object_starts(kind)? == Flow::Abort {
+                return Ok(OwnBytesPassed::Aborted);
+            }
             return Ok(OwnBytesPassed::Finished {
                 matched_groups: MatchedGroups::default(),
                 waiting: FindsWaitingForTheParts {
@@ -3580,6 +3583,64 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             waiting,
         })
+    }
+
+    fn found_where_an_unmatched_object_starts(
+        &mut self,
+        found_in: ObjectKind,
+    ) -> Result<Flow, ScanFailure> {
+        if matches!(self.current().arrival, Arrival::Embedded(_))
+            || !self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(Flow::Continue);
+        }
+        for found_kind in ObjectKind::all_that_may_start_the_object_they_are_found_in() {
+            let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+            let Some(description) = kinds.describe(found_kind).map_err(TypingError::Kinds)? else {
+                continue;
+            };
+            let Some(OffsetAction::Embedded(embedded)) = description.offset_action else {
+                continue;
+            };
+            let scanned_as = embedded.scanned_as;
+            if !description.acts_in(found_in) || !self.starts_as(scanned_as)? {
+                continue;
+            }
+            let find = EmbeddedFind {
+                found_by: FoundBy::DebarAlone,
+                found_kind,
+                found_in,
+                scanned_as,
+                starts_at: 0,
+            };
+            let sought = TypesSought::BeyondTheReferenceEndingTheObject;
+            if self.embedded_find_checked(find, 0, sought, &mut 0)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn starts_as(&mut self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        match self
+            .modules
+            .open_the_whole_object_beyond_the_reference(scanned_as, &read_apart)
+        {
+            Ok(starts) => Ok(starts),
+            Err(
+                ModuleError::Damaged { .. }
+                | ModuleError::Input(_)
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => Ok(false),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+        }
     }
 
     fn finds_waiting_for_the_parts(
@@ -3790,7 +3851,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         last_taken: &mut u64,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
-        if find.starts_at <= starts_before_the_match {
+        if find.starts_at <= starts_before_the_match
+            && !self.is_opened_where_the_object_starts(&find, starts_before_the_match)
+        {
             return Ok(Flow::Continue);
         }
         let starts_at = find.starts_at.saturating_sub(starts_before_the_match);
@@ -3855,6 +3918,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | Child::FailedOnItsOwn => Flow::Continue,
             },
         )
+    }
+
+    fn is_opened_where_the_object_starts(
+        &self,
+        find: &EmbeddedFind,
+        starts_before_the_match: u64,
+    ) -> bool {
+        find.found_by == FoundBy::DebarAlone
+            && find.starts_at == starts_before_the_match
+            && find.found_kind.may_start_the_object_it_is_found_in()
+            && self.current_kind() != find.scanned_as
+            && self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
     }
 
     fn embedded_find_scanned(
@@ -5343,6 +5420,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::SymbianPackageOfFields
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText
@@ -5441,6 +5519,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::SymbianPackageOfFields
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText
