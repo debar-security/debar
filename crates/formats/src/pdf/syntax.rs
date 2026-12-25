@@ -1,15 +1,18 @@
 mod choices;
+mod cross_reference_sections;
 mod lexer;
 mod listed_objects;
 mod object_heads;
 mod object_reader;
 mod rationed_text;
 mod stream_dictionary;
-mod trailer;
 
+pub use cross_reference_sections::{
+    ObjectName, Placed, Trailer, count_alone_at, names_a_root_or_an_encryption,
+    object_beginning_at, rows_of_the_table_at, trailer_at,
+};
 pub use listed_objects::{
-    ListedAt, ObjectName, PlaceOfARow, Row, RowsOfAStream, each_row_of_a_table,
-    object_beginning_at, row_of_a_table, rows_laid_out_by, value_of_the_object_at,
+    ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,
 };
 pub use object_heads::{Head, ObjectHeads};
 pub use object_reader::{
@@ -22,4 +25,3 @@ pub use stream_dictionary::{
     each_attached_file_named_in, each_member_listed, lowest_bits_of, may_hold_members_or_rows,
     objects_referred_to,
 };
-pub use trailer::{Trailer, trailer_after_a_table, trailer_at};

@@ -608,6 +608,7 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
         &directory,
         &compiled.image,
     );
+    an_encryption_other_programs_may_not_find_is_told(REQUIREMENT, &directory, &compiled.image);
 }
 
 fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
@@ -617,6 +618,7 @@ fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
 ) {
     let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
     let behind_other_bytes = [b"not of the document\n".as_slice(), &whole].concat();
+    let far_from_the_end = [whole.as_slice(), &[b' '; 1024]].concat();
     let started_again = [whole.as_slice(), b"startxref\n0\n"].concat();
     let named_before_the_hint_table = quiet_encrypted_pdf(Ending::SavedForTheWeb(
         LastTrailer::ReadFirstWithoutAnEncryption,
@@ -679,9 +681,64 @@ fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
             true,
         ),
         ("behind other bytes", behind_other_bytes, true),
+        ("far from the end", far_from_the_end, true),
     ] {
         let input = directory.join("an-encryption-to-confirm.pdf");
         write_file(&input, &document).unwrap();
+        let case = format!("{requirement}: named {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
+    }
+}
+
+fn an_encryption_other_programs_may_not_find_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
+    for (case, from, to, is_named) in [
+        ("without white space", "startxref\n", "startxref", true),
+        (
+            "in a table of fewer rows than stated",
+            "xref\n1 3",
+            "xref\n1 4",
+            true,
+        ),
+        ("without a root", "/Root 1 0 R", "", true),
+        ("beyond the size", "/Size 4", "/Size 3", true),
+        (
+            "before a section that is none",
+            "/Encrypt",
+            "/Prev 5 /Encrypt",
+            true,
+        ),
+        (
+            "beside a trailer that names none",
+            "startxref",
+            "trailer\n<< /Root 1 0 R >>\nstartxref",
+            true,
+        ),
+        (
+            "beside a trailer that names it too",
+            "startxref",
+            "trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref",
+            false,
+        ),
+        (
+            "beside a cross-reference stream that names none",
+            "startxref",
+            "9 0 obj\n<< /Ro#6ft 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref",
+            true,
+        ),
+        (
+            "beside another object of its number",
+            "startxref",
+            "3 0 obj\n<< >>\nendobj\nstartxref",
+            true,
+        ),
+    ] {
+        let input = directory.join("an-encryption-others-may-not-find.pdf");
+        write_file(&input, &with_each_last(&whole, &[(from, to)])).unwrap();
         let case = format!("{requirement}: named {case}");
         finds_and_names(image, &input, &[], is_named, &case);
     }
