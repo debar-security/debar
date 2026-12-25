@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T22:25:26Z",
+ "generatedAt": "2026-12-25T22:32:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -884,9 +884,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 6,
+    "open": 7,
     "closed14d": 12,
-    "active": 3,
+    "active": 4,
     "waiting": 0
    },
    "measurement": null,
@@ -1096,6 +1096,18 @@
       "review": "pending",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1090,
+     "title": "Match macro subsignatures and boundaries inside a body",
+     "url": "https://github.com/debar-security/debar/pull/1090",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -1116,7 +1128,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 36,
     "active": 5,
     "waiting": 0
@@ -1169,7 +1181,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1314,6 +1326,16 @@
      "number": 1089,
      "title": "Name PDFs whose damaged cross-reference lets other programs open them with another encryption",
      "url": "https://github.com/debar-security/debar/issues/1089",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1091,
+     "title": "Name encrypted PDFs whose encryption settings the format reads otherwise than Debar",
+     "url": "https://github.com/debar-security/debar/issues/1091",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
