@@ -88,11 +88,12 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit, NotScannedRecords,
-    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError, Unobserved, UnprovedExtraContent,
-    Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId,
+    Limit, NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError,
+    Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -462,6 +463,11 @@ fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
             "{REQUIREMENT}: {value}"
         );
     }
+    assert_eq!(
+        DEFAULT_LARGEST_PICTURE,
+        576 * 1024 * 1024,
+        "{REQUIREMENT}: the default"
+    );
 }
 
 #[test]

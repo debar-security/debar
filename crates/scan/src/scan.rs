@@ -51,8 +51,8 @@ use crate::archives_ending_the_object::{
 };
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
-    ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
-    ScannedInAPart, stretches_of, where_the_carrier_holds,
+    ArchivesSought, BytesPartsCarry, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch,
+    PartSearched, ScannedInAPart, stretches_of, where_the_carrier_holds,
 };
 use crate::evidence::{
     Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, HeldAlert, Repeats,
@@ -74,6 +74,7 @@ use crate::not_scanned::{
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
+use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::readings_of_other_parts::{PlaceInAContainer, ReadingId, ReadingsOfOtherParts};
 use crate::report::{
@@ -415,11 +416,18 @@ enum Flow {
     Abort,
 }
 
-enum PassEnd {
+enum BytesMatched {
     Finished {
+        events: Vec<LogicalEvent>,
         types_found: Vec<TypeFound>,
         matched_groups: MatchedGroups,
     },
+    Aborted,
+}
+
+enum EventsSettled {
+    EachScanned,
+    ARescanWasRefused,
     Aborted,
 }
 
@@ -721,6 +729,16 @@ struct WaitingObject<'o> {
     place: Rc<PlaceInTheTree>,
     read_from: Option<PlaceInAContainer>,
 }
+
+const COUNTS_OF_ITS_SHARERS_BYTES: usize = 2 * size_of::<usize>();
+
+pub(crate) const WAITING_OBJECT_BYTES: u64 = ROOM_A_GROWN_LIST_TAKES
+    * widened(size_of::<WaitingObject<'_>>())
+    + widened(
+        size_of::<PlaceInTheTree>()
+            + size_of::<Rc<dyn ObjectBytes>>()
+            + 2 * COUNTS_OF_ITS_SHARERS_BYTES,
+    );
 
 struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     image: &'i Image<'m>,
@@ -1032,14 +1050,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
-        let flow = match self.pass(
+        let flow = self.pass(
             GroupSelection::ForKind(matched_as),
             &MatchedGroups::default(),
-        ) {
-            Ok(PassEnd::Finished { .. }) => Ok(Flow::Continue),
-            Ok(PassEnd::Aborted) => Ok(Flow::Abort),
-            Err(failure) => Err(failure),
-        };
+        );
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.popped_after(flow)
     }
@@ -1560,14 +1574,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn raw_only_pass(&mut self) -> Result<Flow, ScanFailure> {
-        Ok(
-            match self.pass(
-                GroupSelection::ForKind(ObjectKind::Untyped),
-                &MatchedGroups::default(),
-            )? {
-                PassEnd::Finished { .. } => Flow::Continue,
-                PassEnd::Aborted => Flow::Abort,
-            },
+        self.pass(
+            GroupSelection::ForKind(ObjectKind::Untyped),
+            &MatchedGroups::default(),
         )
     }
 
@@ -2749,9 +2758,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         match part.fragments_in_its_container(&members, &apart) {
             Ok(fragments) => {
-                self.current_mut()
-                    .fragments_of_what_its_parts_scanned
-                    .extend(fragments);
+                let memory = self.regenerated_reading.clone();
+                let noted = &mut self.current_mut().fragments_of_what_its_parts_scanned;
+                for fragment in fragments {
+                    noted.note(fragment, (), &memory);
+                }
                 Ok(())
             }
             Err(InputError::WorkSpent) => Ok(()),
@@ -2764,7 +2775,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Embedding::ObjectOfItsOwn;
         }
         let fragments = &self.current().fragments_of_what_its_parts_scanned;
-        if fragments.contains(&find.starts_at) {
+        if fragments.holds(find.starts_at) {
             Embedding::FragmentOfAMemberAPartScanned
         } else if self
             .the_part_searched_around(find.scanned_as, find.starts_at)
@@ -2784,15 +2795,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let stretches = stretches_of(windows, searched.search);
         let objects_found =
             where_the_carrier_holds(windows, &searched.objects_found, &self.ledger.shared_work())?;
-        let size_of_each = |size: usize| u64::try_from(size).unwrap_or(u64::MAX);
-        let count =
-            u64::try_from(stretches.len().saturating_add(objects_found.len())).unwrap_or(u64::MAX);
-        let bytes = size_of_each(stretches.len())
-            .saturating_mul(size_of_each(size_of::<CarriedStretch>()))
-            .saturating_add(
-                size_of_each(objects_found.len())
-                    .saturating_mul(size_of_each(size_of::<EmbeddedObjectFound>())),
-            );
+        let count = widened(stretches.len().saturating_add(objects_found.len()));
+        let bytes = BytesPartsCarry::held_once_added(&stretches, &objects_found);
         if bytes > self.room_made_for(bytes) {
             return Ok(());
         }
@@ -2829,12 +2833,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
-            self.current_mut().windows_of_parts_waiting.extend(
-                windows
-                    .as_slice()
-                    .iter()
-                    .map(|window| (window.offset, window.offset.saturating_add(window.length))),
-            );
+            let memory = self.regenerated_reading.clone();
+            let noted = &mut self.current_mut().windows_of_parts_waiting;
+            for window in windows.as_slice() {
+                noted.note(window.offset, window.end(), &memory);
+            }
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
@@ -4025,15 +4028,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.fingerprint_the_picture(selection)? == Flow::Abort {
             return Ok(OwnBytesPassed::Aborted);
         }
-        let passed = self.pass(selection, &MatchedGroups::default())?;
-        self.current_mut().picture_fingerprint = None;
-        let PassEnd::Finished {
+        let BytesMatched::Finished {
+            events,
             types_found,
             matched_groups,
-        } = passed
+        } = self.bytes_matched(selection, &MatchedGroups::default())?
         else {
             return Ok(OwnBytesPassed::Aborted);
         };
+        let taken_from = self.layers.kind_the_current_was_taken_from();
+        let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
+        let finds = FindsKept::of(types_found, &self.finds_past_the_count, |found| {
+            self.when_a_find_is_acted_on(found)
+        })?;
+        let (found_kind, finds) = match self.settled_events(events)? {
+            EventsSettled::EachScanned => (found_kind, finds),
+            EventsSettled::ARescanWasRefused => (kind, FindsKept::default()),
+            EventsSettled::Aborted => return Ok(OwnBytesPassed::Aborted),
+        };
+        self.current_mut().picture_fingerprint = None;
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
         self.current_mut().own_bytes_search = Some(OwnBytesSearch {
             searched_as: kind,
@@ -4045,11 +4058,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 TypesSought::NotAny => None,
             },
         });
-        let taken_from = self.layers.kind_the_current_was_taken_from();
-        let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
-        let finds = FindsKept::of(types_found, &self.finds_past_the_count, |found| {
-            self.when_a_find_is_acted_on(found)
-        })?;
         if finds.some_found_no_room {
             self.limit_reached_silently(Limit::HeldTypeFinds);
         }
@@ -4826,12 +4834,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(again_as) = self.description(typed_from_first_bytes)?.matched_again_as else {
             return Ok(Flow::Continue);
         };
-        Ok(
-            match self.pass(GroupSelection::ForKind(again_as), matched_before)? {
-                PassEnd::Finished { .. } => Flow::Continue,
-                PassEnd::Aborted => Flow::Abort,
-            },
-        )
+        self.pass(GroupSelection::ForKind(again_as), matched_before)
     }
 
     fn admitting_beyond_the_reference<'a>(
@@ -4901,7 +4904,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         selection: GroupSelection,
         matched_before: &MatchedGroups,
-    ) -> Result<PassEnd, ScanFailure> {
+    ) -> Result<Flow, ScanFailure> {
+        let BytesMatched::Finished { events, .. } =
+            self.bytes_matched(selection, matched_before)?
+        else {
+            return Ok(Flow::Abort);
+        };
+        Ok(match self.settled_events(events)? {
+            EventsSettled::EachScanned | EventsSettled::ARescanWasRefused => Flow::Continue,
+            EventsSettled::Aborted => Flow::Abort,
+        })
+    }
+
+    fn bytes_matched(
+        &mut self,
+        selection: GroupSelection,
+        matched_before: &MatchedGroups,
+    ) -> Result<BytesMatched, ScanFailure> {
         let layer = self.current().id;
         self.alerts_held_until_the_next_pass.release(layer);
         let bytes = self.current().bytes.clone();
@@ -4978,7 +4997,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         for detection in outcomes.detections {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
-                return Ok(PassEnd::Aborted);
+                return Ok(BytesMatched::Aborted);
             }
         }
         let digests = self.current_mut().digests(digest_need)?;
@@ -4987,34 +5006,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         for detection in whole_object_detections(self.image, length, &digests, hashes)? {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
-                return Ok(PassEnd::Aborted);
+                return Ok(BytesMatched::Aborted);
             }
         }
-        self.settled_events(
-            outcomes.logical.events,
-            &bytes,
+        Ok(BytesMatched::Finished {
+            events: outcomes.logical.events,
+            types_found: outcomes.types_found,
             matched_groups,
-            outcomes.types_found,
-        )
+        })
     }
 
-    fn settled_events(
-        &mut self,
-        events: Vec<LogicalEvent>,
-        bytes: &Object<'o>,
-        matched_groups: MatchedGroups,
-        types_found: Vec<TypeFound>,
-    ) -> Result<PassEnd, ScanFailure> {
+    fn settled_events(&mut self, events: Vec<LogicalEvent>) -> Result<EventsSettled, ScanFailure> {
+        let bytes = self.current().bytes.clone();
         let mut icons = None;
         let mut a_rescan_was_refused = false;
         for event in events {
             if self.compares_icons_for_nothing(&event)? {
                 continue;
             }
-            let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
+            let event = match self.with_its_icons_compared(event, &mut icons, &bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
-                IconsSettled::Aborted => return Ok(PassEnd::Aborted),
+                IconsSettled::Aborted => return Ok(EventsSettled::Aborted),
             };
             let child = match event {
                 LogicalEvent::Detection(detection) => {
@@ -5036,17 +5049,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | Child::Queued
                 | Child::LeftOutOfTheQueue
                 | Child::FailedOnItsOwn => {}
-                Child::Aborted => return Ok(PassEnd::Aborted),
+                Child::Aborted => return Ok(EventsSettled::Aborted),
                 Child::Refused(_) => a_rescan_was_refused = true,
             }
         }
-        Ok(PassEnd::Finished {
-            types_found: if a_rescan_was_refused {
-                Vec::new()
-            } else {
-                types_found
-            },
-            matched_groups,
+        Ok(if a_rescan_was_refused {
+            EventsSettled::ARescanWasRefused
+        } else {
+            EventsSettled::EachScanned
         })
     }
 
@@ -5133,7 +5143,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         found_before: Vec<PatternDetection>,
         failure: ScanFailure,
-    ) -> Result<PassEnd, ScanFailure> {
+    ) -> Result<BytesMatched, ScanFailure> {
         for detection in found_before {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                 break;
@@ -5145,15 +5155,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn stopped_by_the_scan_work_limit(
         &mut self,
         found_before: Vec<PatternDetection>,
-    ) -> Result<PassEnd, ScanFailure> {
+    ) -> Result<BytesMatched, ScanFailure> {
         for detection in found_before {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                 self.record_the_limit(Limit::ScanTime);
-                return Ok(PassEnd::Aborted);
+                return Ok(BytesMatched::Aborted);
             }
         }
         self.limit_reached(Limit::ScanTime)?;
-        Ok(PassEnd::Aborted)
+        Ok(BytesMatched::Aborted)
     }
 
     fn pattern_request<'q>(

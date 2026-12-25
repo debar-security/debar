@@ -29,13 +29,29 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod encrypted_pdf;
 
+#[path = "builders/files_filling_two_states.rs"]
+#[allow(clippy::arithmetic_side_effects)]
+mod files_filling_two_states;
+
 #[path = "builders/iso_9660_image.rs"]
 #[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod iso_9660_image;
 
+#[path = "builders/lha_archive.rs"]
+#[allow(
+    dead_code,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod lha_archive;
+
 #[path = "builders/nested_archives.rs"]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod nested_archives;
+
+#[path = "builders/pictures.rs"]
+mod pictures;
 
 #[path = "builders/rar3_compression.rs"]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -60,6 +76,11 @@ use acceptance::{
     memory_once_ready, native_scan_under_massif, official_image, peak_heap_bytes_to_scan,
     scan_holding_produced_bytes, scan_holding_produced_bytes_reading_ahead, scratch_directory,
     temporary_directory, write_file,
+};
+use files_filling_two_states::{
+    archive_arming_every_part_around, bytes_arming_every_part,
+    file_arming_every_part_before_an_archive_of, page_of_a_large_script, picture_decoded_whole,
+    signatures_each_arming_a_part,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -1333,16 +1354,25 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
-const PEAK_AT_THE_DEFAULTS: u64 = 2_739_114_116;
+const PEAK_AT_THE_DEFAULTS: u64 = 816_295_328;
+const WORST_CASE_SPILL_AT_THE_DEFAULTS: &str = "4092788736B";
+const BUDGET_AT_AUTO_IN_ONE_GIBIBYTE: u64 = 880_803_840;
 
 #[test]
 fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
     const REQUIREMENT: &str =
-        "One Scan's Peak Memory At The Default Settings Is At Most 2,739,114,116 Bytes";
-    let peak = computed_peak(&[], REQUIREMENT);
+        "One Scan's Peak Memory At The Default Settings Is At Most 816,295,328 Bytes";
+    let peak = computed_peak(
+        &[("spill.space", WORST_CASE_SPILL_AT_THE_DEFAULTS)],
+        REQUIREMENT,
+    );
     assert!(
         peak <= PEAK_AT_THE_DEFAULTS,
         "{REQUIREMENT}: the defaults give a peak of {peak} bytes"
+    );
+    assert!(
+        peak <= BUDGET_AT_AUTO_IN_ONE_GIBIBYTE,
+        "{REQUIREMENT}: a function of 1 GiB does not hold it"
     );
 }
 
@@ -1398,6 +1428,9 @@ fn peaks_past(
 #[test]
 fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
+    matching_and_a_picture_or_a_script_never_hold_memory_together(REQUIREMENT);
+    objects_opened_in_each_other_keep_each_find_in_its_place(REQUIREMENT);
+    objects_scanned_again_in_each_other_share_the_finds_past_the_count(REQUIREMENT);
     for unbounded in [
         "memory.produced-bytes",
         "memory.waiting-candidates",
@@ -1457,6 +1490,223 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     );
     matching_state_is_held_once_per_scan(REQUIREMENT);
     a_level_holds_no_more_than_its_place(REQUIREMENT);
+}
+
+const LEAST_HELD_BY_EITHER_ALONE: u64 = 24 << 20;
+const MOST_HELD_BESIDE_THE_LARGER: u64 = 6 << 20;
+
+fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &str) {
+    let directory = scratch_directory("peak-from-settings-two-states").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    for (name, contents) in [
+        (
+            "types.ftm",
+            "0:0:89504e47:PNG:CL_TYPE_ANY:CL_TYPE_PNG\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n1:*:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n".to_owned(),
+        ),
+        ("armed.ndb", signatures_each_arming_a_part()),
+        (
+            "picture.ldb",
+            "Any.Picture;Engine:150-255,Target:5;0;fuzzy_img#af2ad01ed42993c7\n".to_owned(),
+        ),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let image = compile(&databases, &directory, "two-states").unwrap().image;
+    let given = [
+        SPILL_SPACE_WHATEVER_THE_DISK_HOLDS,
+        ("memory.matching-state", "256MiB"),
+        ("memory.picture-or-script", "128MiB"),
+    ];
+    let computed = computed_peak(&given, requirement);
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    let directory = std::sync::Arc::new(directory);
+    let measured = |name: &'static str, contents: &[u8]| {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        let file = MeasuredFile {
+            name,
+            image: image.clone(),
+            input,
+            unscanned: unscanned.clone(),
+            directory: directory.clone(),
+        };
+        let bytes = measured_peak(&file, &given, computed);
+        println!("{name}: measured {bytes} bytes of peak heap, of at most {computed}");
+        assert!(
+            bytes <= computed,
+            "{requirement}: {name} took {bytes} bytes, more than {computed}"
+        );
+        bytes
+    };
+    let arming = bytes_arming_every_part();
+    let armed_alone = measured(
+        "a file arming 100,000 parts",
+        &[b"\x00\x01", &arming[..]].concat(),
+    );
+    let picture_alone = measured("a picture decoded whole", &picture_decoded_whole(b""));
+    let script_alone = measured("a web page of a large script", &page_of_a_large_script(b""));
+    let armed_picture = picture_decoded_whole(&arming);
+    let armed_page = page_of_a_large_script(&arming);
+    for (larger, name, contents) in [
+        (
+            picture_alone,
+            "that picture, itself arming the 100,000 parts",
+            armed_picture.clone(),
+        ),
+        (
+            picture_alone,
+            "that picture in a ZIP arming them",
+            archive_arming_every_part_around(&armed_picture),
+        ),
+        (
+            picture_alone,
+            "that picture in a ZIP ending a file that arms them",
+            file_arming_every_part_before_an_archive_of(&armed_picture),
+        ),
+        (
+            script_alone,
+            "that page, itself arming the 100,000 parts",
+            armed_page.clone(),
+        ),
+        (
+            script_alone,
+            "that page in a ZIP arming them",
+            archive_arming_every_part_around(&armed_page),
+        ),
+        (
+            script_alone,
+            "that page in a ZIP ending a file that arms them",
+            file_arming_every_part_before_an_archive_of(&armed_page),
+        ),
+    ] {
+        let together = measured(name, &contents);
+        assert!(
+            armed_alone.min(larger) >= LEAST_HELD_BY_EITHER_ALONE,
+            "{requirement}: {name}: {armed_alone} and {larger} bytes alone are too few to show whether they are held together"
+        );
+        assert!(
+            together
+                <= armed_alone
+                    .max(larger)
+                    .saturating_add(MOST_HELD_BESIDE_THE_LARGER),
+            "{requirement}: {name} took {together} bytes, where matching alone took {armed_alone} and the decoding or normalising alone {larger}"
+        );
+    }
+}
+
+const FIND_HELD_WHILE_MATCHED_BYTES: u64 = 96;
+const FIND_KEPT_BYTES: u64 = 24;
+const FIND_ACTED_ON_BYTES: u64 = 104;
+const OBJECTS_IN_EACH_OTHER: u64 = 4;
+const FINDS_IN_EACH: usize = 9_000;
+const ENOUGH_OBJECTS_FOR_EVERY_FIND: (&str, &str) = ("limits.objects", "100000");
+const FINDS_PAST_THE_COUNT: u64 = 20_000;
+
+fn found_in_each_other(finds: &[u8]) -> Vec<u8> {
+    (0..OBJECTS_IN_EACH_OTHER).fold(b"\x00\x01innermost".to_vec(), |inner, _| {
+        [
+            b"\x00\x01RESCANNED ".as_slice(),
+            &finds.repeat(FINDS_IN_EACH),
+            &zip_archive(&[Member::stored("inner", &inner)]),
+        ]
+        .concat()
+    })
+}
+
+fn finds_databases(directory: &Path, signatures: &str) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX\n1:*:377abcaf271c:7Zip-SFX:CL_TYPE_ANY:CL_TYPE_7ZSFX\n",
+    )
+    .unwrap();
+    write_file(&databases.join("again.ldb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "finds").unwrap().image
+}
+
+fn peak_heap_holding_finds(
+    image: &Path,
+    given: &[(&str, &str)],
+    contents: &[u8],
+    into: &Path,
+) -> u64 {
+    let input = into.join("input");
+    write_file(&input, contents).unwrap();
+    let arguments: Vec<String> = given
+        .iter()
+        .map(|(name, value)| format!("--{name}={value}"))
+        .collect();
+    native_scan_under_massif(image, &arguments, &input, into)
+        .unwrap()
+        .peak_heap_bytes
+}
+
+fn objects_opened_in_each_other_keep_each_find_in_its_place(requirement: &str) {
+    let directory = scratch_directory("peak-from-settings-finds-opened").unwrap();
+    let image = finds_databases(
+        &directory,
+        "Unmatched;Engine:51-255,Target:0;0;4e4f5448494e47\n",
+    );
+    let whole_archive = zip_archive(&[Member::stored("m", b"a member")]);
+    let central_directory = whole_archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    let member = whole_archive.get(..central_directory).unwrap();
+    let peak = |finds: &[u8]| {
+        peak_heap_holding_finds(
+            &image,
+            &[ENOUGH_OBJECTS_FOR_EVERY_FIND],
+            &found_in_each_other(finds),
+            &directory,
+        )
+    };
+    let held = peak(member).saturating_sub(peak(&vec![0; member.len()]));
+    let finds_in_every_object = (1..=OBJECTS_IN_EACH_OTHER)
+        .sum::<u64>()
+        .saturating_mul(u64::try_from(FINDS_IN_EACH).unwrap());
+    let most = finds_in_every_object.saturating_mul(FIND_ACTED_ON_BYTES);
+    println!(
+        "{OBJECTS_IN_EACH_OTHER} files in each other, {finds_in_every_object} finds of ZIP members opened in them: {held} bytes of peak heap, of at most {most}"
+    );
+    assert!(
+        held <= most,
+        "{requirement}: {finds_in_every_object} finds took {held} bytes"
+    );
+}
+
+fn objects_scanned_again_in_each_other_share_the_finds_past_the_count(requirement: &str) {
+    let directory = scratch_directory("peak-from-settings-finds-past-the-count").unwrap();
+    let image = finds_databases(
+        &directory,
+        "Scanned.Again;Engine:51-255,Target:0,HandlerType:CL_TYPE_ZIP;0;52455343414e4e4544\n",
+    );
+    let object = found_in_each_other(
+        b"PK\x03\x04\xff\xff\xff\xffxxMSCF\0\0\0\0Rar!\x1a\x07\x007z\xbc\xaf\x27\x1c",
+    );
+    let peak = |type_finds: u64| {
+        peak_heap_holding_finds(
+            &image,
+            &[
+                ENOUGH_OBJECTS_FOR_EVERY_FIND,
+                ("memory.type-finds", &type_finds.to_string()),
+            ],
+            &object,
+            &directory,
+        )
+    };
+    let held = peak(FINDS_PAST_THE_COUNT).saturating_sub(peak(0));
+    let most = FINDS_PAST_THE_COUNT * (FIND_HELD_WHILE_MATCHED_BYTES + FIND_KEPT_BYTES);
+    println!(
+        "{OBJECTS_IN_EACH_OTHER} files in each other, each scanned again, with memory.type-finds at {FINDS_PAST_THE_COUNT}: {held} bytes of peak heap more than at 0, of at most {most}"
+    );
+    assert!(
+        held <= most,
+        "{requirement}: {FINDS_PAST_THE_COUNT} finds past the count took {held} bytes"
+    );
 }
 
 const HELD_FOR_A_LEVEL_BYTES: u64 = 16 * 1024;
@@ -1608,7 +1858,7 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:3c3f786d6c20:XML:CL_TYPE_ANY:CL_TYPE_XML_WORD\n1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:3c3f786d6c20:XML:CL_TYPE_ANY:CL_TYPE_XML_WORD\n0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH\n1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -1898,6 +2148,14 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
                 "a file of 1 MiB repeating an anchor 2,000 signatures share",
                 "anchors.bin",
                 SHARED_ANCHOR.repeat(262_144),
+            ),
+            (
+                "an LHA archive of 10,000 members",
+                "members.lzh",
+                lha_archive::lha_archive(&vec![
+                    lha_archive::Entry::stored("m", b"a member");
+                    10_000
+                ]),
             ),
             (
                 "a ZIP of 65,535 members",

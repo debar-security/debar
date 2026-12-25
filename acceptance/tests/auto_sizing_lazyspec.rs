@@ -236,14 +236,14 @@ fn the_shares_of_the_scans_that_can_run_at_once_never_pass_seven_eighths(require
 fn the_share_is_of_the_scans_both_settings_let_run_at_once(requirement: &str) {
     for (memory, budget, steps, shown, advised) in [
         (
-            4 * GIBIBYTE,
+            GIBIBYTE,
             "auto",
             27,
             "the 1 scan at once memory.budget holds",
             "more free space there keeps it",
         ),
         (
-            10 * GIBIBYTE,
+            3 * GIBIBYTE,
             "auto",
             9,
             "the 3 scans at once memory.budget holds",
@@ -251,7 +251,7 @@ fn the_share_is_of_the_scans_both_settings_let_run_at_once(requirement: &str) {
         ),
         (
             4 * GIBIBYTE,
-            "6GiB",
+            "2GiB",
             13,
             "the 2 scans at once memory.budget holds",
             "more free space there, a smaller memory.budget or threads.scans below 2 keeps it",
@@ -454,11 +454,15 @@ fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_t
     );
     assert_eq!(
         memory_budget_in(&Function::of(GIBIBYTE, GIBIBYTE), &[]),
-        Value::MemoryBudget(MemoryBudget::Bounded(one_scans_peak(
-            &Function::of(GIBIBYTE, GIBIBYTE),
-            &[]
-        ))),
-        "{REQUIREMENT}: a 1 GiB function, below one scan's peak"
+        Value::MemoryBudget(MemoryBudget::Bounded(880_803_840)),
+        "{REQUIREMENT}: a 1 GiB function"
+    );
+    let half_a_gibibyte = Function::of(512 * MEBIBYTE, GIBIBYTE);
+    let peak = one_scans_peak(&half_a_gibibyte, &[]);
+    assert_eq!(
+        memory_budget_in(&half_a_gibibyte, &[]),
+        Value::MemoryBudget(MemoryBudget::Bounded(peak)),
+        "{REQUIREMENT}: a 512 MiB function, below one scan's peak"
     );
     let unbounded_peak = [("memory.waiting-candidates", "unbounded")];
     assert_eq!(
@@ -467,10 +471,8 @@ fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_t
         "{REQUIREMENT}: an unbounded peak"
     );
 
-    let one_gibibyte = Function::of(GIBIBYTE, GIBIBYTE);
-    let peak = one_scans_peak(&one_gibibyte, &[]);
-    let warned: Vec<String> = settings_in(&one_gibibyte, &[])
-        .warnings_in(&one_gibibyte)
+    let warned: Vec<String> = settings_in(&half_a_gibibyte, &[])
+        .warnings_in(&half_a_gibibyte)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -479,8 +481,8 @@ fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_t
             .iter()
             .any(|warning| warning.contains("memory.budget")
                 && warning.contains(&peak.to_string())
-                && warning.contains(&GIBIBYTE.to_string())
-                && warning.contains(&(peak - 880_803_840).to_string())),
+                && warning.contains(&(512 * MEBIBYTE).to_string())
+                && warning.contains(&(peak - 411_041_792).to_string())),
         "{REQUIREMENT}: the peak past 7/8 of the memory is warned of: {warned:?}"
     );
     let ten_gibibytes = Function::of(10 * GIBIBYTE, 10 * GIBIBYTE);

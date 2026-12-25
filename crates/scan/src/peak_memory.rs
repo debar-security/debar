@@ -1,4 +1,4 @@
-use debar_formats::PDF_STREAM_DECODING_HELD_BYTES;
+use debar_formats::{ObjectWindow, PDF_STREAM_DECODING_HELD_BYTES};
 use debar_image::ObjectKind;
 use debar_matching::{
     BYTES_FOR_A_WAITING_CANDIDATE, TypeFound, largest_armed_search_bytes, one_pass_hits_bytes,
@@ -7,6 +7,9 @@ use debar_platform::spill::PAGE_BYTES;
 
 use crate::account_of_an_object::ROOM_FOR_THE_ACCOUNTS;
 use crate::byte_store::CHUNK_LENGTH;
+use crate::carried_bytes::EmbeddedObjectFound;
+use crate::layers::{MemberLeftOut, StartOfAMember};
+use crate::scan::WAITING_OBJECT_BYTES;
 use crate::settings::ScanSettings;
 
 pub const SCAN_FIXED_STATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -18,10 +21,17 @@ const BUFFER_WORKING_SET_BYTES: u64 = 64 * 1024;
 const LEAST_WHOLE_OBJECT_HOLDING_BYTES: u64 = 128 * 1024;
 const TYPE_FIND_HELD_WHILE_MATCHING_BYTES: u64 = 96;
 pub const FIND_KEPT_BYTES: u64 = widened(size_of::<TypeFound>());
-const STRETCH_A_FIND_OPENED_BYTES: u64 = 32;
-const START_OF_A_MEMBER_SCANNED_BYTES: u64 = 16;
-const FIND_ACTED_ON_BYTES: u64 =
-    FIND_KEPT_BYTES + STRETCH_A_FIND_OPENED_BYTES + START_OF_A_MEMBER_SCANNED_BYTES;
+pub const ROOM_A_GROWN_LIST_TAKES: u64 = 2;
+const NOTED_OF_AN_OBJECT_OPENED_BYTES: u64 = widened(
+    size_of::<ObjectWindow>() + size_of::<EmbeddedObjectFound>() + size_of::<StartOfAMember>(),
+);
+const NOTED_OF_A_FIND_LEFT_OUT_BYTES: u64 = widened(size_of::<MemberLeftOut>());
+const FIND_ACTED_ON_BYTES: u64 = FIND_KEPT_BYTES
+    + ROOM_A_GROWN_LIST_TAKES
+        * larger_of(
+            NOTED_OF_AN_OBJECT_OPENED_BYTES,
+            NOTED_OF_A_FIND_LEFT_OUT_BYTES,
+        );
 const ONE_FIND_OF_EACH_KIND_BYTES: u64 = widened(ObjectKind::ALL.len()) * FIND_KEPT_BYTES;
 const LEVEL_BOOKKEEPING_BYTES: u64 = 16 * 1024;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
@@ -54,6 +64,7 @@ impl ScanSettings<'_> {
                 .matching
                 .held_type_finds
                 .and_then(|finds| finds.checked_mul(FIND_KEPT_BYTES)),
+            self.held_by_the_objects_waiting(),
             Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
             Some(limits.largest_decoder_history),
             limits.most_regenerated_reading_memory,
@@ -120,6 +131,17 @@ impl ScanSettings<'_> {
             .checked_mul(levels)
     }
 
+    fn held_by_the_objects_waiting(&self) -> Option<u64> {
+        let kinds_above_one = u64::from(self.limits.deepest_level.level())
+            .checked_add(1)?
+            .checked_mul(widened(size_of::<ObjectKind>()))?
+            .checked_mul(ROOM_A_GROWN_LIST_TAKES)?;
+        self.limits
+            .extra_content
+            .most_files
+            .checked_mul(WAITING_OBJECT_BYTES.checked_add(kinds_above_one)?)
+    }
+
     fn byte_store_working_bytes(&self) -> u64 {
         let read_ahead = self.limits.read_ahead.bytes();
         let pages = read_ahead.checked_div(widened(PAGE_BYTES)).unwrap_or(0);
@@ -149,6 +171,10 @@ impl ScanSettings<'_> {
             .saturating_mul(BUFFER_PAGE_TABLE_BYTES_PER_PAGE)
             .saturating_add(BUFFER_WORKING_SET_BYTES)
     }
+}
+
+const fn larger_of(one: u64, other: u64) -> u64 {
+    if one > other { one } else { other }
 }
 
 #[expect(

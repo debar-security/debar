@@ -12,10 +12,11 @@ pub(crate) enum ActedOn {
     OnceThePartsAreScanned,
 }
 
+#[derive(Default)]
 pub(crate) struct FindsKept {
     pub(crate) at_once: Vec<TypeFound>,
     once_the_parts_are_scanned: Vec<TypeFound>,
-    room_for_those_past_the_count: GrowingRoom,
+    room_for_those_past_the_count: Option<GrowingRoom>,
     pub(crate) some_found_no_room: bool,
 }
 
@@ -36,14 +37,14 @@ impl FindsKept {
         let mut kept = Self {
             at_once: Vec::new(),
             once_the_parts_are_scanned: Vec::new(),
-            room_for_those_past_the_count: room.growing_room(),
+            room_for_those_past_the_count: None,
             some_found_no_room: false,
         };
         let mut kinds_kept = BTreeSet::new();
         for found in types_found {
             match acted_on(&found)? {
                 ActedOn::OnceThePartsAreScanned => kept.once_the_parts_are_scanned.push(found),
-                ActedOn::AtOnce => kept.keep_at_once(found, &mut kinds_kept),
+                ActedOn::AtOnce => kept.keep_at_once(found, &mut kinds_kept, room),
             }
         }
         kept.at_once.shrink_to_fit();
@@ -55,14 +56,22 @@ impl FindsKept {
         self.once_the_parts_are_scanned
     }
 
-    fn keep_at_once(&mut self, found: TypeFound, kinds_kept: &mut BTreeSet<ObjectKind>) {
+    fn keep_at_once(
+        &mut self,
+        found: TypeFound,
+        kinds_kept: &mut BTreeSet<ObjectKind>,
+        room: &BoundedMemory,
+    ) {
         let first_of_its_kind = kinds_kept.insert(found.kind);
         let is_kept = match found.recording {
             Recording::WithinTheCount => true,
             Recording::NotRecorded => first_of_its_kind,
             Recording::PastTheCount => {
                 let has_room = first_of_its_kind
-                    || self.room_for_those_past_the_count.grown_by(FIND_KEPT_BYTES);
+                    || self
+                        .room_for_those_past_the_count
+                        .get_or_insert_with(|| room.growing_room())
+                        .grown_by(FIND_KEPT_BYTES);
                 self.some_found_no_room |= !has_room;
                 has_room
             }

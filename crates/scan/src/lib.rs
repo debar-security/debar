@@ -12,6 +12,7 @@ mod layers;
 mod ledger;
 mod matched_content;
 mod not_scanned;
+mod noted_by_offset;
 mod object_bytes;
 mod opened_stretches;
 mod own_bytes;

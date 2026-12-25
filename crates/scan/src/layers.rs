@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,6 +12,7 @@ use debar_platform::input::InputError;
 use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
+use crate::noted_by_offset::NotedByOffset;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::OpenedInPlace;
 use crate::program_runs::BlocksRead;
@@ -103,6 +103,9 @@ impl OwnBytesPass {
     }
 }
 
+pub(crate) type StartOfAMember = u64;
+pub(crate) type MemberLeftOut = (StartOfAMember, LeftOutOfAFind);
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -128,10 +131,10 @@ pub(crate) struct Layer<'o> {
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) holds_the_mark_ending_archives: Option<bool>,
-    pub(crate) windows_of_parts_waiting: BTreeMap<u64, u64>,
-    pub(crate) members_left_out: Vec<(u64, LeftOutOfAFind)>,
-    pub(crate) members_scanned_where_they_start: Vec<u64>,
-    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) windows_of_parts_waiting: NotedByOffset<u64>,
+    pub(crate) members_left_out: Vec<MemberLeftOut>,
+    pub(crate) members_scanned_where_they_start: Vec<StartOfAMember>,
+    pub(crate) fragments_of_what_its_parts_scanned: NotedByOffset<()>,
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
@@ -221,10 +224,10 @@ impl<'o> Layer<'o> {
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
             holds_the_mark_ending_archives: None,
-            windows_of_parts_waiting: BTreeMap::new(),
+            windows_of_parts_waiting: NotedByOffset::default(),
             members_left_out: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
-            fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            fragments_of_what_its_parts_scanned: NotedByOffset::default(),
             account: None,
             account_of_every_run: None,
             naming: Naming::NothingYet,
@@ -284,10 +287,9 @@ impl<'o> Layer<'o> {
 
     pub(crate) fn the_part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
         self.windows_of_parts_waiting
-            .range(..=at)
-            .next_back()
+            .last_noted_up_to(at)
             .filter(|(_, ends_at)| at < **ends_at)
-            .map(|(starts_at, ends_at)| *starts_at..*ends_at)
+            .map(|(starts_at, ends_at)| starts_at..*ends_at)
     }
 
     fn trust(&mut self) {
