@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:23:02Z",
+ "generatedAt": "2026-12-25T11:24:40Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2562,7 +2562,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 6,
+    "open": 8,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
@@ -2623,6 +2623,26 @@
      "number": 1026,
      "title": "A file that holds more than its stated size is reported clean, and a message that cannot be written changes the exit code",
      "url": "https://github.com/debar-security/debar/issues/1026",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1030,
+     "title": "ring's C and assembly are linked into a release and audited by nobody",
+     "url": "https://github.com/debar-security/debar/issues/1030",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1031,
+     "title": "What a release needs to run, and how to check where it came from, are not fully said",
+     "url": "https://github.com/debar-security/debar/issues/1031",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
