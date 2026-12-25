@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T06:59:34Z",
+ "generatedAt": "2026-12-25T07:37:15Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -225,9 +225,9 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -442,10 +442,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 27,
+    "open": 26,
     "closed14d": 6,
-    "active": 7,
-    "waiting": 4
+    "active": 6,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -615,7 +615,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -646,7 +646,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -669,7 +669,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -681,9 +681,20 @@
      "url": "https://github.com/debar-security/debar/issues/935",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 965,
+      "title": "Scan the files a Symbian installation package holds",
+      "url": "https://github.com/debar-security/debar/pull/965",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 938,
@@ -834,11 +845,11 @@
      "number": 926,
      "title": "Open HFS+ volumes in disk images",
      "url": "https://github.com/debar-security/debar/pull/926",
-     "draft": true,
+     "draft": false,
      "conflicts": true,
      "gates": {
-      "ci": "pending",
-      "review": "pending",
+      "ci": "fail",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -847,19 +858,7 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 965,
-     "title": "Scan the files a Symbian installation package holds",
-     "url": "https://github.com/debar-security/debar/pull/965",
-     "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1450,17 +1449,17 @@
    "have": [
     "Byte store with encrypted spill",
     "Error and not-scanned records",
-    "Every part handed on or named: 7z, ARJ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
+    "Every part handed on or named: ZIP, RAR, 7z, ARJ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
    ],
    "gaps": [
-    "Every part handed on or named, still to be proven: ZIP, RAR, CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
+    "Every part handed on or named, still to be proven: CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
    ],
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
     "open": 37,
-    "closed14d": 26,
-    "active": 8,
+    "closed14d": 27,
+    "active": 7,
     "waiting": 4
    },
    "measurement": null,
@@ -1560,7 +1559,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1630,9 +1629,9 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1671,7 +1670,7 @@
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1696,11 +1695,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "fix/cabinets-account-for-all-of-themselves",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 928,
@@ -1748,17 +1755,17 @@
      "url": "https://github.com/debar-security/debar/issues/968",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 985,
-      "title": "Name a ZIP archive that any program reads a member from that was not scanned",
+      "title": "Judge every end record of a ZIP by what it tells of, wherever it lies",
       "url": "https://github.com/debar-security/debar/pull/985",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1856,27 +1863,6 @@
      }
     },
     {
-     "number": 987,
-     "title": "A format can be missing from one of the lists that say what Debar opens",
-     "url": "https://github.com/debar-security/debar/issues/987",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 989,
-      "title": "Hold what Debar opens, names and documents as not scanned to one table",
-      "url": "https://github.com/debar-security/debar/pull/989",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
      "number": 993,
      "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
      "url": "https://github.com/debar-security/debar/issues/993",
@@ -1890,6 +1876,16 @@
      "number": 998,
      "title": "Scan the whole members in a piece of a ZIP archive instead of only naming the piece",
      "url": "https://github.com/debar-security/debar/issues/998",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1001,
+     "title": "What stands behind the end of an archive or document is scanned, or named",
+     "url": "https://github.com/debar-security/debar/issues/1001",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2152,6 +2148,16 @@
      "url": "https://github.com/debar-security/debar/issues/952",
      "state": "closed",
      "closedAt": "2026-12-25T04:13:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 987,
+     "title": "A format can be missing from one of the lists that say what Debar opens",
+     "url": "https://github.com/debar-security/debar/issues/987",
+     "state": "closed",
+     "closedAt": "2026-12-25T07:10:21Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -2475,11 +2481,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "t3/charge-lzma-slice-3",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 999,
+      "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
+      "url": "https://github.com/debar-security/debar/pull/999",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 765,
@@ -3288,10 +3302,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "8e34c6aa6c576184cbafcd9b2d1522bdcd5b7d29",
-     "committedAt": "2026-12-25T04:59:24Z",
-     "commitsBehindMain": 1,
-     "mainHead": "a2e87aef171d80e2a3ac8b92d87f86bdd5355652"
+     "sha": "b670d634a32b9c68c4a6b186ad8c1b0983afef3c",
+     "committedAt": "2026-12-25T06:16:42Z",
+     "commitsBehindMain": 2,
+     "mainHead": "d06345702d4142acf6f7814c6c69a0513c9020c2"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3783,7 +3797,7 @@
    "state": "waiting",
    "counts": {
     "open": 12,
-    "closed14d": 8,
+    "closed14d": 9,
     "active": 0,
     "waiting": 2
    },
@@ -3890,21 +3904,21 @@
      "pr": null
     },
     {
-     "number": 996,
-     "title": "The goals page does not show what was solved",
-     "url": "https://github.com/debar-security/debar/issues/996",
+     "number": 1000,
+     "title": "Every branch that opens a format edits the same list of cases beyond the reference scanner",
+     "url": "https://github.com/debar-security/debar/issues/1000",
      "state": "open",
      "closedAt": null,
      "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 997,
-      "title": "Show on the goals page what was solved, and which goals are partly done",
-      "url": "https://github.com/debar-security/debar/pull/997",
+      "number": 1002,
+      "title": "Let branches that open different formats add their cases beyond the reference without conflicting",
+      "url": "https://github.com/debar-security/debar/pull/1002",
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "none"
       }
@@ -3986,6 +4000,16 @@
      "url": "https://github.com/debar-security/debar/issues/983",
      "state": "closed",
      "closedAt": "2026-12-25T04:46:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 996,
+     "title": "The goals page does not show what was solved",
+     "url": "https://github.com/debar-security/debar/issues/996",
+     "state": "closed",
+     "closedAt": "2026-12-25T07:10:37Z",
      "progress": "Done",
      "claim": null,
      "pr": null
