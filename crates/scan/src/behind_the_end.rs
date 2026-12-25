@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
-    BehindTheBlanks, BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, behind_the_blanks,
-    disk_layouts_of, ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
-    is_followed_behind_another, starts_a_compiled_autoit_script, what_stands_behind,
+    BehindTheBlanks, BoundedMemory, EndsOfAnObject, Object, ObjectWindow, WhereAVolumeIsSought,
+    behind_the_blanks, disk_layouts_of, ends_told_by_the_format_of,
+    formats_marked_away_from_the_first_byte, is_followed_behind_another,
+    starts_a_compiled_autoit_script, what_stands_behind,
 };
 use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
@@ -107,10 +108,11 @@ impl Recognised<'_, '_, '_, '_> {
     pub(crate) fn behind_the_ends_of(
         &self,
         kind: ObjectKind,
+        ends_of_the_first: EndsOfAnObject,
         object: &Object<'_>,
         opened: &OpenedStretches,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
-        let mut ends = self.ends_told(kind, object, 0)?;
+        let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
         let mut asked = BTreeSet::new();
         let mut known = BTreeMap::new();
         let mut blanks_passed_up_to = 0;

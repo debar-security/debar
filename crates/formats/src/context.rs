@@ -417,9 +417,6 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
-        if let Some(accounts) = &accounts {
-            self.lines_have_room_in(accounts.memory());
-        }
         self.accounts = accounts;
         self
     }
@@ -623,7 +620,6 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
-        self.lines_have_room_in(&memory);
         self.reading_beyond_the_reference = Some(memory);
         self
     }
@@ -841,12 +837,15 @@ impl<'s> ModuleContext<'s> {
         self.lines_handed_on.take()
     }
 
-    fn lines_have_room_in(&mut self, memory: &BoundedMemory) {
-        self.rooms_for_the_lines
-            .push(Rc::new(RefCell::new(memory.growing_room())));
-    }
-
-    fn lines_have_room_for<Entry>(&self) -> bool {
+    fn lines_have_room_for<Entry>(&mut self) -> bool {
+        if self.rooms_for_the_lines.is_empty() {
+            let kept_in_the_accounts = self.accounts.as_ref().map(Accounts::memory);
+            self.rooms_for_the_lines = [self.reading_beyond_the_reference(), kept_in_the_accounts]
+                .into_iter()
+                .flatten()
+                .map(|memory| Rc::new(RefCell::new(memory.growing_room())))
+                .collect();
+        }
         let bytes = u64::try_from(size_of::<Entry>())
             .unwrap_or(u64::MAX)
             .saturating_mul(2);

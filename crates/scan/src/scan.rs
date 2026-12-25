@@ -1668,9 +1668,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         let kind = self.current_kind();
-        if ends_told_by_the_format_of(kind).is_none() {
+        let Some(ends_of_the_first) = ends_told_by_the_format_of(kind) else {
             return Ok(Flow::Continue);
-        }
+        };
         if !self.modules.claim(kind) || self.switch_leaving_unopened(kind)?.is_some() {
             return Ok(Flow::Continue);
         }
@@ -1688,7 +1688,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             memory: &memory,
             work: &work,
         };
-        let windows = match recognised.behind_the_ends_of(kind, &bytes, opened) {
+        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
             Ok(windows) => windows,
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
