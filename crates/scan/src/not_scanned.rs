@@ -459,3 +459,196 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::iter;
+    use std::path::Path;
+
+    use debar_formats::{BUILT_IN_MODULES, FORMATS, Format};
+    use debar_platform::filesystem::{read_file, regular_files_under};
+
+    use super::*;
+
+    const NAMED: &str = "- **Named**: ";
+    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
+        ObjectKind::Untyped,
+        ObjectKind::BinaryData,
+        ObjectKind::Unreadable,
+        ObjectKind::Elf,
+        ObjectKind::MachO,
+        ObjectKind::Graphics,
+        ObjectKind::Gif,
+        ObjectKind::Png,
+        ObjectKind::Jpeg,
+        ObjectKind::Tiff,
+        ObjectKind::Riff,
+        ObjectKind::JavaClass,
+        ObjectKind::ScannerMetadata,
+        ObjectKind::PostScript,
+        ObjectKind::PythonCompiled,
+        ObjectKind::AiModel,
+        ObjectKind::WindowsShortcut,
+        ObjectKind::Other,
+        ObjectKind::Ignored,
+    ];
+
+    fn is_opened(kind: ObjectKind) -> bool {
+        BUILT_IN_MODULES
+            .iter()
+            .any(|module| module.kinds().contains(&kind))
+    }
+
+    fn kinds_of(format: &Format) -> Vec<ObjectKind> {
+        [format.kinds, format.found_inside].concat()
+    }
+
+    fn names_of(format: &Format) -> BTreeSet<&'static str> {
+        kinds_of(format)
+            .into_iter()
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what)
+            .collect()
+    }
+
+    fn volumes() -> impl Iterator<Item = FileSystemVolume> {
+        iter::successors(Some(FileSystemVolume::HfsPlus), |volume| match volume {
+            FileSystemVolume::HfsPlus => Some(FileSystemVolume::Hfs),
+            FileSystemVolume::Hfs => Some(FileSystemVolume::Apfs),
+            FileSystemVolume::Apfs => Some(FileSystemVolume::ExFat),
+            FileSystemVolume::ExFat => Some(FileSystemVolume::Ntfs),
+            FileSystemVolume::Ntfs => Some(FileSystemVolume::Fat),
+            FileSystemVolume::Fat => Some(FileSystemVolume::Ext),
+            FileSystemVolume::Ext => Some(FileSystemVolume::Xfs),
+            FileSystemVolume::Xfs => Some(FileSystemVolume::SquashFs),
+            FileSystemVolume::SquashFs => None,
+        })
+    }
+
+    fn formats_known_by_their_first_bytes() -> impl Iterator<Item = UnopenedFormat> {
+        iter::successors(
+            Some(UnopenedFormat::SymbianInstaller),
+            |format| match format {
+                UnopenedFormat::SymbianInstaller => Some(UnopenedFormat::OneNote),
+                UnopenedFormat::OneNote => Some(UnopenedFormat::Lha),
+                UnopenedFormat::Lha => Some(UnopenedFormat::AppleDiskImage),
+                UnopenedFormat::AppleDiskImage => Some(UnopenedFormat::EncryptedAppleDiskImage),
+                UnopenedFormat::EncryptedAppleDiskImage => None,
+            },
+        )
+    }
+
+    fn xml_documents() -> impl Iterator<Item = XmlDocument> {
+        iter::successors(Some(XmlDocument::Word2003), |document| match document {
+            XmlDocument::Word2003 => Some(XmlDocument::Excel2003),
+            XmlDocument::Excel2003 => Some(XmlDocument::Hangul),
+            XmlDocument::Hangul => None,
+        })
+    }
+
+    fn installers() -> impl Iterator<Item = LeftUnscanned> {
+        [
+            Unsupported::InnoSetupInstaller,
+            Unsupported::InstallShieldInstaller,
+        ]
+        .into_iter()
+        .filter_map(|installer| left_unscanned_by(Fact::Unsupported(installer)))
+    }
+
+    fn named_by_a_scan() -> BTreeSet<&'static str> {
+        let of_opened_formats: BTreeSet<&str> = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| is_opened(*kind))
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what)
+            .collect();
+        ObjectKind::ALL
+            .into_iter()
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what)
+            .chain(
+                volumes()
+                    .map(volume_left_unopened)
+                    .chain(formats_known_by_their_first_bytes().map(format_left_unopened))
+                    .chain(xml_documents().map(xml_document_left_unopened))
+                    .chain(installers())
+                    .map(|left| left.what),
+            )
+            .filter(|what| !of_opened_formats.contains(what))
+            .collect()
+    }
+
+    fn names_on_the_pages() -> BTreeMap<String, BTreeSet<String>> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/not-scanned");
+        regular_files_under(&folder)
+            .unwrap()
+            .into_iter()
+            .filter(|page| !page.ends_with("README.md"))
+            .filter_map(|page| {
+                let text = String::from_utf8(read_file(&page).unwrap()).unwrap();
+                let names = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix(NAMED))?
+                    .split(", ")
+                    .map(|name| name.trim_matches('`').to_owned())
+                    .collect();
+                let stem = page.file_stem().unwrap().to_str().unwrap();
+                Some((stem.to_owned(), names))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_kind_a_scan_can_name_belongs_to_a_format_and_each_kind_of_a_format_is_named_or_opened()
+    {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+            let is_named = kind_left_unopened(kind).is_some();
+
+            assert!(!is_named || has_a_format, "{kind:?} belongs to no format");
+            assert!(
+                !has_a_format || is_named || is_opened(kind),
+                "{kind:?} is neither opened nor named"
+            );
+        }
+    }
+
+    #[test]
+    fn each_kind_belongs_to_a_format_or_is_listed_as_matched_only_as_it_is() {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+
+            assert_eq!(
+                has_a_format,
+                !MATCHED_ONLY_AS_THEY_ARE.contains(&kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pages_name_exactly_what_a_scan_names_of_the_formats_not_opened() {
+        let pages = names_on_the_pages();
+        let on_the_pages: BTreeSet<&str> = pages.values().flatten().map(String::as_str).collect();
+
+        assert_eq!(on_the_pages, named_by_a_scan());
+    }
+
+    #[test]
+    fn each_format_not_opened_has_its_page_and_an_opened_one_has_none() {
+        let pages = names_on_the_pages();
+        for format in FORMATS {
+            let on_its_page: Option<BTreeSet<&str>> = pages
+                .get(format.name)
+                .map(|names| names.iter().map(String::as_str).collect());
+            let expected = format.opened_by.is_empty().then(|| names_of(format));
+
+            assert_eq!(on_its_page, expected, "{}", format.name);
+        }
+    }
+}

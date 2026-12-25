@@ -38,6 +38,7 @@ use debar_image::ObjectKind;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{ExtentFound, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 use crate::rar::archive_end::{archive_extent_found_beyond_the_reference, ends_with_an_end_block};
@@ -46,6 +47,18 @@ use crate::rar::entries::Entries;
 pub struct RarArchives;
 
 pub static RAR_ARCHIVES: RarArchives = RarArchives;
+
+pub const FORMAT: Format = Format {
+    name: "rar",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[
+        ObjectKind::RarSelfExtracting,
+        ObjectKind::Rar5SelfExtracting,
+        ObjectKind::Rar14SelfExtracting,
+        ObjectKind::Rar4FoundByDebarAlone,
+    ],
+    opened_by: &[&RAR_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Rar];
 

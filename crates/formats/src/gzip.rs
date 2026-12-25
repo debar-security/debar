@@ -6,6 +6,7 @@ use debar_image::ObjectKind;
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
+use crate::formats::Format;
 use crate::gzip::decompressed::Decompressed;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -13,6 +14,13 @@ use crate::object::Object;
 pub struct GzipFiles;
 
 pub static GZIP_FILES: GzipFiles = GzipFiles;
+
+pub const FORMAT: Format = Format {
+    name: "gzip",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&GZIP_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Gzip];
 

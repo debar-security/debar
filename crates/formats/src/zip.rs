@@ -13,6 +13,7 @@ use debar_image::ObjectKind;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
 };
@@ -25,6 +26,13 @@ const POSITION_OF_A_CHECKED_HEADER: u64 = 0;
 pub struct ZipArchives;
 
 pub static ZIP_ARCHIVES: ZipArchives = ZipArchives;
+
+pub const FORMAT: Format = Format {
+    name: "zip",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::ZipSelfExtracting],
+    opened_by: &[&ZIP_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 5] = [
     ObjectKind::Zip,
