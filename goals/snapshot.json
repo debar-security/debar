@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:54:48Z",
+ "generatedAt": "2026-12-25T12:26:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -178,7 +178,10 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": null,
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -188,7 +191,10 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": null,
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -198,7 +204,10 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": null,
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -1248,7 +1257,10 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": null,
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -1828,9 +1840,9 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -4371,7 +4383,11 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
+  "#1036 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1035 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1034 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#820 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
