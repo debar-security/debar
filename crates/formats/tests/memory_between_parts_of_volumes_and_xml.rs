@@ -262,14 +262,23 @@ fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
     state.saturating_sub(usize::try_from(part.most_reading_state_bytes()).unwrap())
 }
 
-fn walked_within((module, kind, mark): Module, file: Vec<u8>, most: Option<u64>) -> Walked {
+fn walked_within(module: Module, file: Vec<u8>, most: Option<u64>) -> Walked {
+    walked_within_apart(module, file, most, most)
+}
+
+fn walked_within_apart(
+    (module, kind, mark): Module,
+    file: Vec<u8>,
+    most_reading: Option<u64>,
+    most_extra: Option<u64>,
+) -> Walked {
     let work = WorkMeter::unlimited();
     let beyond = Beyond(WorkMeter::unlimited());
     let kept = Rc::new(Cell::new(0));
     let store = KeepingStore(kept.clone());
     let decoders = DecoderHistoryHeld::default();
-    let reading = BoundedMemory::bounded_by(most);
-    let extra = BoundedMemory::bounded_by(most);
+    let reading = BoundedMemory::bounded_by(most_reading);
+    let extra = BoundedMemory::bounded_by(most_extra);
     let held = ProducedBytesHeld::default();
     let context = |last_part: Option<PartOutcome>| {
         ModuleContext::new(
@@ -721,4 +730,72 @@ fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading_and
             walked.most_charged_to_the_extra,
         );
     }
+}
+
+fn every_part_left_out_is_named(name: &str, module: Module, file: &[u8], up_to: u64) {
+    let whole = walked_within(module, file.to_vec(), None);
+    for most in (0..up_to).step_by(16) {
+        let walked = walked_within(module, file.to_vec(), Some(most));
+        let named = [NO_ROOM, Limit::ExtraSize]
+            .iter()
+            .any(|limit| walked.limits.contains(limit));
+        assert!(
+            named || each_part_once(&walked) == each_part_once(&whole),
+            "{name} within {most}: {:?}",
+            walked.limits
+        );
+    }
+}
+
+#[test]
+fn contents_with_markup_inside_them_are_left_out_by_name_at_whatever_room() {
+    let _alone = measured_alone();
+    let held = Language::Word.holding(&text(1, 301));
+    let body = held.replace(
+        "</w:binData>",
+        &format!("<!--x-->{}</w:binData>", base64(&text(2, 302))),
+    );
+
+    every_part_left_out_is_named(
+        "markup inside contents",
+        xml_module(Language::Word),
+        &Language::Word.document(&body),
+        32 * 1024,
+    );
+}
+
+#[test]
+fn a_udf_image_no_file_of_which_is_listed_for_want_of_room_names_it() {
+    let _alone = measured_alone();
+
+    for most in (0..1024).step_by(8) {
+        let walked = walked_within(UDF, a_disc_of_udf_files(2, 5), Some(most));
+
+        assert!(
+            walked.limits.contains(&NO_ROOM),
+            "within {most}: {:?}",
+            walked.limits
+        );
+    }
+}
+
+fn a_disc_of_directories(directories: usize) -> Vec<u8> {
+    let primary = (0..directories)
+        .map(|nth| iso_9660_image::Node::directory(&format!("D{nth:05}"), Vec::new()))
+        .chain([iso_9660_image::Node::file("LAST", &text(1, 100))])
+        .collect();
+    iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+        primary,
+        ..iso_9660_image::Contents::default()
+    })
+}
+
+#[test]
+fn the_directory_blocks_a_disc_was_seen_to_hold_are_held_in_the_reading() {
+    let _alone = measured_alone();
+
+    let walked = walked_within(ISO_9660, a_disc_of_directories(1000), None);
+
+    walked.holds_only_what_it_charges("directories");
+    assert!(walked.holds(&text(1, 100)));
 }
