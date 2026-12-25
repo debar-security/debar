@@ -32,7 +32,6 @@ const LIST_MAGIC: u64 = 0xa456_7ab1_f5f7_f4c4;
 const LIST_FOOTER: u64 = 0x8bc2_15c3_8233_ba4b;
 const FILE_DATA_LIST_REFERENCE: u32 = 0x090;
 pub const FILE_DATA_REFERENCE: u32 = 0x094;
-pub const ENCRYPTION_KEY: u32 = 0x07c;
 const LISTS_REFERRED_TO: u32 = 2;
 const DATA_REFERRED_TO: u32 = 1;
 
@@ -101,15 +100,11 @@ pub struct SectionOnDisk {
 
 #[must_use]
 pub fn section_on_disk(files: &[&[u8]]) -> SectionOnDisk {
-    section_on_disk_with(files, &[], &[])
+    section_on_disk_with(files, &[])
 }
 
 #[must_use]
-pub fn section_on_disk_with(
-    files: &[&[u8]],
-    deleted: &[&[u8]],
-    more_nodes: &[u8],
-) -> SectionOnDisk {
+pub fn section_on_disk_with(files: &[&[u8]], deleted: &[&[u8]]) -> SectionOnDisk {
     let mut bytes = vec![0; HEADER_BYTES];
     let mut file_data = Vec::new();
     let mut references = Vec::new();
@@ -133,7 +128,7 @@ pub fn section_on_disk_with(
             ));
         }
     }
-    let mut root_nodes = more_nodes.to_vec();
+    let mut root_nodes = Vec::new();
     if !files.is_empty() {
         let list = node_list(0x11, &references);
         let start = bytes.len();

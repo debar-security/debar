@@ -43,7 +43,7 @@ fn properties_that_do_not_read_are_held_whole_and_slack_after_them_is_held()
     let unreadable = [0xab; 32];
     let file = attached_with(|made, written| {
         if made.id == id(ATTACHED) {
-            written.properties = unreadable.to_vec();
+            written.properties = [[0; 5].as_slice(), &unreadable].concat();
         }
     });
     let damaged = opened(&file)?;

@@ -538,7 +538,7 @@ fn a_onenote_section_kept_on_a_disk_is_named_as_not_wholly_scanned() {
     assert_eq!(seen.verdict, "detected", "{REQUIREMENT}");
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
 
-    let beside_the_reference = section_on_disk_with(&[FIRST], &[DELETED], &[]);
+    let beside_the_reference = section_on_disk_with(&[FIRST], &[DELETED]);
     let mut not_reached = beside_the_reference.bytes.clone();
     not_reached[beside_the_reference.file_data[0].start - 18] = 1;
     let every = objects(&directory, &compiled.image, &not_reached, &[UNPROVED]);

@@ -20,7 +20,9 @@ use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use hostile_onenote_files::{hostile_packages, hostile_sections_on_disk};
-use onenote_file::{section_on_disk, section_saved_online};
+use onenote_file::{
+    Object as Made, Value, id, page, section_of, section_on_disk, section_saved_online,
+};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -112,6 +114,7 @@ struct Meters {
     work: WorkMeter,
     beyond: BeyondTheReference,
     most_held: Option<u64>,
+    most_held_beyond_the_reference: Option<u64>,
 }
 
 impl Meters {
@@ -122,6 +125,7 @@ impl Meters {
             work: meter(work),
             beyond: BeyondTheReference(meter(beyond)),
             most_held: None,
+            most_held_beyond_the_reference: None,
         }
     }
 
@@ -165,7 +169,9 @@ fn opened(file: Vec<u8>, meters: &Meters) -> Result<Opened, ModuleError> {
     .keeping_produced_bytes_in(&Counted);
     let mut context = context
         .keeping_bytes_beyond_the_reference_in(&Counted)
-        .reading_beyond_the_reference_within(BoundedMemory::bounded_by(meters.most_held))
+        .reading_beyond_the_reference_within(BoundedMemory::bounded_by(
+            meters.most_held_beyond_the_reference.or(meters.most_held),
+        ))
         .metering_work_beyond_the_reference_by(&meters.beyond);
     let object = Object::held(file, meters.work.clone());
     let mut source = ONENOTE_SECTIONS.open(object, &mut context)?;
@@ -275,6 +281,32 @@ fn reading_a_section_holds_no_more_than_it_was_given_room_for_and_names_the_room
         }
     }
     assert!(refused > 0, "no file was refused room");
+    Ok(())
+}
+
+#[test]
+fn an_object_whose_properties_find_no_room_is_named() -> Result<(), ModuleError> {
+    let _alone = alone();
+    let mut properties = vec![(0x2222, Value::Bytes(b"short".to_vec())); 3000];
+    properties.push((0x2222, Value::Bytes(vec![0xab; 80])));
+    let object = Made::new(id(0x100), 0x0012_0001, properties);
+    let file = section_of(vec![page(0, Vec::new(), vec![object])]).bytes();
+    let whole = opened(file.clone(), &Meters::allowing(None, None))?;
+    assert!(whole.refusals.is_empty(), "{:?}", whole.refusals);
+    let mut refused = 0u32;
+    for room in (0..512u64).map(|step| step.saturating_mul(1024)) {
+        let meters = Meters {
+            most_held_beyond_the_reference: Some(room),
+            ..Meters::allowing(None, None)
+        };
+        let read = opened(file.clone(), &meters)?;
+        let named = read
+            .refusals
+            .contains(&Reached::BeyondTheReference(Limit::ExtraSize));
+        assert!(named || read.parts == whole.parts, "{room} bytes of room");
+        refused = refused.saturating_add(u32::from(named));
+    }
+    assert!((2..512).contains(&refused), "{refused} times refused");
     Ok(())
 }
 
