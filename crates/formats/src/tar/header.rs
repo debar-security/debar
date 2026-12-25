@@ -24,7 +24,7 @@ const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
-const BASE_256_MARKS: [u8; 2] = [IN_BASE_256, 0xff];
+const BELOW_ZERO_IN_BASE_256: u8 = 0xff;
 const SEPARATORS: RangeInclusive<u8> = 0x1c..=0x1f;
 const SET_BETWEEN_DIGITS: u8 = b'_';
 const BYTES_OF_A_SUM: usize = 4;
@@ -136,14 +136,28 @@ fn is_blank_up_to_a_zero(field: &[u8]) -> bool {
 fn its_size_leads_past_data(block: &Block) -> bool {
     let size = block.get(SIZE_AT..SIZE_AT + SIZE_BYTES).unwrap_or_default();
     let size = size.strip_prefix(&[0]).unwrap_or(size);
-    size.first()
-        .is_some_and(|first| BASE_256_MARKS.contains(first))
-        || (before_a_zero(size).any(|byte| matches!(byte, b'1'..=b'7'))
-            && before_a_zero(size).all(|byte| {
-                is_octal(byte)
-                    || is_blank(byte)
-                    || matches!(byte, b'o' | b'O' | b'+' | SET_BETWEEN_DIGITS)
-            }))
+    let blanks = size.iter().take_while(|byte| is_blank(**byte)).count();
+    let size = size.get(blanks..).unwrap_or_default();
+    match size {
+        [IN_BASE_256 | BELOW_ZERO_IN_BASE_256, ..] => return true,
+        [b'+', digit, ..] if digit.is_ascii_alphanumeric() || matches!(digit, b'+' | b'/') => {
+            return true;
+        }
+        _ => {}
+    }
+    let written = size
+        .iter()
+        .take_while(|byte| {
+            is_octal(**byte) || matches!(**byte, b'o' | b'O' | b'+' | SET_BETWEEN_DIGITS)
+        })
+        .count();
+    let ends = size
+        .get(written)
+        .is_none_or(|byte| *byte == 0 || is_blank(*byte));
+    ends && size
+        .iter()
+        .take(written)
+        .any(|byte| matches!(byte, b'1'..=b'7'))
 }
 
 fn before_a_zero(field: &[u8]) -> impl Iterator<Item = u8> {

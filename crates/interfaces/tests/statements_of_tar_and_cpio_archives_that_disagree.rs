@@ -497,6 +497,11 @@ fn a_header_with_a_blank_checksum_is_read_where_its_signed_bytes_come_to_nothing
         *b"\x001274      \0",
         *b"  1274 \0\0\0\0\0",
         *b"\x80\0\0\0\0\0\0\0\0\0\x02\xbc",
+        *b" \x80\0\0\0\0\0\0\0\0\x02\xbc",
+        *b"1274 a line\n",
+        *b"+K8\0\0\0\0\0\0\0\0\0",
+        *b"\0+K8\0\0\0\0\0\0\0\0",
+        *b"\x0b +K8\0\0\0\0\0\0\0",
     ];
     let blanks = [
         [0; 8],
