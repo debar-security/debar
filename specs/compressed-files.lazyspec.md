@@ -32,7 +32,7 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 - The content of every stream, one after another, is one object one level below the file, typed from its bytes.
 - Zero padding between streams is passed over.
 - Blocks filtered by delta, x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC are decoded through their filters.
-- A stream after the first that starts at a multiple of 262,144 bytes into the file, after any padding, is not part of that object; the streams before it are.
+- Where a multiple of 262,144 bytes into the file falls between two streams, at the end of one, at the start of the next or in the zeros between them, the later one is not part of that object; the streams before it are.
 - A detection in the content is reported on that object.
 
 ## Every Later Stream Of A Bzip2 Or Xz File Is Scanned As Extra Content

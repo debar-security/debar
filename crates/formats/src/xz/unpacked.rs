@@ -116,7 +116,14 @@ struct Block {
     check: BlockCheck,
     uncompressed: u64,
     lzma2_ended: bool,
-    history_outgrown: bool,
+    cut_short: Option<CutShort>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutShort {
+    HistoryOutgrown,
+    Damaged { at: u64 },
+    InputEnded { at: u64 },
 }
 
 #[derive(Debug)]
@@ -374,19 +381,22 @@ impl Unpacked<'_> {
         }
         block.settled.clear();
         block.handed_out = 0;
-        if block.history_outgrown {
-            self.ending = Ending::HistoryOutgrown;
-            return Ok((Made::Ended, Phase::Ended));
+        if let Some(cut_short) = block.cut_short {
+            return Ok((Made::Nothing, self.cut_short(cut_short)));
         }
         if block.lzma2_ended {
             return Ok((Made::Nothing, Phase::BlockEnd(stream, block)));
         }
         let at = self.input.taken();
         let input = self.input.unused()?;
-        if input.is_empty() {
-            return Ok((Made::Nothing, self.input_ended(at)));
-        }
         self.decoded.clear();
+        if input.is_empty() {
+            return self.cut_short_after_what_was_decoded(
+                stream,
+                block,
+                CutShort::InputEnded { at },
+            );
+        }
         let plain_before = block.decoder.plain_bytes();
         let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
@@ -423,7 +433,7 @@ impl Unpacked<'_> {
             Lzma2Stop::Ended | Lzma2Stop::HistoryOutgrown => false,
         };
         if damaged {
-            return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
+            return self.cut_short_after_what_was_decoded(stream, block, CutShort::Damaged { at });
         }
         self.input.consume(step.consumed);
         block.compressed = block
@@ -435,13 +445,44 @@ impl Unpacked<'_> {
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if step.stop == Lzma2Stop::HistoryOutgrown {
             observed = observed.saturating_add(block.finish_filtering());
-            block.history_outgrown = true;
+            block.cut_short = Some(CutShort::HistoryOutgrown);
         }
         self.work.charge_bytes_within_the_budget(
             ByteWork::ConvertedAgain,
             u64::try_from(observed).unwrap_or(u64::MAX),
         )?;
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn cut_short_after_what_was_decoded(
+        &mut self,
+        stream: Stream,
+        mut block: Box<Block>,
+        cut_short: CutShort,
+    ) -> Result<(Made, Phase), InputError> {
+        if self.streams_read == StreamsRead::AsFarAsTheReferenceReads {
+            return Ok((Made::Nothing, self.cut_short(cut_short)));
+        }
+        let observed = block
+            .filter(&self.decoded)
+            .saturating_add(block.finish_filtering());
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::ConvertedAgain,
+            u64::try_from(observed).unwrap_or(u64::MAX),
+        )?;
+        block.cut_short = Some(cut_short);
+        Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn cut_short(&mut self, cut_short: CutShort) -> Phase {
+        match cut_short {
+            CutShort::HistoryOutgrown => {
+                self.ending = Ending::HistoryOutgrown;
+                Phase::Ended
+            }
+            CutShort::Damaged { at } => self.damaged(at, FoundAt::TheLastByteRead),
+            CutShort::InputEnded { at } => self.input_ended(at),
+        }
     }
 
     fn block_end(
@@ -632,7 +673,7 @@ fn block(
         check: BlockCheck::new(check),
         uncompressed: 0,
         lzma2_ended: false,
-        history_outgrown: false,
+        cut_short: None,
     })
 }
 

@@ -112,10 +112,11 @@ Each case is one `##` section with the same fields, in this order:
 ## Every later stream of a bzip2 or xz file is scanned
 
 - **Debar reports**: in native mode, the detections in the content of every stream of a bzip2 or xz file, one after another, with zero bytes between streams passed over. It is an object of its own, one level below the file, beside the one the reference scanner decodes, and only when the reference scanner leaves out a stream that holds content. A later stream that is damaged ends it there, and an `extra-not-scanned` finding names `damaged-structure`, as one names the limit when the extra-content limits leave the object out. Bytes behind the last stream that are neither zeros nor a stream name `damaged-structure`, so the file is reported not wholly scanned. Compatibility mode and the comparison report scan none of it.
-- **The reference scanner reports**: of a bzip2 file, what its first stream holds. Of an xz file, what its streams hold up to one that starts at a multiple of 262,144 bytes into the file, after any padding. It says nothing of the rest.
+- **The reference scanner reports**: of a bzip2 file, what its first stream holds. Of an xz file, what its streams hold up to the first place between two streams, the zeros there included, that is a multiple of 262,144 bytes into the file. It says nothing of the rest.
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the object is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/compressed-files.lazyspec.md`, "Every Later Stream Of A Bzip2 Or Xz File Is Scanned As Extra Content" and "Bytes Behind The Last Stream Of A Gzip, Bzip2 Or Xz File Are Named".
 - **Never a false positive because**: the object is what the bzip2 and xz programs themselves decompress the file to.
+- **Admitted by**: the comparison harness's verified cause `compressed-streams`: libbz2 and liblzma, called on the file's own streams one after another, decode them; what Debar scans is proved only when its SHA-256 equals that content, and each detection Debar makes there passes only when the reference scanner makes it on that content under the file's trust and context.
 
 ## Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned
 
