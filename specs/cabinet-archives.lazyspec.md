@@ -108,3 +108,19 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - Its entry is tested against container signatures.
 - It is not scanned, and names `damaged-structure`.
 - A compression none of stored, MSZIP, Quantum or LZX, an LZX window outside 2^15 to 2^21 bytes and a Quantum window outside 2^10 to 2^21 bytes cannot be decoded.
+
+## What Follows A CAB Is Scanned As Extra Content
+
+- A cabinet ends where the furthest of these does: the length its header declares, its tables, and the data blocks of each of its folders, whether or not a file lies in it. What follows that end, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read.
+- A cabinet that ends the object, or that zeros alone follow, has none.
+- The comparison report neither scans nor names it.
+
+## A CAB Holding Data No File Was Read From Is Incomplete, Naming It
+
+- A cabinet with nothing detected is `incomplete`, never `clean`, when it holds data that was read into no file handed on for scanning and nothing else names it.
+- A folder that holds more than its listed files cover, or that decodes to more than its data blocks declare, names `content-found-and-not-handed-on` with the cause `not-accounted-for`.
+- A folder no file lies in, compressed data left in a folder's blocks after what its files decoded from, and bytes in none of the cabinet's tables or folders name `bytes-in-use` with the same cause.
+- Bytes in an MSZIP folder before a block's mark name `damaged-structure`.
+- So does a cabinet that states one thing twice and not alike: where its table of files is, its own length and the end of its tables and folders, or the two lengths of a stored block, one that decodes to nothing among them. So does one shorter than its own length or its folders' blocks state.
+- A cabinet whose files cover its folders whole names nothing, whatever compresses them, and neither do its reserved fields.
+- Nothing here is named in the comparison report.

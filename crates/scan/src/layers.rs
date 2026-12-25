@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, Regenerable, ReleasedLater,
+    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable, ReleasedLater,
     ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
@@ -243,11 +243,12 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn a_part_waiting_holds_the_byte_at(&self, at: u64) -> bool {
-        self.windows_of_parts_waiting
-            .range(..=at)
-            .next_back()
-            .is_some_and(|(_, ends_at)| at < *ends_at)
+    pub(crate) fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow> {
+        let (starts_at, ends_at) = self.windows_of_parts_waiting.range(..=at).next_back()?;
+        (at < *ends_at).then(|| ObjectWindow {
+            offset: *starts_at,
+            length: ends_at.saturating_sub(*starts_at),
+        })
     }
 
     fn trust(&mut self) {

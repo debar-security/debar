@@ -52,8 +52,30 @@ pub fn bzip2_file(contents: &[u8]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn bzip2_file_of_coded_runs(coded: &[u8], contents: &[u8]) -> Vec<u8> {
+    let mut out = HighBitsFirst::default();
+    for byte in STREAM_MAGIC {
+        out.bits(u64::from(*byte), 8);
+    }
+    let crc = block_crc(contents);
+    write_block(&mut out, coded, crc, 0);
+    out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
+    out.bits(u64::from(crc), 32);
+    out.finish()
+}
+
+#[must_use]
+pub fn bzip2_file_listing_codes_longer_by(contents: &[u8], spare_bits: u32) -> Vec<u8> {
+    bzip2_file_written(contents, LARGEST_RUN_LENGTH_CODED_BLOCK, spare_bits)
+}
+
+#[must_use]
 pub fn bzip2_file_in_blocks_of(contents: &[u8], largest_coded_block: usize) -> Vec<u8> {
     let largest_coded_block = largest_coded_block.clamp(1, LARGEST_RUN_LENGTH_CODED_BLOCK);
+    bzip2_file_written(contents, largest_coded_block, 0)
+}
+
+fn bzip2_file_written(contents: &[u8], largest_coded_block: usize, spare_bits: u32) -> Vec<u8> {
     let mut out = HighBitsFirst::default();
     for byte in STREAM_MAGIC {
         out.bits(u64::from(*byte), 8);
@@ -65,7 +87,7 @@ pub fn bzip2_file_in_blocks_of(contents: &[u8], largest_coded_block: usize) -> V
         let (block, after) = rest.split_at(taken.min(rest.len()));
         let crc = block_crc(block);
         combined_crc = combined_crc.rotate_left(1) ^ crc;
-        write_block(&mut out, &run_length_coded, crc);
+        write_block(&mut out, &run_length_coded, crc, spare_bits);
         rest = after;
     }
     out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
@@ -98,7 +120,7 @@ fn run_length_coded_block(contents: &[u8], largest_coded_block: usize) -> (usize
     (taken, coded)
 }
 
-fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32) {
+fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32, spare_bits: u32) {
     let (origin, last_column) = burrows_wheeler(block);
     let used: Vec<u8> = (0..=u8::MAX)
         .filter(|byte| last_column.contains(byte))
@@ -118,8 +140,12 @@ fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32) {
     for _ in 0..selectors {
         out.flag(false);
     }
+    let listed: Vec<u32> = lengths
+        .iter()
+        .map(|length| length.wrapping_add(spare_bits))
+        .collect();
     for _ in 0..GROUPS {
-        write_code_lengths(out, &lengths);
+        write_code_lengths(out, &listed);
     }
     for symbol in symbols {
         if let Some((code, length)) = codes.get(usize::from(symbol)) {

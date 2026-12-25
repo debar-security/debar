@@ -13,6 +13,16 @@ const INSTRUCTIONS_FOR_A_BYTE_HANDED_OUT_BY_BZIP2: u64 = 50;
 const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
+const INSTRUCTIONS_FOR_LZX_STARTED_AFRESH: u64 = 500;
+const BYTES_OF_AN_LZX_WINDOW_FILLED_AGAIN_FOR_ONE_INSTRUCTION: u64 = 2;
+const INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK: u64 = 600;
+const INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY: u64 = 145;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY: u64 = 16;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH: u64 = 500;
+const INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH: u64 = 50;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP: u64 = 150;
 const INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
 const INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ: u64 = 150;
@@ -161,6 +171,15 @@ pub enum DecodingWork {
     CabinetFile,
     MszipFolderOpened,
     LzxFolderOpened,
+    LzxStartedAfresh,
+    LzxWindowFilledAgain { bytes: u64 },
+    HelpFileChunk,
+    HelpFileEntry { bytes: u64 },
+    HelpFileStretch,
+    HelpFileStretchesSorted { looks: u64 },
+    HelpFileStep,
+    HelpFileIntervalBegun,
+    HelpFileIntervalLookedUp,
     QuantumFolderOpened,
     KeptStretchesJoined { stretches: u64 },
     KeptStretchesRead { stretches: u64 },
@@ -195,6 +214,21 @@ impl DecodingWork {
             Self::CabinetFile => INSTRUCTIONS_FOR_A_CABINET_FILE,
             Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
             Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
+            Self::LzxStartedAfresh => INSTRUCTIONS_FOR_LZX_STARTED_AFRESH,
+            Self::LzxWindowFilledAgain { bytes } => {
+                bytes.div_ceil(BYTES_OF_AN_LZX_WINDOW_FILLED_AGAIN_FOR_ONE_INSTRUCTION)
+            }
+            Self::HelpFileChunk => INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK,
+            Self::HelpFileEntry { bytes } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY)
+                .saturating_add(INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY),
+            Self::HelpFileStretch => INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH,
+            Self::HelpFileStretchesSorted { looks } => {
+                looks.saturating_mul(INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH)
+            }
+            Self::HelpFileStep => INSTRUCTIONS_FOR_A_HELP_FILE_STEP,
+            Self::HelpFileIntervalBegun => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN,
+            Self::HelpFileIntervalLookedUp => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP,
             Self::QuantumFolderOpened => INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED,
             Self::KeptStretchesJoined { stretches } => {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)

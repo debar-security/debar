@@ -8,7 +8,7 @@ use debar_formats::{
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
-const KINDS: [ObjectKind; 1] = [ObjectKind::Egg];
+const KINDS: [ObjectKind; 1] = [ObjectKind::BinHex];
 const FIRST_RECORD_AT: u64 = 4;
 const RECORD_HEADER: usize = 5;
 const PIECE: u64 = 4096;
