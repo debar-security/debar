@@ -1539,7 +1539,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
-    ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
     ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
@@ -1579,8 +1578,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 6] = [
-    ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 5] = [
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     (
         "CL_TYPE_XML_WORD",
@@ -2987,10 +2985,7 @@ fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
 fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disk-images")?;
-    let iso_9660 = disk_image(&[
-        (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
-        (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
-    ]);
+
     let hfs_plus = |mark: &[u8]| {
         disk_image(&[
             (HFS_PLUS_VOLUME_HEADER, mark),
@@ -3011,7 +3006,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
             Some("udf-image"),
         ),
-        ("iso-9660", iso_9660, Some("iso-9660-image")),
         (
             "hfs-plus",
             hfs_plus(b"H+\0\x04\x80\0"),

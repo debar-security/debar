@@ -470,6 +470,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "iso_9660_images"
+path = "../crates/formats/fuzz_targets/iso_9660_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false

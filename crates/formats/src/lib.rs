@@ -103,6 +103,8 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod stands_unopened;
+mod stated_twice;
+mod strided_bytes;
 mod symbian;
 mod szdd;
 mod tar;
@@ -132,7 +134,8 @@ mod zip;
 
 pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
-    Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
+    Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
+    everything_in,
 };
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
@@ -161,6 +164,7 @@ pub use held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
     bytes_held_by,
 };
+pub use iso_9660::{ISO_9660_IMAGES, Iso9660Images};
 pub use limits::{Limit, Reached, Room};
 pub use lzfse::Lzfse;
 pub use lzma_decoder::{

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable, ReleasedLater,
-    ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable,
+    ReleasedLater, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -129,6 +129,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
@@ -216,6 +217,7 @@ impl<'o> Layer<'o> {
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
+            account_of_every_run: None,
             naming: Naming::NothingYet,
             broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),

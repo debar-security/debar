@@ -12,6 +12,10 @@ mod alz_archive;
 #[path = "builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
+#[path = "builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+
 #[path = "builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
@@ -89,6 +93,7 @@ use autoit_script::{
 use cpio_archive::{Variant, cpio_archive};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 use distribution::distributed;
+use iso_9660_image::{Contents, FIRST_DESCRIPTOR_AT, iso_9660_image};
 use lha_archive::Entry as LhaEntry;
 use rar_archive::Format;
 use rar_of_each_version::PackedBy;
@@ -107,6 +112,7 @@ const FILE_TYPES: &str = "\
 0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
 0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
 0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
+1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
@@ -138,6 +144,8 @@ const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const ZIP_MAGIC_BYTES: usize = 4;
 const SECTION_MARK_BYTES: usize = 16;
+const ISO_9660_MARK_BYTES: usize = 6;
+const BYTES_CHANGED_BESIDE_WHAT_IS_STORED: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const EGG_MAGIC_BYTES: usize = 4;
 const ALZ_MAGIC_BYTES: usize = 4;
@@ -373,6 +381,47 @@ fn planted_help_file(in_the_unlisted_stretch: &[u8]) -> Planted {
         markers: MARKERS.len(),
         file: written.bytes,
         structure,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_iso_9660_image() -> Planted {
+    let [first, second, third, fourth, fifth] =
+        MARKERS.map(|marker| text_starting_with(marker, 100));
+    let file = iso_9660_image(&Contents {
+        primary: vec![
+            iso_9660_image::Node::file("ONE.TXT;1", &first),
+            iso_9660_image::Node::directory(
+                "INNER",
+                vec![iso_9660_image::Node::file("TWO.TXT;1", &second)],
+            ),
+            iso_9660_image::Node::file("THREE.TXT;1", &third),
+        ],
+        joliet: vec![iso_9660_image::Node::file("only here.txt", &fourth)],
+        boot_image: Some(fifth),
+    });
+    let first_file_at = file
+        .windows(first.len())
+        .position(|window| window == first)
+        .unwrap();
+    let near_something_stored = |at: usize| {
+        file[at.saturating_sub(BYTES_CHANGED_BESIDE_WHAT_IS_STORED)
+            ..file.len().min(at + BYTES_CHANGED_BESIDE_WHAT_IS_STORED)]
+            .iter()
+            .any(|byte| *byte != 0)
+    };
+    let mark = FIRST_DESCRIPTOR_AT..FIRST_DESCRIPTOR_AT + ISO_9660_MARK_BYTES;
+    let structure = (FIRST_DESCRIPTOR_AT..first_file_at)
+        .filter(|at| !mark.contains(at) && near_something_stored(*at))
+        .map(|at| at..at + 1)
+        .collect();
+    Planted {
+        name: "iso-9660".to_owned(),
+        markers: MARKERS.len(),
+        structure,
+        file,
         fields_at_every_value: Vec::new(),
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
@@ -1304,6 +1353,7 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_7z_archive(),
         planted_arj_archive(),
         planted_tnef_file(),
+        planted_iso_9660_image(),
         planted_szdd_file("szdd", NO_LETTER),
         planted_szdd_file("szdd-keeping-a-letter", b'l'),
         planted_autoit_script(Version::Ea05),

@@ -29,6 +29,8 @@ mod egg_archive;
 mod encrypted_pdf;
 #[path = "../tests/builders/fsg_packed.rs"]
 mod fsg_packed;
+#[path = "../tests/builders/iso_9660_image.rs"]
+mod iso_9660_image;
 #[path = "../tests/builders/jpegs.rs"]
 mod jpegs;
 #[path = "../tests/builders/lha_archive.rs"]
@@ -111,7 +113,7 @@ const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
 
-fn disk_images() {
+fn apple_disk_images() {
     let in_sectors = |text: &[u8]| {
         let mut contents = text.repeat(9);
         contents.resize(contents.len().next_multiple_of(SECTOR), 0);
@@ -166,6 +168,26 @@ fn disk_images() {
     ] {
         out("apple_disk_image", name, &apple_disk_image(&image).bytes);
     }
+}
+
+fn disk_images() {
+    use iso_9660_image::{Contents, Node, iso_9660_image};
+    out(
+        "disk_image",
+        "iso9660_two_trees_and_a_boot_image.iso",
+        &iso_9660_image(&Contents {
+            primary: vec![
+                Node::file("README.TXT;1", TEXT),
+                Node::directory("DATA", vec![Node::file("RECORDS.CSV;1", CSV)]),
+            ],
+            joliet: vec![
+                Node::file("Read me first.txt", TEXT),
+                Node::directory("data", vec![Node::file("records.csv", CSV)]),
+                Node::file("main.c", C_SOURCE),
+            ],
+            boot_image: Some(vec![0x90; 2048]),
+        }),
+    );
 }
 
 fn archives() {
@@ -318,6 +340,7 @@ fn archives() {
             AlzEntry::deflated("data.csv", CSV),
         ]),
     );
+    apple_disk_images();
     use lha_archive::{Entry as LhaEntry, lha_archive};
     out(
         "lha",

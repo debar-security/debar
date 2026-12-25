@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
@@ -15,6 +15,7 @@ use crate::held_bytes::{
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
+use crate::module::ModuleError;
 use crate::module::ToldByItsListing;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
@@ -602,9 +603,21 @@ impl<'s> ModuleContext<'s> {
                         limit => limit.of_extra_content(),
                     });
                 }
+                Reached::ByTheReferenceAlone(_) => {}
                 Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
             }
         }
+    }
+
+    pub(crate) fn left_out_for_want_of_work(
+        &mut self,
+        error: ModuleError,
+    ) -> Result<(), ModuleError> {
+        if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || self.scan_stopped() {
+            return Err(error);
+        }
+        self.reached_beyond_the_reference(Limit::AddedScanTime);
+        Ok(())
     }
 
     #[must_use]
@@ -729,7 +742,7 @@ impl<'s> ModuleContext<'s> {
             | Reached::Silently(recorded)
             | Reached::CuttingShort(recorded)
             | Reached::BeyondTheReference(recorded) => *recorded == limit,
-            Reached::DecliningTrust(_) => false,
+            Reached::ByTheReferenceAlone(_) | Reached::DecliningTrust(_) => false,
         })
     }
 
@@ -785,6 +798,17 @@ impl<'s> ModuleContext<'s> {
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_what_is_not_there(&mut self, stated: u64) -> Result<(), Limit> {
+        let admitted = self.room().admit(stated);
+        if let Err(limit) = admitted {
+            self.record(match limit {
+                Limit::LargestFile | Limit::LargestScan => Reached::ByTheReferenceAlone(limit),
+                limit => Reached::Alerting(limit),
+            });
+        }
+        admitted
     }
 
     pub fn admit_a_declared_size(&mut self, declared: Option<u64>) -> Result<(), Limit> {

@@ -1,20 +1,20 @@
 use debar_formats::{
-    Accounts, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore,
-    CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned, ContentSwitches,
-    ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember, LeftByASwitch,
-    LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams, MembersReadInside, ModuleContext,
-    ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes,
-    PartOutcome, PartRole, PartSource, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld,
-    Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
-    holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    Accounts, AccountsForItself, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory,
+    ByteStore, CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned,
+    ContentSwitches, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
+    ExecutableFacts, ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints,
+    ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams,
+    MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object,
+    ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom, ReadingCharged,
+    Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge,
+    ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
+    TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint, bytes_held_by, executable_icons,
+    file_system_volume, fingerprint_picture, holds_a_btrfs_volume, holds_a_guid_partition_table,
+    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -41,7 +41,9 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
-use crate::account_of_an_object::{AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS};
+use crate::account_of_an_object::{
+    AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
+};
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
@@ -1252,6 +1254,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if flow == Flow::Continue && !self.current().trusted_by_its_signature {
             self.archives_inside_settled()?;
         }
+        if flow == Flow::Continue {
+            self.name_what_lies_beside_every_run()?;
+        }
         self.name_the_members_left_out();
         Ok(flow)
     }
@@ -2367,7 +2372,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
-            if !matches!(reached, Reached::DecliningTrust(_)) {
+            if !matches!(
+                reached,
+                Reached::DecliningTrust(_) | Reached::ByTheReferenceAlone(_)
+            ) {
                 self.the_module_named_what_it_left_out();
             }
             flow = match (flow, reached) {
@@ -2380,13 +2388,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Reached::Alerting(_)
                     | Reached::Silently(_)
                     | Reached::CuttingShort(_)
-                    | Reached::BeyondTheReference(_),
+                    | Reached::BeyondTheReference(_)
+                    | Reached::ByTheReferenceAlone(_),
                 ) => Flow::Abort,
                 (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
                 (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
                 (Flow::Continue, Reached::CuttingShort(limit)) => {
                     self.record_the_limit(self.as_reached(limit));
                     Flow::Continue
+                }
+                (Flow::Continue, Reached::ByTheReferenceAlone(limit)) => {
+                    self.alert_the_limit(limit)?
                 }
                 (Flow::Continue, Reached::BeyondTheReference(limit)) => {
                     self.limit_reached_beyond_the_reference(limit)
@@ -2529,11 +2541,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return;
         }
-        let accounts = self.accounts.of_one_more_object();
-        self.current_mut().account = Some(AccountOfAnObject::kept_in(
-            accounts,
-            &module.accounts_for_itself(),
-        ));
+        let module = module.accounts_for_itself();
+        let accounts = if matches!(
+            module,
+            AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
+        ) {
+            let every_run = self
+                .current()
+                .account_of_every_run
+                .clone()
+                .unwrap_or_else(|| self.accounts.of_one_more_object());
+            let of_this_run = every_run.of_one_more_run_on_the_object();
+            self.current_mut().account_of_every_run = Some(every_run);
+            of_this_run
+        } else {
+            self.accounts.of_one_more_object()
+        };
+        self.current_mut().account = Some(AccountOfAnObject::kept_in(accounts, &module));
     }
 
     fn accounts_of_the_current(&self) -> Option<Accounts> {
@@ -2541,11 +2565,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Some(account.accounts.clone())
     }
 
-    fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
-        if self.current().naming == Naming::SomethingLeftOut
+    fn the_account_is_not_asked(&self) -> bool {
+        self.current().naming == Naming::SomethingLeftOut
             || self.current().trusted_by_its_signature
             || self.layers.current_is_a_fragment()
-        {
+    }
+
+    fn name_what_lies_beside_every_run(&mut self) -> Result<(), ScanFailure> {
+        let Some(every_run) = self.current_mut().account_of_every_run.take() else {
+            return Ok(());
+        };
+        if self.the_account_is_not_asked() {
+            return Ok(());
+        }
+        let left = left_beside_every_run(&every_run, &self.current().bytes);
+        self.name_what_the_account_shows(left)
+    }
+
+    fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
+        if self.the_account_is_not_asked() {
             return Ok(());
         }
         let Some(account) = self.current_mut().account.take() else {
@@ -2554,7 +2592,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let closed = account.closed_with(&module.accounts_for_itself(), &bytes);
         self.current_mut().account = Some(account);
-        match closed {
+        self.name_what_the_account_shows(closed)
+    }
+
+    fn name_what_the_account_shows(
+        &mut self,
+        shown: Result<Option<LeftUnscanned>, InputError>,
+    ) -> Result<(), ScanFailure> {
+        match shown {
             Ok(None) => {}
             Ok(Some(_)) if self.layers.current_lies_in_bytes_a_part_was_scanned_from() => {
                 self.layers.mark_each_from_the_current_up_not_to_be_cached();

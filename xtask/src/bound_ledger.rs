@@ -180,6 +180,48 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/iso_9660/directory_records.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Format {
+            fact: "a directory record stores the length of its name in one byte",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/beside_the_files.rs",
+        name: "LARGEST_PARTITION_ENTRIES",
+        basis: Basis::Format {
+            fact: "writers of partition tables make 128 entries of 128 bytes; a longer table is not handed on and so named",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/directory_records.rs",
+        name: "LONGEST_RECORD_READ",
+        basis: Basis::Format {
+            fact: "a directory record is 33 bytes and a name whose length is stored in one byte",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/placement.rs",
+        name: "MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/reference_reading.rs",
+        name: "MOST_DIRECTORY_BLOCKS_THE_REFERENCE_READS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/reference_reading.rs",
+        name: "NEXT_DESCRIPTOR_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/html/links.rs",
         name: "MOST_SHOWN_BYTES",
         basis: Basis::Observed {
