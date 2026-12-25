@@ -5,7 +5,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::little_endian::{Fields, read_within};
 use crate::object::Object;
 use crate::zip::decoded::{Method, Stream};
-use crate::zip::directories::{END_RECORD_LENGTH, END_RECORD_MAGIC, as_offset, charge_searched};
+use crate::zip::directories::{
+    END_RECORD_LENGTH, END_RECORD_MAGIC, as_offset, charge_a_structure, charge_searched,
+};
 use crate::zip::headers::{
     DEFLATED, DEFLATED_64, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LONGEST_NAME_TESTED,
 };
@@ -172,6 +174,7 @@ impl<'o> DecodedAgain<'o> {
             self.decode_on(archive)?;
         };
         self.searched = at.saturating_add(1);
+        charge_a_structure(archive)?;
         let (before_the_mark, from_the_mark) = self.held.split_at_checked(at).unwrap_or_default();
         Ok(Some(AroundAMark {
             before_the_mark,

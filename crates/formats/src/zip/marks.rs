@@ -206,13 +206,14 @@ mod tests {
                 from = at + 1;
             }
             let then = 2 * before + 8;
+            let (mark, sign): (&[u8], &[u8]) = (b"MARK", b"SIGN");
             assert_eq!(
                 found,
                 [
-                    (before, b"MARK"),
-                    (before + 4, b"SIGN"),
-                    (then, b"SIGN"),
-                    (then + 4, b"MARK")
+                    (before, mark),
+                    (before + 4, sign),
+                    (then, sign),
+                    (then + 4, mark)
                 ]
             );
         }
