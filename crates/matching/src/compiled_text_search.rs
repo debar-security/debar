@@ -4,17 +4,15 @@ use debar_image::{ExpressionTexts, LazyExpression};
 use regex_automata::Anchored;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, SearchedBytes,
-    ThreadsJoin, ends_only_at_the_end, search_the_whole, without_turns,
+    ExpressionSearchFailure, HeldSubject, LazyExpressionCache, SearchedBytes, WholeSearch,
+    ends_only_at_the_end, without_turns,
 };
 use crate::expression_threads::StepsShared;
 use crate::searched_work::SearchedWork;
 use crate::starts_around_texts::StartsAroundTexts;
 use crate::starts_tried::StartsTried;
 use crate::texts_ahead::TextsAhead;
-use crate::ways_in_turn::{Search, WaysInTurn};
-
-const WAYS: usize = 3;
+use crate::ways_in_turn::{Search, WAYS, WaysInTurn};
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
@@ -22,6 +20,7 @@ pub(crate) struct CompiledTextSearch<'a> {
     steps: StepsShared,
     anchored: Anchored,
     in_turn: Option<HeldObject<'a>>,
+    turns: WaysInTurn,
 }
 
 struct HeldObject<'a> {
@@ -29,7 +28,6 @@ struct HeldObject<'a> {
     texts: &'a ExpressionTexts,
     ahead: TextsAhead<'a>,
     other_ways: Option<OtherWays<'a>>,
-    turns: WaysInTurn<WAYS>,
 }
 
 struct OtherWays<'a> {
@@ -45,6 +43,7 @@ impl<'a> CompiledTextSearch<'a> {
             steps: StepsShared::default(),
             anchored,
             in_turn: None,
+            turns: WaysInTurn::through_pages(),
         }
     }
 
@@ -58,8 +57,8 @@ impl<'a> CompiledTextSearch<'a> {
                 texts,
                 ahead: TextsAhead::of(&texts.in_order, object),
                 other_ways: None,
-                turns: WaysInTurn::new(),
             }),
+            turns: WaysInTurn::new(),
             ..self
         }
     }
@@ -78,22 +77,27 @@ impl<'a> CompiledTextSearch<'a> {
         [
             at_each_start_takes_part,
             around_texts_takes_part,
-            whole_takes_part,
+            lazily_takes_part,
+            threads_take_part,
         ]: [bool; WAYS],
         subject: &mut impl SearchedBytes,
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
         let (expression, anchored) = (self.expression, self.anchored);
+        let cache = self
+            .cache
+            .get_or_insert_with(|| LazyExpressionCache::of(expression, &self.steps));
+        let whole_takes_part = [lazily_takes_part, threads_take_part];
         let Some(held) = &mut self.in_turn else {
-            let whole = whole_search(
-                (expression, &mut self.cache, &self.steps),
+            return WholeSearch {
+                expression,
+                cache,
                 subject,
                 from,
-                (anchored, ThreadsJoin::AsOneOfTwo),
-                searched,
-            );
-            return known(without_turns(whole)?);
+                anchored,
+            }
+            .beside([None, None], whole_takes_part, &mut self.turns, searched);
         };
         if !without_turns(held.ahead.are_met_from(from, searched))? {
             return Ok(None);
@@ -118,45 +122,23 @@ impl<'a> CompiledTextSearch<'a> {
             from,
             searched
         ));
-        let whole: Search<'_> = pin!(whole_search(
-            (expression, &mut self.cache, &self.steps),
-            &mut object,
+        WholeSearch {
+            expression,
+            cache,
+            subject: &mut object,
             from,
-            (anchored, ThreadsJoin::AsTheLikelier),
-            searched
-        ));
-        let first = held.turns.first_to_answer(
+            anchored,
+        }
+        .beside(
             [
                 at_each_start_takes_part.then_some(at_each_start),
                 around_texts_takes_part.then_some(around_texts),
-                whole_takes_part.then_some(whole),
             ],
+            whole_takes_part,
+            &mut self.turns,
             searched,
-        );
-        known(without_turns(first)?)
+        )
     }
-}
-
-const fn known(first: FirstMatch) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    match first {
-        FirstMatch::Known(found) => Ok(found),
-        FirstMatch::NotKnown => Err(ExpressionSearchFailure::Unsearchable),
-    }
-}
-
-async fn whole_search(
-    (expression, cache, steps): (
-        &LazyExpression,
-        &mut Option<LazyExpressionCache>,
-        &StepsShared,
-    ),
-    subject: &mut impl SearchedBytes,
-    from: usize,
-    (anchored, join): (Anchored, ThreadsJoin),
-    searched: &SearchedWork<'_>,
-) -> Result<FirstMatch, ExpressionSearchFailure> {
-    let cache = cache.get_or_insert_with(|| LazyExpressionCache::of(expression, steps));
-    search_the_whole(expression, (cache, join), subject, from, anchored, searched).await
 }
 
 #[cfg(test)]
@@ -166,22 +148,23 @@ mod tests {
     use debar_platform::input::InputError;
     use regex_automata::{Anchored, Input};
 
-    use super::{CompiledTextSearch, WAYS};
+    use super::CompiledTextSearch;
     use crate::expression_search::{
         ExpressionSearchFailure, HeldSubject, SearchedFor, without_turns,
     };
     use crate::expression_threads::ThreadSearch;
     use crate::searched_work::SearchedWork;
-    use crate::ways_in_turn::WaysInTurn;
+    use crate::ways_in_turn::{WAYS, WaysInTurn};
     use crate::work_meter::{ExpressionWork, PARTS_OF_A_UNIT, WorkMeter};
 
     const EVERY_WAY: [bool; WAYS] = [true; WAYS];
     const ALONE: [[bool; WAYS]; WAYS] = [
-        [true, false, false],
-        [false, true, false],
-        [false, false, true],
+        [true, false, false, false],
+        [false, true, false, false],
+        [false, false, true, false],
+        [false, false, false, true],
     ];
-    const WHOLE: [bool; WAYS] = [false, false, true];
+    const WHOLE: [bool; WAYS] = [false, false, true, true];
     const WORDS: [&str; 8] = [
         "function", "return", "document", "window", "eval(", "if", "=", "\n",
     ];
@@ -203,7 +186,7 @@ mod tests {
 
     fn found_by(
         ways: [bool; WAYS],
-        turns: WaysInTurn<WAYS>,
+        turns: WaysInTurn,
         (expression, object): (&str, &[u8]),
         work: &WorkMeter,
     ) -> Result<Matches, ExpressionSearchFailure> {
@@ -211,8 +194,8 @@ mod tests {
         let texts = texts_of(expression).unwrap();
         let mut search =
             CompiledTextSearch::of(&lazy, Anchored::No).in_a_held_object(object, &texts);
-        if let Some(held) = &mut search.in_turn {
-            held.turns = turns;
+        if search.in_turn.is_some() {
+            search.turns = turns;
         }
         let mut found = Vec::new();
         let mut from = 0;
