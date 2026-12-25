@@ -8,8 +8,7 @@ use crate::object::Regenerable;
 const BYTES_BETWEEN_PLACES: u64 = 64 * 1024;
 const BYTES_BETWEEN_PLACES_FOR_EACH_BYTE_A_PLACE_HOLDS: u64 = 16;
 const MADE_BYTES_KEPT_BEHIND_A_READ: usize = 64 * 1024;
-const MOST_MADE_BYTES_KEPT: usize = 2 * MADE_BYTES_KEPT_BEHIND_A_READ;
-const MOST_MADE_BYTES_KEPT_AND_COPIED: usize = 4 * MOST_MADE_BYTES_KEPT;
+const MADE_BYTES_COPIED_AS_THEY_GROW: usize = 8 * MADE_BYTES_KEPT_BEHIND_A_READ;
 
 pub trait Making {
     fn next_piece(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError>;
@@ -97,13 +96,13 @@ impl<M: Making> Reading<M> {
     }
 
     fn make_more(&mut self) -> Result<bool, InputError> {
-        if self.made.len() > MOST_MADE_BYTES_KEPT {
+        if self.made.len() > 2 * MADE_BYTES_KEPT_BEHIND_A_READ {
             let let_go = self
                 .made
                 .len()
                 .saturating_sub(MADE_BYTES_KEPT_BEHIND_A_READ);
             self.made.drain(..let_go);
-            self.made.shrink_to(MOST_MADE_BYTES_KEPT);
+            self.made.shrink_to(2 * MADE_BYTES_KEPT_BEHIND_A_READ);
             self.made_from = self.made_from.saturating_add(as_length(let_go));
         }
         self.making.next_piece(&mut self.made)
@@ -214,7 +213,7 @@ impl<F: MadeFromPlaces> Regenerable for MadeAgain<F> {
     }
 
     fn most_reading_state_bytes(&self) -> u64 {
-        as_length(MOST_MADE_BYTES_KEPT_AND_COPIED).saturating_add(self.form.most_state_bytes())
+        as_length(MADE_BYTES_COPIED_AS_THEY_GROW).saturating_add(self.form.most_state_bytes())
     }
 }
 
