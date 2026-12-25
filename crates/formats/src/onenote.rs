@@ -5,8 +5,6 @@ mod nodes;
 mod object_space;
 mod package;
 mod property_sets;
-mod record;
-mod revision_store;
 mod section;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
@@ -15,7 +13,7 @@ use debar_platform::input::InputError;
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
-use crate::facts::LeftByASwitch;
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -23,7 +21,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::onenote::bytes::{Read, Unread};
-use crate::onenote::contents::Contents;
+use crate::onenote::contents::{Contents, Written};
 use crate::onenote::file_data::SearchOfTheReference;
 use crate::onenote::object_space::charge_an_ordering;
 use crate::onenote::section::{FilesOfASection, files_of_a_section};
@@ -105,6 +103,7 @@ enum Next {
     FilesTheReferenceSearchesFor(SearchOfTheReference),
     EverythingElse,
     OfEverythingElse { contents: Contents, at: usize },
+    WhatADiskSectionHoldsBeside,
     Nothing,
 }
 
@@ -150,7 +149,11 @@ impl<'o> PartSource<'o> for Section<'o> {
                 }
                 Next::OfEverythingElse { contents, at } => {
                     let Some(window) = contents.as_slice().get(*at).copied() else {
-                        self.next = Next::Nothing;
+                        self.next = if contents.written == Written::ToBeKeptOnADisk {
+                            Next::WhatADiskSectionHoldsBeside
+                        } else {
+                            Next::Nothing
+                        };
                         continue;
                     };
                     *at = at.saturating_add(1);
@@ -168,6 +171,12 @@ impl<'o> PartSource<'o> for Section<'o> {
                                 .handed_on_as(child(window, FoundBy::DebarAlone)),
                         ));
                     }
+                }
+                Next::WhatADiskSectionHoldsBeside => {
+                    self.next = Next::Nothing;
+                    return Ok(Some(context.content_owed().named_by(Fact::Unsupported(
+                        Unsupported::OneNoteSectionKeptOnADisk,
+                    ))));
                 }
                 Next::Nothing => return Ok(None),
             }

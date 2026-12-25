@@ -103,6 +103,7 @@ pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
     MacroSheetInABookStream,
+    OneNoteSectionKeptOnADisk,
     RtfContentOutsideObjectData,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,

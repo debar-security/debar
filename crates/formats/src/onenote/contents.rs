@@ -11,8 +11,6 @@ use crate::onenote::bytes::{
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
 use crate::onenote::package::{Element, ElementKind, Grammar, Seen, read_package};
 use crate::onenote::property_sets::{PropertySets, identities_of};
-use crate::onenote::record::{NamedBy, Reading, Record, Stretch, from_to};
-use crate::onenote::revision_store;
 
 const LENGTH_OF_A_KIND: u64 = 4;
 const LENGTH_OF_AN_IDENTITY: u64 = 4;
@@ -29,11 +27,18 @@ enum Properties {
     SomeNotAsTheFormatHasThem,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    AsAPackage,
+    ToBeKeptOnADisk,
+}
+
 pub struct Contents {
     windows: ChargedList<ObjectWindow>,
     pub damaged: bool,
     pub encrypted: bool,
     pub in_pieces: bool,
+    pub written: Written,
     properties: Properties,
 }
 
@@ -44,11 +49,11 @@ impl Contents {
             damaged: false,
             encrypted: false,
             in_pieces: false,
+            written: Written::ToBeKeptOnADisk,
             properties: Properties::AllRead,
         };
-        let read = contents.were_read_from_a_package(object, memory)?;
-        if !read || !says_it_is_a_package(object)? {
-            revision_store::read_its_contents(object, memory, &mut contents)?;
+        if contents.were_read_from_a_package(object, memory)? && says_it_is_a_package(object)? {
+            contents.written = Written::AsAPackage;
         }
         contents.damaged |= contents.properties != Properties::AllRead && !contents.encrypted;
         charge_an_ordering(&object.work(), contents.windows.len())?;
@@ -65,7 +70,7 @@ impl Contents {
         self.windows.as_slice()
     }
 
-    pub fn hold(&mut self, window: ObjectWindow) -> Read<()> {
+    fn hold(&mut self, window: ObjectWindow) -> Read<()> {
         room_was_found(window.length == 0 || self.windows.pushed(window))
     }
 
@@ -75,7 +80,6 @@ impl Contents {
         memory: &BoundedMemory,
     ) -> Read<bool> {
         let mut sets = PropertySets::within(memory);
-        let mut record = Record::within(memory);
         let mut named = ChargedList::within(memory);
         let mut blobs = ChargedList::within(memory);
         let read = read_package(object, Grammar::OfTheFormat, &mut |seen| match seen {
@@ -99,12 +103,17 @@ impl Contents {
                 self.hold_what_is_not_padding(object, after(window, LENGTH_OF_A_KIND))
             }
             Seen::PropertiesOfAnObject(window) => {
-                let stretch = Stretch {
-                    window,
-                    named: NamedBy::TheSection,
-                };
-                self.read_properties(object, stretch, &mut sets, &mut record)?;
-                record.hand_on_the_rest(object, window, self)
+                match self.read_properties(object, window, &mut sets) {
+                    Ok(end) => {
+                        let read = end.saturating_sub(window.offset);
+                        self.hold_what_is_not_padding(object, after(window, read))
+                    }
+                    Err(Unread::NotAsTheFormatHasIt) => {
+                        self.properties = Properties::SomeNotAsTheFormatHasThem;
+                        self.hold_what_is_not_padding(object, window)
+                    }
+                    Err(unread) => Err(unread),
+                }
             }
         });
         let whole = match read.ended {
@@ -130,75 +139,35 @@ impl Contents {
         Ok(true)
     }
 
-    pub fn read_properties(
-        &mut self,
-        object: &Object<'_>,
-        stretch: Stretch,
-        sets: &mut PropertySets,
-        record: &mut Record,
-    ) -> Read<()> {
-        let read = record.enters_what_reads_whole(stretch, |reading| {
-            self.read_properties_as_the_format_has_them(object, stretch.window, sets, reading)
-        })?;
-        if !read && stretch.named == NamedBy::TheSection {
-            self.properties = Properties::SomeNotAsTheFormatHasThem;
-        }
-        Ok(())
-    }
-
-    fn read_properties_as_the_format_has_them(
+    fn read_properties(
         &mut self,
         object: &Object<'_>,
         window: ObjectWindow,
         sets: &mut PropertySets,
-        reading: &mut Reading<'_>,
-    ) -> Read<()> {
+    ) -> Read<u64> {
         let identities = identities_of(object, window.offset, window.end())?;
-        let mut read_up_to = window.offset;
         for stream in [identities.objects, identities.spaces, identities.contexts] {
-            if stream.count > 0 {
-                reading.read(from_to(read_up_to, stream.at))?;
-                let listed = ObjectWindow {
-                    offset: stream.at,
-                    length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
-                };
-                if listed.length >= SHORTEST_VALUE_SCANNED
-                    && !are_short_identities(object, listed.offset, listed.length)?
-                {
-                    self.hold(listed)?;
-                }
-                reading.read(listed)?;
-                read_up_to = listed.end();
+            let listed = ObjectWindow {
+                offset: stream.at,
+                length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
+            };
+            if listed.length >= SHORTEST_VALUE_SCANNED
+                && !are_short_identities(object, listed.offset, listed.length)?
+            {
+                self.hold(listed)?;
             }
         }
-        let end =
-            sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
-                reading.read(from_to(read_up_to, value.offset))?;
-                read_up_to = value.end();
-                self.hold_a_field(object, value, reading)
-            })?;
-        reading.read(from_to(read_up_to, end))
+        sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
+            if value.length >= SHORTEST_VALUE_SCANNED
+                && !is_text_of_two_byte_characters(object, value.offset, value.length)?
+            {
+                self.hold(value)?;
+            }
+            Ok(())
+        })
     }
 
-    pub fn hold_a_field(
-        &mut self,
-        object: &Object<'_>,
-        field: ObjectWindow,
-        reading: &mut Reading<'_>,
-    ) -> Read<()> {
-        if field.length >= SHORTEST_VALUE_SCANNED
-            && !is_text_of_two_byte_characters(object, field.offset, field.length)?
-        {
-            self.hold(field)?;
-        }
-        reading.read(field)
-    }
-
-    pub fn hold_what_is_not_padding(
-        &mut self,
-        object: &Object<'_>,
-        window: ObjectWindow,
-    ) -> Read<()> {
+    fn hold_what_is_not_padding(&mut self, object: &Object<'_>, window: ObjectWindow) -> Read<()> {
         match first_byte_set(object, window.offset, window.end())? {
             Some(start) => self.hold(after(window, start.saturating_sub(window.offset))),
             None => Ok(()),

@@ -34,6 +34,8 @@ const PAGES_READ_AGAIN: [&str; 2] = [
     "packaged, pages sharing a group",
     "packaged, pages in a chain of revisions",
 ];
+const NOT_READ_PAST_THE_FIRST_FILE_THAT_DOES_NOT_FIT: [&str; 2] =
+    ["on disk, bare marks", "on disk, file data without an end"];
 const TIMES_ITS_LENGTH_IS_READ_FOR_ITS_PAGES: u64 = 4;
 const READ_FOR_ITS_PAGES_WHATEVER_ITS_LENGTH: u64 = 1024 * 1024;
 const FEWEST_BYTES_FOR_A_UNIT: u64 = 32;
@@ -221,7 +223,8 @@ fn reading_a_section_costs_work_in_step_with_its_length_whatever_it_repeats() {
                 "{case}: {spent} units for {length} bytes"
             );
             assert!(
-                spent >= length.div_euclid(FEWEST_BYTES_FOR_A_UNIT),
+                NOT_READ_PAST_THE_FIRST_FILE_THAT_DOES_NOT_FIT.contains(&case.as_str())
+                    || spent >= length.div_euclid(FEWEST_BYTES_FOR_A_UNIT),
                 "{case}: {spent} units for {length} bytes"
             );
             assert!(

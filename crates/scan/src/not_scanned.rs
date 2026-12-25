@@ -441,6 +441,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
         }
+        Fact::Unsupported(Unsupported::OneNoteSectionKeptOnADisk) => {
+            Some(not_built("onenote-document"))
+        }
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => {
             Some(not_built("rtf-content-outside-object-data"))
         }

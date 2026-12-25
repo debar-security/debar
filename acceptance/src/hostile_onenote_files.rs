@@ -1,14 +1,12 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use crate::onenote_file::{
-    ENCRYPTION_KEY, FILE_DATA_HEADER, FILE_DATA_REFERENCE, Id, Object, Package, Property,
-    ROOT_ROLE, Stream, Value, attachment, author, file_data_object, group_of, id, list_fragment,
-    node, outline, outline_element, packaged, page, property_sets, section_of, section_on_disk,
-    section_on_disk_with, text,
+    FILE_DATA_HEADER, Id, Object, Package, Property, ROOT_ROLE, Stream, Value, attachment, author,
+    file_data_object, group_of, id, outline, outline_element, packaged, page, section_of,
+    section_on_disk, text,
 };
 
 const FIRST: usize = 0x20_0000;
-const OBJECT: u32 = 0x0a4;
 
 fn repeated(piece: &[u8], size: usize) -> Vec<u8> {
     piece.repeat(size.div_ceil(piece.len()))
@@ -17,117 +15,6 @@ fn repeated(piece: &[u8], size: usize) -> Vec<u8> {
 fn on_disk(bytes: &[u8]) -> Vec<u8> {
     let mut section = section_on_disk(&[b"attached"]).bytes;
     section.extend_from_slice(bytes);
-    section
-}
-
-fn on_disk_with_nodes(nodes: &[u8]) -> Vec<u8> {
-    section_on_disk_with(&[b"attached"], &[], nodes).bytes
-}
-
-fn chain_of_fragments(size: usize) -> Vec<u8> {
-    let start = 4096;
-    let one = 36;
-    let mut section = on_disk_with_nodes(&node(0x10, 2, start, one, &[]));
-    section.resize(start, 0);
-    let count = size / one;
-    for number in 0..count {
-        let next = start + one * (number + 1);
-        section.extend(list_fragment(
-            0x999,
-            0,
-            &[],
-            (number + 1 < count).then_some((next, one)),
-        ));
-    }
-    section
-}
-
-fn many_lists(size: usize) -> Vec<u8> {
-    let start = 1 << 24;
-    let nodes: Vec<u8> = (0..size / 12)
-        .flat_map(|number| node(0x10, 2, start + 64 * number, 64, &[]))
-        .collect();
-    on_disk_with_nodes(&nodes)
-}
-
-fn named_within_one_another(
-    size: usize,
-    header: impl Fn(usize) -> Vec<u8>,
-    end: &[u8],
-    name: impl Fn(usize, usize) -> Vec<u8>,
-) -> Vec<u8> {
-    let count = size / 64;
-    let apart = header(0).len();
-    let filled = (size / 2).next_multiple_of(8);
-    let length = apart * count + filled + end.len();
-    let start = (4096 + 32 * count).next_multiple_of(8);
-    let nodes: Vec<u8> = (0..count)
-        .flat_map(|number| name(start + apart * number, length - apart * number))
-        .collect();
-    let mut section = on_disk_with_nodes(&nodes);
-    section.resize(start, 0);
-    for number in 0..count {
-        section.extend(header(length - apart * (number + 1) - end.len()));
-    }
-    section.resize(section.len() + filled, b'x');
-    section.extend_from_slice(end);
-    section
-}
-
-fn files_within_files(size: usize) -> Vec<u8> {
-    let whole = file_data_object(&[]);
-    let (start, end) = whole.split_at(whole.len() - 16);
-    named_within_one_another(
-        size,
-        |after| {
-            let mut header = start.to_vec();
-            header.resize(40, 0);
-            if let Some(declared) = header.get_mut(16..24) {
-                declared.copy_from_slice(&u64::try_from(after + 4).unwrap_or(0).to_le_bytes());
-            }
-            header
-        },
-        end,
-        |start, length| node(FILE_DATA_REFERENCE, 1, start, length, &[]),
-    )
-}
-
-fn lists_within_lists(size: usize) -> Vec<u8> {
-    let whole = list_fragment(0x999, 0, &[], None);
-    let (start, end) = whole.split_at(16);
-    named_within_one_another(
-        size,
-        |_| start.to_vec(),
-        end,
-        |start, length| node(0x10, 2, start, length, &[]),
-    )
-}
-
-fn many_references(size: usize, apart: usize) -> Vec<u8> {
-    many_references_of(FILE_DATA_REFERENCE, size, apart, 60)
-}
-
-fn many_references_of(kind: u32, size: usize, apart: usize, length: usize) -> Vec<u8> {
-    let nodes: Vec<u8> = (0..size / 12)
-        .flat_map(|number| node(kind, 1, 1024 + apart * number, length, &[]))
-        .collect();
-    on_disk_with_nodes(&nodes)
-}
-
-fn many_objects(size: usize, properties: &[Property]) -> Vec<u8> {
-    let (held, _) = property_sets(properties);
-    let length = held.len().next_multiple_of(4);
-    let count = size / (16 + length);
-    let start = 2048 + 16 * count;
-    let nodes: Vec<u8> = (0..count)
-        .flat_map(|number| node(OBJECT, 1, start + length * number, held.len(), &[]))
-        .collect();
-    let mut section = on_disk_with_nodes(&nodes);
-    section.resize(start, 0);
-    for number in 1..=count {
-        section.extend_from_slice(&held);
-        section.resize(start + length * number, 0);
-    }
     section
 }
 
@@ -343,32 +230,6 @@ pub fn hostile_sections_on_disk(size: usize) -> Vec<(&'static str, Vec<u8>)> {
                 FILE_DATA_HEADER.first_chunk::<15>().unwrap_or(&[0; 15]),
                 size,
             )),
-        ),
-        ("a chain of fragments", chain_of_fragments(size)),
-        ("many lists", many_lists(size)),
-        ("files within files", files_within_files(size)),
-        ("lists within lists", lists_within_lists(size)),
-        ("many references to one place", many_references(size, 0)),
-        ("many references", many_references(size, 60)),
-        (
-            "many objects over one another",
-            many_references_of(OBJECT, size, 8, size),
-        ),
-        ("many objects of nothing", many_objects(size, &[])),
-        (
-            "many objects",
-            many_objects(size, &[(0x2222, Value::Bytes(vec![b'x'; 64]))]),
-        ),
-        (
-            "many small nodes",
-            on_disk_with_nodes(&repeated(
-                &(0x001u32 | 4 << 10 | 1 << 31).to_le_bytes(),
-                size,
-            )),
-        ),
-        (
-            "many keys",
-            on_disk_with_nodes(&repeated(&node(ENCRYPTION_KEY, 1, 0, 0, &[]), size)),
         ),
     ]
 }

@@ -341,10 +341,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Parts of OneNote notebooks
+## OneNote sections kept on a disk and tables of contents
 
-- **What**: A notebook's table of contents (`.onetoc2`). In a section (`.one`): a file its page only names, kept in a folder beside the section or on a server; and as contents of their own a page's values shorter than 64 bytes, its texts of two-byte characters up to U+20FF, its numbers, and a list of objects an object refers to whose entries all end in a zero byte. In a section kept on a disk, the fields of its header, its first 296 bytes, are read as numbers or not at all and are matched as bytes of the section only. A page that names objects the section does not hold is not named. The pieces of a part that OneDrive or SharePoint hands out in several are not joined.
-- **What Debar does instead**: The files a section holds are scanned (`specs/onenote-files.lazyspec.md`). All these are matched as bytes of the section, in which they lie as they are. A table of contents is matched as its own bytes, and with nothing detected the file is reported not wholly scanned, naming `onenote-document`: no signature database gives it a type, so it is not opened as a section is. Pieces are scanned each by itself, and the section names `not-built`.
+- **What**: In a section (`.one`) as the desktop program keeps it on a disk: everything but the embedded files the reference scanner reads, such as an embedded file after one that does not fit in the file, a file taken out of the section, and an object's values. And a notebook's table of contents (`.onetoc2`).
+- **What Debar does instead**: The embedded files the reference scanner reads are scanned (`specs/onenote-files.lazyspec.md`). The rest is matched as bytes of the file, in which it lies as it is. With nothing detected, the file is reported not wholly scanned, naming `onenote-document`.
+- **Why**: Not built yet: [#978](https://github.com/debar-security/debar/issues/978) for sections and [#979](https://github.com/debar-security/debar/issues/979) for tables of contents.
+- **Status**: Not yet.
+
+## Parts of OneNote sections saved online
+
+- **What**: In a section handed out by OneDrive or SharePoint: a file its page only names, kept on a server; and as contents of their own a page's values shorter than 64 bytes, its texts of two-byte characters up to U+20FF, its numbers, and a list of objects an object refers to whose entries all end in a zero byte. A page that names objects the section does not hold is not named. The pieces of a part handed out in several are not joined.
+- **What Debar does instead**: The files a section holds are scanned (`specs/onenote-files.lazyspec.md`). All these are matched as bytes of the section, in which they lie as they are. Pieces are scanned each by itself, and the section names `not-built`.
 - **Why**: A named file holds no content of its own here; short values and such texts are no files.
 - **Status**: Not planned.
 

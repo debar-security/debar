@@ -36,9 +36,7 @@ use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use lha_archive::{Entry, lha_archive};
 use ole2_document::{Node, directory_entry_offset, ole2_document_with_layout, sector_offset};
-use onenote_file::{
-    attachment, author, id, image, outline, outline_element, page, section_of, section_on_disk_with,
-};
+use onenote_file::{attachment, author, id, image, outline, outline_element, page, section_of};
 use scans_by_one_module::scanned_by;
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 
@@ -162,14 +160,6 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
     for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
         each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
     }
-}
-
-#[test]
-fn a_file_in_a_section_kept_on_disk_that_a_module_forgets_is_named_whichever_it_is() {
-    let files = [text(0, 70), text(1, 6_000), text(2, 513)];
-    let deleted = text(3, 900);
-    let section = section_on_disk_with(&[&files[0], &files[1], &files[2]], &[&deleted], &[]);
-    each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section.bytes, files.len() + 1);
 }
 
 #[test]

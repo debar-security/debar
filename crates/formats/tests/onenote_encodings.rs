@@ -15,21 +15,19 @@ use debar_formats::{Limit, ModuleError};
 use debar_image::FoundBy;
 use hostile_onenote_files::pages_sharing_a_page;
 use onenote_file::{
-    Data, ENCRYPTION_KEY, Id, Object as Made, Package, Space, Stream, Value, author,
-    file_data_object, group_of, header_properties, id, identity, list_fragment, node, outline,
-    outline_element, page, section_of, section_on_disk, text,
+    Data, Id, Object as Made, Package, Space, Stream, Value, author, file_data_object, group_of,
+    header_properties, id, identity, outline, outline_element, page, section_of, section_on_disk,
+    text,
 };
 use onenote_reading::{
-    ADDED_BLOB, ADDED_GROUP, ATTACHED, ATTACHED_FILE, AUTHOR, BLOB_OF_THE_FIRST_FILE, Chunk,
-    DISK_HEADER_BYTES, Disk, END_OF_A_TRANSACTION, EXPECTED_LENGTH_AT, FIRST_BLOB_ELEMENT,
-    FRAGMENT_BYTES, MARKED_AFTER_THE_END, OBJECT_NODE, OTHER_FILE, OUTLINE, PAGE_CELL,
-    PAGE_GROUP_ELEMENT, PAGE_MANIFEST_ELEMENT, PAGE_REVISION, PARAGRAPH, REFERS_TO_DATA, RICH_TEXT,
-    ROOT_LIST, STYLE, THIRD_FILE, TheReference, UNITS_FOR_A_FRAGMENT,
-    UNITS_FOR_THE_FIELDS_OF_A_FRAGMENT, Window, assert_read_as, attached_with, attachments,
-    blob_body, blob_element, disk_of_nodes, element_of, fragment_element,
-    group_declaring_only_a_kind, group_of_the_page, log_fragment, mapping, marked_after_the_end,
-    number, object_node, one_file, one_page, opened, page_objects, paragraph_with, place_of, put,
-    revision_manifest, rich_text, short, telling_how_often_objects_change, units, window_of,
+    ADDED_BLOB, ADDED_GROUP, ATTACHED, ATTACHED_FILE, AUTHOR, BLOB_OF_THE_FIRST_FILE,
+    FIRST_BLOB_ELEMENT, MARKED_AFTER_THE_END, OTHER_FILE, OUTLINE, PAGE_CELL, PAGE_GROUP_ELEMENT,
+    PAGE_MANIFEST_ELEMENT, PAGE_REVISION, PARAGRAPH, RICH_TEXT, STYLE, THIRD_FILE, TheReference,
+    Window, assert_read_as, attached_with, attachments, blob_body, blob_element, element_of,
+    fragment_element, group_declaring_only_a_kind, group_of_the_page, mapping,
+    marked_after_the_end, number, one_file, one_page, opened, page_objects, paragraph_with,
+    place_of, put, revision_manifest, rich_text, telling_how_often_objects_change, units,
+    window_of,
 };
 
 const CELL_SCHEMA: [u8; 16] = [
@@ -39,244 +37,24 @@ const HEADER_CELL_ROOT: [u8; 16] = [
     0x9c, 0x31, 0x5a, 0x1a, 0x6b, 0xc2, 0xaa, 0x41, 0xb9, 0xc5, 0x9b, 0xd8, 0xc4, 0x4e, 0x07, 0xd4,
 ];
 
-fn node_in_forms(start_form: u32, length_form: u32, start: u64, length: u64) -> Vec<u8> {
-    let start = match start_form {
-        0 => start.to_le_bytes().to_vec(),
-        1 => start.to_le_bytes().into_iter().take(4).collect(),
-        2 => (start / 8).to_le_bytes().into_iter().take(2).collect(),
-        _ => (start / 8).to_le_bytes().into_iter().take(4).collect(),
-    };
-    let length = match length_form {
-        0 => length.to_le_bytes().into_iter().take(4).collect(),
-        1 => length.to_le_bytes().to_vec(),
-        2 => (length / 8).to_le_bytes().into_iter().take(1).collect(),
-        _ => (length / 8)
-            .to_le_bytes()
-            .into_iter()
-            .take(2)
-            .collect::<Vec<u8>>(),
-    };
-    let size = short(4 + start.len() + length.len());
-    let header = OBJECT_NODE
-        | size << 10
-        | start_form << 23
-        | length_form << 25
-        | REFERS_TO_DATA << 27
-        | 1 << 31;
-    [header.to_le_bytes().as_slice(), &start, &length].concat()
-}
-
-#[test]
-fn every_form_a_node_writes_a_reference_in_is_followed() -> Result<(), ModuleError> {
-    let value = [b'v'; 64];
-    for start_form in 0..4 {
-        for length_form in 0..4 {
-            let mut disk = Disk::new();
-            let chunk = disk.properties(&value);
-            disk.root_list(&node_in_forms(
-                start_form,
-                length_form,
-                number(chunk.start),
-                number(chunk.length),
-            ));
-            let file = disk.finished();
-            let opened = opened(&file)?;
-            let forms = format!("start form {start_form}, length form {length_form}");
-            assert_eq!(
-                opened.by_debar_alone(),
-                [&window_of(&value, &file)],
-                "{forms}"
-            );
-            assert!(opened.refusals.is_empty(), "{forms}: {:?}", opened.refusals);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_short_start_of_all_ones_names_no_place() -> Result<(), ModuleError> {
-    let mut disk = Disk::new();
-    disk.root_list(&node_in_forms(1, 0, u64::from(u32::MAX), 64));
-    let opened = opened(&disk.finished())?;
-    assert!(opened.refusals.is_empty(), "{:?}", opened.refusals);
-    assert!(opened.parts.is_empty(), "{:?}", opened.parts);
-    Ok(())
-}
-
-const VALUES: [[u8; 64]; 3] = [[b'a'; 64], [b'b'; 64], [b'c'; 64]];
-
-fn a_list_in_two_fragments(commits: &[u32]) -> Vec<u8> {
-    let mut disk = Disk::new();
-    let nodes = VALUES.map(|value| object_node(disk.properties(&value)));
-    let [first, second, third] = nodes;
-    let rest = disk.holding(&list_fragment(
-        ROOT_LIST,
-        1,
-        &[second, third].concat(),
-        None,
-    ));
-    let root = disk.holding(&list_fragment(
-        ROOT_LIST,
-        0,
-        &first,
-        Some((rest.start, rest.length)),
-    ));
-    disk.rooted_at(root);
-    let mut next = None;
-    for committed in commits.iter().rev() {
-        let entries = [(ROOT_LIST, *committed), (END_OF_A_TRANSACTION, 0)];
-        next = Some(disk.holding(&log_fragment(&entries, next)));
-    }
-    if let Some(log) = next {
-        disk.logged(short(commits.len()), log);
-    }
-    disk.finished()
-}
-
-#[test]
-fn a_list_is_read_to_its_end_whatever_count_the_log_last_committed() -> Result<(), ModuleError> {
-    for commits in [vec![], vec![1], vec![2], vec![3], vec![1, 2], vec![3, 1]] {
-        let file = a_list_in_two_fragments(&commits);
-        let opened = opened(&file)?;
-        let expected = VALUES.map(|value| window_of(&value, &file));
-        assert_eq!(
-            opened.by_debar_alone(),
-            expected.iter().collect::<Vec<_>>(),
-            "{commits:?}"
-        );
-        assert!(
-            opened.refusals.is_empty(),
-            "{commits:?}: {:?}",
-            opened.refusals
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn damage_in_a_disk_section_is_named_wherever_it_lies() -> Result<(), ModuleError> {
-    let mut log_past_the_end = disk_of_nodes(&[]);
-    log_past_the_end.logged(
-        1,
-        Chunk {
-            start: DISK_HEADER_BYTES,
-            length: 4096,
-        },
-    );
-    let past_its_fragment = (0x001u32 | 4096 << 10 | 1 << 31).to_le_bytes();
-    let shorter_than_its_header = (0x001u32 | 3 << 10 | 1 << 31).to_le_bytes();
-    let sound = disk_of_nodes(&[]).finished();
-    let refusals = opened(&sound)?.refusals;
-    assert!(refusals.is_empty(), "{refusals:?}");
-    let mut shorter_than_it_says = sound;
-    put(
-        &mut shorter_than_it_says,
-        EXPECTED_LENGTH_AT,
-        &4096u64.to_le_bytes(),
-    );
-    for (case, file) in [
-        ("log past the end", log_past_the_end.finished()),
-        (
-            "node past its fragment",
-            disk_of_nodes(&past_its_fragment).finished(),
-        ),
-        (
-            "node shorter than its header",
-            disk_of_nodes(&shorter_than_its_header).finished(),
-        ),
-        ("shorter than it says", shorter_than_it_says),
-    ] {
-        assert!(opened(&file)?.names(Limit::DamagedStructure), "{case}");
-    }
-    let keyed = disk_of_nodes(&node(ENCRYPTION_KEY, REFERS_TO_DATA, 0, 0, &[]));
-    assert!(opened(&keyed.finished())?.names(Limit::Encrypted));
-    Ok(())
-}
-
-#[test]
-fn the_whole_of_an_eight_byte_start_or_length_counts() -> Result<(), ModuleError> {
-    const ABOVE_FOUR_GIB: u64 = 1 << 32;
-    for (start_form, length_form, more_start, more_length) in
-        [(0, 0, ABOVE_FOUR_GIB, 0), (1, 1, 0, ABOVE_FOUR_GIB)]
-    {
-        let mut disk = Disk::new();
-        let chunk = disk.properties(&[b'v'; 64]);
-        disk.root_list(&node_in_forms(
-            start_form,
-            length_form,
-            number(chunk.start) + more_start,
-            number(chunk.length) + more_length,
-        ));
-        let opened = opened(&disk.finished())?;
-        assert!(
-            opened.names(Limit::DamagedStructure),
-            "start form {start_form}, length form {length_form}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn what_follows_the_header_is_past_an_expected_end_inside_it() -> Result<(), ModuleError> {
-    let mut disk = Disk::new();
-    let after_the_header = [b'h'; 80];
-    disk.rooted_at(Chunk {
-        start: 0,
-        length: 0,
-    });
-    disk.holding(&after_the_header);
-    let mut file = disk.finished();
-    put(&mut file, EXPECTED_LENGTH_AT, &0u64.to_le_bytes());
-    let opened = opened(&file)?;
-    assert_eq!(
-        opened.by_debar_alone(),
-        [&window_of(&after_the_header, &file)]
-    );
-    Ok(())
-}
-
-fn a_chain_of_empty_fragments(fragments: usize, followed: bool) -> Vec<u8> {
-    let mut disk = Disk::new();
-    let first = disk.next_place();
-    let step = FRAGMENT_BYTES.next_multiple_of(8);
-    for at in 0..fragments {
-        let next = (at + 1 < fragments && (followed || at > 0))
-            .then_some((first + step * (at + 1), FRAGMENT_BYTES));
-        disk.holding(&list_fragment(ROOT_LIST, 0, &[], next));
-    }
-    disk.rooted_at(Chunk {
-        start: first,
-        length: FRAGMENT_BYTES,
-    });
-    disk.finished()
-}
-
-#[test]
-fn each_fragment_of_a_list_is_charged_for() -> Result<(), ModuleError> {
-    const FRAGMENTS: usize = 512;
-    let all = opened(&a_chain_of_empty_fragments(FRAGMENTS, true))?;
-    let first_alone = opened(&a_chain_of_empty_fragments(FRAGMENTS, false))?;
-    let for_the_others = all
-        .units_beyond_the_reference
-        .saturating_sub(first_alone.units_beyond_the_reference);
-    let least = number(FRAGMENTS - 1)
-        .saturating_mul(UNITS_FOR_A_FRAGMENT + UNITS_FOR_THE_FIELDS_OF_A_FRAGMENT);
-    assert!(for_the_others >= least, "{for_the_others} units, {least}");
-    Ok(())
-}
-
 #[test]
 fn properties_that_do_not_read_are_held_whole_and_slack_after_them_is_held()
 -> Result<(), ModuleError> {
     let unreadable = [0xab; 32];
-    let mut disk = Disk::new();
-    let chunk = disk.holding(&unreadable);
-    disk.root_list(&object_node(chunk));
-    let file = disk.finished();
+    let file = attached_with(|made, written| {
+        if made.id == id(ATTACHED) {
+            written.properties = unreadable.to_vec();
+        }
+    });
+    let damaged = opened(&file)?;
     assert_eq!(
-        opened(&file)?.by_debar_alone(),
-        [&window_of(&unreadable, &file)]
+        damaged.by_debar_alone(),
+        [
+            &window_of(ATTACHED_FILE, &file),
+            &window_of(&unreadable, &file)
+        ]
     );
+    assert!(damaged.names(Limit::DamagedStructure));
 
     let slack = b"slack after the properties";
     let file = attached_with(|made, written| {
@@ -300,6 +78,7 @@ fn file_data_on_a_disk_is_taken_as_long_as_it_says_it_is() -> Result<(), ModuleE
             [(window_of(&contents, &file), FoundBy::TheReference)],
             "{length}"
         );
+        assert!(opened.names_a_section_kept_on_a_disk, "{length}");
         assert!(
             opened.refusals.is_empty(),
             "{length}: {:?}",
@@ -323,7 +102,7 @@ fn file_data_on_a_disk_is_taken_as_long_as_it_says_it_is() -> Result<(), ModuleE
             [&window_of(ATTACHED_FILE, &file)],
             "{case}"
         );
-        assert!(opened.names(Limit::DamagedStructure), "{case}");
+        assert!(opened.names_a_section_kept_on_a_disk, "{case}");
     }
     Ok(())
 }
@@ -338,13 +117,10 @@ fn file_data_is_taken_where_it_ends_with_the_file_and_not_inside_other_file_data
         [(window_of(&inner, &file), FoundBy::TheReference)]
     );
 
-    let mut disk = Disk::new();
-    let object = file_data_object(ATTACHED_FILE);
-    disk.holding(&object);
-    let mut file = disk.finished();
+    let mut file = section_on_disk(&[]).bytes;
+    file.extend(file_data_object(ATTACHED_FILE));
     let end = place_of(ATTACHED_FILE, &file) + ATTACHED_FILE.len();
     file.truncate(end);
-    put(&mut file, EXPECTED_LENGTH_AT, &number(end).to_le_bytes());
     assert_eq!(
         opened(&file)?.by_the_reference(),
         [&window_of(ATTACHED_FILE, &file)]

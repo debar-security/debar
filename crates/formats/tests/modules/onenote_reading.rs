@@ -1,31 +1,18 @@
 use crate::onenote_file::{
     Id, Object as Made, Package, ROOT_ROLE, Space, Stream, Value, Written, attachment, author,
-    file_data_object, group_written, id, list_fragment, node, outline, outline_element, page,
-    property_sets, section_of, section_on_disk,
+    file_data_object, group_written, id, outline, outline_element, page, section_of,
 };
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput,
+    DecoderHistoryHeld, Fact, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput,
     ONENOTE_SECTIONS, Object, Part, PartBytes, PartRole, ProducedBytesHeld, Production, Reached,
-    Room, Settlement, StoreError, StoreFault, WorkBeyondTheReference,
+    Room, Settlement, StoreError, StoreFault, Unsupported, WorkBeyondTheReference,
 };
 use debar_image::{FoundBy, ObjectKind};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use std::rc::Rc;
 
-pub const DISK_HEADER_BYTES: usize = 1024;
-pub const TRANSACTIONS_AT: usize = 96;
-pub const LOG_AT: usize = 160;
-pub const ROOT_LIST_AT: usize = 172;
-pub const EXPECTED_LENGTH_AT: usize = 196;
-pub const ROOT_LIST: u32 = 0x10;
-pub const END_OF_A_TRANSACTION: u32 = 1;
-pub const OBJECT_NODE: u32 = 0x0a4;
-pub const REFERS_TO_DATA: u32 = 1;
-pub const FRAGMENT_BYTES: usize = 36;
-pub const UNITS_FOR_A_FRAGMENT: u64 = 16;
-pub const UNITS_FOR_THE_FIELDS_OF_A_FRAGMENT: u64 = 12;
 pub const ZEROS_AFTER_A_CHUNK: [u8; 8] = [0; 8];
 
 pub const PAGE_MANIFEST_ELEMENT: usize = 0x100c;
@@ -121,7 +108,7 @@ pub struct Opened {
     pub units: u64,
     pub parts: Vec<(Window, FoundBy)>,
     pub refusals: Vec<Reached>,
-    pub units_beyond_the_reference: u64,
+    pub names_a_section_kept_on_a_disk: bool,
 }
 
 impl Opened {
@@ -202,7 +189,12 @@ pub fn opened(file: &[u8]) -> Result<Opened, ModuleError> {
     let object = Object::held(file.to_vec(), work.clone());
     let mut source = ONENOTE_SECTIONS.open(object, &mut context)?;
     let mut parts = Vec::new();
+    let mut names_a_section_kept_on_a_disk = false;
     while let Some(output) = source.next(&mut context)? {
+        names_a_section_kept_on_a_disk |= matches!(
+            output,
+            ModuleOutput::Fact(Fact::Unsupported(Unsupported::OneNoteSectionKeptOnADisk))
+        );
         let Some(Part {
             bytes: PartBytes::Window { offset, length },
             role: PartRole::Child { found_by, .. },
@@ -220,7 +212,7 @@ pub fn opened(file: &[u8]) -> Result<Opened, ModuleError> {
         units: work.spent(),
         parts,
         refusals: context.into_refusals(),
-        units_beyond_the_reference: beyond.0.spent(),
+        names_a_section_kept_on_a_disk,
     })
 }
 
@@ -250,99 +242,6 @@ pub fn put(file: &mut [u8], at: usize, bytes: &[u8]) {
     for (place, byte) in file.iter_mut().skip(at).zip(bytes) {
         *place = *byte;
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Chunk {
-    pub start: usize,
-    pub length: usize,
-}
-
-impl Chunk {
-    pub fn bytes(self) -> Vec<u8> {
-        [
-            number(self.start).to_le_bytes().as_slice(),
-            &short(self.length).to_le_bytes(),
-        ]
-        .concat()
-    }
-}
-
-pub struct Disk(pub Vec<u8>);
-
-impl Disk {
-    pub fn new() -> Self {
-        let mut header = section_on_disk(&[]).bytes;
-        header.truncate(DISK_HEADER_BYTES);
-        put(&mut header, TRANSACTIONS_AT, &0u32.to_le_bytes());
-        Self(header)
-    }
-
-    pub fn next_place(&mut self) -> usize {
-        self.0.resize(self.0.len().next_multiple_of(8), 0);
-        self.0.len()
-    }
-
-    pub fn holding(&mut self, bytes: &[u8]) -> Chunk {
-        let start = self.next_place();
-        self.0.extend_from_slice(bytes);
-        Chunk {
-            start,
-            length: bytes.len(),
-        }
-    }
-
-    pub fn properties(&mut self, value: &[u8]) -> Chunk {
-        let (mut set, _) = property_sets(&[(0x2222, Value::Bytes(value.to_vec()))]);
-        set.resize(set.len().next_multiple_of(8), 0);
-        let chunk = self.holding(&set);
-        self.0.extend_from_slice(&ZEROS_AFTER_A_CHUNK);
-        chunk
-    }
-
-    pub fn rooted_at(&mut self, root: Chunk) {
-        put(&mut self.0, ROOT_LIST_AT, &root.bytes());
-    }
-
-    pub fn root_list(&mut self, nodes: &[u8]) {
-        let root = self.holding(&list_fragment(ROOT_LIST, 0, nodes, None));
-        self.rooted_at(root);
-    }
-
-    pub fn logged(&mut self, transactions: u32, log: Chunk) {
-        put(&mut self.0, TRANSACTIONS_AT, &transactions.to_le_bytes());
-        put(&mut self.0, LOG_AT, &log.bytes());
-    }
-
-    pub fn finished(mut self) -> Vec<u8> {
-        let length = number(self.0.len()).to_le_bytes();
-        put(&mut self.0, EXPECTED_LENGTH_AT, &length);
-        self.0
-    }
-}
-
-pub fn object_node(chunk: Chunk) -> Vec<u8> {
-    node(OBJECT_NODE, REFERS_TO_DATA, chunk.start, chunk.length, &[])
-}
-
-pub fn log_fragment(entries: &[(u32, u32)], next: Option<Chunk>) -> Vec<u8> {
-    let mut log: Vec<u8> = entries
-        .iter()
-        .flat_map(|(list, nodes)| [*list, *nodes])
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    let nowhere = Chunk {
-        start: usize::MAX,
-        length: 0,
-    };
-    log.extend(next.unwrap_or(nowhere).bytes());
-    log
-}
-
-pub fn disk_of_nodes(nodes: &[u8]) -> Disk {
-    let mut disk = Disk::new();
-    disk.root_list(nodes);
-    disk
 }
 
 pub fn attachments(files: &[&[u8]]) -> (Vec<Made>, Vec<Id>) {
