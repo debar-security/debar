@@ -1045,7 +1045,7 @@ fn kept_parts_and_work(cabinet: Vec<u8>) -> KeptPartsAndWork {
     let mut parts = Vec::new();
     while let Some(output) = files.next(&mut context(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(bytes) = part.bytes else {
+            let PartBytes::Decoded { kept: bytes, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(bytes.length())?];
@@ -1297,7 +1297,7 @@ fn a_file_decoded_whole_before_a_later_block_of_its_lzx_folder_fails_to_read_is_
     let ended = loop {
         match files.next(&mut context(&held)) {
             Ok(Some(ModuleOutput::Part(part))) => {
-                let PartBytes::Kept(kept) = part.bytes else {
+                let PartBytes::Decoded { kept, .. } = part.bytes else {
                     return Err("a decoded file is kept".into());
                 };
                 let mut read = vec![0; usize::try_from(kept.length())?];
@@ -1445,7 +1445,7 @@ fn a_store_fault_writing_a_later_file_of_an_lzx_folder_comes_after_the_earlier_f
     let mut first_file = None;
     while let Some(output) = files.next(&mut within(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(kept) = part.bytes else {
+            let PartBytes::Decoded { kept, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(kept.length())?];
@@ -1516,7 +1516,7 @@ fn files_read_holding_history(cabinet: Vec<u8>, largest_decoder_history: u64) ->
     let mut parts = Vec::new();
     while let Some(output) = files.next(&mut within(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(bytes) = part.bytes else {
+            let PartBytes::Decoded { kept: bytes, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(bytes.length())?];
@@ -1562,7 +1562,6 @@ fn an_lzx_folder_whose_history_cannot_be_held_between_its_files_is_decoded_again
 const LONG_ENTRY_FRAMES: usize = 32;
 const MSZIP_FINAL_STORED_BLOCK: u8 = 1;
 const LZX_WINDOW_15_BITS: u32 = 15;
-const LZX_FRAME_REQUESTS_BYTES: u64 = 9 * 4096;
 
 fn walk_of(cabinet: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
     move |work| {
@@ -1799,7 +1798,7 @@ fn an_lzx_folder_whose_decoder_could_not_be_set_aside_is_charged_for_opening_it_
     let first_frame_decoded_again = DecodingWork::Decoded {
         by: Codec::Lzx,
         decoded: Decoded {
-            bytes_taken: LZX_FRAME_REQUESTS_BYTES,
+            bytes_taken: u64::try_from(BLOCK_DATA_BYTES)?,
             bytes_made: 2 * u64::try_from(BLOCK_DATA_BYTES)?,
             ..Decoded::default()
         },
@@ -1827,7 +1826,7 @@ fn extracted(cabinet: Vec<u8>) -> Result<(Vec<Vec<u8>>, Vec<Reached>), ModuleErr
         match output {
             Some(ModuleOutput::Part(part)) => {
                 let bytes = match part.bytes {
-                    PartBytes::Kept(kept) => {
+                    PartBytes::Kept(kept) | PartBytes::Decoded { kept, .. } => {
                         let mut all = vec![0u8; usize::try_from(kept.length()).unwrap_or(0)];
                         kept.read_at(0, &mut all)?;
                         all

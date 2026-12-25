@@ -172,7 +172,7 @@ fn files_within(cabinet: &[u8], work: WorkMeter, bounds: Bounds) -> Result<Vec<F
         match output? {
             Some(ModuleOutput::Entry(_)) => files.push(File::default()),
             Some(ModuleOutput::Part(part)) => {
-                let PartBytes::Kept(kept) = part.bytes else {
+                let PartBytes::Decoded { kept, .. } = part.bytes else {
                     panic!("a decoded file is kept");
                 };
                 let mut read = vec![0; usize::try_from(kept.length()).unwrap()];

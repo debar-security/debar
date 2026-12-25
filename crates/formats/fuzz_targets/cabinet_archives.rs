@@ -5,7 +5,7 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
     ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
     Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
@@ -13,8 +13,7 @@ use debar_image::{
     SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime, scan_with_modules,
 };
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -197,30 +196,6 @@ fn windowed(smallest: u16, chosen: u16, windows: u16) -> u16 {
         .wrapping_shl(u32::from(WINDOW_SHIFT))
 }
 
-struct Bounds {
-    deepest_level: u32,
-    most_files: u64,
-    finished: u64,
-}
-
-impl ObjectObserver for Bounds {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        assert!(
-            object.depth <= self.deepest_level,
-            "an object at depth {} is beyond the deepest level {}",
-            object.depth,
-            self.deepest_level
-        );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
-    }
-}
-
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -274,11 +249,7 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
-    let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
-    };
+    let mut bounds = ObjectsWithinTheLimits::of(&limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,

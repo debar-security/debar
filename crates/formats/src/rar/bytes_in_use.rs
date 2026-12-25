@@ -12,10 +12,9 @@ use crate::rar::headers::{
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::bytes_present;
 use crate::rar::rar5_headers::{CopyOfAHeader, copy_of_a_header_at};
+use crate::unix_path::names_a_path;
 
 const UNITS_FOR_A_BLOCK: u64 = 128;
-const LONGEST_PATH: u64 = 4095;
-const LONGEST_NAME_IN_A_PATH: usize = 255;
 const COPIED_BYTES_COMPARED_AT_ONCE: u64 = 4096;
 const RECOVERY_PIECE_MARK: &[u8] = b"{RB}";
 const RECOVERY_PIECE_LENGTH_AT: usize = 12;
@@ -136,16 +135,6 @@ fn within(archive: &Object<'_>, offset: u64, length: u64) -> ObjectWindow {
 
 fn is_a_stored_link(file: &FileHeader) -> bool {
     file.entry == EntryKind::Link && file.data.content == Content::Stored
-}
-
-fn names_a_path(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
-    if data.length > LONGEST_PATH {
-        return Ok(false);
-    }
-    let path = bytes_present(archive, data.offset, data.length)?;
-    Ok(path
-        .split(|byte| *byte == b'/')
-        .all(|name| name.len() <= LONGEST_NAME_IN_A_PATH && !name.iter().any(u8::is_ascii_control)))
 }
 
 fn copies_headers_only(

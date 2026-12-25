@@ -14,6 +14,7 @@ use acceptance::cabinet::{
     cabinet_listing,
 };
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_copying_from_a_loaded_offset};
+use acceptance::native_scan::native_scan;
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::quantum_compression::{
     QUANTUM_WINDOW_BITS, QuantumMatches, QuantumStep, quantum_decoded, quantum_frames,
@@ -2198,4 +2199,209 @@ Test.Unknown:CL_TYPE_MSCAB:*:^u\\.bin$:0:3000:*:3:*:
         names(&["damaged-structure"]),
         "{REQUIREMENT}"
     );
+}
+
+fn each_compression() -> [Compression; 4] {
+    [
+        Compression::Stored,
+        Compression::Mszip,
+        Compression::lzx(15, LzxBlocks::Verbatim),
+        Compression::quantum(15, QuantumMatches::WithinTheWindow),
+    ]
+}
+
+#[test]
+fn what_follows_a_cab_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str = "What Follows A CAB Is Scanned As Extra Content";
+    let (directory, compiled) = databases("cab-after-its-end", "");
+    let of = |contents: &[u8]| {
+        let files = vec![File::new("file.txt", contents)];
+        cabinet(&[Folder::of(Compression::Mszip, files)]).unwrap()
+    };
+    let first = of(&text_of_length("a file", 900));
+    let second = of(&text_holding(b"MEMBERBODY", "a file", 20));
+    let text = text_holding(b"MEMBERBODY", "no cabinet", 20);
+    for (what, contents, found) in [
+        (
+            "a cabinet",
+            [first.as_slice(), &second].concat(),
+            &[MEMBER][..],
+        ),
+        (
+            "a cabinet further on",
+            [first.as_slice(), &[0; 700], &second].concat(),
+            &[MEMBER],
+        ),
+        ("text", [first.as_slice(), &text].concat(), &[MEMBER]),
+        ("zeros", [first.as_slice(), &[0; 4_096]].concat(), &[]),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
+        assert!(limits_of(&reported[0]).is_empty(), "{REQUIREMENT}: {what}");
+    }
+}
+
+const CABINET_LENGTH_AT: usize = 8;
+const NOT_HANDED_ON: &str = "content-found-and-not-handed-on";
+const BYTES_IN_USE: &str = "bytes-in-use";
+const DAMAGED: &str = "damaged-structure";
+
+type LeavingOut = (&'static str, Vec<u8>, Option<&'static str>);
+
+fn put_u32(cabinet: &mut [u8], at: usize, value: usize) {
+    let value = u32::try_from(value).unwrap();
+    cabinet[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn two_folders_of(compression: Compression) -> [Folder; 2] {
+    let file = |name: &str, length: usize| File::new(name, &text_of_length(name, length));
+    [
+        Folder::of(compression, vec![file("one", 900), file("two", 40_000)]),
+        Folder::of(compression, vec![file("three", 700)]),
+    ]
+}
+
+fn cabinets_that_hold_more_than_their_files(compression: Compression) -> Vec<LeavingOut> {
+    let folders = two_folders_of(compression);
+    let listed = |listing: &[(usize, usize)]| cabinet_listing(&folders, listing).unwrap();
+    let whole = listed(&[(0, 0), (0, 1), (1, 0)]);
+    let mut shorter = whole.bytes.clone();
+    shorter[whole.layout.file_entries_at[1] + 1] -= 1;
+    let mut in_no_folder = whole.bytes.clone();
+    in_no_folder.extend(text_of_length("in no folder", 300));
+    let length = in_no_folder.len();
+    put_u32(&mut in_no_folder, CABINET_LENGTH_AT, length);
+    vec![
+        ("every file listed", whole.bytes, None),
+        (
+            "the first file of a folder not listed",
+            listed(&[(0, 1), (1, 0)]).bytes,
+            Some(NOT_HANDED_ON),
+        ),
+        (
+            "the last file of a folder not listed",
+            listed(&[(0, 0), (1, 0)]).bytes,
+            Some(NOT_HANDED_ON),
+        ),
+        (
+            "a folder no file lies in",
+            listed(&[(0, 0), (0, 1)]).bytes,
+            Some(BYTES_IN_USE),
+        ),
+        ("a file listed shorter", shorter, Some(NOT_HANDED_ON)),
+        ("bytes in no folder", in_no_folder, Some(BYTES_IN_USE)),
+    ]
+}
+
+fn cabinets_that_contradict_themselves(compression: Compression) -> Vec<LeavingOut> {
+    const FILES_AT: usize = 16;
+    const BLOCKS_OF_THE_LAST_FOLDER_AT: usize = 48;
+    let folders = two_folders_of(compression);
+    let whole = cabinet_listing(&folders, &[(0, 0), (0, 1), (1, 0)]).unwrap();
+    let mut files_elsewhere = whole.bytes.clone();
+    files_elsewhere[FILES_AT] += 8;
+    let mut declares_more = whole.bytes.clone();
+    declares_more[CABINET_LENGTH_AT + 2] += 1;
+    let mut ends_early = cabinet_listing(&folders, &[(0, 0), (0, 1)]).unwrap();
+    let last_folder = ends_early.layout.blocks_at[1][0];
+    put_u32(&mut ends_early.bytes, CABINET_LENGTH_AT, last_folder);
+    let mut cases = vec![
+        (
+            "its files listed elsewhere than its header says",
+            files_elsewhere,
+            Some(DAMAGED),
+        ),
+        (
+            "less than its length declares",
+            declares_more,
+            Some(DAMAGED),
+        ),
+        (
+            "a folder no file lies in past the length it declares",
+            ends_early.bytes,
+            Some(DAMAGED),
+        ),
+    ];
+    if compression == Compression::Stored {
+        let mut more_blocks = whole.bytes.clone();
+        more_blocks[BLOCKS_OF_THE_LAST_FOLDER_AT] += 1;
+        cases.push(("fewer blocks than it lists", more_blocks, Some(DAMAGED)));
+        let mut decodes_to_nothing = whole.bytes;
+        decodes_to_nothing[BLOCKS_OF_THE_LAST_FOLDER_AT] += 1;
+        decodes_to_nothing.extend([0, 0, 0, 0, 9, 0, 0, 0]);
+        decodes_to_nothing.extend(b"some text");
+        let length = decodes_to_nothing.len();
+        put_u32(&mut decodes_to_nothing, CABINET_LENGTH_AT, length);
+        cases.push((
+            "a block that decodes to nothing",
+            decodes_to_nothing,
+            Some(DAMAGED),
+        ));
+    }
+    cases
+}
+
+#[test]
+fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str = "A CAB Holding Data No File Was Read From Is Incomplete, Naming It";
+    let (directory, compiled) = databases("cab-data-left-out", "");
+    let mut cases = Vec::new();
+    for compression in each_compression() {
+        for (what, archive, named) in cabinets_that_hold_more_than_their_files(compression)
+            .into_iter()
+            .chain(cabinets_that_contradict_themselves(compression))
+        {
+            cases.push((compression, what, archive, named));
+        }
+    }
+    let contents = text_of_length("one", 900);
+    let packed = [
+        b"passed over CK".as_slice(),
+        &mszip_frame_of(&contents)[MSZIP_MARK_BYTES..],
+    ]
+    .concat();
+    cases.push((
+        Compression::Mszip,
+        "bytes before a block's mark",
+        cabinet(&[
+            Folder::of(Compression::Mszip, vec![File::new("one", &contents)])
+                .with_packed_frames(vec![packed]),
+        ])
+        .unwrap(),
+        Some(DAMAGED),
+    ));
+    for (compression, what, archive, named) in cases {
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        let named: Vec<&str> = named.into_iter().collect();
+        assert_eq!(native.named, named, "{REQUIREMENT}: {compression:?} {what}");
+        let expected = if named.is_empty() {
+            "clean"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(
+            native.verdict, expected,
+            "{REQUIREMENT}: {compression:?} {what}"
+        );
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            limits_of(&reported[0]).is_empty(),
+            "{REQUIREMENT}: {compression:?} {what}"
+        );
+    }
+}
+
+fn mszip_frame_of(contents: &[u8]) -> Vec<u8> {
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Mszip,
+            vec![File::new("one", contents)],
+        )],
+        &[(0, 0)],
+    )
+    .unwrap();
+    built.bytes[built.layout.blocks_at[0][0] + DATA_HEADER_BYTES..].to_vec()
 }
