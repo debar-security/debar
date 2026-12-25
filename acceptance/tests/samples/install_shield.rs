@@ -13,26 +13,8 @@ use super::{
     text_starting_with,
 };
 
-pub const PACKAGE: Format = Format {
-    name: "installshield-package",
-    samples: |marks| {
-        planted_installshield_packages(marks)
-            .into_iter()
-            .take(1)
-            .collect()
-    },
-    holding: |file| encoded_package(&[EncodedFile::holding("file", file)]),
-    holds_multiples_of: 1,
-    names_what_it_holds: false,
-    beside_others: BesideOthers {
-        what_follows: WhatFollows::ReadOrNamed,
-        unread_behind_another: None,
-        read_only_at_the_end: None,
-        pairs: &[],
-    },
-};
-pub const CABINET: Format = Format {
-    name: "installshield-cabinet",
+pub const FORMAT: Format = Format {
+    name: "install_shield",
     samples: |marks| {
         planted_installshield_cabinets(marks, Edition::FilesInRecords, Packed::InChunks)
             .into_iter()
