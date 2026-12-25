@@ -65,7 +65,7 @@ pub fn links_in(
         PageReading {
             most_decoded_script_bytes: None,
             character_references: references,
-            early_style_end: content.early_style_end(),
+            content,
         },
     );
     let mut collected = LinkCollector::default();

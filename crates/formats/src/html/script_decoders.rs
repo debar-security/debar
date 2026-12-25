@@ -83,6 +83,9 @@ impl Script {
             end = end.saturating_add(1);
         }
         let decoded = self.within_the_decoding_allowance(decoded);
+        self.bytes_decoded = self
+            .bytes_decoded
+            .saturating_add(u64::try_from(decoded.len()).unwrap_or(u64::MAX));
         let mut fresh = Vec::new();
         self.tokenise(&decoded, &mut fresh);
         let start = range.start.min(end);

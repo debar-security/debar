@@ -31,6 +31,7 @@ pub struct PageInChunks<'o> {
     most_bytes_held_by_a_script: usize,
     bytes_read_one_by_one: u64,
     script_bytes_read: u64,
+    script_bytes_decoded: u64,
     places_in_a_script: PlacesInAScript,
     finished: bool,
 }
@@ -96,6 +97,7 @@ impl<'o> PageInChunks<'o> {
             most_bytes_held_by_a_script: 0,
             bytes_read_one_by_one: 0,
             script_bytes_read: 0,
+            script_bytes_decoded: 0,
             places_in_a_script: PlacesInAScript::None,
             finished: false,
         }
@@ -154,6 +156,10 @@ impl<'o> PageInChunks<'o> {
 
     pub const fn script_bytes_read(&self) -> u64 {
         self.script_bytes_read
+    }
+
+    pub const fn script_bytes_decoded(&self) -> u64 {
+        self.script_bytes_decoded
     }
 
     pub const fn is_finished(&self) -> bool {
@@ -372,6 +378,9 @@ impl<'o> PageInChunks<'o> {
         if let Some(open) = self.open_script.take() {
             let written_before = self.scripts.length() > 0;
             let finished = open.script.finish(written_before);
+            self.script_bytes_decoded = self
+                .script_bytes_decoded
+                .saturating_add(finished.bytes_decoded);
             self.a_script_was_cut_by_the_decoding_allowance |=
                 finished.cut_by_the_decoding_allowance;
             self.most_bytes_held_by_a_script = self

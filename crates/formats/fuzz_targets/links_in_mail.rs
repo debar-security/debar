@@ -35,7 +35,14 @@ fn check_the_links_in(text: &[u8]) -> u64 {
     let image = Image::open(compiled_image()).unwrap();
     let work = WorkMeter::unlimited();
     let rules = LinkRules::of(&image, &work).unwrap();
-    for link in links_in(text.to_vec(), CharacterReferences::NamedAndNumeric, ContentBeingScanned::Extra, &work).unwrap() {
+    for link in links_in(
+        text.to_vec(),
+        CharacterReferences::NamedAndNumeric,
+        ContentBeingScanned::Extra,
+        &work,
+    )
+    .unwrap()
+    {
         assert!(link.goes_to.len() <= LONGEST_ADDRESS_HELD);
         assert!(link.shows.len() <= LONGEST_ADDRESS_HELD + 1);
         rules.finding_in(&link, &work).unwrap();

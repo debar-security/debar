@@ -35,13 +35,13 @@ pub trait MadeFromPlaces {
 
 struct Noted<P> {
     place: P,
+    at: u64,
     bytes_held: u64,
 }
 
 pub struct Places<P> {
     noted: Vec<Noted<P>>,
-    noted_at: u64,
-    apart: u64,
+    apart_for_each_byte_held: u64,
     room: GrowingRoom,
     most_bytes_held: Option<u64>,
 }
@@ -50,8 +50,7 @@ impl<P> Places<P> {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             noted: Vec::new(),
-            noted_at: 0,
-            apart: BYTES_BETWEEN_PLACES,
+            apart_for_each_byte_held: BYTES_BETWEEN_PLACES_FOR_EACH_BYTE_A_PLACE_HOLDS,
             room: memory.growing_room(),
             most_bytes_held: memory
                 .most()
@@ -60,46 +59,56 @@ impl<P> Places<P> {
     }
 
     pub fn wants_one_at(&self, at: u64, bytes_held: u64) -> bool {
-        let apart = self
-            .apart
-            .max(bytes_held.saturating_mul(BYTES_BETWEEN_PLACES_FOR_EACH_BYTE_A_PLACE_HOLDS));
-        self.noted.is_empty() || at >= self.noted_at.saturating_add(apart)
+        self.noted
+            .last()
+            .is_none_or(|last| self.is_far_enough_behind(last.at, at, bytes_held))
+    }
+
+    fn is_far_enough_behind(&self, before: u64, at: u64, bytes_held: u64) -> bool {
+        let apart = bytes_held
+            .saturating_add(bytes_of_slots::<P>(1))
+            .saturating_mul(self.apart_for_each_byte_held)
+            .max(BYTES_BETWEEN_PLACES);
+        at >= before.saturating_add(apart)
     }
 
     pub fn the_first_fits(&mut self, at: u64, place: P, bytes_held: u64) -> bool {
-        self.noted_at = at;
+        let place = Noted {
+            place,
+            at,
+            bytes_held,
+        };
         if self.noted.is_empty() {
-            return self.noted_within_the_room(place, bytes_held).is_ok();
+            return self.noted_within_the_room(place).is_ok();
         }
         let mut waiting = place;
-        while let Err(refused) = self.noted_within_its_share(waiting, bytes_held) {
-            if self.noted.len() == 1 {
-                self.apart = self.apart.saturating_mul(2);
-                return true;
+        while let Err(refused) = self.noted_within_its_share(waiting) {
+            self.keep_places_twice_as_far_apart_for_what_they_hold();
+            if !self.wants_one_at(at, bytes_held) {
+                break;
             }
             waiting = refused;
-            self.keep_every_other_place();
         }
         true
     }
 
-    fn noted_within_its_share(&mut self, place: P, bytes_held: u64) -> Result<(), P> {
+    fn noted_within_its_share(&mut self, place: Noted<P>) -> Result<(), Noted<P>> {
         let with_it = self
             .room
             .charged()
-            .saturating_add(self.bytes_added_by(bytes_held));
+            .saturating_add(self.bytes_added_by(place.bytes_held));
         if self.most_bytes_held.is_some_and(|most| with_it > most) {
             return Err(place);
         }
-        self.noted_within_the_room(place, bytes_held)
+        self.noted_within_the_room(place)
     }
 
-    fn noted_within_the_room(&mut self, place: P, bytes_held: u64) -> Result<(), P> {
-        if !self.room.grown_by(self.bytes_added_by(bytes_held)) {
+    fn noted_within_the_room(&mut self, place: Noted<P>) -> Result<(), Noted<P>> {
+        if !self.room.grown_by(self.bytes_added_by(place.bytes_held)) {
             return Err(place);
         }
         self.noted.reserve_exact(self.slots_added());
-        self.noted.push(Noted { place, bytes_held });
+        self.noted.push(place);
         Ok(())
     }
 
@@ -115,14 +124,14 @@ impl<P> Places<P> {
         bytes_held.saturating_add(bytes_of_slots::<P>(self.slots_added()))
     }
 
-    fn keep_every_other_place(&mut self) {
-        let mut kept = false;
-        self.noted.retain(|_| {
-            kept = !kept;
-            kept
-        });
+    fn keep_places_twice_as_far_apart_for_what_they_hold(&mut self) {
+        self.apart_for_each_byte_held = self.apart_for_each_byte_held.saturating_mul(2);
+        for noted in std::mem::take(&mut self.noted) {
+            if self.wants_one_at(noted.at, noted.bytes_held) {
+                self.noted.push(noted);
+            }
+        }
         self.noted.shrink_to_fit();
-        self.apart = self.apart.saturating_mul(2);
         self.room.shrunk_to(
             self.noted
                 .iter()
@@ -338,6 +347,37 @@ mod tests {
             into.extend_from_slice(&[u8::try_from(self.0 % 251).unwrap(); PIECE]);
             self.0 = self.0.saturating_add(1);
             Ok(self.0 <= PIECES)
+        }
+    }
+
+    #[test]
+    fn places_that_hold_much_leave_those_that_hold_little_as_close_as_they_were() {
+        const MOST: u64 = 4 * 1024 * 1024;
+        const LITTLE: u64 = 500;
+        const BEHIND_THE_HEAVY: u64 = 400;
+        let memory = BoundedMemory::bounded_by(Some(MOST));
+        let mut places = Places::within(&memory);
+        let mut at = 0u64;
+        let mut note = |places: &mut Places<u64>, bytes_held: u64| {
+            if places.wants_one_at(at, bytes_held) {
+                assert!(places.the_first_fits(at, at, bytes_held));
+            }
+            at += BYTES_BETWEEN_PLACES;
+        };
+        for _ in 0..BEHIND_THE_HEAVY {
+            note(&mut places, LITTLE);
+        }
+        for heavy in 0..BEHIND_THE_HEAVY {
+            note(&mut places, heavy * BYTES_BETWEEN_PLACES);
+        }
+        for _ in 0..BEHIND_THE_HEAVY {
+            note(&mut places, LITTLE);
+        }
+        assert!(memory.held() <= MOST / SHARE_OF_THE_ROOM_PLACES_KEEP_TO);
+        for light in (0..BEHIND_THE_HEAVY).chain(2 * BEHIND_THE_HEAVY..3 * BEHIND_THE_HEAVY) {
+            let offset = light * BYTES_BETWEEN_PLACES;
+            let nearest = places.last_made_up_to(offset, |place| *place).unwrap();
+            assert_eq!(places.place(nearest), Some(&offset));
         }
     }
 

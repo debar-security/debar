@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use debar_matching::LinkFoundIn;
 
-use crate::context::{CharacterReferences, EarlyStyleEnd, PageReading};
+use crate::context::{CharacterReferences, ContentBeingScanned, PageReading};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
@@ -332,7 +332,7 @@ impl Tag {
 #[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
-    early_style_end: EarlyStyleEnd,
+    content: ContentBeingScanned,
     state: State,
     element: Element,
     space_written: bool,
@@ -371,7 +371,7 @@ impl PageNormaliser {
     pub fn new(without_comments: Output, without_tags: Output, reading: PageReading) -> Self {
         Self {
             references: reading.character_references,
-            early_style_end: reading.early_style_end,
+            content: reading.content,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -969,7 +969,7 @@ impl PageNormaliser {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
                 if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
-                    && self.early_style_end == EarlyStyleEnd::EndsThePage
+                    && self.content == ContentBeingScanned::Required
                 {
                     self.stopped_at_a_style_end = true;
                 }

@@ -8,6 +8,7 @@ const BYTES_HELD_FOR_EACH_TOKEN_BESIDE_IT: usize = 32;
 
 pub struct FinishedScript {
     pub written: Vec<u8>,
+    pub bytes_decoded: u64,
     pub most_bytes_held: usize,
     pub cut_by_the_decoding_allowance: bool,
 }
@@ -19,6 +20,7 @@ pub struct Script {
     pub scopes: Scopes,
     pub current: ScopeId,
     pub decoding_allowance: Option<u64>,
+    pub bytes_decoded: u64,
     pub cut_by_the_decoding_allowance: bool,
 }
 
@@ -31,6 +33,7 @@ impl Script {
             scopes: Scopes::new(),
             current: GLOBAL,
             decoding_allowance,
+            bytes_decoded: 0,
             cut_by_the_decoding_allowance: false,
         }
     }
@@ -55,6 +58,7 @@ impl Script {
                 .bytes_held_with(tokens_before_decoding)
                 .saturating_add(written.capacity().saturating_mul(2)),
             written,
+            bytes_decoded: self.bytes_decoded,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
         }
     }

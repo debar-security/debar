@@ -12,8 +12,8 @@ use crate::made_again::{MadeAgain, MadeFromPlaces, Making, Places, Start};
 use crate::object::Object;
 
 const WORK_OF_NORMALISING_A_BYTE_IN_BYTES: u64 = 1;
-const WORK_OF_NORMALISING_A_BYTE_BY_ITSELF_IN_BYTES: u64 = 12;
-const WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES: u64 = 28;
+const WORK_OF_NORMALISING_A_BYTE_BY_ITSELF_IN_BYTES: u64 = 14;
+pub const WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES: u64 = 28;
 const WORK_OF_KEEPING_A_BYTE_OF_A_STYLE_IN_BYTES: u64 = 2;
 const BYTES_A_PIECE_IS_COPIED_THROUGH: u64 = 4;
 
@@ -240,6 +240,7 @@ impl MakingAForm<'_> {
         let of_scripts = self
             .chunks
             .script_bytes_read()
+            .saturating_add(self.chunks.script_bytes_decoded())
             .saturating_mul(WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES);
         normalised
             .saturating_add(one_by_one)
@@ -283,7 +284,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
-    use crate::context::{CharacterReferences, EarlyStyleEnd};
+    use crate::context::{CharacterReferences, ContentBeingScanned};
     use crate::html::output::Ready;
 
     const PIECES_OF_PAGES: [&str; 40] = [
@@ -357,9 +358,9 @@ mod tests {
 
     fn reading() -> PageReading {
         PageReading {
+            content: ContentBeingScanned::Extra,
             most_decoded_script_bytes: None,
             character_references: CharacterReferences::NamedAndNumeric,
-            early_style_end: EarlyStyleEnd::EndsThePage,
         }
     }
 
@@ -427,6 +428,13 @@ mod tests {
         for seed in 0..24 {
             assert_made_again_as_in_one_pass(&format!("seed {seed}"), &random_page(seed, 400_000));
         }
+    }
+
+    #[test]
+    fn a_style_whose_characters_places_and_the_end_split_is_made_again() {
+        let mut page = format!("<html><style>{}", "\u{20ac}".repeat(100_000)).into_bytes();
+        page.pop();
+        assert_made_again_as_in_one_pass("characters of three bytes", &page);
     }
 
     #[test]
@@ -604,6 +612,27 @@ mod tests {
         let script = work_of_making(format!("<html><script>{}", "a='b'+c; ".repeat(100_000)));
         assert!(words > 900_000 / 2, "{words}");
         assert!(script > words.saturating_mul(3), "{script} against {words}");
+        let packed = work_of_making(format!(
+            "<html>{}",
+            script_packing(&"0 ".repeat(2_000), 200)
+        ));
+        let decoded = work_of_making(format!("<html>{}", script_packing(&"0 ".repeat(2_000), 1)));
+        assert!(
+            packed > decoded.saturating_mul(30),
+            "{packed} against {decoded}"
+        );
+        let tags = work_of_making(format!("<html>{}", "<a><b><i>".repeat(100_000)));
+        assert!(tags > words.saturating_mul(3), "{tags} against {words}");
+        let style = work_of_making(format!("<html><style>{}", "a{b:c}   ".repeat(100_000)));
+        let text = work_of_making(format!("<html><stylo>{}", "a{b:c}   ".repeat(100_000)));
+        assert!(style > text.saturating_mul(2), "{style} against {text}");
+    }
+
+    fn script_packing(words: &str, bytes_of_each_word: usize) -> String {
+        format!(
+            "<script>eval(function(p,a,c,k,e,d){{return p}}('{words}',10,1,'{}'.split('|'),0,{{}}))</script>",
+            "w".repeat(bytes_of_each_word)
+        )
     }
 
     #[test]

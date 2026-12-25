@@ -22,17 +22,22 @@ mod style_text;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
+use debar_matching::ByteWork;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::accounts::AccountsForItself;
 use crate::byte_store::{Production, released_unfinished, write_within};
-use crate::context::{ModuleContext, PageReading, PageScripts, PartOutcome, ViewSizeBound};
+use crate::context::{
+    ContentBeingScanned, ModuleContext, PageReading, PageScripts, PartOutcome, ViewSizeBound,
+};
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
-use crate::html::page_made_again::{Form, PageMadeAgain};
+use crate::html::page_made_again::{
+    Form, PageMadeAgain, WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES,
+};
 use crate::html::page_normaliser::View;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
@@ -704,7 +709,15 @@ fn produce_a_view(
         }
         Normalising::First { .. } | Normalising::Again => None,
     });
+    let mut decoded = 0;
     while chunks.normalise_a_chunk(reread)? {
+        if reading.content == ContentBeingScanned::Extra {
+            charge_text_scripts_decoded_to(
+                page,
+                chunks.script_bytes_decoded().saturating_sub(decoded),
+            )?;
+            decoded = chunks.script_bytes_decoded();
+        }
         let ready = chunks.ready();
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
@@ -729,6 +742,14 @@ fn produce_a_view(
             },
         ],
     })
+}
+
+fn charge_text_scripts_decoded_to(page: &Object<'_>, bytes: u64) -> Result<(), ModuleError> {
+    page.work().charge_bytes_within_the_budget(
+        ByteWork::ConvertedAgain,
+        bytes.saturating_mul(WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES),
+    )?;
+    Ok(())
 }
 
 fn hold_within(
@@ -764,13 +785,13 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
-    use crate::context::{CharacterReferences, EarlyStyleEnd};
+    use crate::context::CharacterReferences;
     use crate::held_bytes::ProducedBytesHeld;
 
     const AS_BY_DEFAULT: PageReading = PageReading {
+        content: ContentBeingScanned::Required,
         most_decoded_script_bytes: None,
         character_references: CharacterReferences::NamedAndNumeric,
-        early_style_end: EarlyStyleEnd::EndsThePage,
     };
 
     fn page() -> Vec<u8> {
@@ -1102,6 +1123,38 @@ Content-transfer-encoding: base64\n\nQUJD"
 
         assert!(charged_for_the_first > 0);
         assert_eq!(charged_for_the_second, charged_for_the_first);
+    }
+
+    #[test]
+    fn text_a_script_decodes_to_is_charged_in_content_found_beyond_the_reference() {
+        let page = format!(
+            "<html><script>eval(function(p,a,c,k,e,d){{return p}}('{}',10,1,'{}'.split('|'),0,{{}}))</script>",
+            "0 ".repeat(1_000),
+            "w".repeat(1_000)
+        );
+        let [required, extra] =
+            [ContentBeingScanned::Required, ContentBeingScanned::Extra].map(|content| {
+                let work = WorkMeter::unlimited();
+                produce_a_view(
+                    &Object::held(page.clone().into_bytes(), work.clone()),
+                    View::WithoutComments,
+                    FIRST,
+                    PageReading {
+                        content,
+                        ..AS_BY_DEFAULT
+                    },
+                    &mut ProducedInMemory::default(),
+                    u64::MAX,
+                    &no_room,
+                )
+                .unwrap();
+                work.spent()
+            });
+
+        assert!(
+            extra > required.saturating_add(1_000_000 / 4),
+            "{extra} against {required}"
+        );
     }
 
     #[test]
