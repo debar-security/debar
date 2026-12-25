@@ -212,6 +212,26 @@ pub fn scan_for_a_comparison_report(
     )
 }
 
+fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<ObjectKind>)> {
+    match role {
+        PartRole::Child {
+            kind,
+            found_by: FoundBy::DebarAlone,
+        } => Some((Arrival::Part, kind)),
+        PartRole::OwnBytesOnlyBeyondTheReference => {
+            Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
+        }
+        PartRole::Child {
+            found_by: FoundBy::TheReference,
+            ..
+        }
+        | PartRole::ChildAnotherPartOpensAs { .. }
+        | PartRole::ReadingOfOtherParts { .. }
+        | PartRole::NormalisedChild
+        | PartRole::View { .. } => None,
+    }
+}
+
 fn scan_stopped_by(
     image: &Image<'_>,
     object: &dyn ObjectBytes,
@@ -2797,24 +2817,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let tables_read = self.tables_read_of_a_part(&part.bytes);
-        let beyond_the_reference = match part.role {
-            PartRole::Child {
-                kind,
-                found_by: FoundBy::DebarAlone,
-            } => Some((Arrival::Part, kind)),
-            PartRole::OwnBytesOnlyBeyondTheReference => {
-                Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
-            }
-            PartRole::Child {
-                found_by: FoundBy::TheReference,
-                ..
-            }
-            | PartRole::ChildAnotherPartOpensAs { .. }
-            | PartRole::ReadingOfOtherParts { .. }
-            | PartRole::NormalisedChild
-            | PartRole::View { .. } => None,
-        };
-        if let Some((arrival, kind)) = beyond_the_reference
+        if let Some((arrival, kind)) = arrival_beyond_the_reference(part.role)
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
