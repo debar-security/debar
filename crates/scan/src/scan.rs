@@ -11,10 +11,11 @@ use debar_formats::{
     ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
     ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
     StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons,
+    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -3383,7 +3384,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
         }
-        if holds_a_format_known_by_its_own_marks(kind) {
+        let was_typed_by_a_mark =
+            first_bytes.is_some() && KINDS_A_MARK_BEHIND_THE_START_GIVES.contains(&kind);
+        if was_typed_by_a_mark || holds_a_format_known_by_its_own_marks(kind) {
             let first_bytes = match first_bytes {
                 Some(read) => read,
                 None => self.first_bytes()?,
@@ -3391,7 +3394,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let bytes = &self.current().bytes;
             if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
                 self.record_left_unscanned(left);
-                if kind != ObjectKind::AutoIt {
+                if !KINDS_A_MARK_BEHIND_THE_START_GIVES.contains(&kind) {
                     return Ok(());
                 }
             }
@@ -5838,13 +5841,14 @@ fn left_unopened_by_its_own_marks(
     first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-    if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt)
-        && let Some(format) = unopened_format(first_bytes)
-    {
+    let starts_as = match unopened_format(first_bytes) {
+        Some(UnopenedFormat::Lha) if KINDS_OF_PLAIN_TEXT.contains(&kind) => None,
+        Some(UnopenedFormat::NullsoftInstaller) if kind == ObjectKind::NullsoftInstaller => None,
+        Some(UnopenedFormat::AutoIt) if kind == ObjectKind::AutoIt => None,
+        starts_as => starts_as,
+    };
+    if let Some(format) = starts_as {
         return Ok(Some(format_left_unopened(format)));
-    }
-    if kind != ObjectKind::BinaryData && !KINDS_OF_PLAIN_TEXT.contains(&kind) {
-        return Ok(None);
     }
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
 }
@@ -5913,6 +5917,17 @@ const KINDS_WHOSE_MODULE_NAMES_THE_VOLUMES_IN_THEM: [ObjectKind; 5] = [
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,
     ObjectKind::BtrfsVolume,
+];
+
+const KINDS_A_MARK_BEHIND_THE_START_GIVES: [ObjectKind; 8] = [
+    ObjectKind::WindowsExecutable,
+    ObjectKind::MasterBootRecord,
+    ObjectKind::Html,
+    ObjectKind::Mail,
+    ObjectKind::NullsoftInstaller,
+    ObjectKind::AutoIt,
+    ObjectKind::InstallShieldMsi,
+    ObjectKind::XmlDataPackage,
 ];
 
 fn holds_a_format_known_by_its_own_marks(kind: ObjectKind) -> bool {

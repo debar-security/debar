@@ -365,6 +365,8 @@ pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanne
             what: "dmg-image",
             cause: NotScannedCause::Encrypted,
         },
+        UnopenedFormat::NullsoftInstaller => not_built("nsis-installer"),
+        UnopenedFormat::AutoIt => not_built("autoit-script"),
     }
 }
 

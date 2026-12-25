@@ -3,7 +3,7 @@ use acceptance::nullsoft_installers::{
 };
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows, numbers_after,
     texts_starting_with_each_marker,
 };
 
@@ -23,24 +23,18 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::Unread,
         unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
         read_only_at_the_end: None,
-        pairs: &[unread_behind("cpio"), unread_behind("xml_documents")],
+        pairs: &[],
     },
 };
 
-const fn unread_behind(first: &'static str) -> Pair {
-    Pair {
-        first,
-        second: "nullsoft_installer",
-        unread: Some(BEHIND_THE_END_OF_ANOTHER),
-    }
-}
+const BYTES_THAT_STAY_LONGER_THAN_THE_FIRST_BYTES_TYPED: usize = 4_000;
 
 const FLAGS_BYTES: usize = 4;
 const LENGTH_WORD_BYTES: usize = 4;
 const STREAM_START_BYTES: usize = 16;
 
 pub fn planted_installer(marks: &Marks, name: &'static str, method: Method) -> Planted {
-    let texts = texts_starting_with_each_marker(marks);
+    let texts = files_starting_with_each_marker(marks);
     let files: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
     let file = installer(&files, method).unwrap();
     let mut at = FIRST_HEADER_BYTES;
@@ -55,7 +49,7 @@ pub fn planted_installer(marks: &Marks, name: &'static str, method: Method) -> P
 }
 
 pub fn planted_solid_installer(marks: &Marks, name: &'static str, method: Method) -> Planted {
-    let texts = texts_starting_with_each_marker(marks);
+    let texts = files_starting_with_each_marker(marks);
     let files: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
     let file = solid_installer(&files, method).unwrap();
     let lengths_at = FLAGS_BYTES + MARK.len();
@@ -72,6 +66,17 @@ pub fn planted_solid_installer(marks: &Marks, name: &'static str, method: Method
         structure.push(end - STREAM_START_BYTES..end);
     }
     planted(marks, name, file, structure)
+}
+
+fn files_starting_with_each_marker(marks: &Marks) -> Vec<Vec<u8>> {
+    let mut files = texts_starting_with_each_marker(marks);
+    let [.., last] = *marks;
+    files.pop();
+    files.push(numbers_after(
+        last,
+        BYTES_THAT_STAY_LONGER_THAN_THE_FIRST_BYTES_TYPED,
+    ));
+    files
 }
 
 fn stream_start_bytes(method: Method) -> usize {
