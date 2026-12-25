@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:41:21Z",
+ "generatedAt": "2026-12-25T05:52:00Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -248,7 +248,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -444,7 +444,7 @@
    "counts": {
     "open": 26,
     "closed14d": 6,
-    "active": 6,
+    "active": 7,
     "waiting": 4
    },
    "measurement": null,
@@ -615,7 +615,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -711,9 +711,20 @@
      "url": "https://github.com/debar-security/debar/issues/990",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 988,
+      "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
+      "url": "https://github.com/debar-security/debar/pull/988",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 991,
@@ -1720,7 +1731,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1883,9 +1894,9 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1904,9 +1915,9 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
