@@ -498,6 +498,41 @@ fn the_table_of_a_disk_is_not_read_again_in_a_partition_that_starts_with_it() {
 }
 
 #[test]
+fn a_sound_partition_is_read_whatever_an_unused_entry_beside_it_says() {
+    const FAR: u32 = 0xc800_0080;
+    let sound = slot(0x83, 40, 2);
+    let is_read = std::slice::from_ref(&(40..42));
+    for (status, first, sectors) in [
+        (0, FAR, 0),
+        (0, FAR, 5),
+        (0, 1, u32::MAX),
+        (0, 0, 7),
+        (1, 0, 0),
+        (1, FAR, 0),
+        (1, FAR, 5),
+        (0x55, u32::MAX, u32::MAX),
+    ] {
+        let unused = Slot {
+            status,
+            ..slot(0, first, sectors)
+        };
+        for slots in [
+            [sound, unused, NOTHING, NOTHING],
+            [unused, sound, NOTHING, NOTHING],
+            [unused, unused, unused, sound],
+        ] {
+            for (at, mark) in [(0, &b""[..]), (0, b"MZ"), (0x202, b"HdrS")] {
+                let mut disk = record_on_a_disk(&slots, &[]);
+                write_at(&mut disk, at, mark);
+                let seen = BOOT_RECORDS.scanned(&disk);
+                let case = format!("{unused:?} in {slots:?}, {mark:?}");
+                assert_each_is_an_object(&seen, &disk, is_read, &case);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_partition_is_read_in_larger_sectors_whatever_the_unused_entries_say() {
     let used = slot(0x83, 2, 2);
     let in_large_sectors = 16..32;
