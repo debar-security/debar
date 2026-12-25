@@ -1455,7 +1455,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
                 continue;
             };
-            let behind = handed_on_by_debar_alone(bytes, Embedding::ObjectOfItsOwn);
+            let behind = handed_on_by_debar_alone(bytes, Embedding::WhatStandsBehindAnEnd);
             if self.handed_on_by_debar_alone(behind)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -2444,7 +2444,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
-                found_inside_another: matches!(self.current().arrival, Arrival::Embedded(_)),
+                found_inside_another: matches!(
+                    self.current().arrival,
+                    Arrival::Embedded(embedding) if embedding.was_found_by_marks_inside_another()
+                ),
                 facts_wanted: self.settings.facts == Facts::Gathered
                     || self.examining_a_certificate_table,
                 records_wanted: self.content_left_unscanned_matters(),

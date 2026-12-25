@@ -167,6 +167,7 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     an_archive_found_behind_an_end_ends_too(&bench, requirement);
     white_space_before_an_archive_hides_nothing(&bench, requirement);
     a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
+    each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
 }
@@ -264,6 +265,37 @@ fn a_disc_behind_white_space_and_zeros_is_never_clean(bench: &Bench, requirement
         seen += 1;
     }
     assert!(seen >= 2, "{requirement}: discs");
+}
+
+fn each_format_behind_an_end_is_opened_as_a_whole_file(bench: &Bench, requirement: &str) {
+    let of = |name: &str| {
+        files_that_tell_their_end()
+            .into_iter()
+            .find(|(of, _)| of.starts_with(name))
+            .unwrap()
+            .1
+    };
+    let script = of("autoit");
+    let scripts = [RTF, &script, &script, &hidden()].concat();
+    let found = bench.scan(&scripts, &[]);
+    assert_eq!(found.detections, [DETECTED], "{requirement}: scripts");
+    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
+    let of_autoit = samples::FORMATS
+        .iter()
+        .find(|format| format.name == "autoit")
+        .unwrap();
+    for planted in (of_autoit.samples)(&marks) {
+        let found = bench.scan(&[RTF, &script, &planted.file].concat(), &[]);
+        assert_eq!(
+            found.detections,
+            [DETECTED],
+            "{requirement}: a script behind a script"
+        );
+    }
+    let mut cut_short = of("7z");
+    cut_short.truncate(cut_short.len() - 8);
+    let found = bench.scan(&[RTF, &cut_short].concat(), &[]);
+    assert_eq!(found.verdict, "incomplete", "{requirement}: a 7z cut short");
 }
 
 fn a_chain_is_followed_to_the_depth_allowed(bench: &Bench, requirement: &str) {

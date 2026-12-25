@@ -27,6 +27,19 @@ pub(crate) enum Embedding {
     MemberToldOfByItsListing(ToldByItsListing),
     ObjectOfItsOwn,
     TheObjectAsAnotherFormat,
+    WhatStandsBehindAnEnd,
+}
+
+impl Embedding {
+    pub(crate) const fn was_found_by_marks_inside_another(self) -> bool {
+        match self {
+            Self::FragmentOfAMemberAPartScanned
+            | Self::InBytesAPartWasScannedFrom
+            | Self::MemberToldOfByItsListing(_)
+            | Self::ObjectOfItsOwn => true,
+            Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
