@@ -10,7 +10,7 @@ const EMPTY_LZMA_FOLDERS: usize = 5_000;
 const TWENTY_MILLISECONDS_OF_WORK: &str = "20";
 
 #[test]
-fn a_seven_zip_archive_of_many_empty_lzma_folders_stops_at_the_scan_time_limit() -> Outcome<()> {
+fn a_seven_zip_archive_of_many_empty_lzma_folders_stops_at_the_scan_work_limit() -> Outcome<()> {
     let directory = scratch_directory("seven-zip-empty-lzma-folders")?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;

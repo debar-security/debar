@@ -235,7 +235,7 @@ fn with_direct_lengths(document: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_time_limit_named() -> Outcome {
+fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_work_limit_named() -> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
     let document = pdf_with_lengths_in_one_large_member(LOOKUPS)?;
@@ -256,7 +256,7 @@ fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_time_limit_
         let stopped = scanned(
             &image,
             &document,
-            &[room, ("limits.scan-time", format!("{half}ms"))],
+            &[room, ("limits.scan-work", format!("{half}ms"))],
         )?;
         assert!(
             stopped
@@ -317,7 +317,7 @@ fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says
 }
 
 #[test]
-fn the_walk_through_one_long_document_object_stops_at_the_scan_time_limit_named() -> Outcome {
+fn the_walk_through_one_long_document_object_stops_at_the_scan_work_limit_named() -> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
     let walked = pdf_with_lengths_in_one_document_object_starting(
@@ -346,7 +346,7 @@ fn the_walk_through_one_long_document_object_stops_at_the_scan_time_limit_named(
         .work_spent
         .div_ceil(work_a_millisecond)
         .saturating_add(1);
-    let limit = [("limits.scan-time", format!("{past_all_but_the_walk}ms"))];
+    let limit = [("limits.scan-work", format!("{past_all_but_the_walk}ms"))];
 
     let without_the_walk = scanned(&image, &not_walked, &limit)?;
     let with_the_walk = scanned(&image, &walked, &limit)?;

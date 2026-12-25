@@ -80,10 +80,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-13.
 
-## PNG pictures whose decoder needs more than memory.picture leaves
+## PNG pictures whose decoder needs more than memory.picture-or-script leaves
 
-- **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
-- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
+- **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture-or-script` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
+- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture-or-script` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture-or-script` decodes it.
 - **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
 - **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
 
@@ -115,20 +115,23 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. These objects' own bytes hold the files they contain, so an archive that does not end the object may be one of those files, already scanned as an object of its own; naming each would report every tar or ZIP holding a RAR file as not wholly scanned. A RAR 1.5 to 4.x end block is optional, and without one nothing shows that the archive ends the object rather than lying inside one of its files. An object found at an offset is searched for RAR archives as part of the object it was found in.
 - **Status**: Not planned. Decided 2026-12-16 ([#367](https://github.com/debar-security/debar/issues/367)).
 
-## Large text and web pages, in one of their views
+## Scripts of a web page too large to normalise within memory.picture-or-script
 
-- **What**: The normalised text of a plain text or script larger than `limits.normalised-text-size`, 20 MiB by default, such as a large log file, and the page without tags of a web page larger than `limits.page-without-tags-size`, 8 MiB by default. Data of no known type whose first bytes could be UTF-16 text counts as text.
-- **What Debar does instead**: The text's own bytes, and the page without its comments and its scripts, are matched as in a smaller file. With nothing detected, the file is reported not wholly scanned, naming the setting, and `debar scan` exits 2 (`specs/setting-bounds.lazyspec.md`; `specs/scan-results.lazyspec.md`, "A File Is Clean, Detected Or Incomplete, And Detected Wins").
-- **Why**: The defaults are the bounds of the scanner whose signatures Debar supports. To have such files scanned whole, raise the setting: `limits.normalised-text-size` up to `limits.file-size` (100 MiB by default), `limits.page-without-tags-size` up to `limits.normalised-page-size` (40 MiB by default). Memory stays within `memory.produced-bytes`; the rest of the view goes to the scan's spill. The time below was measured on one arm64 machine with the official databases, as the median of seven runs of `debar scan` from start to exit:
+- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture-or-script` to make. Normalising takes up to about six times the size of the script and of what it unpacks, or fifteen where they are nearly all declarations, so at the default of 2 GiB no script in a page that `limits.file-size` admits at its default needs that much; a lower setting, or a larger `limits.file-size`, can leave one out.
+- **What Debar does instead**: The page is matched through its other views, its other scripts among them, and the script as it is written is matched in the page without comments. With nothing detected, the file is reported not wholly scanned, with a `not-scanned` finding of `limit` `script` and `setting` `memory.picture-or-script` (`specs/setting-bounds.lazyspec.md`, "memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script").
+- **Why**: A script's tokens and names are held, packed, until it ends, since what a script decodes or unpacks changes what is written before it. Without a bound, a hostile page would take more memory than a scan is promised.
+- **Status**: Not scanned past the setting; a setting decides it.
 
-  | File | At the default | With the setting raised | Private memory |
-  | --- | --- | --- | --- |
-  | log, 25 MiB | 0.44 s | 0.74 s | 1 MiB, then 21 MiB |
-  | log, 100 MiB | 1.11 s | 2.98 s | 1 MiB, then 22 MiB |
-  | web page, 10 MiB | 0.56 s | 0.61 s | 10 MiB, then 15 MiB |
-  | web page, 40 MiB | 2.57 s | 3.30 s | 22 MiB, then 22 MiB |
+## Text a web page's scripts unpack to past the scan work limit
 
-- **Status**: Not scanned at the defaults; a setting decides it.
+- **What**: What the scripts of a web page unpack to, from where unpacking them has used what `limits.scan-work` leaves for it. Only pages whose unpacking, with their `data:` files, does not fit the limit lose anything:
+  - Text unpacked after that point is not matched.
+  - The script unpacking stopped in, and each script after it, is written as it stands, so what follows lies at other offsets than it would unpacked. A signature tied to an offset in the page's scripts, or to their hash, can miss there.
+  - Where the page's `data:` files take all of the limit but what its scripts need, the files not yet scanned are left out, and so is what the scripts would have unpacked to after that.
+  - What is kept back to match the scripts is an estimate, taken from how fast the page itself was matched. It can be up to about nine times too low. Scripts that take far longer to match can use it up, and what is left of them is then not matched. It can also be about five times too high, for text that is dear to match, and unpacking then stops with much of the limit unused: about 6 MB of such scripts, unpacked through four layers, can lose what a quarter of the limit would have unpacked and matched. A script that may hold something to unpack is counted at the most its names and numbers can take once renamed and rewritten, which is about three times what one-letter names take, and more where a page declares long names. A very large page can also use up the limit while it is read a second time to unpack its scripts.
+- **What Debar does instead**: The page without comments, the page without tags and the files in the page's `data:` URIs are matched first, whatever its scripts do, and then its scripts, unpacked as far as the limit allows. Whenever a page's scripts need more unpacking than its first pass gives them, a page that fits the limit included, the `data:` files come before the scripts instead of after them, so a scan that stops at its first detection may report another of the page's detections. The file is reported not wholly scanned, naming `scan-work` (`specs/web-pages.lazyspec.md`, "Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else").
+- **Why**: A short script can unpack to work without end. Raising `limits.scan-work` unpacks more.
+- **Status**: Not scanned past the setting; a setting decides it.
 
 ## Web pages whose normalising stops at a style's end
 

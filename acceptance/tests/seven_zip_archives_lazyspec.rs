@@ -1485,7 +1485,7 @@ fn twenty_thousand_files_of_a_folder_over_a_gibibyte(requirement: &str) -> Outco
         .bytes,
         &["--max-files", "10000"],
     )?;
-    let layout = "a folder over 1 GiB holding 20,000 files, with limits.files at 10,000";
+    let layout = "a folder over 1 GiB holding 20,000 files, with limits.objects at 10,000";
     assert!(members(&found)?.is_empty(), "{requirement}: {layout}");
     let archive = archive_object(&found)?;
     assert_eq!(
@@ -1912,7 +1912,7 @@ fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
         .without_file_checks();
         let input = directory.join("bcj2-failing-early.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-work=1ms"])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };
@@ -1952,7 +1952,7 @@ fn a_later_file_spending_the_scan_time(
         );
         let input = directory.join("scanned-before-decoded-past.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-work=1ms"])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };

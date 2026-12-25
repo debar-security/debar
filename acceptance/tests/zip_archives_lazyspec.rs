@@ -378,7 +378,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
             "{REQUIREMENT}: {case}: {scanned}"
         );
 
-        let left_out = native(&archive, &["--limits.extra-files=0"]);
+        let left_out = native(&archive, &["--limits.extra-content-objects=0"]);
         assert_eq!(
             left_out["verdict"], "incomplete",
             "{REQUIREMENT}: {case}: {left_out}"
@@ -386,7 +386,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
         assert_eq!(
             named_limits(&left_out),
             if proved {
-                &["damaged-structure", "extra-files"][..]
+                &["damaged-structure", "extra-content-objects"][..]
             } else {
                 &["damaged-structure"]
             },
@@ -441,7 +441,7 @@ fn what_the_limits_leave_of_a_damaged_member_is_named(requirement: &str) {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        limits_named_for(b"small", "--limits.extra-files=0"),
+        limits_named_for(b"small", "--limits.extra-content-objects=0"),
         ["damaged-structure"],
         "{requirement}: too few bytes to scan"
     );
@@ -1160,7 +1160,7 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
     let found = scan(&settled, &[]);
     assert_eq!(found["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(named(&found), Vec::<String>::new(), "{REQUIREMENT}");
-    let found = scan(&settled, &["--limits.extra-files=0"]);
+    let found = scan(&settled, &["--limits.extra-content-objects=0"]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(named(&found), ["extra-files"], "{REQUIREMENT}");
     let found = scan(&unsettled, &[]);

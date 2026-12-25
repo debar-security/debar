@@ -1,3 +1,4 @@
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
@@ -152,6 +153,11 @@ impl<'o> Stream<'o> {
             self.buffer.resize(take, 0);
             self.raw.read_at(self.read, &mut self.buffer)?;
             self.read = self.read.saturating_add(take.length_as_offset());
+            self.raw
+                .work()
+                .charge_setup_within_the_budget(SetupWork::TextNormalised {
+                    bytes: take.length_as_offset(),
+                })?;
             self.normaliser.normalise(&self.buffer, into);
         }
         Ok(true)
@@ -199,6 +205,26 @@ mod tests {
             u64::try_from(normalised(&raw, PIECE_OF_THE_PINNED_DATABASES).len()).unwrap()
         );
         assert_eq!(production.length(), ROOM);
+    }
+
+    #[test]
+    fn every_byte_normalised_is_charged_whether_it_is_written_or_not() {
+        const BYTES_FOR_A_UNIT_AT_MOST: u64 = 2;
+        for raw in [b"a", b" ", b"\x80"] {
+            let work = debar_matching::WorkMeter::allowing(u64::from(u32::MAX));
+            let raw = raw.repeat(3 * RAW_READ_BYTES);
+            let bytes = raw.len().length_as_offset();
+            let object = Object::held(raw, work.clone());
+            let piece = PieceLength::of_raw_bytes(PIECE_OF_THE_PINNED_DATABASES).unwrap();
+
+            normalise(&object, piece, &mut ProducedInMemory::default(), u64::MAX).unwrap();
+
+            assert!(
+                work.spent() >= bytes / BYTES_FOR_A_UNIT_AT_MOST,
+                "{} units charged to normalise {bytes} bytes",
+                work.spent()
+            );
+        }
     }
 
     #[test]

@@ -290,7 +290,7 @@ fn more_streams_sharing_sectors_than_may_be_read_again_are_named(
         }
     }
     assert_eq!(
-        scanned.findings_under(&["--limits.extra-size=256KiB"], &document),
+        scanned.findings_under(&["--memory.extra-content=256KiB"], &document),
         ["extra-size"],
         "{requirement}: more shared than may be read again"
     );
@@ -480,7 +480,7 @@ fn a_list_there_is_no_memory_for_is_no_damage(scanned: &Scanned, requirement: &s
         ),
     ]);
     for kibibytes in 1..80 {
-        let memory = format!("--memory.regenerated-reading={kibibytes}KiB");
+        let memory = format!("--memory.container-reading={kibibytes}KiB");
         let findings = scanned.findings_under(&[&memory], &document);
         assert!(
             !findings.contains(&DAMAGED.to_owned()),
@@ -650,7 +650,10 @@ fn an_hwp_5_document_that_needs_a_password_or_a_licence_is_named_as_encrypted() 
                 .contains(&"encrypted-document".to_owned()),
             "{REQUIREMENT}: {flags:#x}"
         );
-        for limit in ["--limits.extra-size=1KiB", "--limits.added-scan-time=0ms"] {
+        for limit in [
+            "--memory.extra-content=1KiB",
+            "--limits.extra-content-work=0ms",
+        ] {
             let findings = scanned.findings_under(&[limit], &document);
             assert!(
                 findings.contains(&"encrypted-document".to_owned()) && findings.len() > 1,

@@ -59,7 +59,7 @@ const LONG_SCAN_BYTES: u64 = 1 << 32;
 const UNBOUNDED_SCAN: [&str; 3] = [
     "--limits.file-size=unbounded",
     "--limits.scan-size=unbounded",
-    "--limits.scan-time=unbounded",
+    "--limits.scan-work=unbounded",
 ];
 
 fn images(
@@ -436,6 +436,19 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         .filter(|(limit, _)| limit == "regular-expression-object-size")
         .count();
     assert_eq!(regular_expression_skips, 2, "{REQUIREMENT}: {each_part}");
+
+    for (setting, value) in [("depth", "0"), ("objects", "1"), ("scan-work", "0ms")] {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(format!("--limits.{setting}={value}"))
+                .arg(&two_parts),
+        )?;
+        let cut = record_for(&records, &two_parts)?;
+        assert!(
+            findings(cut)?.contains(&(setting.to_owned(), Some(format!("limits.{setting}")))),
+            "{REQUIREMENT}: {cut}"
+        );
+    }
     Ok(())
 }
 
@@ -500,12 +513,12 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
     let both = record_for(&records, &archive)?;
     assert_eq!(both["verdict"], "detected", "{REQUIREMENT}");
     assert!(
-        findings(both)?.contains(&("recursion".to_owned(), Some("limits.depth".to_owned()))),
+        findings(both)?.contains(&("depth".to_owned(), Some("limits.depth".to_owned()))),
         "{REQUIREMENT}: {both}"
     );
 
     for (option, limit, setting) in [
-        ("--limits.scan-time=0ms", "scan-time", "limits.scan-time"),
+        ("--limits.scan-work=0ms", "scan-work", "limits.scan-work"),
         ("--limits.file-size=10B", "file-size", "limits.file-size"),
     ] {
         let (_, records) = scanned(debar_scan(&compiled.image)?.arg(option).arg(&clean))?;
@@ -671,7 +684,7 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
             .status
             .code())
     };
-    let scan_time_off = OsStr::new("--limits.scan-time=0ms");
+    let scan_time_off = OsStr::new("--limits.scan-work=0ms");
     for (arguments, expected, why) in [
         (vec![clean.as_os_str()], 0, "clean"),
         (vec![clean.as_os_str(), detected.as_os_str()], 1, "detected"),
@@ -1320,20 +1333,38 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
         };
         write_file(&files.join(format!("file-{index}")), &contents)?;
     }
-    let sorted = |threads: &str| -> Checked<Vec<Value>> {
+    let sorted = |threads: &str, spill_space: &str| -> Checked<Vec<Value>> {
         let (_, mut records) = scanned(
             debar_scan(&compiled.image)?
                 .arg(format!("--threads.scans={threads}"))
+                .arg(format!("--spill.space={spill_space}"))
                 .arg("--matching.every-match=true")
                 .arg(&files),
         )?;
         records.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
         Ok(records)
     };
-    let one = sorted("1")?;
+    let one = sorted("1", "1GiB")?;
     assert_eq!(one.len(), 12, "{REQUIREMENT}");
-    assert_eq!(sorted("4")?, one, "{REQUIREMENT}");
-    assert_eq!(sorted("auto")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("4", "1GiB")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("auto", "1GiB")?, one, "{REQUIREMENT}");
+    let but_for_the_digest = |mut records: Vec<Value>| -> Checked<Vec<Value>> {
+        for record in &mut records {
+            let digest = record
+                .as_object_mut()
+                .and_then(|record| record.remove("settings"));
+            assert!(digest.is_some_and(|digest| digest.is_string()));
+        }
+        Ok(records)
+    };
+    let one = but_for_the_digest(one)?;
+    for threads in ["1", "4", "auto"] {
+        assert_eq!(
+            but_for_the_digest(sorted(threads, "auto")?)?,
+            one,
+            "{REQUIREMENT}: spill.space at auto, {threads} scans at once"
+        );
+    }
     for count in ["0", "4097", "99999999999999999999999"] {
         let refused = output_within(
             debar_scan(&compiled.image)?

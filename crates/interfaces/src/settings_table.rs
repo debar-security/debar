@@ -1,14 +1,11 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
-    DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE,
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
-    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE, DEFAULT_LARGEST_PROGRAM_STATE,
-    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
-    DEFAULT_LONGEST_PROGRAM_TIME, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
-    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
+    DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -21,13 +18,12 @@ use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
-use debar_image::{
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES,
-};
+use debar_image::DEFAULT_PROGRAM_PROOF_DATABASE_STEPS;
 
+use crate::following::Taken;
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
 
-const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
+const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-work` with the rest of the document; disk: none";
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
@@ -119,17 +115,16 @@ impl Scope {
 pub enum SettingId {
     FileSize,
     ScanSize,
-    Files,
+    Objects,
     Depth,
-    ScanTime,
-    CertificateTrustTime,
+    ScanWork,
+    CertificateTrustWork,
     DecodedScriptSize,
-    VbaModuleSize,
     RegularExpressionObjectSize,
     NormalisedPageSize,
     PageWithoutTagsSize,
     NormalisedTextSize,
-    ModuleOutputs,
+    ExcessContainerRecords,
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
@@ -137,20 +132,19 @@ pub enum SettingId {
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
     WholeObjectBytes,
     SecondPassPrograms,
     WaitingCandidates,
     HeldTypeFinds,
     ProducedBytes,
     ReadAhead,
-    SignatureTrust,
-    RegeneratedReading,
+    CertificateTrustMemory,
+    ContainerReading,
     Decoder,
-    ExtraSize,
-    ExtraFiles,
-    AddedScanTime,
-    SolidBlocksKept,
+    ExtraContent,
+    ExtraContentObjects,
+    ExtraContentWork,
+    DecodedSolidArchiveSize,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -158,12 +152,12 @@ pub enum SettingId {
     CertificateValidityTime,
     CertificateTrust,
     ProgramWork,
-    ProgramTime,
+    AllProgramsWork,
     ProgramState,
     ProgramBuffers,
     Programs,
     UnsignedPrograms,
-    PictureMemory,
+    PictureOrScript,
     PictureHashes,
     MatchingState,
     MemoryBudget,
@@ -178,7 +172,6 @@ pub enum SettingId {
     WalkExclude,
     SpillDirectory,
     SpillSpace,
-    SpillMode,
     SpillCheckAtStart,
     ImagePath,
     UpdateDirectory,
@@ -194,11 +187,8 @@ pub enum SettingId {
     Attempts,
     ConnectTimeout,
     ReceiveTimeout,
-    DiskSpace,
     ImageSize,
     KeepPrevious,
-    ProgramProofValues,
-    ProgramProofSteps,
     ProgramProofDatabaseSteps,
     SkipUnsupportedSignatures,
     ConfinementRequired,
@@ -250,7 +240,7 @@ pub struct Setting {
 impl Setting {
     #[must_use]
     pub fn name(&self) -> String {
-        format!("{}.{}", self.scope.name(), self.setting)
+        name_in(self.scope, self.setting)
     }
 
     #[must_use]
@@ -277,12 +267,127 @@ impl Setting {
 
     #[must_use]
     pub fn environment_variable(&self) -> String {
-        format!(
-            "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
-            environment_word(self.scope.name()),
-            environment_word(self.setting)
-        )
+        environment_variable_in(self.scope, self.setting)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingNoLongerTaken {
+    scope: Scope,
+    setting: &'static str,
+    pub instead: &'static str,
+}
+
+impl SettingNoLongerTaken {
+    #[must_use]
+    pub fn name(&self) -> String {
+        name_in(self.scope, self.setting)
+    }
+
+    #[must_use]
+    pub fn environment_variable(&self) -> String {
+        environment_variable_in(self.scope, self.setting)
+    }
+}
+
+pub const SETTINGS_NO_LONGER_TAKEN: [SettingNoLongerTaken; 17] = [
+    SettingNoLongerTaken {
+        scope: Scope::Spill,
+        setting: "mode",
+        instead: "leave it out, since content memory.produced-bytes cannot hold is always kept in the spill",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "regular-expression-instructions-per-step",
+        instead: "use limits.regular-expression-steps, which bounds the instructions too",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "vba-module-size",
+        instead: "leave it out, since the size is fixed at 1GiB",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "disk-space",
+        instead: "use update.download-size, which bounds what is taken from each source",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "program-proof-values",
+        instead: "use update.program-proof-database-steps, of which it is now a fixed share",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "program-proof-steps",
+        instead: "use update.program-proof-database-steps, of which it is now a fixed share",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "files",
+        instead: "use limits.objects, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "scan-time",
+        instead: "use limits.scan-work, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "certificate-trust-time",
+        instead: "use limits.certificate-trust-work, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "module-outputs",
+        instead: "use limits.excess-container-records, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "solid-blocks-kept",
+        instead: "use limits.decoded-solid-archive-size, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "extra-size",
+        instead: "use memory.extra-content, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "extra-files",
+        instead: "use limits.extra-content-objects, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "added-scan-time",
+        instead: "use limits.extra-content-work, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "program-time",
+        instead: "use limits.all-programs-work, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Memory,
+        setting: "regenerated-reading",
+        instead: "use memory.container-reading, its name now",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Memory,
+        setting: "signature-trust",
+        instead: "use memory.certificate-trust, its name now",
+    },
+];
+
+fn name_in(scope: Scope, setting: &str) -> String {
+    format!("{}.{setting}", scope.name())
+}
+
+fn environment_variable_in(scope: Scope, setting: &str) -> String {
+    format!(
+        "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
+        environment_word(scope.name()),
+        environment_word(setting)
+    )
 }
 
 pub const ENVIRONMENT_PREFIX: &str = "DEBAR_";
@@ -296,25 +401,26 @@ pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
 pub const DEFAULT_WALK_ENTRIES: u64 = 10_000_000;
 
-const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
+const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-work`, which every search counts against, bounds the total";
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
-const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 4 to 10 s of processor there, and `limits.program-time` bounds all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
+const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 4 to 10 s of processor there, and `limits.all-programs-work` bounds all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
 
-const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.program-time` bound it; disk: none";
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none";
 
-const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.program-time` at its measured cost";
+const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.all-programs-work` at its measured cost";
 
-const PROGRAM_TIME_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.certificate-trust-time`, and of `limits.added-scan-time` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
+const ALL_PROGRAMS_WORK_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-work` and `limits.certificate-trust-work`, and of `limits.extra-content-work` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
 
-const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.regenerated-reading`, `memory.signature-trust`, `memory.program-state`, `memory.picture` and `limits.extra-size`. Processor and disk: none";
+const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows took 3.3 s to scan through every view and held at most 23 MiB of memory of its own, and pages built to be slow stopped at `limits.scan-work` after 13 to 15 s, measured on one arm64 machine with the official databases; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture-or-script`";
+const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state`, `memory.picture-or-script` and `memory.extra-content`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 91] {
+pub fn settings_table() -> [Setting; 85] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -326,7 +432,7 @@ pub fn settings_table() -> [Setting; 91] {
             does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of one file or one extracted object",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "disk: the spill of one scan can take this much for a view at every other level of `limits.depth`, nine times at the default; processor: time grows with the bytes scanned",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -356,15 +462,15 @@ pub fn settings_table() -> [Setting; 91] {
             does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one scan covers",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "disk: the spill of one scan can take twice this much; processor: time grows with the bytes scanned",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::Files,
+            id: SettingId::Objects,
             scope: Scope::Limits,
-            setting: "files",
+            setting: "objects",
             kind: Kind::Count {
                 unit: "objects",
                 default: Amount::Bounded(DEFAULT_MOST_FILES),
@@ -372,7 +478,7 @@ pub fn settings_table() -> [Setting; 91] {
             does: "The most objects one scan covers, the file itself among them; objects past it are not scanned.",
             bound: Bound::Ceiling {
                 bounds: "the objects one scan covers",
-                sizing: "processor time grows with the objects scanned",
+                sizing: "processor: time grows with the objects scanned; memory: 96 bytes for each object at each level of `limits.depth`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -387,19 +493,19 @@ pub fn settings_table() -> [Setting; 91] {
             does: "The deepest level an extracted object is scanned at, the file itself at level 0; objects nested deeper are not scanned.",
             bound: Bound::Ceiling {
                 bounds: "how deeply extracted objects nest",
-                sizing: "each level holds one more object's state on the scanning thread's stack",
+                sizing: "memory: each level can hold about 19MB at the defaults, for what is found while the objects in it are scanned, and one more object's state on the scanning thread's stack",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::SolidBlocksKept,
+            id: SettingId::DecodedSolidArchiveSize,
             scope: Scope::Limits,
-            setting: "solid-blocks-kept",
+            setting: "decoded-solid-archive-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_SOLID_BLOCKS),
             },
-            does: "The most decoded bytes the solid blocks a scan keeps at once hold together, at every depth. A solid block is a folder of an archive whose files are compressed together, such as a 7z folder or an LZX or Quantum CAB folder: a 7z folder and such a CAB folder are decoded once, as far as each of their files needs when the walk reaches it; its bytes up to the end of the last of its files that can be scanned, by their size against `limits.file-size` and what remains of `limits.scan-size`, are kept in the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, and its files are read from them. A 7z folder whose kept bytes would take the solid blocks kept past this is not decoded and its files are not scanned; an LZX or Quantum CAB folder is kept only as far as fits, and its files kept whole are scanned; either way `solid-blocks-kept` is named among the limits reached for a file left unscanned and the scan is not wholly scanned. The default, 2GiB, holds the largest folder a supported format allows, whatever `limits.scan-size` is.",
+            does: "Together, across all archives, the most decoded bytes of solid blocks one scan keeps at once, at every depth. A solid block is a folder of an archive whose files are compressed together, such as a 7z folder or an LZX or Quantum CAB folder: a 7z folder and such a CAB folder are decoded once, as far as each of their files needs when the walk reaches it; its bytes up to the end of the last of its files that can be scanned, by their size against `limits.file-size` and what remains of `limits.scan-size`, are kept in the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, and its files are read from them. A 7z folder whose kept bytes would take the solid blocks kept past this is not decoded and its files are not scanned; an LZX or Quantum CAB folder is kept only as far as fits, and its files kept whole are scanned; either way `decoded-solid-archive-size` is named among the limits reached for a file left unscanned and the scan is not wholly scanned. The default, 2GiB, holds the largest folder a supported format allows, whatever `limits.scan-size` is.",
             bound: Bound::Ceiling {
                 bounds: "the decoded solid blocks one scan keeps at once",
                 sizing: "the content one scan keeps, in memory up to `memory.produced-bytes` and in its spill beyond it, grows by up to this amount; a lower value costs no processor time, and leaves the files of a larger folder, or of a CAB folder past what fits, unscanned",
@@ -408,13 +514,13 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ScanTime,
+            id: SettingId::ScanWork,
             scope: Scope::Limits,
-            setting: "scan-time",
+            setting: "scan-work",
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. The runs of signature programs count against `limits.program-time` instead, and the content they hand back counts here as any other. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `limits.extra-size`) never counts against it but against `limits.added-scan-time`, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. The runs of signature programs count against `limits.all-programs-work` instead, and the content they hand back counts here as any other. A scan that spends it stops where it is, keeps what it found and names `scan-work` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `memory.extra-content`) never counts against it but against `limits.extra-content-work`, so a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; the setting counts work, not the clock: 300 s of it are about 30 s on a fast processor and 45 to 75 s on a 2.1 GHz cloud server, and the default is that high because an ordinary 60 MB Windows installer of 5,118 files compressed with MSZIP needs about 150 s of it, most of it matching",
@@ -423,16 +529,16 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::CertificateTrustTime,
+            id: SettingId::CertificateTrustWork,
             scope: Scope::Limits,
-            setting: "certificate-trust-time",
+            setting: "certificate-trust-work",
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_CERTIFICATE_TRUST.milliseconds()),
             },
-            does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-time`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
+            does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-work` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-work`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
             bound: Bound::Ceiling {
-                bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-time` allows",
-                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default",
+                bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-work` allows",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-work` and `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -444,7 +550,7 @@ pub fn settings_table() -> [Setting; 91] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
             },
-            does: "The most bytes decoding may add to one script of a web page.",
+            does: "The most bytes decoding may add to one script of a web page. Decoded text past it is left out of the page's scripts, `decoded-script-size` is named among the limits reached, and with nothing detected the page is `incomplete`.",
             bound: Bound::Ceiling {
                 bounds: "the bytes decoding adds to one script",
                 sizing: "a decoded script is held in memory up to `memory.produced-bytes`, and regenerated beyond it",
@@ -453,28 +559,14 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::VbaModuleSize,
-            scope: Scope::Limits,
-            setting: "vba-module-size",
-            kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_VBA_MODULE),
-            },
-            does: "The most bytes one VBA module stream is decompressed into for its module; past it the module has no source, unless that source ends on a 4,096-byte window, when the windows within it are kept.",
-            bound: Bound::Ceiling {
-                bounds: "the bytes one VBA module stream is decompressed into",
-                sizing: "a module's source is held in memory up to `memory.produced-bytes`, and decompressed again beyond it; decompressing counts against `limits.scan-time`",
-            },
-            per_request: PerRequest::Allowed,
-            applies: Applies::Live,
-        },
-        Setting {
             id: SettingId::RegularExpressionObjectSize,
             scope: Scope::Limits,
             setting: "regular-expression-object-size",
-            kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            kind: Kind::Follows {
+                followed: SettingId::FileSize,
+                taken: Taken::SizeOrUnbounded,
             },
-            does: "The largest object regular-expression signatures are matched in; in a larger object they are not.",
+            does: "The largest object regular-expression signatures are matched in. In a larger object that such a signature could match they are not matched, `regular-expression-object-size` is named among the limits reached, and with nothing detected the file is `incomplete`. `auto`, the default, is `limits.file-size`, so every object scanned is matched; a smaller size saves processor time.",
             bound: Bound::Ceiling {
                 bounds: "the bytes regular expressions are matched over",
                 sizing: SCAN_SPEED_SIZING,
@@ -487,12 +579,12 @@ pub fn settings_table() -> [Setting; 91] {
             scope: Scope::Limits,
             setting: "normalised-page-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
+                default: Amount::Unbounded,
             },
-            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
-                sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
+                sizing: LARGE_PAGE_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -502,12 +594,12 @@ pub fn settings_table() -> [Setting; 91] {
             scope: Scope::Limits,
             setting: "page-without-tags-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
+                default: Amount::Unbounded,
             },
-            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made.",
+            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
-                sizing: "matching a page of 10 to 40 MiB through its page without tags as well took 10% to 30% longer, 6 to 18 ms a MiB, measured on one arm64 machine with the official databases; the view is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
+                sizing: LARGE_PAGE_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -517,28 +609,28 @@ pub fn settings_table() -> [Setting; 91] {
             scope: Scope::Limits,
             setting: "normalised-text-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
+                default: Amount::Unbounded,
             },
-            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned.",
+            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
-                sizing: "matching a text of 25 to 100 MiB through its normalised text as well took 1.7 to 2.7 times as long, 12 to 19 ms a MiB, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
+                sizing: "a log of 100 MiB took 1.5 s to scan, 0.9 s without its normalised text, and text built to be slow 3.0 s; the scan held at most 22 MiB of memory of its own, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-work` bounds the work",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ModuleOutputs,
+            id: SettingId::ExcessContainerRecords,
             scope: Scope::Limits,
-            setting: "module-outputs",
+            setting: "excess-container-records",
             kind: Kind::BoundedCount {
-                unit: "outputs",
+                unit: "records",
                 default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
-            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
+            does: "The most records read from the containers of one scan beyond one for each byte of those containers. A record is an archive's listing of one file, a view of a page or text, or a note such as one of damage; the files taken out are counted by `limits.objects` instead. Past it the scan ends incomplete.",
             bound: Bound::Ceiling {
-                bounds: "the outputs format modules hand one scan",
-                sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
+                bounds: "the records read from one scan's containers",
+                sizing: "a record is held only while it is tested, so this bounds no memory; an archive listing more than 100,000 empty files in very few bytes reaches the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -567,10 +659,10 @@ pub fn settings_table() -> [Setting; 91] {
                 unit: "bytes per object byte",
                 default: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             },
-            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures, whatever `limits.scan-time` is; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. Hashing starts only while the scan time limit allows; once started it runs on within this bound even past that limit, and then names `scan-time`. It takes no `unbounded`. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
+            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures, whatever `limits.scan-work` is; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. Hashing starts only while the scan work limit allows; once started it runs on within this bound even past that limit, and then names `scan-work`. It takes no `unbounded`. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
             bound: Bound::Ceiling {
                 bounds: "the bytes hashed for one object's sections",
-                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, from the file or from the bytes its decoding kept, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
+                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, from the file or from the bytes its decoding kept, plus the digests, all counted by `limits.scan-work`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -586,7 +678,7 @@ pub fn settings_table() -> [Setting; 91] {
             does: "How many entries of a Windows program's first icon group are measured for icon signatures; the icons of later entries are not compared, and `icon-group-entries` is named among the limits reached when an entry is left unmeasured, with no limit alert.",
             bound: Bound::Ceiling {
                 bounds: "the icons measured for one Windows program",
-                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
+                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-work`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -656,29 +748,13 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::RegularExpressionInstructionsPerStep,
-            scope: Scope::Limits,
-            setting: "regular-expression-instructions-per-step",
-            kind: Kind::CountFromOne {
-                unit: "instructions",
-                default: Amount::Unbounded,
-            },
-            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions. With `limits.regular-expression-steps` `unbounded` it sets no ceiling, and `limits.scan-time` bounds the search.",
-            bound: Bound::Ceiling {
-                bounds: "the processor work of one backtracking search",
-                sizing: REGULAR_EXPRESSION_WORK_SIZING,
-            },
-            per_request: PerRequest::Allowed,
-            applies: Applies::Live,
-        },
-        Setting {
             id: SettingId::WholeObjectBytes,
             scope: Scope::Memory,
             setting: "whole-object-bytes",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_WHOLE_OBJECT_BYTES),
             },
-            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. The same amount bounds the bytes held back for a signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section: past it, the candidate's bytes are released and read again when it is verified. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
+            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. The same amount bounds the bytes held back for a signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section: past it, the candidate's bytes are released and read again when it is verified. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-work`, so a smaller value can reach the scan work limit sooner, and `scan-work` is then named among the limits reached.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for matching an object whole",
                 sizing: "peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At `unbounded`, an object is held whole, as large as `limits.file-size` lets it be",
@@ -726,10 +802,10 @@ pub fn settings_table() -> [Setting; 91] {
                 unit: "finds",
                 default: Amount::Bounded(DEFAULT_HELD_TYPE_FINDS),
             },
-            does: "The most finds of types acted on at an offset, such as a self-extracting archive's mark, that one object's pattern matching holds at once beyond those recorded within the count of found objects acted on. Finds further back than the longest of the image's type signatures are settled first, keeping only what the scan can act on. Finds recorded within that count never count against it while `limits.files` is bounded; with `limits.files` unbounded they count against it too. When it is full, settling is tried once more and only while it frees at least half of it; past that, further finds are not held, so a mark beyond the count of found objects acted on can go unnamed; `type-finds` is named among the limits reached and the scan is not complete. Detections already found are kept, and a file listed as a false positive is still trusted.",
+            does: "The most finds of types acted on at an offset, such as a self-extracting archive's mark, that one object's pattern matching holds at once beyond those recorded within the count of found objects acted on. Finds further back than the longest of the image's type signatures are settled first, keeping only what the scan can act on. Finds recorded within that count never count against it while `limits.objects` is bounded; with `limits.objects` unbounded they count against it too. When it is full, settling is tried once more and only while it frees at least half of it; past that, further finds are not held, so a mark beyond the count of found objects acted on can go unnamed; `type-finds` is named among the limits reached and the scan is not complete. Detections already found are kept, and a file listed as a false positive is still trusted.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for types found at offsets",
-                sizing: "each held find takes up to about 96 bytes, and the object and each level it nests in hold their own, as they hold up to about 96 bytes for each find within the count of found objects acted on, which `limits.files` bounds, so peak memory per scan grows by up to about 12 MiB for each level up to `limits.depth` at the default; a lower value names the limit sooner on files holding many marks, and costs no processor time or disk. At `unbounded`, the finds held are bounded only by the settling of finds already behind the longest type signature",
+                sizing: "each held find takes up to about 96 bytes, and the object and each level it nests in hold their own, as they hold up to about 96 bytes for each find within the count of found objects acted on, which `limits.objects` bounds, so peak memory per scan grows by up to about 12 MiB for each level up to `limits.depth` at the default; a lower value names the limit sooner on files holding many marks, and costs no processor time or disk. At `unbounded`, the finds held are bounded only by the settling of finds already behind the longest type signature",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -741,7 +817,7 @@ pub fn settings_table() -> [Setting; 91] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, a PDF's decoded streams, object streams, scripts and page text, a web page's views, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-time`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value). A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. A web page's later views that do not fit are each normalised again from the page, once, read outside that allowance and charged to `limits.scan-time` like the page's first normalising. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, a PDF's decoded streams, object streams, scripts and page text, a web page's views, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-work`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value). A lower value can therefore make the scan work limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-work`. A web page's later views that do not fit are each normalised again from the page, once, read outside that allowance and charged to `limits.scan-work` like the page's first normalising. One known exception leaves content out and names `produced-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for produced content",
                 sizing: "peak memory per scan grows by up to this amount, plus up to 384.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks and one sealed chunk), and, once it reads back from its spill, the pages `memory.read-ahead` keeps open with up to 256 bytes of bookkeeping for each 4KiB page: beside this setting, at any value of it, the store works in at most 4.63MiB at the default `memory.read-ahead` and 1,088.4MiB at 1GiB, the largest it takes. At `unbounded`, produced content is held in memory, as large as `limits.file-size` and `limits.scan-size` let it be, and without bound when both are `unbounded`",
@@ -757,18 +833,18 @@ pub fn settings_table() -> [Setting; 91] {
                 least: ReadAhead::LEAST,
                 largest: ReadAhead::LARGEST,
             },
-            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-time`, so a page kept open is never charged its opening twice while the charge counts it as touched, and at most 1GiB. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-time` as `memory.produced-bytes` says.",
+            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-work`, so a page kept open is never charged its opening twice while the charge counts it as touched, and at most 1GiB. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-work` as `memory.produced-bytes` says.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for pages opened from its spill",
-                sizing: "peak memory per scan grows by up to this amount, and by up to 256 bytes of bookkeeping for each 4KiB page, once the scan reads back from its spill, and by nothing for a scan that spills nothing, beside `memory.produced-bytes` and the 384.5KiB the byte store works in: the store works in at most 4.63MiB at the default and 1,088.4MiB at 1GiB, beside `memory.produced-bytes`; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-time` each",
+                sizing: "peak memory per scan grows by up to this amount, and by up to 256 bytes of bookkeeping for each 4KiB page, once the scan reads back from its spill, and by nothing for a scan that spills nothing, beside `memory.produced-bytes` and the 384.5KiB the byte store works in: the store works in at most 4.63MiB at the default and 1,088.4MiB at 1GiB, beside `memory.produced-bytes`; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-work` each",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::SignatureTrust,
+            id: SettingId::CertificateTrustMemory,
             scope: Scope::Memory,
-            setting: "signature-trust",
+            setting: "certificate-trust",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             },
@@ -781,9 +857,9 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::RegeneratedReading,
+            id: SettingId::ContainerReading,
             scope: Scope::Memory,
-            setting: "regenerated-reading",
+            setting: "container-reading",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             },
@@ -803,7 +879,7 @@ pub fn settings_table() -> [Setting; 91] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history the decoders of one scan hold together, at every depth: the MSZIP CAB folders being decoded hold their 32 KiB histories within it, and each 7z folder compressed with PPMd or with BCJ2, and each xz block with more than one filter, holds its history, such as its PPMd model or LZMA2 dictionary, within what the others leave of it, as each LZMA-compressed 7z folder being decoded holds its probability tables, up to 6 MiB, for as long as its files are scanned. A 7z archive holds its header within it while reading and decoding it, and four times what its parsed header is accounted to hold, at most 16 bytes for each header byte, for as long as its files are scanned; an archive whose header does not fit is not scanned, under the `decoder` limit. Any other 7z folder reads its history back from its own decoded content, bounded by `limits.solid-blocks-kept`, and an LZX or Quantum CAB folder holds its whole window, at most 2 MiB, outside this while it decodes and within this while the walk is between its files, a window that does not fit then being dropped and the folder decoded again from its start when its next file needs more; any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. An MSZIP CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A Upack-packed executable is unpacked into one working image, its three sections' room in memory together, or for its two-section forms the second section's address plus the first and second sections' room, and holds beside it the file's prefix or its second section's raw data, whichever is larger; the two must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An FSG-packed executable is decompressed into one working image of its first section's room in memory, and holds its second section's bytes in the file beside it; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An NsPack-packed executable is decoded into one working image of its declared unpacked length, and holds its LZMA decoder's probability table and its stream's bytes beside it; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A MEW-packed executable is unpacked in one working buffer of its empty section's and the next section's rooms in memory together, into which its section's bytes are read and inside which its LZMA probability table lies; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A PESpin-packed executable is unpacked in one working copy of the whole file, beside the 64 KiB at a time it reads to check the file, and each section it decodes, compressed or holding the resources, in a buffer of that section's size in memory beside it; together they must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A Petite-packed executable is unpacked in one working image from its lowest section address to the highest end of a section's raw bytes, into which its sections' bytes are read and inside which its packer's table and streams are decoded; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A yC-packed executable is unpacked in one working copy of the whole file, in which its layers and sections are decrypted in place and from which its unpacked image is cut; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An ASPack-packed executable is unpacked in one working image from address 0 to the highest end of a section in memory, into which its sections' bytes are read and its blocks decoded in place, and holds beside it a copy of the block being decoded with 270 bytes more; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A WWPack32-packed executable is unpacked in one working image from address 0 to the highest end in memory of every section but the last, into which the file's first bytes and its other sections' bytes are read and its blocks decoded in place, and holds beside it its last section's raw bytes and a copy of the block being decoded; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window. A solid file whose window is larger holds the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB, and no setting admits growing from 512 MiB to 1 GiB, which needs 1.5 GiB; a smaller window declared between them does not shrink the one held. A RAR archive's window stays held while the files it holds are scanned, so a RAR archive inside one holds its window within what the outer archive's window leaves: the windows of nested RAR archives, like the histories of the MSZIP CAB folders being decoded, share this one allowance, since they are one machine's memory. Its RAR 1.5 to 4.x decoder holds within it its window, at least 256 KiB and at most 4 MiB (a compressed comment in a RAR 1.5 to 4.x service header, a RAR 2.0 one among them, holds the window its header asks for, up to 8 MiB), its filter memory of a little over 256 KiB, and the PPMd model its PPMd blocks declare, 1 MiB to 256 MiB, which carries from file to file; a file whose window does not fit is not scanned, and one whose PPMd model does not fit is scanned only as far as it decoded, as is each later file that continues that model; either way the solid files after it are not scanned, `decoder` is named and the scan is not wholly scanned. An LHA archive's decoder holds the whole window of the file's method within it while that file is decoded, 2 KiB to 512 KiB; a file whose window does not fit what remains is not scanned, the files after it are, `decoder` is named and the scan is not wholly scanned. A PDF stream filter whose first attempt fails holds the input that attempt read, to read it again from its second line, within what remains of this beside the decoder memory already held; input that does not fit is let go and the filters before it are decoded again from the stream's start, charged to `limits.scan-time`, so nothing is left out and no limit is named. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
+            does: "The most history the decoders of one scan hold together, at every depth: the MSZIP CAB folders being decoded hold their 32 KiB histories within it, and each 7z folder compressed with PPMd or with BCJ2, and each xz block with more than one filter, holds its history, such as its PPMd model or LZMA2 dictionary, within what the others leave of it, as each LZMA-compressed 7z folder being decoded holds its probability tables, up to 6 MiB, for as long as its files are scanned. A 7z archive holds its header within it while reading and decoding it, and four times what its parsed header is accounted to hold, at most 16 bytes for each header byte, for as long as its files are scanned; an archive whose header does not fit is not scanned, under the `decoder` limit. Any other 7z folder reads its history back from its own decoded content, bounded by `limits.decoded-solid-archive-size`, and an LZX or Quantum CAB folder holds its whole window, at most 2 MiB, outside this while it decodes and within this while the walk is between its files, a window that does not fit then being dropped and the folder decoded again from its start when its next file needs more; any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. An MSZIP CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A Upack-packed executable is unpacked into one working image, its three sections' room in memory together, or for its two-section forms the second section's address plus the first and second sections' room, and holds beside it the file's prefix or its second section's raw data, whichever is larger; the two must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An FSG-packed executable is decompressed into one working image of its first section's room in memory, and holds its second section's bytes in the file beside it; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An NsPack-packed executable is decoded into one working image of its declared unpacked length, and holds its LZMA decoder's probability table and its stream's bytes beside it; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A MEW-packed executable is unpacked in one working buffer of its empty section's and the next section's rooms in memory together, into which its section's bytes are read and inside which its LZMA probability table lies; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A PESpin-packed executable is unpacked in one working copy of the whole file, beside the 64 KiB at a time it reads to check the file, and each section it decodes, compressed or holding the resources, in a buffer of that section's size in memory beside it; together they must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A Petite-packed executable is unpacked in one working image from its lowest section address to the highest end of a section's raw bytes, into which its sections' bytes are read and inside which its packer's table and streams are decoded; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A yC-packed executable is unpacked in one working copy of the whole file, in which its layers and sections are decrypted in place and from which its unpacked image is cut; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. An ASPack-packed executable is unpacked in one working image from address 0 to the highest end of a section in memory, into which its sections' bytes are read and its blocks decoded in place, and holds beside it a copy of the block being decoded with 270 bytes more; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A WWPack32-packed executable is unpacked in one working image from address 0 to the highest end in memory of every section but the last, into which the file's first bytes and its other sections' bytes are read and its blocks decoded in place, and holds beside it its last section's raw bytes and a copy of the block being decoded; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window. A solid file whose window is larger holds the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB, and no setting admits growing from 512 MiB to 1 GiB, which needs 1.5 GiB; a smaller window declared between them does not shrink the one held. A RAR archive's window stays held while the files it holds are scanned, so a RAR archive inside one holds its window within what the outer archive's window leaves: the windows of nested RAR archives, like the histories of the MSZIP CAB folders being decoded, share this one allowance, since they are one machine's memory. Its RAR 1.5 to 4.x decoder holds within it its window, at least 256 KiB and at most 4 MiB (a compressed comment in a RAR 1.5 to 4.x service header, a RAR 2.0 one among them, holds the window its header asks for, up to 8 MiB), its filter memory of a little over 256 KiB, and the PPMd model its PPMd blocks declare, 1 MiB to 256 MiB, which carries from file to file; a file whose window does not fit is not scanned, and one whose PPMd model does not fit is scanned only as far as it decoded, as is each later file that continues that model; either way the solid files after it are not scanned, `decoder` is named and the scan is not wholly scanned. An LHA archive's decoder holds the whole window of the file's method within it while that file is decoded, 2 KiB to 512 KiB; a file whose window does not fit what remains is not scanned, the files after it are, `decoder` is named and the scan is not wholly scanned. A PDF stream filter whose first attempt fails holds the input that attempt read, to read it again from its second line, within what remains of this beside the decoder memory already held; input that does not fit is let go and the filters before it are decoded again from the stream's start, charged to `limits.scan-work`, so nothing is left out and no limit is named. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
             bound: Bound::Ceiling {
                 bounds: "the decoder history the MSZIP CAB folders being decoded hold together, the history the 7z folders compressed with PPMd or BCJ2 and the xz blocks with more than one filter hold, the probability tables of the LZMA-compressed 7z folders being decoded, the window a RAR archive's RAR 5 decoder holds, the window, filter memory and PPMd model its RAR 1.5 to 4.x decoder holds, the working image and packed data a UPX-packed executable holds while it is unpacked, with its LZMA probability tables, and the working image and file bytes a Upack-, FSG- or NsPack-packed executable holds while it is unpacked, with NsPack's probability table, the working buffer a MEW-packed executable is unpacked in, and the working copy of the file, the 64 KiB it reads at a time to check the file and the buffer of each section it decodes that a PESpin-packed executable holds, the working image a Petite-packed executable is unpacked in, the working copy of the file a yC-packed executable is decrypted in, the working image and block copy an ASPack-packed executable is unpacked with, and the working image, last section's raw bytes and block copy a WWPack32-packed executable is unpacked with, alone or inside them, the window an LHA archive's decoder holds while it decodes a file, and the input a PDF stream filter whose first attempt failed holds to read it again",
                 sizing: "peak memory per scan grows by up to this amount for the MSZIP CAB folders, the RAR archives and the UPX-, Upack-, FSG-, NsPack-, MEW-, Petite-, PESpin-, yC-, ASPack- and WWPack32-packed executables being decoded or unpacked together, a packed executable on its own as well as one inside them, and the 7z folders compressed with PPMd or BCJ2 and the xz blocks with more than one filter, nested ones included: one allowance for the whole scan, so nesting never multiplies it, independent of `memory.produced-bytes`; the image an unpacked executable is rebuilt into is held within `memory.produced-bytes`, not this",
@@ -812,48 +888,54 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ExtraSize,
-            scope: Scope::Limits,
-            setting: "extra-size",
+            id: SettingId::ExtraContent,
+            scope: Scope::Memory,
+            setting: "extra-content",
             kind: Kind::BoundedSize {
                 default: DEFAULT_MOST_EXTRA_BYTES_HELD,
                 largest: MOST_EXTRA_BYTES_HELD_TAKEN,
             },
-            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference.md` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-size` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference.md` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for extra content",
-                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.added-scan-time` bounds",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.extra-content-work` bounds",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ExtraFiles,
+            id: SettingId::ExtraContentObjects,
             scope: Scope::Limits,
-            setting: "extra-files",
-            kind: Kind::BoundedCount {
-                unit: "objects",
-                default: DEFAULT_MOST_EXTRA_FILES,
+            setting: "extra-content-objects",
+            kind: Kind::Follows {
+                followed: SettingId::Objects,
+                taken: Taken::Count {
+                    unit: "objects",
+                    default: DEFAULT_MOST_EXTRA_FILES,
+                },
             },
-            does: "The most objects of extra content (see `limits.extra-size`) one scan covers; objects past it are not scanned, `extra-files` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.files`. It takes no `unbounded`.",
+            does: "The most objects of extra content (see `memory.extra-content`) one scan covers; objects past it are not scanned, `extra-content-objects` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.objects`. `auto`, the default, is `limits.objects`, or 10,000 where that is `unbounded`. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the objects of extra content one scan covers",
-                sizing: "processor time grows with the objects scanned, within `limits.added-scan-time`",
+                sizing: "processor: grows with the objects scanned, within `limits.extra-content-work`; memory: 96 bytes for each object at each level of `limits.depth`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::AddedScanTime,
+            id: SettingId::ExtraContentWork,
             scope: Scope::Limits,
-            setting: "added-scan-time",
-            kind: Kind::BoundedDuration {
-                default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+            setting: "extra-content-work",
+            kind: Kind::Follows {
+                followed: SettingId::ScanWork,
+                taken: Taken::Duration {
+                    default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+                },
             },
-            does: "The work one scan may do on extra content (see `limits.extra-size`), measured as `limits.scan-time` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-time`, and required content's never against this, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together. Extra content left when it is spent is not scanned, `added-scan-time` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The work one scan may do on extra content (see `memory.extra-content`), measured as `limits.scan-work` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-work`, and required content's never against this, so a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together. Extra content left when it is spent is not scanned, `extra-content-work` is named among the limits reached and the scan is not wholly scanned. `auto`, the default, is `limits.scan-work`, or 120s where that is `unbounded`. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the processor work one scan does on extra content",
-                sizing: "the work allowed is the same on every machine; a scan with extra content can take up to this much longer than `limits.scan-time` alone allows",
+                sizing: "the work allowed is the same on every machine; a scan with extra content can take up to this much longer than `limits.scan-work` alone allows",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -928,7 +1010,7 @@ pub fn settings_table() -> [Setting; 91] {
                 unit: "units",
                 default: Amount::Bounded(DEFAULT_MOST_PROGRAM_WORK),
             },
-            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle, with two more for each read of the object and four for each write of content. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.program-time`, which counts two units for every unit of program work.",
+            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle, with two more for each read of the object and four for each write of content. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.all-programs-work`, which counts two units for every unit of program work.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one signature program's run",
                 sizing: PROGRAM_WORK_SIZING,
@@ -937,16 +1019,16 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ProgramTime,
+            id: SettingId::AllProgramsWork,
             scope: Scope::Limits,
-            setting: "program-time",
+            setting: "all-programs-work",
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_PROGRAM_TIME.milliseconds()),
             },
-            does: "The work all the signature programs of one scan may do together, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it, two units for every unit of program work. Once it is spent, the run under way stops, and it and every program that would still run are skipped, each named as not scanned with cause `limit`, and `program-time` is named among the limits reached, so a file with nothing detected was not wholly scanned; everything else in the file is still scanned. Programs never draw on `limits.scan-time`, so none of them can keep the rest of a file from being scanned, but by handing back content, which counts there as any other.",
+            does: "The work all the signature programs of one scan may do together, converted from this time by the same fixed rate as `limits.scan-work` and counted apart from it, two units for every unit of program work. Once it is spent, the run under way stops, and it and every program that would still run are skipped, each named as not scanned with cause `limit`, and `all-programs-work` is named among the limits reached, so a file with nothing detected was not wholly scanned; everything else in the file is still scanned. Programs never draw on `limits.scan-work`, so none of them can keep the rest of a file from being scanned, but by handing back content, which counts there as any other.",
             bound: Bound::Ceiling {
-                bounds: "the processor work of all the signature programs one scan runs, beside the work `limits.scan-time` allows",
-                sizing: PROGRAM_TIME_SIZING,
+                bounds: "the processor work of all the signature programs one scan runs, beside the work `limits.scan-work` allows",
+                sizing: ALL_PROGRAMS_WORK_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -1003,16 +1085,16 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::PictureMemory,
+            id: SettingId::PictureOrScript,
             scope: Scope::Memory,
-            setting: "picture",
+            setting: "picture-or-script",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PICTURE),
             },
-            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a baseline JPEG whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time, and so is a progressive one once all its scans are read, with every component's coefficients held, two bytes a sample. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
+            does: "The most memory one scan may hold to decode a picture for its fingerprint or to normalise one script of a web page, whichever needs more: it never does both at once. Decoding a picture holds the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a baseline JPEG whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time, and so is a progressive one once all its scans are read, with every component's coefficients held, two bytes a sample. What a picture needs is computed from its header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on. Normalising a script holds its tokens, names and strings, and those of what it unpacks, up to about six times their size, or fifteen where they are nearly all declarations; a script that would need more is left out of the page's views, `script` is named, and the rest of the page is matched.",
             bound: Bound::Ceiling {
-                bounds: "the memory one picture's decoding holds",
-                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
+                bounds: "the memory one picture's decoding, or one web page script's normalising, holds",
+                sizing: "peak memory per scan grows by up to this amount while a picture is decoded or a script normalised, and by nothing once that is done: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, and its decoder at most what is left of this amount; a script counts as up to about six times its size with what it unpacks, or fifteen where it is nearly all declarations, so the default holds any script of up to about 130 MiB and 64MiB any of up to about 4 MiB; processor: a picture is charged to `limits.scan-work` before it is decoded, per pixel, per row and per term of its shrinking",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1050,7 +1132,7 @@ pub fn settings_table() -> [Setting; 91] {
             scope: Scope::Matching,
             setting: "picture-hashes",
             kind: Kind::Switch { default: true },
-            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
+            does: "Decodes pictures (PNG, GIF, JPEG, TIFF and BMP) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -1178,7 +1260,7 @@ pub fn settings_table() -> [Setting; 91] {
             scope: Scope::Spill,
             setting: "space",
             kind: Kind::SpillSpace,
-            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the scans `threads.scans` runs at once, in whole steps. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can take `threads.scans` times it together.",
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the most scans that can run at once, in whole steps: `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can together take it once for each of them: at `auto` never more than 7/8 of the free space, since no more scans run at once than that holds, and with a size up to `threads.scans` times it.",
             bound: Bound::Ceiling {
                 bounds: "the disk one scan's spill takes",
                 sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; each scan running at once has its own, so the disk for all of them is `threads.scans` times it; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
@@ -1187,24 +1269,11 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::SpillMode,
-            scope: Scope::Spill,
-            setting: "mode",
-            kind: Kind::SpillMode,
-            does: "Where a scan keeps the produced content `memory.produced-bytes` cannot hold: `temp-file` seals it into the scan's spill in `spill.directory`, within `spill.space`, so it is produced once. It takes only `temp-file`.",
-            bound: Bound::Ceiling {
-                bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
-                sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
             id: SettingId::SpillCheckAtStart,
             scope: Scope::Spill,
             setting: "check-at-start",
             kind: Kind::Switch { default: false },
-            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each of the most scans that can run at once under `threads.scans` and `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1319,10 +1388,10 @@ pub fn settings_table() -> [Setting; 91] {
                 default: DEFAULT_DOWNLOAD_SIZE,
                 largest: LARGEST_DOWNLOAD_SIZE,
             },
-            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update.",
+            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update. `update.own-databases` is a source of its own, and is given as much again.",
             bound: Bound::Ceiling {
                 bounds: "the bytes taken in from one source folder",
-                sizing: "each file taken is held in memory while it is verified",
+                sizing: "memory: each file taken is held while it is verified; disk: the private staging folder holds what every source gave until the update ends",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1415,19 +1484,6 @@ pub fn settings_table() -> [Setting; 91] {
             applies: Applies::AtRestart,
         },
         Setting {
-            id: SettingId::DiskSpace,
-            scope: Scope::Update,
-            setting: "disk-space",
-            kind: Kind::DiskSpace,
-            does: "The most bytes `debar update` writes to its private staging folder, every file it takes from one source together; more fails the update. `auto` is `update.download-size` plus `update.image-size`, the downloads' sizes plus one image.",
-            bound: Bound::Ceiling {
-                bounds: "the bytes in the staging folder",
-                sizing: "the staging folder is removed when the update ends",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
             id: SettingId::ImageSize,
             scope: Scope::Update,
             setting: "image-size",
@@ -1435,7 +1491,7 @@ pub fn settings_table() -> [Setting; 91] {
                 default: DEFAULT_IMAGE_SIZE,
                 largest: LARGEST_IMAGE_SIZE,
             },
-            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Keep it no larger than `image.largest-copied` where the image is copied before it is mapped, or an image the update accepts could be refused at start.",
+            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Where the image is copied before it is mapped, `image.largest-copied` follows it at `auto`; given a size of its own, keep it no smaller than this, or an image the update accepts could be refused at start.",
             bound: Bound::Ceiling {
                 bounds: "the size of each file the compile writes, the image among them",
                 sizing: "the official databases compile to an image of about 493MiB; each generation holds one image",
@@ -1470,39 +1526,7 @@ pub fn settings_table() -> [Setting; 91] {
             does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless `image.check-interval` is at most a tenth of it. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
             bound: Bound::Ceiling {
                 bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
-                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
-            id: SettingId::ProgramProofValues,
-            scope: Scope::Update,
-            setting: "program-proof-values",
-            kind: Kind::BoundedCount {
-                unit: "known values",
-                default: DEFAULT_PROGRAM_PROOF_VALUES,
-            },
-            does: "How many known values the compiler's proof that a signature program is inert may hold at once. A program whose proof would hold more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
-            bound: Bound::Ceiling {
-                bounds: "the memory of one program's proof, while the compile runs",
-                sizing: "memory: about 40 bytes for each known value held, so the default holds about 2.5MiB for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,540; processor: none beyond the steps `update.program-proof-steps` bounds; disk: none",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
-            id: SettingId::ProgramProofSteps,
-            scope: Scope::Update,
-            setting: "program-proof-steps",
-            kind: Kind::BoundedCount {
-                unit: "steps for each instruction",
-                default: DEFAULT_PROGRAM_PROOF_STEPS,
-            },
-            does: "How many steps the compiler's proof that a signature program is inert may take for each instruction of the program. A program whose proof would take more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
-            bound: Bound::Ceiling {
-                bounds: "the processor time of one program's proof, while the compile runs",
-                sizing: "processor: a step is one instruction folded or one known value copied or compared; the official databases' longest proof takes 2,601 steps and all of theirs 14,517, a few milliseconds; memory: none beyond `update.program-proof-values`; disk: none",
+                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so where a new image is published every 2 hours the default keeps about three more images; memory and processor: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1515,10 +1539,10 @@ pub fn settings_table() -> [Setting; 91] {
                 unit: "steps",
                 default: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
             },
-            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. A program whose proof would pass what is left is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. Each program's proof is given fixed shares of it, so that one hostile program cannot take it all: 1/64 of it in all, 1/262,144 of it for each instruction of the program, and as many known values held at once as 1/1,024 of it. A program whose proof would pass its share, or what is left, is not proven inert, and a scan names it where it could have run, as a program left unrun.",
             bound: Bound::Ceiling {
                 bounds: "the processor time the proofs of one database file take, while the compile runs",
-                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
+                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all, the longest 2,601; memory: about 40 bytes for each known value held, 2.5MiB at the default for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,797; disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1562,11 +1586,14 @@ pub fn settings_table() -> [Setting; 91] {
             id: SettingId::ImageLargestCopied,
             scope: Scope::Image,
             setting: "largest-copied",
-            kind: Kind::BoundedSize {
-                default: DEFAULT_LARGEST_IMAGE_COPIED,
-                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            kind: Kind::Follows {
+                followed: SettingId::ImageSize,
+                taken: Taken::Size {
+                    default: DEFAULT_LARGEST_IMAGE_COPIED,
+                    largest: LARGEST_IMAGE_COPIED_TAKEN,
+                },
             },
-            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. `auto`, the default, is the larger of 4GiB and `update.image-size`, so an image the updater accepts is never too large to copy. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, twice that while it takes a newer image and scans still hold the older one, and copying takes time in proportion to the image's size",

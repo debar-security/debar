@@ -135,7 +135,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 ## An Encrypted RAR File Is Tested And Not Scanned
 
 - An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
-- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-files=0` leaves them unscanned.
+- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-content-objects=0` leaves them unscanned.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
 - An encrypted file a size limit refuses names `encrypted` as well as that limit.
@@ -160,7 +160,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A header whose checksum fails is read all the same, and the damage is named.
 - A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
-- It is named together with `scan-time` when the scan-time limit is also reached.
+- It is named together with `scan-work` when the scan work limit is also reached.
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.
 - A packed or declared size with its top bit set is tested against container signatures as it is stored, is scanned as 0, and the damage is named.

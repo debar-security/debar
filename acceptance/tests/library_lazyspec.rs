@@ -454,7 +454,9 @@ fn bare(written: &WrittenValue) -> String {
 
 fn bounded(setting: &Setting) -> Value {
     match setting.kind.default_value() {
-        Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1000)),
+        Value::Amount(Amount::Unbounded) | Value::OfAnotherSetting => {
+            Value::Amount(Amount::Bounded(1000))
+        }
         bounded => bounded,
     }
 }
@@ -813,7 +815,7 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
         matches!(&moment, Err(PerScanRefusal::NotSettablePerScan { name }) if name == "matching.certificate-validity-time"),
         "{REQUIREMENT}: matching.certificate-validity-time was taken for one scan"
     );
-    for trust_bound in ["limits.certificate-trust-time", "memory.signature-trust"] {
+    for trust_bound in ["limits.certificate-trust-work", "memory.certificate-trust"] {
         assert!(
             settings_table()
                 .iter()
@@ -1201,7 +1203,7 @@ const NOTHING_BOUNDS_ITS_SCAN: [(&str, &str); 4] = [
     ("threads.scans", "1"),
     ("limits.file-size", "unbounded"),
     ("limits.scan-size", "unbounded"),
-    ("limits.scan-time", "unbounded"),
+    ("limits.scan-work", "unbounded"),
 ];
 
 fn stopped_kind(record: &Json) -> Option<&str> {

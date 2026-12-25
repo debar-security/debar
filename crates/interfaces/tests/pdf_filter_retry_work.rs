@@ -113,7 +113,7 @@ fn scanned(
 }
 
 #[test]
-fn filters_rebuilt_for_a_retry_memory_decoder_cannot_hold_are_charged_and_stop_at_the_scan_time_limit_named()
+fn filters_rebuilt_for_a_retry_memory_decoder_cannot_hold_are_charged_and_stop_at_the_scan_work_limit_named()
 -> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
@@ -143,7 +143,7 @@ fn filters_rebuilt_for_a_retry_memory_decoder_cannot_hold_are_charged_and_stop_a
             .div_ceil(work_a_millisecond)
             .saturating_add(1)
     );
-    let limit = ("limits.scan-time", past_the_held_retries.as_str());
+    let limit = ("limits.scan-work", past_the_held_retries.as_str());
 
     let held_within_the_limit = scanned(&image, &document, &[room(AMPLE_DECODER_MEMORY), limit])?;
     let rebuilt_within_the_limit = scanned(&image, &document, &[room(NO_ROOM), limit])?;

@@ -8,10 +8,10 @@ use debar_formats::{
     PartOutcome, PartRole, PartSource, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld,
     Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart,
     ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint, bytes_held_by,
-    executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
+    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
+    Stage, StoreError, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
     holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in, office_document_in_xml,
     program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
     stands_unopened, unopened_format,
@@ -575,7 +575,6 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
@@ -585,6 +584,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => false,
     }
 }
@@ -758,6 +758,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.settings.matching == Matching::FirstMatch
             && (!self.reported.is_empty()
                 || self.layers.top_level().verdict() != Verdict::NothingFound)
+    }
+
+    const fn a_first_match_was_made(&self) -> bool {
+        matches!(self.settings.matching, Matching::FirstMatch) && !self.reported.is_empty()
     }
 
     fn extra_content_left_for_the_spent_scan_time(&mut self) {
@@ -958,11 +962,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         matched_as: ObjectKind,
         bytes: Object<'o>,
+        room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         if bytes.length() == 0 {
             return Ok(Child::Scanned);
         }
-        if let Some(refused) = self.refused_at_the_push(bytes.length())? {
+        if let Some(refused) = self.view_refused_at_the_push(bytes.length(), room)? {
             return Ok(refused);
         }
         let of = self.current().id;
@@ -993,7 +998,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
-        let Err(limit) = self.admission_a_level_below(length) else {
+        self.refused_unless(self.admission_a_level_below(length))
+    }
+
+    fn view_refused_at_the_push(
+        &mut self,
+        length: u64,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Option<Child>, ScanFailure> {
+        let admitted = room
+            .room()
+            .admit(length)
+            .and_then(|()| self.ledger.admits_a_level_below(self.current().depth));
+        self.refused_unless(admitted)
+    }
+
+    fn refused_unless(
+        &mut self,
+        admitted: Result<(), Limit>,
+    ) -> Result<Option<Child>, ScanFailure> {
+        let Err(limit) = admitted else {
             return Ok(None);
         };
         Ok(Some(match self.limit_reached(limit)? {
@@ -1517,6 +1541,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
+            let handled = self.gone_on_with_what_was_set_aside(handled, &mut run, &room);
             self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
             if let Stepped::Ended(flow) = handled? {
                 drop(parts);
@@ -1529,6 +1554,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(flow);
             }
         }
+    }
+
+    fn gone_on_with_what_was_set_aside(
+        &self,
+        handled: Result<Stepped<()>, ScanFailure>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Stepped<()>, ScanFailure> {
+        let ended = matches!(handled, Ok(Stepped::Ended(Flow::Abort)));
+        if ended && room.only_what_is_set_aside_is_left() && !self.a_first_match_was_made() {
+            run.last_part = Some(PartOutcome::StoppedByWhatIsSetAside);
+            return Ok(Stepped::On(()));
+        }
+        handled
     }
 
     fn added_scan_time_named_beside(
@@ -1610,12 +1649,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                flow_after_a_part(self.part_of_a_module_scanned(part, run)?)
+                flow_after_a_part(self.part_of_a_module_scanned(part, run, room)?)
             }
             Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
                 Settlement::Part(part) => {
                     let speaks_for_its_place = part.is_read_as_any_other_reading_of_its_place();
-                    let child = self.part_of_a_module_scanned(part, run)?;
+                    let child = self.part_of_a_module_scanned(part, run, room)?;
                     if child.is_scanned_or_answered_for_by_the_queue()
                         && let Some(place) = owed.settled_by_a_part_the_scan_took()
                         && speaks_for_its_place
@@ -1691,6 +1730,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         part: Part<'o>,
         run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let child = if matches!(
             part.role,
@@ -1701,7 +1741,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             Child::Aborted
         } else {
-            self.part_scanned_or_contained(part)?
+            self.part_scanned_or_contained(part, room)?
         };
         run.last_part = child.of_part_in(self.current());
         if !child.is_scanned_or_answered_for_by_the_queue() {
@@ -2207,6 +2247,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Content::Extra => ContentBeingScanned::Extra,
             })
             .read_as_told_by(self.current().arrival.listing())
+            .holding_a_script_within(self.settings.limits.most_held_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
             } else {
@@ -2324,10 +2365,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 (
                     Flow::Abort,
-                    Reached::Alerting(_) | Reached::Silently(_) | Reached::BeyondTheReference(_),
+                    Reached::Alerting(_)
+                    | Reached::Silently(_)
+                    | Reached::CuttingShort(_)
+                    | Reached::BeyondTheReference(_),
                 ) => Flow::Abort,
                 (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
                 (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
+                (Flow::Continue, Reached::CuttingShort(limit)) => {
+                    self.record_the_limit(self.as_reached(limit));
+                    Flow::Continue
+                }
                 (Flow::Continue, Reached::BeyondTheReference(limit)) => {
                     self.limit_reached_beyond_the_reference(limit)
                 }
@@ -2361,8 +2409,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn part_scanned_or_contained(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
-        match (self.content, self.scan_part(part)) {
+    fn part_scanned_or_contained(
+        &mut self,
+        part: Part<'o>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Child, ScanFailure> {
+        match (self.content, self.scan_part(part, room)) {
             (Content::Extra, Err(failure)) if failure.ends_only_the_object_it_came_from() => {
                 self.record_the_limit(Limit::ExtraContentFailed);
                 Ok(Child::FailedOnItsOwn)
@@ -2371,7 +2423,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn scan_part(&mut self, mut part: Part<'o>) -> Result<Child, ScanFailure> {
+    fn scan_part(
+        &mut self,
+        mut part: Part<'o>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
             PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
@@ -2383,7 +2439,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
-        let child = self.part_scanned(part, places);
+        let child = self.part_scanned(part, places, room);
         let last_part = self.last_part_scanned.take();
         let child = child?;
         if matches!(child, Child::Scanned | Child::Trusted) {
@@ -2568,6 +2624,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         part: Part<'o>,
         places: PlacesOfAPart,
+        room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         if let PartRole::Child {
             kind,
@@ -2587,7 +2644,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             };
             return self.left_waiting(Arrival::Part, kind, bytes, None, places.read_from);
         }
-        if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
+        if let Some(refused) =
+            self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
+        {
             return Ok(refused);
         }
         let (bytes, produced) = match self.part_bytes(part.bytes)? {
@@ -2627,7 +2686,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
             ),
             PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, bytes);
+                let child = self.scan_view(matched_as, bytes, room);
                 drop(held);
                 child
             }
@@ -2638,22 +2697,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         role: PartRole,
         length: u64,
+        room: &RoomOfAModuleRun,
     ) -> Result<Option<Child>, ScanFailure> {
-        let pushed = match role {
+        match role {
             PartRole::Child { .. }
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
                     return Ok(Some(Child::Aborted));
                 }
-                length > LARGEST_OBJECT_LEFT_UNSCANNED
+                if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+                    return Ok(None);
+                }
+                self.refused_at_the_push(length)
             }
-            PartRole::View { .. } => length > 0,
-        };
-        if pushed {
-            self.refused_at_the_push(length)
-        } else {
-            Ok(None)
+            PartRole::View { .. } if length == 0 => Ok(None),
+            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
         }
     }
 
@@ -3856,7 +3915,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             WhyNoFingerprint::BeyondTheReferenceBound | WhyNoFingerprint::VariantNotRead => {
                 self.record_a_picture_without_fingerprint(NotScannedCause::Unsupported);
             }
-            WhyNoFingerprint::MemoryLimit => return self.limit_reached(Limit::PictureMemory),
+            WhyNoFingerprint::MemoryLimit => {
+                return self.limit_reached(Limit::PictureMemory);
+            }
         }
         Ok(Flow::Continue)
     }
@@ -4527,7 +4588,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             layer.digests = layer.digests.joined_with(digests);
         }
         if self.ledger.scan_time_spent() {
-            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
+            return self.stopped_by_the_scan_work_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
@@ -4700,7 +4761,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Err(failure)
     }
 
-    fn stopped_by_the_scan_time_limit(
+    fn stopped_by_the_scan_work_limit(
         &mut self,
         found_before: Vec<PatternDetection>,
     ) -> Result<PassEnd, ScanFailure> {
@@ -5775,7 +5836,6 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
@@ -5785,6 +5845,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => None,
     }
 }
@@ -5820,7 +5881,6 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -5843,6 +5903,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => true,
     }
 }
@@ -5870,6 +5931,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => true,
         Limit::ScanTime
         | Limit::LargestFile
@@ -5899,7 +5961,6 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::SignatureTrustMemory => false,
     }
@@ -5910,7 +5971,6 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
         BacktrackingBound::Steps => Limit::RegularExpressionSteps,
         BacktrackingBound::Choices => Limit::RegularExpressionChoices,
         BacktrackingBound::Stack => Limit::RegularExpressionStack,
-        BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
 }
 
@@ -5998,13 +6058,15 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
                 Flow::Abort => None,
             });
         }
-        let child = self.scan.part_scanned_or_contained(Part {
+        let room = self.scan.ledger.room_of_a_module_run();
+        let part = Part {
             bytes: PartBytes::Kept(written.finished()),
             role: PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,
             },
-        })?;
+        };
+        let child = self.scan.part_scanned_or_contained(part, &room)?;
         Ok(match child {
             Child::Aborted => None,
             Child::Refused(Limit::DeepestLevel) => Some(HandedBack::TooDeep),
