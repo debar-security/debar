@@ -14,6 +14,7 @@ use acceptance::zip_archive::{self, zip_archive};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
+use crate::arj_archive::{self, arj_archive};
 use crate::cpio_archive::{self, Variant, cpio_archive};
 use crate::lha_archive::{self, lha_archive};
 use crate::rar_archive::{self, Format, rar_archive};
@@ -51,13 +52,15 @@ pub enum Assembly {
     Rar5,
     LhaStored,
     LhaCompressed,
+    ArjStored,
+    ArjCompressed,
     Ole2,
     DiskImage,
     DiskImageOfOnePartition,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 17] = [
+pub const EVERY_ASSEMBLY: [Assembly; 19] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -71,6 +74,8 @@ pub const EVERY_ASSEMBLY: [Assembly; 17] = [
     Assembly::Rar5,
     Assembly::LhaStored,
     Assembly::LhaCompressed,
+    Assembly::ArjStored,
+    Assembly::ArjCompressed,
     Assembly::Ole2,
     Assembly::DiskImage,
     Assembly::DiskImageOfOnePartition,
@@ -117,6 +122,21 @@ impl Assembly {
                     .zip(["-lh5-", "-lh1-"].into_iter().cycle())
                     .map(|(part, method)| {
                         lha_archive::Entry::compressed(&text(&part.name), method, &part.contents)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Self::ArjStored => arj_archive(
+                &parts
+                    .iter()
+                    .map(|part| arj_archive::Entry::stored(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::ArjCompressed => arj_archive(
+                &parts
+                    .iter()
+                    .zip([1, 4].into_iter().cycle())
+                    .map(|(part, method)| {
+                        arj_archive::Entry::compressed(&text(&part.name), method, &part.contents)
                     })
                     .collect::<Vec<_>>(),
             ),

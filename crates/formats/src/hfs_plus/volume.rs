@@ -15,6 +15,7 @@ const SMALLEST_NODE: u16 = 512;
 const SPARE_HEADER_FROM_THE_END: u64 = 1024;
 const MARKS_AS_THE_REFERENCE_READS_THEM: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
 const MARKS: [&[u8]; 2] = [b"H+", b"HX"];
+const MARKS_THE_OTHER_WAY_ROUND: [&[u8]; 2] = [b"+H", b"XH"];
 const VERSIONS: [u16; 2] = [4, 5];
 const VERSION_AT: usize = 2;
 const ATTRIBUTES_OF_THE_VOLUME_AT: usize = 4;
@@ -79,16 +80,23 @@ pub enum ReadFrom {
 impl Volume {
     pub fn of(object: &Object<'_>) -> Result<Option<(Self, ReadFrom)>, InputError> {
         let marked = Self::at(object, HEADER_AT)?;
-        if let Some(volume) = marked.filter(|volume| volume.has_a_tree_within(object.length())) {
+        if let Some(volume) = marked
+            && volume.has_its_catalog_in(object)?
+        {
             return Ok(Some((volume, ReadFrom::ItsHeader)));
         }
         let spare_at = object.length().saturating_sub(SPARE_HEADER_FROM_THE_END);
-        if let Some(spare) = Self::at(object, spare_at)?
-            && (spare.fills(object.length()) || spare.has_its_catalog_in(object)?)
+        let spare = Self::at(object, spare_at)?;
+        if let Some(spare) = spare
+            && spare.has_its_catalog_in(object)?
         {
             return Ok(Some((spare, ReadFrom::ItsSpareHeader)));
         }
-        Ok(marked.map(|volume| (volume, ReadFrom::ItsHeader)))
+        let has_a_tree = marked.is_some_and(|volume| volume.has_a_tree_within(object.length()));
+        let spare_that_fills = spare.filter(|spare| !has_a_tree && spare.fills(object.length()));
+        Ok(spare_that_fills
+            .map(|volume| (volume, ReadFrom::ItsSpareHeader))
+            .or_else(|| marked.map(|volume| (volume, ReadFrom::ItsHeader))))
     }
 
     pub fn is_marked_in(object: &Object<'_>) -> Result<bool, InputError> {
@@ -97,7 +105,10 @@ impl Volume {
             return Ok(false);
         }
         object.read_at(HEADER_AT, &mut mark)?;
-        Ok(MARKS.contains(&mark.as_slice()))
+        Ok(MARKS
+            .iter()
+            .chain(&MARKS_THE_OTHER_WAY_ROUND)
+            .any(|known| *known == mark))
     }
 
     pub fn is_what_a_file_holds(object: &Object<'_>) -> Result<bool, InputError> {

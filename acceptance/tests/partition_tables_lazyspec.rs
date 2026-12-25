@@ -31,6 +31,13 @@ const FOUND_FIRST: &str = "Test.First.UNOFFICIAL";
 const FOUND_SECOND: &str = "Test.Second.UNOFFICIAL";
 const FOUND_THIRD: &str = "Test.Third.UNOFFICIAL";
 const DAMAGED: &str = "damaged-structure";
+const NOTHING: Vec<String> = Vec::new();
+const OPENED_AND_NAMED_ALL_THE_SAME: [&str; 4] = [
+    "hfs-plus-partition",
+    "mbr-partition-table",
+    "gpt-partition-table",
+    "apple-partition-map",
+];
 const ANY: &str = "CL_TYPE_PART_ANY";
 const HFS_PLUS: &str = "CL_TYPE_PART_HFSPLUS";
 const BOOT_CODE: &[u8] = b"boot code";
@@ -91,6 +98,12 @@ impl Bench {
     fn scanned(&self, disk: &[u8]) -> NativeScan {
         native_scan(&self.directory, &self.compiled.image, disk, &[]).unwrap()
     }
+}
+
+fn beside_its_tables(native: &NativeScan) -> Vec<String> {
+    let mut named = native.named.clone();
+    named.retain(|name| !OPENED_AND_NAMED_ALL_THE_SAME.contains(&name.as_str()));
+    named
 }
 
 fn partition(sectors: usize, found: &[&str]) -> Part {
@@ -470,7 +483,11 @@ fn what_a_partition_table_lists_and_the_image_does_not_hold_is_named() {
     {
         let native = bench.scanned(&without_bodies(disk));
         assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
-        assert_eq!(native.named, [DAMAGED], "{REQUIREMENT}: {case}");
+        assert_eq!(
+            beside_its_tables(&native),
+            [DAMAGED],
+            "{REQUIREMENT}: {case}"
+        );
     }
     let mut one_header_damaged = ordinary_guid_disk(512);
     one_header_damaged[SECTOR + 56] ^= 1;
@@ -484,14 +501,162 @@ fn what_a_partition_table_lists_and_the_image_does_not_hold_is_named() {
         guid_disk_of_sixty(),
         one_header_damaged,
         ordinary_apple_disk(),
-        disk_listing(&[], &[(2, PLAIN)]),
     ]
     .into_iter()
     .enumerate()
     {
         let native = bench.scanned(&without_bodies(disk));
-        assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {case}");
-        assert_eq!(native.verdict, "clean", "{REQUIREMENT}: {case}");
+        assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
+        assert_eq!(beside_its_tables(&native), NOTHING, "{REQUIREMENT}: {case}");
+    }
+    let lists_nothing = bench.scanned(&disk_listing(&[], &[(2, PLAIN)]));
+    assert_eq!(lists_nothing.named, NOTHING, "{REQUIREMENT}");
+    assert_eq!(lists_nothing.verdict, "clean", "{REQUIREMENT}");
+}
+
+fn first_entry_of_a_map(kind: &[u8], first: u32, blocks: u32) -> Vec<u8> {
+    let mut entry = vec![0; 136];
+    write_at(&mut entry, 0, b"PM\0\0\0\0\0\x01");
+    write_at(&mut entry, 8, &first.to_be_bytes());
+    write_at(&mut entry, 12, &blocks.to_be_bytes());
+    write_at(&mut entry, 48, kind);
+    entry
+}
+
+fn map_in_blocks_of(size: u16) -> Vec<u8> {
+    let size = usize::from(size);
+    let entry = first_entry_of_a_map(b"Apple_HFS", 2, 1);
+    let mut disk = disk_holding((size * 4).div_ceil(SECTOR), &[]);
+    write_at(&mut disk, 0, b"ER");
+    write_at(&mut disk, 2, &u16::try_from(size).unwrap().to_be_bytes());
+    write_at(&mut disk, size, &entry);
+    write_at(&mut disk, size * 2, PLAIN);
+    disk
+}
+
+fn guid_disk_of_entries_of(size: usize) -> Vec<u8> {
+    let mut disk = GuidDisk::of(512, 200, &[(130, 131), (134, 135)]);
+    disk.entry_size = size;
+    disk.written(&[(130, PLAIN), (134, PLAIN)])
+}
+
+fn disks_other_readers_read_in_another_way() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let mut of_unknown_status = slot(0x83, 0, 30);
+    of_unknown_status.status = 1;
+    let mut odd = disk_listing(&[slot(0x83, 0, 30)], &[(8, PLAIN)]);
+    odd.push(0);
+    let mut the_other_way_round = disk_listing(&[slot(0x83, 8, 2)], &[(8, PLAIN)]);
+    write_at(&mut the_other_way_round, 510, &[0xaa, 0x55]);
+    let mut map_the_other_way_round = apple_disk(512, 40, &[listed(b"one", 8, 2)], &[(8, PLAIN)]);
+    write_at(&mut map_the_other_way_round, 0, b"RE");
+    for sector in [1, 2] {
+        write_at(&mut map_the_other_way_round, sector * SECTOR, b"MP");
+    }
+    let mut starts_behind_its_end = ordinary_guid_disk(512);
+    let first_entry = 2 * SECTOR + 32;
+    write_at(
+        &mut starts_behind_its_end,
+        first_entry,
+        &60u64.to_le_bytes(),
+    );
+    let entry_of_a_volume = first_entry_of_a_map(b"Apple_HFS", 8, 2);
+    let entry_of_the_map = first_entry_of_a_map(b"Apple_partition_map", 8, 2);
+    let boot = "mbr-partition-table";
+    let guid = "gpt-partition-table";
+    let apple = "apple-partition-map";
+    let mut disks: Vec<_> = [0xa5, 0xa6, 0xa9, 0x81, 0x63, 0x82, 0xbf]
+        .into_iter()
+        .map(|holds| {
+            let disk = disk_listing(&[slot(holds, 8, 20)], &[(12, PLAIN)]);
+            ("a partition with a table of its own", boot, disk)
+        })
+        .collect();
+    disks.extend(
+        [700, 1536, 16384, 32768]
+            .map(|size| ("blocks of an unusual size", apple, map_in_blocks_of(size))),
+    );
+    disks.extend([192, 256].map(|size| {
+        (
+            "entries of an unusual size",
+            guid,
+            guid_disk_of_entries_of(size),
+        )
+    }));
+    disks.extend([
+        (
+            "nothing but the first sector on",
+            boot,
+            disk_listing(&[slot(0x83, 0, 30)], &[]),
+        ),
+        (
+            "an unknown status",
+            boot,
+            disk_listing(&[of_unknown_status], &[]),
+        ),
+        ("a length of no whole sectors", boot, odd),
+        ("a mark the other way round", boot, the_other_way_round),
+        (
+            "the range of an extended partition",
+            boot,
+            disk_listing(&[slot(0x05, 8, 20)], &[(8, PLAIN)]),
+        ),
+        (
+            "a protective range",
+            boot,
+            disk_listing(&[slot(PROTECTIVE, 1, 39)], &[(1, PLAIN)]),
+        ),
+        (
+            "a range that starts behind its end",
+            guid,
+            starts_behind_its_end,
+        ),
+        ("a map the other way round", apple, map_the_other_way_round),
+        (
+            "a map with no map of the drivers",
+            apple,
+            disk_holding(40, &[(1, &entry_of_a_volume), (8, PLAIN)]),
+        ),
+        (
+            "a range named as the map",
+            apple,
+            disk_holding(
+                40,
+                &[
+                    (0, b"ER\x02\0\0\0\0\x28"),
+                    (1, &entry_of_the_map),
+                    (8, PLAIN),
+                ],
+            ),
+        ),
+    ]);
+    disks
+}
+
+#[test]
+fn a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned() {
+    const REQUIREMENT: &str =
+        "A Disk With A Partition Table Is Named Though Its Partitions Are Scanned";
+    let bench = Bench::named("partition-tables-other-readers");
+    for (case, named, disk) in disks_other_readers_read_in_another_way() {
+        let in_a_zip = zip_archive(&[Member::stored("disk", &disk)]);
+        for file in [&disk, &in_a_zip, &image_storing(&disk, false)] {
+            let native = bench.scanned(file);
+            assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
+            assert!(
+                native.named.iter().any(|name| name == named),
+                "{REQUIREMENT}: {case}: {native:?}"
+            );
+        }
+    }
+    for (disk, named) in [
+        (ordinary_boot_record_disk(), "mbr-partition-table"),
+        (ordinary_guid_disk(512), "gpt-partition-table"),
+        (ordinary_guid_disk(4096), "gpt-partition-table"),
+        (ordinary_apple_disk(), "apple-partition-map"),
+    ] {
+        let native = bench.scanned(&without_bodies(disk));
+        assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
+        assert_eq!(native.named, [named], "{REQUIREMENT}");
     }
 }
 
@@ -660,8 +825,8 @@ fn an_image_that_stores_a_partitioned_disk_as_it_is_is_whole() {
         for (number, disk) in partitioned_disks_of(&plain).iter().enumerate() {
             let native = bench.scanned(&image_storing(disk, leaves_zeros_out));
             let case = format!("{REQUIREMENT}: {number}, {leaves_zeros_out}");
-            assert_eq!(native.named, Vec::<String>::new(), "{case}");
-            assert_eq!(native.verdict, "clean", "{case}");
+            assert_eq!(beside_its_tables(&native), NOTHING, "{case}");
+            assert_eq!(native.verdict, "incomplete", "{case}");
         }
         for (number, disk) in partitioned_disks_of(&found).iter().enumerate() {
             let native = bench.scanned(&image_storing(disk, leaves_zeros_out));
@@ -679,8 +844,9 @@ fn a_disk_that_ends_in_an_image_s_trailer_is_still_named_when_its_table_is_damag
     for leaves_zeros_out in [false, true] {
         let native = bench.scanned(&image_storing(&disk, leaves_zeros_out));
         let case = format!("{REQUIREMENT}: {leaves_zeros_out}");
-        assert!(native.named.contains(&DAMAGED.to_owned()), "{case}");
-        assert!(native.named.iter().all(|name| name == DAMAGED), "{case}");
+        let named = beside_its_tables(&native);
+        assert!(named.contains(&DAMAGED.to_owned()), "{case}");
+        assert!(named.iter().all(|name| name == DAMAGED), "{case}");
     }
 }
 
@@ -698,7 +864,7 @@ fn a_volume_with_a_boot_record_of_its_own_is_no_damaged_disk_in_a_partition() {
         for (number, disk) in partitioned_disks_of(&volume).iter().enumerate() {
             let native = bench.scanned(disk);
             let case = format!("{REQUIREMENT}: {number}, {first}");
-            assert_eq!(native.named, Vec::<String>::new(), "{case}");
+            assert_eq!(beside_its_tables(&native), NOTHING, "{case}");
         }
     }
 }

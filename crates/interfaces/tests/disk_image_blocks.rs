@@ -410,8 +410,12 @@ fn cut_into_tables(disk: &[u8], sectors: &[usize]) -> DiskImage {
     DiskImage::of(partitions)
 }
 
+fn names_given(seen: &Scanned) -> usize {
+    seen.report.not_scanned.len() + seen.report.limits.len()
+}
+
 fn names_a_volume(seen: &Scanned) -> bool {
-    !is_clean(seen) && !seen.named().is_empty()
+    !is_clean(seen) && names_given(seen) > 0
 }
 
 #[test]
@@ -420,7 +424,7 @@ fn a_volume_no_table_shows_whole_is_named_as_in_one_table() {
     for cut in [&[16][..], &[2, 14], &[1, 15], &[3, 13], &[1, 1, 14]] {
         let seen = whole(&cut_into_tables(&disk, cut));
         assert!(names_a_volume(&seen), "{cut:?}: {:?}", seen.named());
-        assert_eq!(seen.named().len(), 1, "{cut:?}: {:?}", seen.named());
+        assert_eq!(names_given(&seen), 1, "{cut:?}: {:?}", seen.report);
     }
     for left_out in [1, 2] {
         let seen = whole(&one_table_from(&disk, left_out));

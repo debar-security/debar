@@ -259,6 +259,10 @@ pub trait ObjectBytes {
         self.read_at(offset, into)
     }
 
+    fn pieces_a_read_crosses(&self, _offset: u64, _length: u64) -> u64 {
+        0
+    }
+
     fn start_over(&self) {}
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
@@ -305,6 +309,10 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         T::read_again_at(self, offset, into)
+    }
+
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        T::pieces_a_read_crosses(self, offset, length)
     }
 
     fn start_over(&self) {

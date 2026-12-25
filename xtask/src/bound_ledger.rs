@@ -558,6 +558,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/hangul3_documents/paragraphs.rs",
+        name: "DEEPEST_PARAGRAPH",
+        basis: Basis::Observed {
+            note: "knowledge/hangul-documents.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/ole2/walk.rs",
         name: "DEEPEST_WALKED_LEVEL",
         basis: Basis::Observed {
@@ -674,6 +681,13 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LONGEST_OPERATOR",
         basis: Basis::Observed {
             note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/seven_zip/coder_bytes.rs",
+        name: "MOST_END_MARKER_BYTES",
+        basis: Basis::Format {
+            fact: "an LZMA end marker is 16 modelled bits of at most 6.05 bits each and 26 direct ones, under 16 bytes, and the range coder ends with 5 more",
         },
     },
     RecordedBound {
@@ -1132,10 +1146,31 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/arj_main_header.rs",
+        path: "crates/formats/src/arj/code_tables.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "an ARJ code is at most 16 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/code_tables.rs",
+        name: "MOST_BRANCHES_FOLLOWED",
+        basis: Basis::Format {
+            fact: "an ARJ code table has 1,019 branches, so a longer walk goes round in them",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/headers.rs",
         name: "LARGEST_BASIC_HEADER",
         basis: Basis::Format {
             fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/huffman_decoder.rs",
+        name: "LONGEST_SHORT_LENGTH",
+        basis: Basis::Format {
+            fact: "an ARJ code length up to 6 is written in 3 bits, and a longer one is counted out",
         },
     },
     RecordedBound {
@@ -1463,10 +1498,6 @@ pub const UNSETTLED: &[UnsettledBound] = &[
     UnsettledBound {
         path: "crates/formats/src/seven_zip/header_reader.rs",
         name: "LARGEST_COUNT",
-    },
-    UnsettledBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_PROPERTY_ID",
     },
     UnsettledBound {
         path: "crates/formats/src/seven_zip/archive_header.rs",

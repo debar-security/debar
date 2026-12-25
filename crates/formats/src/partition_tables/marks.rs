@@ -16,6 +16,7 @@ pub fn holds_the_mark_of_a_partition_table(disk: &Object<'_>) -> Result<bool, In
     let mut first = [0u8; BYTES_READ];
     disk.read_at(MARK_IN_THE_FIRST_SECTOR, &mut first)?;
     if first.starts_with(boot_record::MARK)
+        || first.starts_with(boot_record::MARK_THE_OTHER_WAY_ROUND)
         || starts_a_table(
             first
                 .get(BYTES_BEHIND_THE_BOOT_RECORD_AT..)
@@ -40,7 +41,7 @@ pub fn holds_the_mark_of_a_partition_table(disk: &Object<'_>) -> Result<bool, In
             return Ok(true);
         }
     }
-    Ok(false)
+    apple_map::is_marked_where_its_driver_map_says(disk)
 }
 
 fn marks_a_table(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
@@ -53,5 +54,7 @@ fn marks_a_table(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
 }
 
 fn starts_a_table(bytes: &[u8]) -> bool {
-    bytes.starts_with(guid_header::MARK) || bytes.starts_with(apple_map::MARK)
+    bytes.starts_with(guid_header::MARK)
+        || bytes.starts_with(apple_map::MARK)
+        || apple_map::starts_in_either_order(bytes)
 }

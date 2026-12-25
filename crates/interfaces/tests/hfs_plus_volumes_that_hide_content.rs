@@ -96,6 +96,19 @@ fn a_volume_shorter_than_its_partition_is_read_from_a_header_at_the_partition_s_
 }
 
 #[test]
+fn a_volume_whose_first_header_states_another_size_of_a_block_is_read_from_its_spare_header() {
+    let contents = text("found", 900);
+    let whole = written(vec![File::holding("f", &contents)]).bytes;
+    for size in [256u32, 1_025, 2_048, 4_097, 8_192] {
+        let mut bytes = whole.clone();
+        put(&mut bytes, HEADER_AT + 40, &size.to_be_bytes());
+        let seen = VOLUMES.scanned(&bytes);
+        assert_eq!(seen.times_holding(&contents), 1, "{size}");
+        assert_named(&seen, &[DAMAGED], &size.to_string());
+    }
+}
+
+#[test]
 fn a_header_at_the_end_of_an_object_the_volume_does_not_start_is_not_followed() {
     let contents = text("elsewhere", 900);
     let volume =

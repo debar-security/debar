@@ -1,17 +1,11 @@
 use crate::lzma2_decoder::lzma2_dictionary;
+use crate::seven_zip::methods::{
+    AES, ARM_BRANCHES, COPY, LZMA, LZMA_PROPERTIES_BYTES, LZMA2, PPMD, PPMD_PROPERTIES_BYTES,
+    X86_BRANCHES, X86_BRANCHES_IN_FOUR_STREAMS,
+};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
 
-const COPY: u64 = 0x00;
-const LZMA2: u64 = 0x21;
-const LZMA: u64 = 0x03_01_01;
-const PPMD: u64 = 0x03_04_01;
-const X86_BRANCHES: u64 = 0x03_03_01_03;
-const X86_BRANCHES_IN_FOUR_STREAMS: u64 = 0x03_03_01_1b;
-const ARM_BRANCHES: u64 = 0x03_03_05_01;
-const AES: u64 = 0x06_f1_07_01;
-const LZMA_PROPERTIES_BYTES: usize = 5;
 const LZMA_LARGEST_PROPERTIES: u8 = 9 * 5 * 5;
-const PPMD_PROPERTIES_BYTES: usize = 5;
 const PPMD_SMALLEST_ORDER: u8 = 2;
 const PPMD_LARGEST_ORDER: u8 = 64;
 const PPMD_SMALLEST_MEMORY: u32 = 2048;
@@ -122,6 +116,14 @@ impl Folder {
             .and_then(|stream| self.unpack_sizes.get(stream))
             .copied()
             .unwrap_or(0)
+    }
+
+    pub fn sizes_contradict(&self) -> bool {
+        matches!(self.decoding(), Decoding::Decoded(_))
+            && self
+                .unpack_sizes
+                .iter()
+                .any(|size| *size != self.unpack_size())
     }
 
     pub fn decoding(&self) -> Decoding {

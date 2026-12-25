@@ -8,6 +8,7 @@ mod everything_listed;
 mod guid_header;
 mod guid_table_walk;
 mod marks;
+mod tables_marked;
 mod walk;
 
 use debar_image::{EngineFeature, ObjectKind};
@@ -35,6 +36,7 @@ use crate::partition_tables::everything_listed::{
 use crate::partition_tables::guid_header::is_marked_at;
 use crate::partition_tables::guid_table_walk::GuidTableWalk;
 use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
+use crate::partition_tables::tables_marked::tables_marked_and_not_left_by_a_switch;
 use crate::partition_tables::walk::WalkAsTheReferenceReads;
 
 pub struct DisksWithPartitionTables {
@@ -175,6 +177,11 @@ impl FormatModule for DisksWithPartitionTables {
         let left_by_a_switch = tables_left_by_a_switch(&disk, tables, opened)?;
         let holds_tables = holds_a_partition_table(&disk, tables, opened)?;
         let volume = volume_told_by_its_boot_sector(&disk)?;
+        let named = if tables == TablesToRead::OnTheWholeDisk {
+            tables_marked_and_not_left_by_a_switch(&disk, &left_by_a_switch)?
+        } else {
+            Vec::new()
+        };
         if holds_tables || !left_by_a_switch.is_empty() {
             context.reads_every_table_of_the_object();
         }
@@ -189,7 +196,7 @@ impl FormatModule for DisksWithPartitionTables {
                 },
                 context,
             )
-            .naming(volume, left_by_a_switch),
+            .naming(volume, named, left_by_a_switch),
         ))
     }
 

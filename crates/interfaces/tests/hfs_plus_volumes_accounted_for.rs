@@ -17,7 +17,7 @@ mod one_format_scans;
 use std::io::Write as _;
 
 use debar_formats::HFS_PLUS_VOLUMES;
-use debar_scan::{NotScannedCause, Verdict};
+use debar_scan::NotScannedCause;
 use hfs_plus_volume::{
     BLOCK, CHUNK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written,
     chunks_between_offsets, chunks_in_a_resource, hfs_plus_volume,
@@ -145,7 +145,6 @@ fn everything_in_a_volume_is_handed_on_once() {
         );
     }
     assert_eq!(seen.named(), Vec::<String>::new());
-    assert_eq!(seen.report.verdict, Verdict::NothingFound);
 }
 
 #[test]
@@ -154,21 +153,16 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
     let parts = VOLUMES.scanned(&file).objects.len();
     assert!(parts > 20, "{parts}");
     for the_part in 0..parts {
-        let report = VOLUMES.scanned_forgetting(&file, the_part).report;
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        let seen = VOLUMES.scanned_forgetting(&file, the_part);
+        assert!(!seen.is_silent(), "{the_part}");
         assert!(
-            report
-                .not_scanned
-                .iter()
+            seen.left_unscanned()
                 .all(|named| named.cause == NotScannedCause::NotAccountedFor),
             "{the_part}: {:?}",
-            report.not_scanned
+            seen.named()
         );
     }
-    assert_eq!(
-        VOLUMES.scanned_forgetting(&file, parts).report.verdict,
-        Verdict::NothingFound
-    );
+    assert!(VOLUMES.scanned_forgetting(&file, parts).is_silent());
 }
 
 #[test]
@@ -294,7 +288,7 @@ fn bytes_the_volume_does_not_give_to_a_file_are_scanned_or_named() {
     let mut nobody = marked(HfsPlusVolume::of(vec![File::holding("one", &text(1, 50))]));
     nobody.blocks_of_nothing = vec![hidden];
     let seen = VOLUMES.scanned(&hfs_plus_volume(&nobody).bytes);
-    assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned);
+    assert!(!seen.is_silent());
 }
 
 #[test]
@@ -314,7 +308,7 @@ fn a_volume_cut_short_never_passes_as_scanned() {
     for length in (2 * HEADER_AT..whole.bytes.len()).step_by(BLOCK / 2) {
         let seen = VOLUMES.scanned(&whole.bytes[..length]);
         if whole.bytes[length..].iter().any(|byte| *byte != 0) {
-            assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned, "{length}");
+            assert!(!seen.is_silent(), "{length}");
         }
     }
 }
@@ -354,7 +348,7 @@ fn a_byte_changed_in_the_tables_never_hides_a_file_silently() {
                 })
             };
             let all_seen = contents.iter().all(is_seen);
-            if !all_seen && seen.report.verdict == Verdict::NothingFound {
+            if !all_seen && seen.is_silent() {
                 silent.push((at, flip));
             }
         }

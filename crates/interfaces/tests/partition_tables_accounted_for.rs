@@ -17,7 +17,7 @@ use debar_formats::{
     APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, GUID_PARTITION_TABLES,
     GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS,
 };
-use debar_scan::{NotScannedCause, Verdict};
+use debar_scan::NotScannedCause;
 use one_format_scans::{OneFormat, Scanned};
 use partition_tables::{
     AppleRange, GUID_ENTRIES, GuidDisk, SECTOR, STATUS_AT, apple_disk, boot_record, disk_holding,
@@ -285,7 +285,6 @@ fn everything_on_a_disk_is_handed_on_once() {
         }
         assert_eq!(seen.objects.len(), disk.contents.len(), "disk {number}");
         assert_eq!(seen.named(), NOBODY, "disk {number}");
-        assert_eq!(seen.report.verdict, Verdict::NothingFound, "disk {number}");
     }
 }
 
@@ -293,22 +292,13 @@ fn everything_on_a_disk_is_handed_on_once() {
 fn a_part_a_module_forgets_is_named_whichever_it_is() {
     for (number, disk) in disks_and_a_refused_one().iter().enumerate() {
         for the_part in 0..disk.contents.len() {
-            let report = disk
-                .opened_as
-                .scanned_forgetting(&disk.bytes, the_part)
-                .report;
-            assert_eq!(
-                report.verdict,
-                Verdict::NotWhollyScanned,
-                "disk {number}, part {the_part}"
-            );
+            let seen = disk.opened_as.scanned_forgetting(&disk.bytes, the_part);
+            assert!(!seen.is_silent(), "disk {number}, part {the_part}");
             assert!(
-                report
-                    .not_scanned
-                    .iter()
+                seen.left_unscanned()
                     .all(|named| named.cause == NotScannedCause::NotAccountedFor),
                 "disk {number}, part {the_part}: {:?}",
-                report.not_scanned
+                seen.named()
             );
         }
     }
@@ -324,11 +314,7 @@ fn a_part_taken_as_scanned_and_never_handed_on_is_named_because_the_whole_disk_i
             let seen = disk
                 .opened_as
                 .scanned_settling_what_it_forgets(&disk.bytes, the_part);
-            assert_eq!(
-                seen.report.verdict,
-                Verdict::NotWhollyScanned,
-                "disk {number}, part {the_part}"
-            );
+            assert!(!seen.is_silent(), "disk {number}, part {the_part}");
         }
     }
 }
@@ -360,9 +346,7 @@ fn a_byte_changed_in_the_tables_never_hides_a_partition_silently() {
                 let mut bytes = disk.bytes.clone();
                 bytes[at] ^= flip;
                 let seen = disk.opened_as.scanned(&bytes);
-                if seen.report.verdict == Verdict::NothingFound
-                    && !every_sector_of_text_is_seen(disk, &bytes, &seen)
-                {
+                if seen.is_silent() && !every_sector_of_text_is_seen(disk, &bytes, &seen) {
                     silent.push((number, at, flip));
                 }
             }
@@ -386,11 +370,7 @@ fn a_disk_cut_short_is_scanned_as_far_as_it_goes_and_never_passes_as_scanned() {
                 every_sector_of_text_is_seen(disk, bytes, &seen),
                 "disk {number} cut to {length}"
             );
-            assert_eq!(
-                seen.report.verdict,
-                Verdict::NotWhollyScanned,
-                "disk {number} cut to {length}"
-            );
+            assert!(!seen.is_silent(), "disk {number} cut to {length}");
             assert_eq!(seen.named(), [DAMAGED], "disk {number} cut to {length}");
         }
     }

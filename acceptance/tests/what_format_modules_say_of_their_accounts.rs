@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 9] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -23,6 +23,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 9] = [
         "apple_disk_image.rs",
         "a resource of an image's property list that is empty",
     ),
+    ("arj/members.rs", "a member of no bytes"),
     (
         "hfs_plus/beyond_the_reference.rs",
         "a fork handed on as the reference scanner reads it",
@@ -38,11 +39,15 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 9] = [
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
+        "a Hangul stream that was never compressed",
+    ),
+    (
+        "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",
     ),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 20] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
     ("cpio.rs", "cpio"),
@@ -57,7 +62,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 20] = [
     ("plain_text.rs", "script"),
     ("rar.rs", "RAR"),
     ("rtf.rs", "RTF"),
-    ("seven_zip.rs", "7z"),
     ("tar.rs", "tar"),
     (
         "windows_executable_sections.rs",

@@ -10,8 +10,9 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    FinishedObject, FormatModules, Limits, ObjectObserver, ScanReport, ScanSettings,
-    UnprovedExtraContent, scan_for_a_comparison_report, scan_with_modules,
+    ContentNotScanned, FinishedObject, FormatModules, Limits, NotScannedCause, ObjectObserver,
+    ScanReport, ScanSettings, UnprovedExtraContent, WhatWasNotScanned,
+    scan_for_a_comparison_report, scan_with_modules,
 };
 
 pub struct Scanned {
@@ -21,7 +22,18 @@ pub struct Scanned {
     pub objects: Vec<Vec<u8>>,
 }
 
+const OPENED_AND_NAMED_ALL_THE_SAME: [WhatWasNotScanned; 4] = [
+    WhatWasNotScanned::Content("hfs-plus-partition"),
+    WhatWasNotScanned::Content("mbr-partition-table"),
+    WhatWasNotScanned::Content("gpt-partition-table"),
+    WhatWasNotScanned::Content("apple-partition-map"),
+];
+
 impl Scanned {
+    pub fn is_silent(&self) -> bool {
+        self.named().is_empty()
+    }
+
     pub fn times_holding(&self, bytes: &[u8]) -> usize {
         self.objects
             .iter()
@@ -29,10 +41,15 @@ impl Scanned {
             .count()
     }
 
+    pub fn left_unscanned(&self) -> impl Iterator<Item = &ContentNotScanned> {
+        self.report.not_scanned.iter().filter(|left| {
+            left.cause != NotScannedCause::NotBuilt
+                || !OPENED_AND_NAMED_ALL_THE_SAME.contains(&left.what)
+        })
+    }
+
     pub fn named(&self) -> Vec<String> {
-        self.report
-            .not_scanned
-            .iter()
+        self.left_unscanned()
             .map(|left| format!("{:?}", left.what))
             .chain(
                 self.report

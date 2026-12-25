@@ -14,6 +14,7 @@ const BLOCK_SIZE_AT: usize = 2;
 const BLOCKS_AT: usize = 4;
 const MARK_AS_TYPED: &[u8] = b"PM\0\0";
 pub const MARK: &[u8] = b"PM";
+const MARK_THE_OTHER_WAY_ROUND: &[u8] = b"MP\0\0";
 const ENTRY_BYTES: u64 = 136;
 const ENTRIES_AT: usize = 4;
 const FIRST_BLOCK_AT: usize = 8;
@@ -85,6 +86,37 @@ impl BlockSizeStated {
     pub fn may_hold_a_second_map(self) -> bool {
         self == Self::Nowhere || self.is(BLOCK_HOLDING_A_SECOND_MAP)
     }
+}
+
+pub fn holds_a_map_somebody_reads(
+    disk: &Object<'_>,
+    stated: BlockSizeStated,
+) -> Result<bool, InputError> {
+    for block_size in stated.block_sizes() {
+        if is_marked_in_either_order_at(disk, block_size)?
+            || MapEntry::starts_a_map_of(disk, block_size, stated)?.is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_marked_in_either_order_at(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    Ok(read_within(disk, at, MARK_AS_TYPED.length())?
+        .is_some_and(|bytes| starts_in_either_order(&bytes)))
+}
+
+pub fn starts_in_either_order(bytes: &[u8]) -> bool {
+    bytes.starts_with(MARK_AS_TYPED) || bytes.starts_with(MARK_THE_OTHER_WAY_ROUND)
+}
+
+pub fn is_marked_where_its_driver_map_says(disk: &Object<'_>) -> Result<bool, InputError> {
+    let BlockSizeStated::By(drivers) = BlockSizeStated::on(disk)? else {
+        return Ok(false);
+    };
+    let block_size = u64::from(drivers.block_size);
+    Ok(block_size > SMALLEST_BLOCK && is_marked_in_either_order_at(disk, block_size)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

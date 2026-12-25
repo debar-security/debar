@@ -15,7 +15,6 @@ mod one_format_scans;
 use std::io::Write as _;
 
 use debar_formats::HFS_PLUS_VOLUMES;
-use debar_scan::Verdict;
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written, hfs_plus_volume,
 };
@@ -232,7 +231,7 @@ fn is_all_seen(seen: &Scanned) -> bool {
 fn a_volume_that_agrees_with_itself_is_scanned_whole() {
     let mut volume = Disk::new();
     let seen = volume.scanned();
-    assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned);
+    assert!(!seen.is_silent());
     let catalog = volume.bytes[BLOCK..].iter().position(|byte| *byte != 0);
     assert!(catalog.is_some());
     volume.bytes[BLOCK..3 * BLOCK].fill(0);
@@ -269,7 +268,7 @@ fn a_volume_that_contradicts_itself_is_read_both_ways_or_named() {
                     || name.starts_with("a spare header that")
                         && !another.starts_with("something else")
             });
-            let is_clean = seen.report.verdict == Verdict::NothingFound;
+            let is_clean = seen.is_silent();
             if is_clean && (needs_a_name || !shows_the_hidden || !is_all_seen(&seen)) {
                 silent.push(format!("{name}, {another}: {:?}", seen.named()));
             }

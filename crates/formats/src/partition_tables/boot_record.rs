@@ -10,6 +10,7 @@ const ENTRY_BYTES: usize = 16;
 const ENTRIES: usize = 4;
 const MARK_AT: usize = ENTRY_BYTES * ENTRIES;
 pub const MARK: &[u8] = &[0x55, 0xaa];
+pub const MARK_THE_OTHER_WAY_ROUND: &[u8] = &[0xaa, 0x55];
 pub const MARK_IN_THE_FIRST_SECTOR: u64 = 510;
 const MARK_OF_A_LINUX_KERNEL_AT: u64 = 0x202;
 const MARK_OF_A_LINUX_KERNEL: &[u8] = b"HdrS";
@@ -39,6 +40,7 @@ pub struct Entry {
 pub struct BootRecord {
     pub entries: [Entry; ENTRIES],
     pub is_marked: bool,
+    is_marked_the_other_way_round: bool,
 }
 
 impl Entry {
@@ -122,6 +124,7 @@ impl BootRecord {
                 Entry::read_from(bytes.get(at..).unwrap_or_default())
             }),
             is_marked: bytes.get(MARK_AT..) == Some(MARK),
+            is_marked_the_other_way_round: bytes.get(MARK_AT..) == Some(MARK_THE_OTHER_WAY_ROUND),
         }))
     }
 
@@ -153,6 +156,14 @@ impl BootRecord {
         self.entries
             .first()
             .is_some_and(Entry::stands_for_a_guid_table)
+    }
+
+    pub fn lists_something_in_either_order(&self) -> bool {
+        (self.is_marked || self.is_marked_the_other_way_round)
+            && self
+                .entries
+                .iter()
+                .any(|entry| !entry.says_nothing() || entry.holds != NOTHING && entry.sectors != 0)
     }
 
     pub fn is_believed_on(&self, disk_length: u64) -> bool {

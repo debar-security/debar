@@ -44,11 +44,17 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 ## What A Partition Table Lists And The Image Does Not Hold Is Named
 
 - `damaged-structure` is named when a partition does not lie wholly in the image, when a chain of logical partitions leads to no record or back to one it has passed, and when neither header of a GPT is whole.
-- A DMG that stores such a disk as it is, whole or with its zeros left out, is `clean`. A range that ends within the disk size the DMG states is not damaged, and neither is a GPT whose zeros are left out.
-- An HFS+ volume with a boot record of its own is `clean` in a partition.
+- In a DMG that stores such a disk as it is, whole or with its zeros left out, nothing is damaged. A range that ends within the disk size the DMG states is not damaged, and neither is a GPT whose zeros are left out.
+- An HFS+ volume with a boot record of its own is not damaged in a partition.
 - `fat-volume`, `ntfs-volume` or `exfat-volume` is named when the first sector is also that of such a volume, whatever kind the image is.
-- An image that is whole, with nothing detected, is `clean`.
+- An image that is whole names no damage.
 - A file with the mark of an MBR and no partition listed in it is `clean`, and so is a Linux kernel whose code stands where the partitions of an MBR would be listed.
+
+## A Disk With A Partition Table Is Named Though Its Partitions Are Scanned
+
+- Every disk that bears the mark of a partition table is named, with the cause `not-built`: `mbr-partition-table`, `gpt-partition-table` or `apple-partition-map`, whatever kind of file it is taken for and wherever it is found. So a disk image with a partition table is `incomplete` when nothing is detected, also one that is whole and whose partitions were all scanned.
+- A table is named by its mark alone when other readers read it and Debar does not: an MBR or an Apple partition map with its numbers written the other way round, an MBR whose entries all start at the first sector, and an Apple partition map in blocks of any size its driver map states.
+- An MBR that only stands for the GPT beside it is not named beside that GPT.
 
 ## A Disk Image That Starts As Another Kind Of File Is Opened Too
 
