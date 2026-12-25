@@ -614,14 +614,42 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/bytes_in_use.rs",
+        path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_EXTENDED_RECORD",
+        basis: Basis::Format {
+            fact: "an extended attribute is at most 64 KiB, which is 88 KiB in base64 with its name before it",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_KEY",
+        basis: Basis::Format {
+            fact: "the longest key looked for in the blocks of an extended header is SCHILY.realsize, 15 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_START_OF_A_LINE",
+        basis: Basis::Format {
+            fact: "a record's length, the key size and a 64-bit number take at most 47 bytes, and a record in which more digits or blanks come before is named",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_RECORD_START",
+        basis: Basis::Format {
+            fact: "the length that starts an extended record is a 64-bit number of at most 20 digits and a space",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/unix_path.rs",
         name: "LONGEST_PATH",
         basis: Basis::Format {
             fact: "a path on Unix is at most 4,096 bytes with the zero byte that ends it",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/bytes_in_use.rs",
+        path: "crates/formats/src/unix_path.rs",
         name: "LONGEST_NAME_IN_A_PATH",
         basis: Basis::Format {
             fact: "a name between two slashes of a Unix path is at most 255 bytes",
@@ -835,6 +863,34 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LONGEST_NAME_READ",
         basis: Basis::Observed {
             note: "knowledge/format-modules-cpio.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LARGEST_BLOCK",
+        basis: Basis::Format {
+            fact: "a bzip2 block holds at most 900,000 bytes, and an ALZ block, which gives no level, is one of the highest level",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/alz/records.rs",
+        name: "LARGEST_WIDTH",
+        basis: Basis::Format {
+            fact: "an ALZ member gives its sizes in 1, 2, 4 or 8 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/alz/members.rs",
+        name: "LARGEST_MEMBER_LEFT_UNSCANNED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-egg-alz.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/egg/texts.rs",
+        name: "LARGEST_SIZE_IN_TWO_BYTES",
+        basis: Basis::Format {
+            fact: "an EGG field gives its size in two bytes, or in four where its flag says so, which no writer needs for a name",
         },
     },
     RecordedBound {
@@ -1412,21 +1468,56 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx.rs",
+        path: "crates/formats/src/help_file/header.rs",
+        name: "LARGEST_CHUNK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/header.rs",
+        name: "LARGEST_CHUNK_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/header.rs",
+        name: "MOST_CHUNKS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/numbers.rs",
+        name: "MOST_BYTES",
+        basis: Basis::Format {
+            fact: "a number in a help file's listing holds seven bits a byte and at most 63 bits, so at most nine bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/section.rs",
+        name: "LARGEST_TABLE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzx.rs",
         name: "LONGEST_LENGTH_HEADER",
         basis: Basis::Format {
             fact: "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx.rs",
+        path: "crates/formats/src/lzx.rs",
         name: "LARGEST_EXTRA_BITS",
         basis: Basis::Format {
             fact: "an LZX position slot carries at most 17 extra bits",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx_codes.rs",
+        path: "crates/formats/src/lzx/codes.rs",
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "LZX code lengths run from 0 to 16 bits",

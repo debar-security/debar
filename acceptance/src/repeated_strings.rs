@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 const MATCH_SEARCH_DEPTH: usize = 32;
 const HASHED_BYTES: usize = 3;
 
-type Chains = HashMap<[u8; HASHED_BYTES], Vec<usize>>;
+type Chains = BTreeMap<[u8; HASHED_BYTES], Vec<usize>>;
 
 pub(crate) struct Matcher<'c> {
     contents: &'c [u8],

@@ -40,7 +40,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 ## A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches
 
 - Asked for every detection, the blocking rule's name is reported even where the digest the signature gives for the file matches the file.
-- The reference scanner can drop that detection and report the file clean; this is a deliberate detection beyond it, listed in `docs/beyond-the-reference.md`.
+- The reference scanner can drop that detection and report the file clean; this is a deliberate detection beyond it, listed in `docs/beyond-the-reference/`.
 
 ## Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature
 

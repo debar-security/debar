@@ -1,19 +1,24 @@
-use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use std::collections::VecDeque;
 
+use debar_image::{FoundBy, ObjectKind};
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::after_an_archives_end::{HandedOn, HandedOnAfterTheEnd};
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::tar::after_the_end::after_the_end;
 use crate::tar::cut_short::EndedWithZeros;
 use crate::tar::header::{
-    BLOCK_BYTES, Block, EntryType, as_signed_word, checksum_holds, declared_size, entry_type,
-    has_posix_magic, name,
+    BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, blocks_for, checksum_holds, declared_size,
+    entry_type, has_posix_magic, name, size_of_the_data_after, size_the_format_declares,
+    skipped_for,
 };
-
-const BLOCK_LENGTH: u64 = 512;
+use crate::tar::headers_passed_over::HeadersPassedOver;
+use crate::tar::known_entries::{KnownEntries, OfASparseFile};
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -22,12 +27,24 @@ pub struct Entries<'o> {
     carried_size: u64,
     position: u64,
     member: Option<PartBytes<'o>>,
+    after_the_end: HandedOn,
+    headers: KnownEntries,
+    passed_over: Option<HeadersPassedOver>,
+    of_headers_passed_over: VecDeque<ObjectWindow>,
+    before_the_end: BeforeTheEnd,
     awaiting_the_member: bool,
     finished: bool,
 }
 
+enum BeforeTheEnd {
+    NoHeader,
+    AHeader,
+    LeftUnreadFrom(u64),
+}
+
 enum Header {
     Ended,
+    EndedByAZero,
     Damaged {
         at: u64,
     },
@@ -39,7 +56,7 @@ enum Header {
 }
 
 impl<'o> Entries<'o> {
-    pub const fn new(object: Object<'o>, posix: bool) -> Self {
+    pub fn new(object: Object<'o>, posix: bool) -> Self {
         Self {
             object,
             posix,
@@ -47,6 +64,11 @@ impl<'o> Entries<'o> {
             carried_size: 0,
             position: 0,
             member: None,
+            after_the_end: HandedOn::default(),
+            headers: KnownEntries::default(),
+            passed_over: None,
+            of_headers_passed_over: VecDeque::new(),
+            before_the_end: BeforeTheEnd::NoHeader,
             awaiting_the_member: false,
             finished: false,
         }
@@ -60,34 +82,44 @@ impl<'o> PartSource<'o> for Entries<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if let Some(bytes) = self.member.take() {
             self.awaiting_the_member = true;
-            return Ok(Some(ModuleOutput::Part(Part {
-                bytes,
-                role: PartRole::Child {
-                    kind: None,
-                    found_by: FoundBy::TheReference,
-                },
-            })));
+            return Ok(Some(child_of_kind(None, FoundBy::TheReference, bytes)));
         }
         if std::mem::take(&mut self.awaiting_the_member)
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
         {
             self.finished = true;
+            self.passed_over = None;
         }
         while !self.finished {
             match self.header(context)? {
                 Header::Skipped => {}
-                Header::Ended => self.finished = true,
+                Header::Ended | Header::EndedByAZero => self.finished = true,
                 Header::Damaged { at } => {
                     self.finished = true;
                     return Err(ModuleError::Damaged { at });
                 }
                 Header::Member { entry, room } => {
-                    self.member = self.member_bytes(entry.real_size, room);
+                    self.member = self.member_bytes(entry.real_size, room, context);
                     return Ok(Some(ModuleOutput::Entry(entry)));
                 }
             }
         }
-        Ok(None)
+        while self.of_headers_passed_over.is_empty() && self.passed_over.is_some() {
+            self.read_the_next_header_passed_over(context)?;
+        }
+        Ok(self
+            .of_headers_passed_over
+            .pop_front()
+            .map(|window| HandedOnAfterTheEnd { window, kind: None })
+            .or_else(|| self.after_the_end.next())
+            .map(|HandedOnAfterTheEnd { window, kind }| {
+                let ObjectWindow { offset, length } = window;
+                child_of_kind(
+                    kind,
+                    FoundBy::DebarAlone,
+                    PartBytes::Window { offset, length },
+                )
+            }))
     }
 }
 
@@ -97,6 +129,8 @@ impl<'o> Entries<'o> {
         let left = self.object.length().saturating_sub(header_at);
         let read = left.min(BLOCK_LENGTH);
         if read == 0 {
+            self.headers.nothing_follows();
+            self.read_every_header_from_an_unknown_one(context);
             return Ok(Header::Ended);
         }
         let mut block: Block = [0u8; BLOCK_BYTES];
@@ -106,18 +140,34 @@ impl<'o> Entries<'o> {
         self.object.read_at(header_at, held)?;
         self.at = header_at.saturating_add(read);
         if block.first() == Some(&0) {
+            return self.ended_by_a_zero(header_at, &block, context);
+        }
+        if context.admit(0).is_err() {
             return Ok(Header::Ended);
         }
-        if context.admit(0).is_err() || read < BLOCK_LENGTH {
-            return Ok(Header::Ended);
+        if read < BLOCK_LENGTH {
+            if header_at == 0 && !has_posix_magic(&block) {
+                return Ok(Header::Ended);
+            }
+            if context.records_wanted() {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            return self.ended_by_a_zero(header_at, &block, context);
         }
         if !checksum_holds(&block) {
             context.reached_silently(Limit::DamagedStructure);
+            if has_posix_magic(&block) {
+                self.before_the_end = BeforeTheEnd::LeftUnreadFrom(self.at);
+            } else if matches!(self.before_the_end, BeforeTheEnd::AHeader) {
+                self.before_the_end = BeforeTheEnd::LeftUnreadFrom(header_at);
+            }
             return Ok(Header::Skipped);
         }
+        self.before_the_end = BeforeTheEnd::AHeader;
         if self.posix && !has_posix_magic(&block) {
             return Ok(Header::Damaged { at: header_at });
         }
+        self.note_what_is_unknown(header_at, &block, context)?;
         let entry_type = entry_type(&block);
         if entry_type == EntryType::NotFollowed {
             return Ok(Header::Skipped);
@@ -126,7 +176,12 @@ impl<'o> Entries<'o> {
         if entry_type == EntryType::Member {
             self.position = self.position.saturating_add(1);
         }
-        match declared_size(&block) {
+        let size = declared_size(&block);
+        if context.records_wanted() && (size.is_none() || size != size_the_format_declares(&block))
+        {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        match size {
             None => skipped = true,
             Some(size) => {
                 self.carried_size = size;
@@ -150,26 +205,130 @@ impl<'o> Entries<'o> {
         })
     }
 
-    fn data_skipped(&mut self) -> Header {
-        let size = self.carried_size;
-        let into_the_block = size.checked_rem(BLOCK_LENGTH).unwrap_or(0);
-        let past_the_block = BLOCK_LENGTH.saturating_sub(into_the_block);
-        let skipped = if into_the_block != 0 || size == 0 {
-            size.saturating_add(past_the_block)
-        } else {
-            size
+    fn ended_by_a_zero(
+        &mut self,
+        header_at: u64,
+        block: &Block,
+        context: &mut ModuleContext,
+    ) -> Result<Header, ModuleError> {
+        let Some(accounts) = context.accounts().cloned() else {
+            return Ok(Header::EndedByAZero);
         };
-        if as_signed_word(skipped) < 0 {
-            return Header::Ended;
+        let archive = accounts.read_apart(&self.object);
+        match self.headers.the_end(&archive, header_at, block) {
+            Err(InputError::WorkSpent) => {}
+            noted => noted?,
         }
+        self.read_every_header_from_an_unknown_one(context);
+        let mut end = header_at;
+        if checksum_holds(block) && block.iter().any(|byte| *byte != 0) {
+            let data_at = header_at.saturating_add(BLOCK_LENGTH);
+            let size = size_of_the_data_after(block);
+            end = data_at.saturating_add(blocks_for(size));
+            if entry_type(block) == EntryType::Member {
+                self.after_the_end.add(ObjectWindow {
+                    offset: data_at,
+                    length: size.min(self.object.length().saturating_sub(data_at)),
+                });
+            }
+        }
+        if let BeforeTheEnd::LeftUnreadFrom(first) = self.before_the_end {
+            end = first;
+        }
+        let after = after_the_end(&self.object, end, &accounts)?;
+        self.after_the_end.add_all(after.handed_on);
+        if let Some(from) = after.unknown_from {
+            named_as_damaged(context);
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::after_the_end_from(from));
+        }
+        Ok(Header::EndedByAZero)
+    }
+
+    fn note_what_is_unknown(
+        &mut self,
+        header_at: u64,
+        block: &Block,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let Some(accounts) = context.accounts() else {
+            return Ok(());
+        };
+        let archive = accounts.read_apart(&self.object);
+        let of_a_sparse_file = match self.headers.header(&archive, header_at, block) {
+            Ok(OfASparseFile(of_a_sparse_file)) => of_a_sparse_file,
+            Err(InputError::WorkSpent) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if of_a_sparse_file {
+            let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::NotBuilt);
+        }
+        self.read_every_header_from_an_unknown_one(context);
+        Ok(())
+    }
+
+    fn read_every_header_from_an_unknown_one(&mut self, context: &mut ModuleContext) {
+        if let Some(from) = self.headers.unknown_from() {
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
+        } else if let Some(from) = self.headers.without_data_for_its_size_at() {
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::beside_the_walk_from(from));
+        }
+        if self.headers.is_told_first() {
+            named_as_damaged(context);
+        }
+    }
+
+    fn read_the_next_header_passed_over(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let (Some(accounts), Some(passed_over)) = (context.accounts(), &mut self.passed_over)
+        else {
+            return Ok(());
+        };
+        let found = match passed_over.next_header(&accounts.read_apart(&self.object)) {
+            Err(InputError::WorkSpent) => None,
+            found => found?,
+        };
+        let Some(found) = found else {
+            self.passed_over = None;
+            return Ok(());
+        };
+        self.of_headers_passed_over.extend(found.files());
+        if found.an_unknown_header {
+            self.headers.is_unknown_from(self.at);
+            if self.headers.is_told_first() {
+                named_as_damaged(context);
+            }
+        }
+        if found.a_sparse_file {
+            let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::NotBuilt);
+        }
+        Ok(())
+    }
+
+    fn data_skipped(&mut self) -> Header {
+        let Some(skipped) = skipped_for(self.carried_size) else {
+            return Header::Ended;
+        };
         self.at = self.at.saturating_add(skipped);
         Header::Skipped
     }
 
-    fn member_bytes(&mut self, size: u64, room: Option<u64>) -> Option<PartBytes<'o>> {
+    fn member_bytes(
+        &mut self,
+        size: u64,
+        room: Option<u64>,
+        context: &mut ModuleContext,
+    ) -> Option<PartBytes<'o>> {
         let data_at = self.at;
         let available = self.object.length().saturating_sub(data_at);
         let stored = size.min(available);
+        if stored < size && context.records_wanted() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let zeros = size.saturating_sub(available).min(BLOCK_LENGTH);
         let blocks_spanned = size.div_ceil(BLOCK_LENGTH).saturating_mul(BLOCK_LENGTH);
         self.at = data_at
@@ -201,9 +360,26 @@ impl<'o> Entries<'o> {
         let held = self.object.window(data_at, stored)?;
         Some(PartBytes::Regenerable(Box::new(EndedWithZeros::new(
             held,
+            data_at,
             written.saturating_sub(stored),
+            context.accounts().cloned(),
         ))))
     }
+}
+
+fn named_as_damaged(context: &mut ModuleContext) {
+    let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure);
+}
+
+const fn child_of_kind(
+    kind: Option<ObjectKind>,
+    found_by: FoundBy,
+    bytes: PartBytes<'_>,
+) -> ModuleOutput<'_> {
+    ModuleOutput::Part(Part {
+        bytes,
+        role: PartRole::Child { kind, found_by },
+    })
 }
 
 fn room_for_the_member(context: &ModuleContext) -> Option<u64> {

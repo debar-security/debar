@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use cost_search::projection::{Belief, Projection};
+use cost_search::projection::{Belief, Projection, Sought};
 use cost_search::random_choices::RandomChoices;
 use cost_search::recipe::{Piece, Recipe};
 use cost_search::scan_cost::{Cost, CostNotMeasured, INSTRUCTIONS_A_UNIT_STANDS_FOR, RecipeMeter};
@@ -28,6 +28,7 @@ struct ModelMeter {
     sight: Sight,
     measured: u64,
     uncharged_square_of: Option<u8>,
+    charged_for_nothing: Option<u8>,
 }
 
 fn cost(instructions: u64, units: u64, bytes: usize) -> Cost {
@@ -57,6 +58,9 @@ impl RecipeMeter for ModelMeter {
         let built = recipe.built(scale, most_bytes)?;
         let file = recipe.assembly.file(&built.parts);
         let bytes = u64::try_from(file.len()).unwrap();
+        let paid_for = self.charged_for_nothing.map_or(0, |mark| {
+            u64::try_from(file.iter().filter(|byte| **byte == mark).count()).unwrap()
+        });
         let marks = self.uncharged_square_of.map_or(0, |mark| {
             u64::try_from(file.iter().filter(|byte| **byte == mark).count()).unwrap()
         });
@@ -65,7 +69,7 @@ impl RecipeMeter for ModelMeter {
         }
         Ok(cost(
             1_000_000 + bytes * INSTRUCTIONS_A_UNIT_STANDS_FOR + marks * marks * 20,
-            1_000 + bytes,
+            1_000 + bytes + paid_for * 200,
             built.written,
         ))
     }
@@ -97,10 +101,12 @@ fn searched_seeing(sight: Sight, uncharged_square_of: Option<u8>, tries: u64) ->
         sight,
         measured: 0,
         uncharged_square_of,
+        charged_for_nothing: None,
     };
     Search::new(
         &mut meter,
         &mut Announced::default(),
+        Sought::Dear,
         RandomChoices::from_seed(1),
         vec![seed.clone()],
         vec![seed],
@@ -126,6 +132,68 @@ fn work_that_grows_as_the_square_of_a_mark_is_found_and_shrunk_to_the_mark() {
         "{}",
         String::from_utf8_lossy(&written)
     );
+}
+
+fn searched_for_cheap_files(charged_for_nothing: Option<u8>, tries: u64) -> Searched {
+    let seed = Recipe::of_one_file(vec![Piece::Literal(SEED.as_bytes().to_vec())]);
+    let mut meter = ModelMeter {
+        sight: Sight::Clear,
+        measured: 0,
+        uncharged_square_of: None,
+        charged_for_nothing,
+    };
+    Search::new(
+        &mut meter,
+        &mut Announced::default(),
+        Sought::Cheap,
+        RandomChoices::from_seed(1),
+        vec![seed.clone()],
+        vec![seed],
+    )
+    .run(SearchFor::Tries(tries))
+    .unwrap()
+}
+
+#[test]
+fn a_mark_charged_for_nothing_is_found_by_a_search_for_cheap_files_and_shrunk_to_the_mark() {
+    let searched = searched_for_cheap_files(Some(b'{'), TRIES_TO_FIND_THE_SQUARE);
+
+    let written = searched
+        .findings
+        .first()
+        .unwrap()
+        .recipe
+        .written_plainly(64, 1 << 20)
+        .unwrap();
+    assert!(written.contains(&b'{'));
+    assert!(written.len() < 64 * 16, "{}", written.escape_ascii());
+}
+
+#[test]
+fn work_charged_as_it_grows_is_no_cheap_file() {
+    let searched = searched_for_cheap_files(None, TRIES);
+
+    assert_eq!(searched.tries, TRIES);
+    assert!(searched.findings.is_empty(), "{:?}", searched.findings);
+}
+
+#[test]
+fn a_charge_that_grows_without_work_passes_only_when_looking_for_cheap_files() {
+    let costs = [
+        (10_000_000, 1_000_000),
+        (11_000_000, 2_000_000),
+        (13_000_000, 4_000_000),
+    ];
+
+    assert!(projected_looking_for(Sought::Cheap, costs).passes_what_is_allowed());
+    assert!(!projected_looking_for(Sought::Dear, costs).passes_what_is_allowed());
+}
+
+#[test]
+fn a_large_charge_that_does_not_grow_is_no_cheap_file() {
+    let costs = [(100_000, 100_000), (120_000, 100_001), (140_000, 100_002)];
+
+    assert!(!projected_looking_for(Sought::Cheap, costs).passes_what_is_allowed());
 }
 
 #[test]
@@ -167,10 +235,12 @@ fn no_seeds_make_a_search_blind() {
         sight: Sight::Clear,
         measured: 0,
         uncharged_square_of: None,
+        charged_for_nothing: None,
     };
     let searched = Search::new(
         &mut meter,
         &mut Announced::default(),
+        Sought::Dear,
         RandomChoices::from_seed(1),
         Vec::new(),
         Vec::new(),
@@ -213,6 +283,7 @@ fn a_recipe_is_announced_before_it_is_measured_so_one_that_never_ends_is_known()
             before: 7,
         },
         &mut announced,
+        Sought::Dear,
         RandomChoices::from_seed(1),
         vec![seed.clone()],
         vec![seed],
@@ -233,11 +304,16 @@ fn the_same_search_from_the_same_random_seed_makes_the_same_tries() {
 }
 
 fn projected(costs: [(u64, u64); 3]) -> Projection {
+    projected_looking_for(Sought::Dear, costs)
+}
+
+fn projected_looking_for(sought: Sought, costs: [(u64, u64); 3]) -> Projection {
     let [first, second, third] = costs;
     let at = |(instructions, units): (u64, u64), bytes| cost(instructions, units, bytes);
     Projection::from_doublings(
         &[at(first, 1 << 14), at(second, 1 << 15), at(third, 1 << 16)],
         Belief::WhenProving,
+        sought,
     )
 }
 

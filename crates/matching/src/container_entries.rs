@@ -6,6 +6,7 @@ use debar_image::{
     compile_text_for_one_search,
 };
 use debar_platform::input::InputError;
+use regex_automata::Anchored;
 use zerocopy::IntoBytes;
 
 use crate::expression_search::{
@@ -83,8 +84,8 @@ pub struct EntryTested {
     pub ended: Result<(), ContainerEntryError>,
 }
 
-#[derive(Default)]
-pub struct ContainerSignatureTests<'m> {
+pub struct ContainerSignatureTests<'i, 'm> {
+    image: &'i Image<'m>,
     in_test_order: Option<Vec<SignatureTest<'m>>>,
 }
 
@@ -101,27 +102,34 @@ pub(crate) fn container_tests_held_bytes(signatures: u64) -> u64 {
     signatures.saturating_mul(u64::try_from(held_for_each).unwrap_or(u64::MAX))
 }
 
-impl<'m> ContainerSignatureTests<'m> {
+impl<'i, 'm> ContainerSignatureTests<'i, 'm> {
+    #[must_use]
+    pub const fn of(image: &'i Image<'m>) -> Self {
+        Self {
+            image,
+            in_test_order: None,
+        }
+    }
+
     pub fn of_entry(
         &mut self,
-        image: &Image<'m>,
         entry: &ContainerEntry<'_>,
         every_match: bool,
         work: &WorkMeter,
     ) -> EntryTested {
         let mut detections = Vec::new();
-        let ended = self.every_signature_tested(image, entry, every_match, work, &mut detections);
+        let ended = self.every_signature_tested(entry, every_match, work, &mut detections);
         EntryTested { detections, ended }
     }
 
     fn every_signature_tested(
         &mut self,
-        image: &Image<'m>,
         entry: &ContainerEntry<'_>,
         every_match: bool,
         work: &WorkMeter,
         detections: &mut Vec<PatternDetection>,
     ) -> Result<(), ContainerEntryError> {
+        let image = self.image;
         let tests = match &mut self.in_test_order {
             Some(tests) => tests,
             unread => unread.insert(read_from(image, work)?),
@@ -246,7 +254,9 @@ fn found_in(
     Ok(matches_in_place(
         automaton,
         &mut HeldSubject(name),
-        &mut SearchedWork::charging_each_step(work),
+        0,
+        Anchored::No,
+        &SearchedWork::charging(work),
     )?)
 }
 
@@ -261,9 +271,10 @@ fn compiled_text_matches(
     let text = expression
         .text()
         .map_err(|_| ImageError::ContainerSignaturesMalformed)?;
+    work.charge_expression_within_the_budget(ExpressionWork::TextParsed { bytes: text.len() })?;
     Ok(matches_lazily(
         &compile_text_for_one_search(text)?,
         &mut HeldSubject(name),
-        &mut SearchedWork::charging_each_step(work),
+        &SearchedWork::charging(work),
     )?)
 }

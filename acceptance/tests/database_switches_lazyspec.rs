@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
@@ -15,6 +18,9 @@ mod autoit_script;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
@@ -592,6 +598,29 @@ fn compiled_autoit_script(version: autoit_script::Version) -> Vec<u8> {
     autoit_script::autoit_archive(version, &[script]).bytes
 }
 
+fn archives_found_alone() -> Vec<Unopened> {
+    vec![
+        unopened(
+            lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x2fffffff",
+            "lha-archive",
+            "archive-lha",
+        ),
+        unopened(
+            egg_archive::egg_archive(&[egg_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x3bffffff",
+            "egg-archive",
+            "archive-egg",
+        ),
+        unopened(
+            alz_archive::alz_archive(&[alz_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x1fffffff",
+            "alz-archive",
+            "archive-alz",
+        ),
+    ]
+}
+
 fn images_documents_and_mail_parts() -> [Unopened; 3] {
     [
         unopened(
@@ -681,12 +710,6 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "installshield-installer",
             "archive-installshield",
         ),
-        unopened(
-            lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),
-            "ARCHIVE:0x2fffffff",
-            "lha-archive",
-            "archive-lha",
-        ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];
     for variant in cpio_archive::Variant::ALL {
@@ -705,6 +728,7 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             ));
         }
     }
+    files.extend(archives_found_alone());
     files.extend(autoit_script::Version::ALL.map(|version| {
         unopened(
             compiled_autoit_script(version),

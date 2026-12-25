@@ -1,0 +1,7 @@
+# A countersignature counts only within the time-stamping certificate's own validity
+
+- **Debar reports**: the detections of a Windows executable whose signature is trusted only through a legacy countersignature whose signing time falls outside the time-stamping certificate's own validity.
+- **The reference scanner reports**: `OK` for the same file when the signing time falls within the signer's validity and the countersignature verifies.
+- **Settings that matter**: trusting certificate rules (`.crb`) that trust a time-stamping certificate.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "An Executable's Signer Must Be Valid At The Validity Moment".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the supervisor's decision on pull request #226, under the owner's secure-defaults rule, and the proof owed for each detection of it (the content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.

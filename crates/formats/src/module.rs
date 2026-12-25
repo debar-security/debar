@@ -149,6 +149,7 @@ pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart: &'a dyn Fn(u64) -> bool,
+    pub part_waiting_with: &'a dyn Fn(u64) -> Option<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +334,14 @@ impl ObjectWindow {
     #[must_use]
     pub const fn end(&self) -> u64 {
         self.offset.saturating_add(self.length)
+    }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        Self {
+            offset: self.offset,
+            length: end.min(self.end()).saturating_sub(self.offset),
+        }
     }
 }
 

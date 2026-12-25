@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod after_an_archives_end;
 mod alz;
 mod any_partition;
 mod apple_disk_image;
@@ -22,10 +23,12 @@ mod cabinet;
 mod charged_list;
 pub use charged_list::ChargedItems;
 mod compressed_bits;
+mod compressed_input;
 mod context;
 mod cpio;
 mod cryptff;
 mod decoded_child;
+mod decoded_folder;
 mod decoded_window;
 mod decoder_history;
 mod decoding;
@@ -55,6 +58,7 @@ mod install_shield;
 mod installer_payloads;
 mod instruction_decoding;
 mod iso_9660;
+mod kept_output;
 mod kept_window;
 mod lha;
 mod limits;
@@ -64,6 +68,7 @@ mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
+mod lzx;
 mod mach_o_universal;
 mod mail;
 mod mbr_partition_table;
@@ -103,7 +108,9 @@ mod szdd;
 mod tar;
 mod tnef;
 mod udf;
+mod unix_path;
 mod unopened_format;
+mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
@@ -111,6 +118,7 @@ mod utf_16_pages;
 mod uuencoded_files;
 mod volume_behind_another_mark;
 mod walk_state;
+mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod windows_executables;
@@ -126,6 +134,7 @@ pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
     Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
 };
+pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
@@ -184,10 +193,12 @@ pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
+pub use help_file::{HELP_FILES, HelpFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
@@ -198,6 +209,7 @@ pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
+pub use onenote::{ONENOTE_SECTIONS, OneNoteSections};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,

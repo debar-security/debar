@@ -34,9 +34,7 @@ impl WantedBytes {
     }
 
     fn of(words: [u64; 4]) -> Self {
-        let count = words
-            .iter()
-            .fold(0u32, |count, word| count.saturating_add(word.count_ones()));
+        let count = values_held(words);
         if count > 3 {
             return match (only_first_of_a_range(words), count.checked_sub(1)) {
                 (Some(first), Some(others)) => Self::Between {
@@ -46,13 +44,16 @@ impl WantedBytes {
                 _ => Self::AnyOf(words),
             };
         }
-        let mut values = values_in(words);
-        match (values.next(), values.next(), values.next()) {
-            (Some(first), Some(second), Some(third)) => Self::Three(first, second, third),
-            (Some(first), Some(second), None) => Self::Two(first, second),
-            (Some(only), None, _) => Self::One(only),
-            (None, _, _) => Self::None,
-        }
+        let Some(first) = least_value(words) else {
+            return Self::None;
+        };
+        let others = without(words, first);
+        let Some(second) = least_value(others) else {
+            return Self::One(first);
+        };
+        least_value(without(others, second)).map_or(Self::Two(first, second), |third| {
+            Self::Three(first, second, third)
+        })
     }
 
     pub(crate) const fn bytes_passed_over_for_a_unit(self) -> usize {
@@ -130,13 +131,48 @@ fn last_between(bytes: &[u8], first: u8, others: u8) -> Option<usize> {
 fn only_first_of_a_range(words: [u64; 4]) -> Option<u8> {
     let [low, second, third, high] = words;
     let starting = |word: u64, before: u64| word & !((word << 1) | (before >> 63));
-    let mut firsts = values_in([
+    let firsts = [
         starting(low, high),
         starting(second, low),
         starting(third, second),
         starting(high, third),
-    ]);
-    firsts.next().filter(|_| firsts.next().is_none())
+    ];
+    (values_held(firsts) == 1)
+        .then(|| least_value(firsts))
+        .flatten()
+}
+
+fn values_held(words: [u64; 4]) -> u32 {
+    let [low, second, third, high] = words;
+    low.count_ones()
+        .saturating_add(second.count_ones())
+        .saturating_add(third.count_ones())
+        .saturating_add(high.count_ones())
+}
+
+fn least_value(words: [u64; 4]) -> Option<u8> {
+    let [low, second, third, high] = words;
+    let (first_of_the_word, word) = if low != 0 {
+        (0u8, low)
+    } else if second != 0 {
+        (64, second)
+    } else if third != 0 {
+        (128, third)
+    } else if high != 0 {
+        (192, high)
+    } else {
+        return None;
+    };
+    let place = u8::try_from(word.trailing_zeros()).ok()?;
+    first_of_the_word.checked_add(place)
+}
+
+fn without(words: [u64; 4], value: u8) -> [u64; 4] {
+    let mut words = words;
+    if let Some(word) = words.get_mut(usize::from(value >> 6)) {
+        *word &= !(1 << (value & 63));
+    }
+    words
 }
 
 fn holds(words: &[u64; 4], byte: u8) -> bool {
@@ -151,22 +187,6 @@ fn words_of(set: &ByteSet) -> [u64; 4] {
         *word = u64::from_le_bytes(*bytes);
     }
     words
-}
-
-fn values_in(words: [u64; 4]) -> impl Iterator<Item = u8> {
-    let first_of_each_word = [0u8, 64, 128, 192];
-    first_of_each_word
-        .into_iter()
-        .zip(words)
-        .flat_map(|(first, word)| {
-            std::iter::successors(Some(word), |left| Some(left & left.wrapping_sub(1)))
-                .take_while(|left| *left != 0)
-                .filter_map(move |left| {
-                    u8::try_from(left.trailing_zeros())
-                        .ok()
-                        .and_then(|bit| first.checked_add(bit))
-                })
-        })
 }
 
 #[cfg(test)]
@@ -192,6 +212,19 @@ mod tests {
                 let is_wanted = |byte: &u8| set.contains(*byte) == inside;
                 assert_eq!(wanted.first_in(&bytes), bytes.iter().position(is_wanted));
                 assert_eq!(wanted.last_in(&bytes), bytes.iter().rposition(is_wanted));
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_of_one_range_is_told_by_its_first_and_its_other_bytes() {
+        for first in [0u8, 1, 60, 63, 64, 120, 128, 190, 250, 255] {
+            for others in [3u8, 4, 60, 70, 200, 254] {
+                let range = ByteSet::of((0..=others).map(|other| first.wrapping_add(other)));
+                assert_eq!(
+                    WantedBytes::in_the_set(&range),
+                    WantedBytes::Between { first, others }
+                );
             }
         }
     }

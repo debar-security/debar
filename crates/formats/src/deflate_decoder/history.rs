@@ -7,20 +7,31 @@ pub struct History {
     pub window: Vec<u8>,
     handed_out: usize,
     pub produced: u64,
+    before_the_start: BeforeTheStart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeforeTheStart {
+    Nothing,
+    Zeros,
 }
 
 impl History {
-    pub const fn empty() -> Self {
+    pub const fn empty(before_the_start: BeforeTheStart) -> Self {
         Self {
             window: Vec::new(),
             handed_out: 0,
             produced: 0,
+            before_the_start,
         }
     }
 
     pub fn start(&mut self) {
         self.window = Vec::with_capacity(WINDOW_BYTES);
-        self.handed_out = 0;
+        if self.before_the_start == BeforeTheStart::Zeros {
+            self.window.resize(HISTORY_BYTES, 0);
+        }
+        self.handed_out = self.window.len();
     }
 
     pub fn start_again(&mut self) {
@@ -30,7 +41,14 @@ impl History {
     }
 
     pub fn reachable(&self) -> u64 {
-        self.produced.min(as_count(HISTORY_BYTES))
+        self.reachable_after(self.produced)
+    }
+
+    pub fn reachable_after(&self, produced: u64) -> u64 {
+        match self.before_the_start {
+            BeforeTheStart::Nothing => produced.min(as_count(HISTORY_BYTES)),
+            BeforeTheStart::Zeros => as_count(HISTORY_BYTES),
+        }
     }
 
     pub fn keep(&mut self, bytes: &[u8], output: &mut Vec<u8>) {

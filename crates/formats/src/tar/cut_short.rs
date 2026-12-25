@@ -1,15 +1,29 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Accounts, WhereItLies};
+use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
 
 pub struct EndedWithZeros<'o> {
     held: Object<'o>,
     zeros: u64,
+    held_at: u64,
+    accounts: Option<Accounts>,
 }
 
 impl<'o> EndedWithZeros<'o> {
-    pub const fn new(held: Object<'o>, zeros: u64) -> Self {
-        Self { held, zeros }
+    pub const fn new(
+        held: Object<'o>,
+        held_at: u64,
+        zeros: u64,
+        accounts: Option<Accounts>,
+    ) -> Self {
+        Self {
+            held,
+            zeros,
+            held_at,
+            accounts,
+        }
     }
 
     fn copy(
@@ -48,6 +62,15 @@ impl Regenerable for EndedWithZeros<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         0
+    }
+
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        let mut lies = Box::new(WhereItLies::noted_in(Some(self.accounts.as_ref()?)));
+        lies.read_on_from(ObjectWindow {
+            offset: self.held_at,
+            length: self.held.length(),
+        });
+        Some(lies)
     }
 }
 

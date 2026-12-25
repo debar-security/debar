@@ -228,6 +228,11 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn bytes_held_to_join_it(&self) -> u64 {
+        self.whole.bytes_held_to_join_it()
+    }
+
+    #[must_use]
     pub fn is_read_from_the_scanned_input(&self) -> bool {
         self.source == Source::ScannedInput
     }
@@ -529,6 +534,10 @@ impl ObjectBytes for ReadAgain<'_> {
 
     fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
         self.0.pieces_a_read_crosses(offset, length)
+    }
+
+    fn bytes_held_to_join_it(&self) -> u64 {
+        self.0.bytes_held_to_join_it()
     }
 
     fn start_over(&self) {

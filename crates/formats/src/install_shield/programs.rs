@@ -674,8 +674,7 @@ impl<'o> Carried<'o> {
                     self.where_those_read_whole_end(at, form)?;
                     false
                 }
-                Some(SetupForm::Package) => true,
-                Some(SetupForm::Stream) => true,
+                Some(SetupForm::Package | SetupForm::Stream) => true,
                 Some(SetupForm::Records) => {
                     self.are_read_with_the_records_at(at, LastRecord::MayEndTheObject, places)?;
                     true

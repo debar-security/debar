@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../../../acceptance/tests/builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
@@ -15,6 +18,15 @@ mod autoit_script;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
+#[path = "../../../acceptance/src/cabinet.rs"]
+#[allow(dead_code)]
+mod cabinet;
+#[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
+#[path = "../../../acceptance/tests/builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -30,12 +42,21 @@ mod install_shield_cabinets;
 #[path = "../../../acceptance/tests/builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
+#[path = "../../../acceptance/src/lzx_compression.rs"]
+#[allow(dead_code)]
+mod lzx_compression;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/onenote_file.rs"]
+#[allow(dead_code)]
+mod onenote_file;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
+#[path = "../../../acceptance/src/quantum_compression.rs"]
+#[allow(dead_code)]
+mod quantum_compression;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -57,6 +78,9 @@ mod rar_archive;
 #[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
 #[allow(dead_code)]
 mod rar_of_each_version;
+#[path = "../../../acceptance/src/repeated_strings.rs"]
+#[allow(dead_code)]
+mod repeated_strings;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
@@ -66,6 +90,9 @@ mod seven_zip_archive;
 #[path = "../../../acceptance/src/szdd_file.rs"]
 #[allow(dead_code)]
 mod szdd_file;
+#[path = "../../../acceptance/src/tar_archive.rs"]
+#[allow(dead_code)]
+mod tar_archive;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
@@ -77,11 +104,13 @@ use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use bzip2_files::bzip2_file;
+use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule,
-    HANGUL_3_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES, ModuleContext,
-    ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, RAR_ARCHIVES,
-    SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, CABINET_ARCHIVES,
+    CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, HeaderCheck,
+    INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput,
+    OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES,
+    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -93,9 +122,12 @@ use hangul3_document::{
 use install_shield::{EncodedFile, encoded_package};
 use install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use lha_archive::{Entry as LhaEntry, lha_archive};
+use lzx_compression::LzxBlocks;
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use onenote_file::{attachment, author, id, image, outline, outline_element, page, section_of};
+use quantum_compression::QuantumMatches;
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
@@ -142,6 +174,10 @@ impl FormatModule for Forgetting {
         entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         self.by.header_check(from, entry)
+    }
+
+    fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        self.by.kind_in_binary_data(first_bytes)
     }
 
     fn open<'o>(
@@ -286,6 +322,23 @@ fn a_file_of_an_installshield_cabinet_a_module_forgets_is_named_whichever_it_is(
 }
 
 #[test]
+fn a_file_or_picture_in_a_section_saved_online_that_a_module_forgets_is_named_whichever_it_is() {
+    let [first, second, third, picture] =
+        [(0, 70), (1, 6_000), (2, 513), (3, 900)].map(|(name, length)| text(name, length));
+    let mut objects = Vec::new();
+    objects.extend(attachment(0x20_100, "first.bin", &first));
+    objects.extend(attachment(0x20_102, "second.bin", &second));
+    objects.extend(attachment(0x20_104, "third.bin", &third));
+    objects.extend(image(0x20_106, &picture));
+    let held = [0x20_100, 0x20_102, 0x20_104, 0x20_106].map(id).to_vec();
+    objects.push(outline(0x20_010, vec![id(0x20_020)]));
+    objects.push(outline_element(0x20_020, held, Vec::new()));
+    objects.push(author(0x20_021));
+    let section = section_of(vec![page(0, vec![id(0x20_010)], objects)]).bytes();
+    each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section, 4);
+}
+
+#[test]
 fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
     let contents = text(0, 6_000);
     let read_alike = compressed(NO_LETTER, &contents);
@@ -378,6 +431,54 @@ fn a_file_or_comment_of_an_lha_archive_a_module_forgets_is_named_whichever_it_is
         entries.push(comment);
         each_part_forgotten_is_named(&LHA_ARCHIVES, &lha_archive(&entries), entries.len());
     }
+}
+
+#[test]
+fn a_file_or_text_of_an_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let mut archive = egg_archive::head();
+    for name in 0u32..4 {
+        let contents = text(name, 30_000);
+        let entry = if name.is_multiple_of(2) {
+            egg_archive::Entry::stored("file", &contents)
+        } else {
+            egg_archive::Entry::deflated("file", &contents)
+        };
+        archive.extend_from_slice(&entry.bytes());
+    }
+    let with_a_comment = egg_archive::Entry::stored("last", &text(4, 400)).commented(&text(5, 200));
+    archive.extend_from_slice(&with_a_comment.bytes());
+    archive.extend_from_slice(&egg_archive::comment(&text(6, 300)));
+    archive.extend_from_slice(&egg_archive::END_MARK);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, 7);
+}
+
+#[test]
+fn a_file_of_a_solid_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let files = [text(0, 9_000), text(1, 70), text(2, 30_000)];
+    let run = files.concat();
+    let named: Vec<(&str, &[u8])> = files.iter().map(|file| ("file", file.as_slice())).collect();
+    let blocks: Vec<egg_archive::Block> = run
+        .chunks(10_000)
+        .map(egg_archive::Block::deflated)
+        .collect();
+    let archive = egg_archive::solid_egg_archive(&named, &blocks);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, files.len());
+}
+
+#[test]
+fn a_file_of_an_alz_archive_a_module_forgets_is_named_whichever_it_is() {
+    let entries: Vec<alz_archive::Entry> = (0u32..6)
+        .map(|name| {
+            let contents = text(name, 20_000);
+            if name.is_multiple_of(2) {
+                alz_archive::Entry::stored("file", &contents)
+            } else {
+                alz_archive::Entry::deflated("file", &contents)
+            }
+        })
+        .collect();
+    let archive = alz_archive::alz_archive(&entries);
+    each_part_forgotten_is_named(&ALZ_ARCHIVES, &archive, entries.len());
 }
 
 #[test]
@@ -559,5 +660,76 @@ fn a_member_of_a_zip_a_module_forgets_is_named_whichever_it_is() {
             .collect();
         let archive = zip_archive(&members);
         each_part_forgotten_is_named(&ZIP_ARCHIVES, &archive, lengths.len());
+    }
+}
+
+#[test]
+fn a_file_of_a_tar_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 9_001];
+    for standard in [true, false] {
+        let entries: Vec<tar_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = tar_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if standard {
+                    entry
+                } else {
+                    entry.without_magic()
+                }
+            })
+            .collect();
+        let mut archive = tar_archive::tar_archive(&entries);
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len());
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn an_entry_of_a_cpio_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    const FIFO: u32 = 0o010_644;
+    let lengths = [70, 6_000, 513, 9_001];
+    for variant in Variant::ALL {
+        let entries: Vec<cpio_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = cpio_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if name == 2 {
+                    entry.with_mode(FIFO)
+                } else {
+                    entry
+                }
+            })
+            .collect();
+        let mut archive = cpio_archive(variant, &entries);
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len());
+        archive.resize(archive.len() + 512, 0);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn a_file_of_a_cabinet_or_what_follows_it_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 40_000, 512, 9_001];
+    for compression in [
+        cabinet::Compression::Stored,
+        cabinet::Compression::Mszip,
+        cabinet::Compression::lzx(15, LzxBlocks::Verbatim),
+        cabinet::Compression::quantum(15, QuantumMatches::WithinTheWindow),
+    ] {
+        let files: Vec<cabinet::File> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| cabinet::File::new(&format!("file{name}"), &text(name, length)))
+            .collect();
+        let folders = [
+            cabinet::Folder::of(compression, files.clone()),
+            cabinet::Folder::of(compression, files),
+        ];
+        let mut archive = cabinet::cabinet(&folders).unwrap();
+        let files = 2 * lengths.len();
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files + 1);
     }
 }
