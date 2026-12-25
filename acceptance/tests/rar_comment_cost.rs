@@ -47,6 +47,7 @@ const FILTERED_BLOCK: u32 = 0x1_0000;
 const BLOCKS_OF_ONE_BYTE: usize = 8_000;
 const FILTERS_THAT_KEEP_WAITING: usize = 8_191;
 const RELEASES_WALKING_OVER_THEM: usize = 500;
+const FILTERS_BEFORE_A_BLOCK_NOT_YET_WHOLE: usize = 7_600;
 
 fn letters(length: usize) -> Vec<u8> {
     (0u32..)
@@ -342,6 +343,36 @@ fn walked_over_by_every_release() -> Vec<u8> {
     rar5_compression::compressed_blocks(&[Block::of(tokens)])
 }
 
+fn walked_over_twice_while_a_block_is_not_whole() -> Vec<u8> {
+    use rar5_compression::{Block, FilterKind, Token};
+    const LENGTH_OF_THE_BLOCK: u32 = 0x3_ffff;
+    const MATCHES_TO_NEAR_THE_END_OF_THE_WINDOW: usize = 64;
+    let filter = |length| Token::Filter {
+        start: 0,
+        length,
+        kind: FilterKind::Unknown(7),
+    };
+    let mut tokens = vec![Token::Literal(1); 9];
+    tokens.extend(vec![filter(0); FILTERS_BEFORE_A_BLOCK_NOT_YET_WHOLE]);
+    tokens.push(filter(LENGTH_OF_THE_BLOCK));
+    tokens.extend(vec![
+        Token::Match {
+            length: 4_000,
+            distance: 1,
+        };
+        MATCHES_TO_NEAR_THE_END_OF_THE_WINDOW
+    ]);
+    tokens.push(Token::Match {
+        length: 2_144,
+        distance: 1,
+    });
+    for _ in 0..RELEASES_WALKING_OVER_THEM {
+        tokens.push(filter(0));
+        tokens.push(Token::Literal(1));
+    }
+    rar5_compression::compressed_blocks(&[Block::of(tokens)])
+}
+
 fn tiny_comments() -> Vec<(&'static str, Vec<u8>)> {
     let few = b"a few words";
     let many = |format, packed| after_a_file(format, TINY_COMMENTS, &failing_its_crc(few, packed));
@@ -558,6 +589,13 @@ fn many_steps_that_write_little() -> Vec<(&'static str, Vec<u8>)> {
                     &[1; RELEASES_WALKING_OVER_THEM + 1],
                     walked_over_by_every_release(),
                 ),
+            )
+        }),
+        ("RAR 5, filters waiting before a block not yet whole", {
+            of_five(
+                COMMENTS,
+                &comment(b"other", walked_over_twice_while_a_block_is_not_whole())
+                    .declaring(15 << 20),
             )
         }),
         ("RAR 5, long codes", {
