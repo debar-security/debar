@@ -22,12 +22,12 @@ use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::cabinet::catalogue::{Damage, catalogue};
+use crate::cabinet::catalogue::{Damage, catalogue, starts_as_a_cabinet};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
-    PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ModuleError,
+    ObjectWindow, PartSource, Stage,
 };
 use crate::object::Object;
 
@@ -64,10 +64,16 @@ impl FormatModule for CabinetArchives {
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         Ok(match catalogue(from, Damage::Refused)? {
-            Some(catalogue) => HeaderCheck::Holds {
+            Some(catalogue) if catalogue.declares_room_for_its_header() => HeaderCheck::Holds {
                 length: u64::from(catalogue.declared_length),
             },
-            None => HeaderCheck::Fails,
+            Some(_) => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
+            None if starts_as_a_cabinet(from)? => {
+                HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage)
+            }
+            None => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "four letters with no cabinet header after them",
+            },
         })
     }
 }

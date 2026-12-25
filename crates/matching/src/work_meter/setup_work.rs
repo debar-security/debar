@@ -42,14 +42,13 @@ const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
-const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
-const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 14;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
 const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
@@ -125,9 +124,11 @@ pub enum SetupWork {
     EncodedTextRead {
         characters: u64,
     },
-    LinksRead {
+    TextNormalised {
         bytes: u64,
-        tags: u64,
+    },
+    PageSteps {
+        instructions: u64,
     },
     TextConverted {
         ascii: usize,
@@ -229,9 +230,10 @@ impl SetupWork {
             Self::EncodedTextRead { characters } => {
                 characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
             }
-            Self::LinksRead { bytes, tags } => bytes
-                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
-                .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
+            Self::TextNormalised { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
+            }
+            Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
             }

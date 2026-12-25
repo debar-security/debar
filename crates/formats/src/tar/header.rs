@@ -24,6 +24,7 @@ const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
+const BELOW_ZERO_IN_BASE_256: u8 = 0xff;
 const SEPARATORS: RangeInclusive<u8> = 0x1c..=0x1f;
 const SET_BETWEEN_DIGITS: u8 = b'_';
 const BYTES_OF_A_SUM: usize = 4;
@@ -122,11 +123,49 @@ pub fn a_reader_finds_its_checksum(block: &Block) -> bool {
             _ => false,
         }
     });
-    let blank = field
+    (signed_sum == 0 && is_blank_up_to_a_zero(field) && its_size_leads_past_data(block))
+        || in_octal(b'0')
+        || in_octal(SET_BETWEEN_DIGITS)
+        || in_other_digits
+}
+
+fn is_blank_up_to_a_zero(field: &[u8]) -> bool {
+    before_a_zero(field).all(is_blank)
+}
+
+fn its_size_leads_past_data(block: &Block) -> bool {
+    let size = block.get(SIZE_AT..SIZE_AT + SIZE_BYTES).unwrap_or_default();
+    let size = size.strip_prefix(&[0]).unwrap_or(size);
+    let blanks = size.iter().take_while(|byte| is_blank(**byte)).count();
+    let size = size.get(blanks..).unwrap_or_default();
+    match size {
+        [IN_BASE_256 | BELOW_ZERO_IN_BASE_256, ..] => return true,
+        [b'+', digit, ..] if digit.is_ascii_alphanumeric() || matches!(digit, b'+' | b'/') => {
+            return true;
+        }
+        _ => {}
+    }
+    let written = size
         .iter()
-        .take_while(|byte| **byte != 0)
-        .all(|byte| is_c_space(*byte) || SEPARATORS.contains(byte));
-    (blank && signed_sum == 0) || in_octal(b'0') || in_octal(SET_BETWEEN_DIGITS) || in_other_digits
+        .take_while(|byte| {
+            is_octal(**byte) || matches!(**byte, b'o' | b'O' | b'+' | SET_BETWEEN_DIGITS)
+        })
+        .count();
+    let ends = size
+        .get(written)
+        .is_none_or(|byte| *byte == 0 || is_blank(*byte));
+    ends && size
+        .iter()
+        .take(written)
+        .any(|byte| matches!(byte, b'1'..=b'7'))
+}
+
+fn before_a_zero(field: &[u8]) -> impl Iterator<Item = u8> {
+    field.iter().copied().take_while(|byte| *byte != 0)
+}
+
+fn is_blank(byte: u8) -> bool {
+    is_c_space(byte) || SEPARATORS.contains(&byte)
 }
 
 fn number_of(digits: &[u8], bits: u32, value_of: impl Fn(u8) -> u8) -> u64 {

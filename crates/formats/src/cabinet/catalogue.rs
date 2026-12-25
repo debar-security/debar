@@ -15,7 +15,11 @@ const RECORDS_A_COUNT_FIELD_HOLDS: usize = 1 << 16;
 pub const CATALOGUE_HELD_BYTES: usize = RECORDS_A_COUNT_FIELD_HOLDS
     * (size_of::<Folder>() + size_of::<CabinetFile>() + size_of::<u64>());
 const CABINET_LENGTH_AT: usize = 8;
+const RESERVED_AT: [usize; 3] = [4, 12, 20];
 const FILES_AT: usize = 16;
+const VERSION_AT: usize = 24;
+const VERSION_ENDS_AT: usize = 26;
+const VERSION: u16 = 0x0103;
 const FOLDER_COUNT_AT: usize = 26;
 const FILE_COUNT_AT: usize = 28;
 const FLAGS_AT: usize = 30;
@@ -108,6 +112,23 @@ pub struct CabinetFile {
     pub folder: u16,
     pub name_at: u64,
     pub name_length: u8,
+}
+
+impl Catalogue {
+    pub fn declares_room_for_its_header(&self) -> bool {
+        usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
+    }
+}
+
+pub fn starts_as_a_cabinet(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut header = [0u8; VERSION_ENDS_AT];
+    if HeaderReader::new(object).read(&mut header)? != VERSION_ENDS_AT {
+        return Ok(false);
+    }
+    let fields = Fields::of(&header);
+    Ok(fields.u32_at(0) == SIGNATURE
+        && RESERVED_AT.iter().all(|at| fields.u32_at(*at) == 0)
+        && fields.u16_at(VERSION_AT) == VERSION)
 }
 
 pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogue>, InputError> {
