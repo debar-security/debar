@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T16:28:34Z",
+ "generatedAt": "2026-12-25T16:55:35Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -449,7 +449,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1260,7 +1260,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1777,7 +1777,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2770,7 +2770,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "none"
      }
     }
@@ -3078,7 +3078,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 131,
+    "open": 132,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4389,6 +4389,16 @@
      "number": 1066,
      "title": "Do not name an InstallShield installer that was read whole",
      "url": "https://github.com/debar-security/debar/issues/1066",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1067,
+     "title": "Tell a Linux kernel's header from a partition table in two rare cases",
+     "url": "https://github.com/debar-security/debar/issues/1067",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
