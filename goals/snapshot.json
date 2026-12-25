@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:26:20Z",
+ "generatedAt": "2026-12-25T05:35:27Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -364,7 +364,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -534,7 +534,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -555,7 +555,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -838,7 +838,7 @@
      "title": "Scan the files a Symbian installation package holds",
      "url": "https://github.com/debar-security/debar/pull/965",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
