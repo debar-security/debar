@@ -28,6 +28,11 @@ fn a_measurement_above_its_record_by_less_than_the_tolerance_is_within_it() {
 
 #[test]
 fn a_measurement_above_its_record_by_more_than_the_tolerance_is_slower() {
+    assert_eq!(against_record(1020.0, 1000).unwrap(), AgainstRecord::Within);
+    assert_eq!(
+        against_record(1021.4, 1000).unwrap(),
+        AgainstRecord::Slower { figure: 1021 }
+    );
     assert!(matches!(
         against_record(1020.1, 1000).unwrap(),
         AgainstRecord::Slower { .. }

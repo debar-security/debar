@@ -190,8 +190,16 @@ fn a_small_addition_may_merge_while_main_already_stands_above_a_record() {
         );
     }
 
-    for (added, passes) in [(999, true), (1000, false)] {
-        let main = 1_030_000_000;
+    for (main, added, passes) in [
+        (1_030_000_000, 999, true),
+        (1_030_000_000, 1000, false),
+        (1_020_000_000, 0, false),
+        (1_020_000_001, 0, true),
+        (1_021_000_000, 2_000_000, true),
+        (1_021_000_000, 2_000_001, false),
+        (1_024_000_000, 1_000_000, true),
+        (1_024_000_000, 1_000_001, false),
+    ] {
         let judged = above_the_ceiling(main + added, 1_000_000_000, on_main(main, 1_000_000_000));
         assert_eq!(judged.is_ok(), passes, "{REQUIREMENT}: {judged:?}");
     }

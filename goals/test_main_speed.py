@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -22,6 +24,7 @@ RUN = {
     "id": 11, "event": "workflow_dispatch", "path": ".github/workflows/main-speed.yml", "head_branch": "main", "head_sha": "base",
     "repository": HERE, "head_repository": HERE,
 }
+MERGED = {"ref": "refs/heads/main", "after": "base"}
 PLANTED = json.dumps({"commit": "base", "figures": {"acceptance/best-scan-speed.json": {"html": {"measured": 9999, "record": 1000}}}})
 
 
@@ -38,20 +41,24 @@ class WhatMainCost(unittest.TestCase):
         self.run = copy.deepcopy(RUN)
         self.artifact = {"id": 5, "name": "main-speed-x86_64", "expired": False}
         self.others = []
+        self.kept = None
+        self.moves = [{"ref": "refs/heads/main", "after": "newer"}, MERGED]
+        self.archives = {5: zipped("main-speed.json", json.dumps(MEASURED))}
         self.refused = None
 
     def github(self, path):
         place = path.removeprefix("repos/o/r/")
         if place == self.refused:
             raise speed.Unknown("GitHub did not answer")
-        if place == "actions/artifacts/5/zip":
-            return zipped("main-speed.json", json.dumps(MEASURED))
+        if place.endswith("/zip"):
+            return self.archives[int(place.split("/")[2])]
         return json.dumps({
             "compare/main...change?per_page=1": {"merge_base_commit": {"sha": "base"}},
             "git/commits/change": {"parents": [{"sha": "base"}, {"sha": "branch"}]},
+            "activity?ref=refs/heads/main&per_page=100": self.moves,
             "actions/workflows/main-speed.yml/runs?event=workflow_dispatch&branch=main&head_sha=base&per_page=100": {"workflow_runs": [self.run, *self.others]},
             "actions/runs/12/artifacts?name=main-speed-x86_64&per_page=100": {"artifacts": []},
-            "actions/runs/11/artifacts?name=main-speed-x86_64&per_page=100": {"artifacts": [self.artifact]},
+            "actions/runs/11/artifacts?name=main-speed-x86_64&per_page=100": {"artifacts": self.kept or [self.artifact]},
         }[place]).encode()
 
     def written(self):
@@ -92,6 +99,32 @@ class WhatMainCost(unittest.TestCase):
             self.run = RUN | {field: value}
             self.assert_unknown("no run of main-speed.yml on main has figures of base")
 
+    def test_a_commit_main_never_stood_at_is_not_believed_whatever_ran_on_it(self):
+        for self.moves in ([], [MERGED | {"after": "other"}], [MERGED | {"ref": "refs/tags/main"}]):
+            self.assert_unknown("commits main stood at")
+
+    def test_the_newest_figures_of_a_run_count(self):
+        self.kept = [self.artifact, self.artifact | {"id": 6}, self.artifact | {"id": 4}]
+        self.archives = {4: b"", 5: b"", 6: self.archives[5]}
+        self.assertEqual(self.written(), {"commit": "base", "figures": MEASURED})
+
+    def test_an_answer_that_cannot_be_read_gives_no_figures_and_stops_no_check(self):
+        for archive in (b"", b"no archive", zipped("other.json", "{}"), zipped("main-speed.json", "{")):
+            self.archives = {5: archive}
+            self.assert_unknown("cannot be read")
+        del self.run["path"]
+        self.assert_unknown("cannot be read")
+
+    def test_a_commit_built_on_nothing_has_no_figures(self):
+        with mock.patch.object(speed, "github", return_value=b'{"parents": []}'), self.assertRaises(speed.Unknown):
+            speed.built_on("o/r", "push", "change")
+
+    def test_a_refusal_or_silence_of_github_is_no_answer(self):
+        refused = subprocess.CompletedProcess([], 1, b"{}", b"Not Found")
+        for outcome in ({"return_value": refused}, {"side_effect": subprocess.TimeoutExpired("gh", 60)}):
+            with mock.patch.object(subprocess, "run", **outcome), self.assertRaises(speed.Unknown):
+                speed.github("path")
+
     def test_figures_that_are_not_there_are_unknown(self):
         for change in ({"expired": True}, {"name": "main-speed-aarch64"}):
             self.artifact = {"id": 5, "name": "main-speed-x86_64", "expired": False} | change
@@ -107,12 +140,15 @@ class WhatMainCost(unittest.TestCase):
         self.assertIn("\n    if: github.ref == 'refs/heads/main'\n", workflow)
         for architecture in ("x86_64", "aarch64"):
             self.assertIn(f"- architecture: {architecture}\n", workflow)
-        self.assertIn("name: main-speed-${{ matrix.architecture }}\n          path: target/main-speed.json\n", workflow)
+        self.assertIn("name: main-speed-${{ matrix.architecture }}\n          path: target/main-speed.json\n          if-no-files-found: error\n", workflow)
+        self.assertEqual(re.findall(r"permissions:\n((?: {6}.*\n)+)", workflow), ["      contents: read\n"])
 
     def test_every_share_of_the_checks_fetches_the_figures_before_it_runs(self):
         checks = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
-        fetched = "run: python3 -I .github/scripts/main_speed.py\n      - name: Run this part of the checks\n"
+        fetched = "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: python3 -I .github/scripts/main_speed.py\n      - name: Run this part of the checks\n"
         self.assertEqual(checks.count(fetched), checks.count("cargo xtask tests --shard"))
+        allowed = "    permissions:\n      contents: read\n      actions: read # reads what main's own run measured\n    steps:\n"
+        self.assertEqual(checks.count(allowed), checks.count(fetched))
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ MEASURES = "main-speed.yml"
 MEASURES_PATH = f".github/workflows/{MEASURES}"
 FIGURES = "main-speed.json"
 INTO = Path("target") / FIGURES
+SECONDS_TO_ANSWER = 60
+UNREADABLE = (AttributeError, IndexError, KeyError, TypeError, ValueError, zipfile.BadZipFile)
 
 
 class Unknown(Exception):
@@ -19,7 +21,10 @@ class Unknown(Exception):
 
 
 def github(path):
-    answer = subprocess.run(["gh", "api", path], capture_output=True)
+    try:
+        answer = subprocess.run(["gh", "api", path], capture_output=True, timeout=SECONDS_TO_ANSWER)
+    except subprocess.TimeoutExpired:
+        raise Unknown(f"GitHub did not answer {path} within {SECONDS_TO_ANSWER} seconds")
     if answer.returncode != 0:
         raise Unknown(f"GitHub did not answer {path}: {answer.stderr.decode(errors='replace').strip()}")
     return answer.stdout
@@ -36,6 +41,12 @@ def built_on(repository, event, commit):
     if not parents:
         raise Unknown(f"{commit} is built on nothing")
     return parents[0]["sha"]
+
+
+def refuse_a_commit_main_never_stood_at(repository, commit):
+    moves = recorded(f"repos/{repository}/activity?ref=refs/heads/{MAIN}&per_page=100")
+    if not any(move["ref"] == f"refs/heads/{MAIN}" and move["after"] == commit for move in moves):
+        raise Unknown(f"{commit} is not among the last {len(moves)} commits {MAIN} stood at; merge {MAIN} in")
 
 
 def runs_that_measured(repository, commit):
@@ -55,6 +66,7 @@ def runs_that_measured(repository, commit):
 
 def mains_speed(repository, event, commit, architecture):
     base = built_on(repository, event, commit)
+    refuse_a_commit_main_never_stood_at(repository, base)
     name = f"main-speed-{architecture}"
     kept = [
         artifact
@@ -81,7 +93,10 @@ def main():
         print(f"Main's figures are those of {found['commit']}.")
     except Unknown as reason:
         found = {"unknown": str(reason)}
-        print(f"Main's figures are not known: {reason}.")
+    except UNREADABLE as fault:
+        found = {"unknown": f"what GitHub answered cannot be read: {fault!r}"}
+    if "unknown" in found:
+        print(f"Main's figures are not known: {found['unknown']}.")
     INTO.parent.mkdir(exist_ok=True)
     INTO.write_text(json.dumps(found), encoding="utf-8")
 

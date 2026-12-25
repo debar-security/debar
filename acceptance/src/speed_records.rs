@@ -50,8 +50,12 @@ pub fn mains_speed_path() -> PathBuf {
 }
 
 pub fn mains_figure_here(record: &str, kind: &str) -> Outcome<MainsFigure> {
-    let text = fs::read_to_string(mains_speed_path())
-        .map_err(|_| Failure("only GitHub's runs read what main measured".to_owned()))?;
+    let text = fs::read_to_string(mains_speed_path()).map_err(|_| {
+        Failure(
+            "this run fetched no figures of main, as the runs of checks.yml on GitHub do"
+                .to_owned(),
+        )
+    })?;
     mains_figure(&text, record, kind)
 }
 

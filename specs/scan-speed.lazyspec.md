@@ -35,6 +35,6 @@ How fast Debar scans, with every pinned database in its image and default settin
 ## A Small Addition May Merge While Main Already Stands Above A Record
 
 - A figure of the three requirements above that is over its record plus 2 % passes only while `main`'s own figure stood over it too, at the commit the change is built on: when the change adds nothing to that figure (less than one part in a million of the record, which two measurements of the same program can differ by), or when it adds at most 0.2 % of the record and the sum is at most 2.5 % above the record.
-- The commit a pull request is built on is its merge base with `main`, so a stacked branch or a bundle counts everything it adds to `main`. For a commit of `main` it is its first parent.
-- `main`'s figure, and the record it stood above, come only from GitHub's record of a run started on `main` that measured exactly that commit. A figure whose record the change itself alters gets no exception.
+- The commit a pull request is built on is the newest commit of `main` that its checks hold: GitHub checks it merged into its base branch, so one into `main` counts from where `main` stood then, and a stacked branch from where its stack left `main`, with everything below it. For a commit of `main` it is its first parent.
+- `main`'s figure, and the record it stood above, come only from GitHub's record of a run started on `main` that measured exactly that commit, which `main` itself must have stood at. A figure whose record the change itself alters gets no exception.
 - Without such a figure nothing over 2 % passes, and the failure says why there is none. With one, the failure says what `main` already stood at and what the change itself adds.
