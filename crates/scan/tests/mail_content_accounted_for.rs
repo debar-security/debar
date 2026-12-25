@@ -2039,18 +2039,12 @@ fn a_text_that_only_resembles_these_forms_stays_clean_with_nothing_named() {
     }
 }
 
-#[test]
-fn a_file_known_as_mail_by_its_header_is_named_only_once_something_is_found_in_it() {
-    use Found::{Clean, Detected, DetectedAndNamed, Named};
-    let image = image_with_a_signature_for(MAIL_MARKER);
-    let image = Image::open(&image).unwrap();
-    let whole = uuencoded_marker();
-    let harmless_base64 = "aGFybWxlc3Mgd29yZHM=";
+fn sections_known_as_mail_by_their_header() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, DetectedAndNamed, Named};
     let under_a_section =
         |body: &str| format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{body}");
     let base64_part = "--abcd\nContent-Transfer-Encoding: base64\n\n";
-    let attached = "X-Odd: 1\nContent-Type: message/rfc822\n";
-    let cases = vec![
+    vec![
         (
             "a section with no delimiter",
             under_a_section("words\n"),
@@ -2081,6 +2075,18 @@ Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n"
             ),
             DetectedAndNamed,
         ),
+    ]
+}
+
+fn texts_known_as_mail_by_their_header() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Detected, Named};
+    let whole = uuencoded_marker();
+    let harmless_base64 = "aGFybWxlc3Mgd29yZHM=";
+    let under_a_section =
+        |body: &str| format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{body}");
+    let base64_part = "--abcd\nContent-Transfer-Encoding: base64\n\n";
+    let attached = "X-Odd: 1\nContent-Type: message/rfc822\n";
+    vec![
         (
             "a block that decodes",
             format!("X-Odd: 1\nFROM: a\nTO: b\n\nwords\n{whole}"),
@@ -2088,7 +2094,8 @@ Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n"
         ),
         (
             "a block without its end",
-            format!("X-Odd: 1\nFROM: a\nTO: b\n\nbegin 644 a.bin\n%:&%R;6P \nno data of a block\n"),
+            "X-Odd: 1\nFROM: a\nTO: b\n\nbegin 644 a.bin\n%:&%R;6P \nno data of a block\n"
+                .to_owned(),
             Named,
         ),
         (
@@ -2171,9 +2178,18 @@ Content-Transfer-Encoding: base64\n\n{harmless_base64}\n"
             ),
             Detected,
         ),
-    ];
+    ]
+}
+
+#[test]
+fn a_file_known_as_mail_by_its_header_is_named_only_once_something_is_found_in_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
     let mut wrong = Vec::new();
-    for (name, message, expected) in cases {
+    for (name, message, expected) in sections_known_as_mail_by_their_header()
+        .into_iter()
+        .chain(texts_known_as_mail_by_their_header())
+    {
         for line_end in ["\n", "\r\n"] {
             let found = found_in(&image, message.replace('\n', line_end).as_bytes());
             if found != expected {
@@ -2245,7 +2261,7 @@ fn what_is_encoded_further_down_in_a_part_is_found_and_the_part_stays_whole() {
         "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n\n{part}\n--abcd--\n"
     );
     let lengths = lengths_scanned_in(&image, &message);
-    if !lengths.contains(&(part.len() as u64)) {
+    if !lengths.contains(&u64::try_from(part.len()).unwrap()) {
         wrong.push(format!("no object is the whole part: {lengths:?}"));
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -2285,7 +2301,7 @@ fn a_part_of_a_file_known_by_its_header_is_read_as_in_any_mail() {
         for line_end in ["\n", "\r\n"] {
             let message = in_a_part(&format!("{before}{attached}")).replace('\n', line_end);
             let lengths = lengths_scanned_in(&image, &message);
-            if !lengths.contains(&(attached.len() as u64)) {
+            if !lengths.contains(&u64::try_from(attached.len()).unwrap()) {
                 wrong.push(format!("{lengths:?}: {message:?}"));
             }
         }
