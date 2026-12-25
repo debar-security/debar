@@ -17,10 +17,12 @@ use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cab
 use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::hangul_document;
 use acceptance::hangul3_document::{self, Hangul3Document};
+use acceptance::help_file::HelpFile;
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
 };
+use acceptance::onenote_file::section_saved_online;
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -1534,10 +1536,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 }
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
-    ("CL_TYPE_ALZ", "alz-archive"),
-    ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
-    ("CL_TYPE_MSCHM", "chm-file"),
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
@@ -1551,7 +1550,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
     ("CL_TYPE_XDP", "xdp-package"),
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
-    ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1580,7 +1578,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 7] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 6] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     (
@@ -1599,7 +1597,6 @@ const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 7] = [
         "nsis-installer",
         FoundInside::AnExecutable,
     ),
-    ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
 ];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
@@ -3458,6 +3455,13 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
 
 type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
 
+const EGG_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"EGGA\0\x01\x11\x11\x11\x11\0\0\0\0\x22\x82\xe2\x08\xe3\x90\x85\x0a\0\0\0\0\x06\0\0\0\
+    \0\0\0\0\xac\x91\x85\x0a\0\x01\0a\x22\x82\xe2\x08\x13\x0c\xb5\x02\0\0\x06\0\0\0\x06\
+    \0\0\0U\xf8\x1eQ\x22\x82\xe2\x08a word\x22\x82\xe2\x08";
+const ALZ_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"ALZ\x01\x0a\0\0\0BLZ\x01\x01\0 \0\0\0\0\x10\0\0\0U\xf8\x1eQ\x06\x06aa wordCLZ\x01\0\
+    \0\0\0\0\0\0\0CLZ\x02";
 const ARJ_ARCHIVE_OF_ONE_WORD: &[u8] = b"`\xea%\0\x1e\x0b\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 \0\0\0a.arj\0\0\x01(G^\0\0\
     `\xea!\0\x1e\x0b\x01\0\0\0\0\0\0\0\0\0\x05\0\0\0\x05\0\0\0\x8c\x1e}q\0\0 \0\0\0a\0\0\x88\xaepQ\0\0words`\xea\0\0";
 const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
@@ -3519,6 +3523,8 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             [
                 (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
                 (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+                (*what, *marks, 0, EGG_ARCHIVE_OF_ONE_WORD, "egg"),
+                (*what, *marks, 0, ALZ_ARCHIVE_OF_ONE_WORD, "alz"),
                 (*what, *marks, 0, ARJ_ARCHIVE_OF_ONE_WORD, "arj"),
                 (*what, *marks, 0, &seven_zip, "7z"),
             ]
@@ -3584,6 +3590,28 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
                 .ok_or("a short disk")?,
         ),
     )];
+    let around = section_saved_online(&[&vec![b'D'; DISK_IMAGE_LENGTH]]);
+    let begins = around
+        .windows(OLE2_SECTOR_BYTES)
+        .position(|bytes| bytes == [b'D'; OLE2_SECTOR_BYTES])
+        .ok_or("no attached file")?;
+    if marks.iter().all(|(at, _)| *at >= begins) {
+        let attached = vec![0; (2 * DISK_IMAGE_LENGTH).saturating_sub(around.len())];
+        documents.push((
+            "onenote",
+            marked(&section_saved_online(&[&attached]), marks),
+        ));
+    }
+    let mut help = HelpFile::of(&[("/a.htm", b"words")])
+        .written()
+        .ok_or("no help file")?
+        .bytes;
+    help.resize(DISK_IMAGE_LENGTH, 0);
+    let is_free =
+        |at: usize, length: usize| help.iter().skip(at).take(length).all(|byte| *byte == 0);
+    if marks.iter().all(|(at, mark)| is_free(*at, mark.len())) {
+        documents.push(("chm", marked(&help, marks)));
+    }
     if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
         documents.push(("hwp3", marked(&hangul3, marks)));
     }

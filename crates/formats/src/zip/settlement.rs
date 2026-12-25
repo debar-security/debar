@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
-    ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
+    ListedMember, MembersReadInside, ObjectWindow, Settled, ToldByItsListing, ToldInSeveralWays,
 };
 use crate::object::Object;
 use crate::zip::directories::{
@@ -41,6 +41,8 @@ pub trait MembersRead {
     fn is_the_archives_own_module(&self) -> bool;
 
     fn scanned_apart(&self, at: u64) -> bool;
+
+    fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -67,6 +69,10 @@ impl MembersRead for MembersReadInside<'_> {
 
     fn scanned_apart(&self, at: u64) -> bool {
         (self.scanned_apart)(at)
+    }
+
+    fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow> {
+        (self.part_waiting_with)(at)
     }
 }
 
@@ -300,11 +306,14 @@ impl Settling<'_, '_> {
         let mut last: Option<Statement> = None;
         let mut told_in_compressed_data: Option<u64> = None;
         let mut lists_bytes_twice: Option<u64> = None;
-        let mut from = 0u64;
-        while let Some(end_record) = self.next_end_record(from)? {
+        let mut before: Option<u64> = None;
+        let mut next = self.next_end_record(0)?;
+        while let Some(end_record) = next.take() {
             let at = end_record.at;
-            from = at.saturating_add(1);
-            if self.read.scanned_apart(at) {
+            next = self.next_end_record(at.saturating_add(1))?;
+            let after = next.as_ref().map(|next| next.at);
+            let beside = [before.replace(at), after];
+            if self.is_read_apart(at, beside) {
                 continue;
             }
             let statement = Statement::of(self.archive, end_record)?;
@@ -359,6 +368,16 @@ impl Settling<'_, '_> {
             }
             _ => Settled::EveryListedMemberIsAccountedFor,
         })
+    }
+
+    fn is_read_apart(&self, at: u64, end_records_beside_it: [Option<u64>; 2]) -> bool {
+        let Some(part) = self.read.part_waiting_with(at) else {
+            return self.read.scanned_apart(at);
+        };
+        !end_records_beside_it
+            .into_iter()
+            .flatten()
+            .any(|beside| part.offset <= beside && beside < part.end())
     }
 
     fn next_end_record(&mut self, from: u64) -> Result<Option<EndRecord>, InputError> {

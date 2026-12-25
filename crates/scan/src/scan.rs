@@ -302,7 +302,7 @@ fn scan_stopped_by(
         last_part_scanned: None,
         state_held_by_waiting_programs: 0,
         last_popped: LastPopped::NotScanned,
-        container_signature_tests: ContainerSignatureTests::default(),
+        container_signature_tests: ContainerSignatureTests::of(image),
     };
     let ended = scan.scan_top_level();
     scan.name_the_damage_no_other_part_was_scanned_for();
@@ -721,7 +721,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     last_part_scanned: Option<LastPart<'o>>,
     state_held_by_waiting_programs: u64,
     last_popped: LastPopped,
-    container_signature_tests: ContainerSignatureTests<'m>,
+    container_signature_tests: ContainerSignatureTests<'i, 'm>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -1167,8 +1167,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: &WorkMeter,
     ) -> Result<HeldWhileItWaits<'o>, ScanFailure> {
         let found = found.read_again_and_metered_by(work.clone());
-        if found.waits_holding_only_its_place() || found.is_a_whole_kept_unit() {
+        if found.waits_holding_only_its_place() {
             return Ok(HeldWhileItWaits::InPlace(found));
+        }
+        if found.is_a_whole_kept_unit() {
+            return Ok(
+                match room_beyond_the_reference(
+                    &self.held_beyond_the_reference,
+                    self.settings.limits.extra_content.most_bytes_held,
+                    found.bytes_held_to_join_it(),
+                ) {
+                    Some(room) => HeldWhileItWaits::Held { bytes: found, room },
+                    None => HeldWhileItWaits::LeftOut(Limit::ExtraSize),
+                },
+            );
         }
         let length = found.length();
         let Some(size) = usize::try_from(length).ok() else {
@@ -1342,10 +1354,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
                 scanned_apart: &|at| {
-                    let mut scan = scan.borrow_mut();
-                    scan.current().a_part_waiting_holds_the_byte_at(at)
-                        || scan.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
+                    scan.borrow_mut()
+                        .a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
                 },
+                part_waiting_with: &|at| scan.borrow().current().part_waiting_with(at),
             },
             told_in_several_ways,
             &mut |member| {
@@ -2858,13 +2870,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
         let work = self.ledger.shared_work();
-        let tested =
-            self.container_signature_tests
-                .of_entry(self.image, &tested, every_match, &work);
+        let tested = self
+            .container_signature_tests
+            .of_entry(&tested, every_match, &work);
         for detection in tested.detections {
             if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
                 == Flow::Abort
             {
+                if matches!(
+                    tested.ended,
+                    Err(debar_matching::ContainerEntryError::Input(
+                        InputError::WorkSpent
+                    ))
+                ) {
+                    let limit = self.as_reached(Limit::ScanTime);
+                    self.record_the_limit(limit);
+                }
                 return Ok(Flow::Abort);
             }
         }
@@ -5582,6 +5603,9 @@ enum VolumeBehindTheMark {
 const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
     match kind {
         ObjectKind::Arj
+        | ObjectKind::Egg
+        | ObjectKind::Alz
+        | ObjectKind::MicrosoftHelp
         | ObjectKind::Tnef
         | ObjectKind::SevenZip
         | ObjectKind::Hangul3
@@ -5589,6 +5613,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
         | ObjectKind::Ole2
+        | ObjectKind::OneNote
         | ObjectKind::BinHex => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
@@ -5627,7 +5652,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Unreadable
         | ObjectKind::Elf
         | ObjectKind::MachO
-        | ObjectKind::MicrosoftHelp
         | ObjectKind::SymbianInstaller
         | ObjectKind::ScriptEncoded
         | ObjectKind::Graphics
@@ -5643,8 +5667,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Xar
         | ObjectKind::ScannerMetadata
         | ObjectKind::PostScript
-        | ObjectKind::Egg
-        | ObjectKind::OneNote
         | ObjectKind::PythonCompiled
         | ObjectKind::AiModel
         | ObjectKind::HfsPlusPartition
@@ -5667,7 +5689,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::XmlHangul
         | ObjectKind::WindowsShortcut
         | ObjectKind::Udf
-        | ObjectKind::Alz
         | ObjectKind::Other
         | ObjectKind::Ignored
         | ObjectKind::Rar5SelfExtracting

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use cost_search::formats::{SeedFile, formats_of, recipes_of};
-use cost_search::projection::{as_float, times_the_charge};
+use cost_search::projection::{Sought, as_float, times_the_charge};
 use cost_search::random_choices::RandomChoices;
 use cost_search::recipe::Recipe;
 use cost_search::recipe_json::{recipe_from_json, recipe_to_json};
@@ -27,17 +27,19 @@ use serde_json::{Value, json};
 
 const USAGE: &str = "usage: cost-search formats --seeds DIRECTORY\n\
   Lists the formats DIRECTORY holds seeds of, one to a line.\n\
-       cost-search search --image IMAGE --seeds DIRECTORY --format FORMAT [--seconds COUNT] [--random-seed NUMBER] [--each-measurement yes]\n\
+       cost-search search --image IMAGE --seeds DIRECTORY --format FORMAT [--looking-for dear|cheap] [--seconds COUNT] [--random-seed NUMBER] [--each-measurement yes]\n\
   Searches for COUNT seconds (default 60) for files of FORMAT whose scan costs more than twice what\n\
-  it is charged, and prints each finding, then what was covered, as one JSON line each. It fails when\n\
+  it is charged (dear, the default) or less than half of it (cheap), and prints each finding, then what was covered, as one JSON line each. It fails when\n\
   it could not see: no work counted, most tries not measured, or no kind of file opened.\n\
   --each-measurement also prints each recipe before it is scanned, so one that never ends is known.\n\
        cost-search counter\n\
   Prints what this machine lets the search count: Instructions or ProcessorNanoseconds.\n\
-       cost-search replay --image IMAGE --recipe FILE [--scale NUMBER] [--write FILE]\n\
-  Scans the file the recipe in FILE makes at 64, 128, 256... until the scan is long, or only at\n\
-  NUMBER, and prints what each scan cost and was charged. --write keeps the last file made.\n\
+       cost-search replay --image IMAGE --recipe FILE [--looking-for dear|cheap] [--scale NUMBER] [--write FILE]\n\
+  Scans the file the recipe in FILE makes at 64, 128, 256... until the scan is long, or once at\n\
+  NUMBER, and prints what each scan cost and was charged. Where only processor time is counted, the\n\
+  instructions are the most it can stand for when looking for dear files, the usual for cheap ones. --write keeps the last file made.\n\
   FILE holds a finding as search printed it. A recipe for a flaw still open is not for publishing.";
+const LOOKING_FOR: &str = "--looking-for";
 const DEFAULT_SECONDS: u64 = 60;
 const FIRST_SCALE_REPLAYED: u32 = 64;
 const DOUBLINGS_REPLAYED: u32 = 20;
@@ -79,6 +81,16 @@ impl Options {
     fn needed(&self, name: &str) -> Result<&str, Refused> {
         self.given(name)
             .ok_or_else(|| Refused(format!("{name} is missing\n{USAGE}")))
+    }
+
+    fn sought(&self) -> Result<Sought, Refused> {
+        match self.given(LOOKING_FOR) {
+            None | Some("dear") => Ok(Sought::Dear),
+            Some("cheap") => Ok(Sought::Cheap),
+            Some(other) => Err(Refused(format!(
+                "{LOOKING_FOR} takes dear or cheap, not {other}"
+            ))),
+        }
     }
 
     fn number(&self, name: &str) -> Result<Option<u64>, Refused> {
@@ -186,7 +198,7 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
     let seconds = options.number("--seconds")?.unwrap_or(DEFAULT_SECONDS);
     let random_seed = options.number("--random-seed")?.unwrap_or(0);
     let mapped = mapped(options.needed("--image")?)?;
-    let mut meter = ScanMeter::over(opened(&mapped)?)?;
+    let mut meter = ScanMeter::over(opened(&mapped)?, options.sought()?)?;
     let counted_in = format!("{:?}", meter.counted_in());
     let mut announcer = LinesPrinted {
         format,
@@ -195,6 +207,7 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
     let searched = Search::new(
         &mut meter,
         &mut announcer,
+        options.sought()?,
         RandomChoices::from_seed(random_seed),
         own,
         donors,
@@ -202,7 +215,7 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
     .run(SearchFor::ATime(Duration::from_secs(seconds)))?;
     println!(
         "{}",
-        json!({"searched": searched_to_json(format, seconds, random_seed, &counted_in, &searched)})
+        json!({"searched": searched_to_json(format, options.sought()?, seconds, random_seed, &counted_in, &searched)})
     );
     match searched.blind_because() {
         Some(reason) => Err(Refused(format!("{format} was not searched: {reason}")).into()),
@@ -236,6 +249,7 @@ impl Announcer for LinesPrinted<'_> {
 fn finding_to_json(format: &str, finding: &Finding) -> Value {
     json!({
         "format": format,
+        "looking_for": named(finding.projection.sought),
         "recipe": recipe_to_json(&finding.recipe),
         "scale": finding.scale,
         "file_bytes": finding.cost.file_bytes,
@@ -253,8 +267,16 @@ fn finding_to_json(format: &str, finding: &Finding) -> Value {
     })
 }
 
+const fn named(sought: Sought) -> &'static str {
+    match sought {
+        Sought::Dear => "dear",
+        Sought::Cheap => "cheap",
+    }
+}
+
 fn searched_to_json(
     format: &str,
+    sought: Sought,
     seconds: u64,
     random_seed: u64,
     counted_in: &str,
@@ -262,6 +284,7 @@ fn searched_to_json(
 ) -> Value {
     json!({
         "format": format,
+        "looking_for": named(sought),
         "seconds": seconds,
         "random_seed": random_seed,
         "counted_in": counted_in,
@@ -291,9 +314,12 @@ fn replay(options: &Options) -> Result<(), Box<dyn Error>> {
             .unwrap_or(&kept),
     )?;
     let mapped = mapped(options.needed("--image")?)?;
-    let mut meter = ScanMeter::over(opened(&mapped)?)?;
-    let small = meter.cost_of(&recipe, 1, MOST_BYTES_REPLAYED)?;
     let only = options.number("--scale")?.map(u32::try_from).transpose()?;
+    let mut meter = ScanMeter::over(opened(&mapped)?, options.sought()?)?;
+    if only.is_some() {
+        meter = meter.scanning_each_file_once();
+    }
+    let small = meter.cost_of(&recipe, 1, MOST_BYTES_REPLAYED)?;
     let scales: Vec<u32> = match only {
         Some(scale) => vec![scale],
         None => (0..DOUBLINGS_REPLAYED)

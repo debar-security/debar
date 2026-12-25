@@ -4,9 +4,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use xtask::cost_search::{
-    CostSearch, CostSearchError, Counted, Ended, Outcome, Printed, Ran, Replayed, can_confirm,
-    counted_at_growing_scales, formats_to_search, instructions_in_a_profile, judged, last_line_of,
-    read_lines, told_in_public, waited_for,
+    CostSearch, CostSearchError, Counted, Ended, LookingFor, Outcome, Printed, Ran, Replayed,
+    can_confirm, counted_at_growing_scales, formats_to_search, instructions_in_a_profile, judged,
+    last_line_of, read_lines, told_in_public, waited_for,
 };
 
 const SEARCHED: &str = r#"{"searched":{"tries":120,"behaviours":7,"kinds_opened":["Pdf","Text"],"counted_in":"Instructions","blind_because":null}}"#;
@@ -14,7 +14,7 @@ const TIMED: &str = r#"{"searched":{"tries":120,"behaviours":7,"kinds_opened":["
 const BLIND: &str = r#"{"searched":{"tries":120,"behaviours":7,"kinds_opened":["Pdf"],"counted_in":"Instructions","blind_because":"the counter read no work over any scan"}}"#;
 const NOTHING_KEPT: &str = r#"{"searched":{"tries":120,"behaviours":0,"kinds_opened":["Pdf"],"counted_in":"Instructions","blind_because":null}}"#;
 const NOTHING_OPENED: &str = r#"{"searched":{"tries":120,"behaviours":7,"kinds_opened":[],"counted_in":"Instructions","blind_because":null}}"#;
-const FOUND: &str = r#"{"finding":{"file_bytes":2048,"scale":64,"times_the_charge":4.04,"recipe":{"assembly":"OneFile","parts":["a secret shape"]}}}"#;
+const FOUND: &str = r#"{"finding":{"file_bytes":2048,"scale":64,"looking_for":"dear","times_the_charge":4.04,"recipe":{"assembly":"OneFile","parts":["a secret shape"]}}}"#;
 const MEASURING: &str =
     r#"{"measuring":{"recipe":{"parts":["a shape that never ends"]},"scale":8}}"#;
 
@@ -47,11 +47,15 @@ fn a_search_takes_its_length_its_formats_and_the_signatures_it_runs_with() {
         "--official-signatures",
         "--at-once",
         "2",
+        "--looking-for",
+        "cheap",
     ])
     .unwrap();
 
     assert_eq!(search.seconds_a_format, 20);
     assert_eq!(search.searches_at_once, 2);
+    assert_eq!(search.looking_for, LookingFor::Cheap);
+    assert_eq!(asked(&[]).unwrap().looking_for, LookingFor::Dear);
     assert_eq!(search.formats, ["pdf", "mail"]);
     assert!(search.official_signatures && search.public_log);
 }
@@ -60,6 +64,7 @@ fn a_search_takes_its_length_its_formats_and_the_signatures_it_runs_with() {
 fn a_search_given_an_option_it_does_not_have_or_no_search_at_once_is_refused() {
     assert_eq!(asked(&["--minutes", "3"]), None);
     assert_eq!(asked(&["--seconds"]), None);
+    assert_eq!(asked(&["--looking-for", "both"]), None);
     assert_eq!(asked(&["--at-once", "0"]), None);
 }
 
@@ -114,8 +119,13 @@ fn no_seeds_and_no_format_searched_are_failures() {
 }
 
 fn counted_in_processor_time_then(counted: &Counted) -> Outcome {
+    looked_for_then(LookingFor::Dear, counted)
+}
+
+fn looked_for_then(looking_for: LookingFor, counted: &Counted) -> Outcome {
     let mut outcome = outcome(&[FOUND, TIMED]);
     for found in &mut outcome.findings {
+        found.looking_for = looking_for;
         found.counted = counted.clone();
     }
     outcome
@@ -148,8 +158,9 @@ fn charged_as_it_costs(scale: u64) -> Replayed {
 
 #[test]
 fn a_finding_callgrind_never_counts_leaves_its_format_not_clean() {
-    let counted =
-        counted_at_growing_scales(FOUND_AT, |_| Err(CostSearchError("signal: 11".to_owned())));
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |_| {
+        Err(CostSearchError("signal: 11".to_owned()))
+    });
 
     let outcome = counted_in_processor_time_then(&counted);
     assert!(outcome.could_not_be_searched());
@@ -159,7 +170,7 @@ fn a_finding_callgrind_never_counts_leaves_its_format_not_clean() {
 #[test]
 fn a_finding_callgrind_counts_only_at_small_scales_leaves_its_format_not_clean() {
     let mut counted_at = 0;
-    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |scale| {
         if scale > FOUND_AT >> 4 {
             return Err(CostSearchError("it ran past 180 seconds".to_owned()));
         }
@@ -176,7 +187,7 @@ fn a_finding_callgrind_counts_only_at_small_scales_leaves_its_format_not_clean()
 #[test]
 fn a_finding_counted_within_twice_its_charge_at_the_largest_scale_is_none() {
     let mut largest = 0;
-    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |scale| {
         largest = largest.max(scale);
         Ok(charged_as_it_costs(scale))
     });
@@ -186,8 +197,65 @@ fn a_finding_counted_within_twice_its_charge_at_the_largest_scale_is_none() {
 }
 
 #[test]
+fn a_cheap_file_is_one_charged_more_than_twice_what_callgrind_counts() {
+    let a_charge_of = |units_each: u64| {
+        move |scale: u64| {
+            Ok(Replayed {
+                units: scale.saturating_mul(units_each),
+                ..charged_as_it_costs(scale.saturating_mul(1_000))
+            })
+        }
+    };
+    for (units_each, is_clean) in [(1_000, true), (1_900, true), (3_000, false)] {
+        let counted =
+            counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, a_charge_of(units_each));
+
+        let outcome = looked_for_then(LookingFor::Cheap, &counted);
+        assert_eq!(outcome.is_clean(), is_clean, "{units_each}: {counted:?}");
+    }
+}
+
+#[test]
+fn a_file_cheap_only_while_it_is_small_is_no_finding() {
+    let counted = counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, |scale| {
+        let work = scale.saturating_mul(100_000);
+        Ok(Replayed {
+            units: work.min(100_000 * FOUND_AT / 64).saturating_mul(4) + work,
+            ..charged_as_it_costs(work)
+        })
+    });
+
+    assert!(looked_for_then(LookingFor::Cheap, &counted).is_clean());
+}
+
+#[test]
+fn a_file_that_does_not_grow_is_not_settled_by_the_noise_of_its_count() {
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |scale| {
+        Ok(Replayed {
+            instructions: 9_000_000_000 + scale * 10,
+            units: 100_000_000,
+            instructions_a_unit_stands_for: 35,
+        })
+    });
+
+    assert!(looked_for_then(LookingFor::Dear, &counted).could_not_be_searched());
+}
+
+#[test]
+fn a_doubling_that_adds_hardly_a_charge_shows_no_cheap_file() {
+    let counted = counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, |scale| {
+        Ok(Replayed {
+            instructions: 1_000_000,
+            ..charged_as_it_costs(scale)
+        })
+    });
+
+    assert!(looked_for_then(LookingFor::Cheap, &counted).could_not_be_searched());
+}
+
+#[test]
 fn a_cost_that_grows_with_the_square_is_found_at_the_scale_where_it_shows() {
-    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |scale| {
         Ok(Replayed {
             instructions: scale.saturating_mul(scale) >> 3,
             ..charged_as_it_costs(scale)

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 15] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 18] = [
+    ("alz/members.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -40,6 +41,8 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 15] = [
         "binhex/streams_as_the_format_defines.rs",
         "a few bytes or zeros behind the forks",
     ),
+    ("cabinet/files.rs", "a file of no bytes"),
+    ("egg/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
@@ -70,7 +73,7 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     ("zip.rs", "a ZIP entry that holds nothing"),
     ("zip.rs", "a ZIP mark with no local header after it"),
 ];
-const FREED_IN_A_DECODED_RUN: [(&str, &str); 8] = [
+const FREED_IN_A_DECODED_RUN: [(&str, &str); 10] = [
     (
         "binhex/stream_as_the_reference_reads.rs",
         "the header names the forks and their lengths",
@@ -103,11 +106,17 @@ const FREED_IN_A_DECODED_RUN: [(&str, &str); 8] = [
         "binhex/streams_as_the_format_defines.rs",
         "a fork this short is no object to scan, and one too large is named",
     ),
+    (
+        "help_file/members.rs",
+        "it is one byte repeated, or the reference's reading of it was handed on alike",
+    ),
+    (
+        "help_file/members.rs",
+        "it does not decode: past the section's end nothing need be there, and before it the damage is named",
+    ),
 ];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 17] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 14] = [
     ("bzip2.rs", "bzip2"),
-    ("cabinet.rs", "cabinet"),
-    ("cpio.rs", "cpio"),
     ("flash.rs", "Flash"),
     ("gzip.rs", "gzip"),
     ("html.rs", "web page"),
@@ -118,7 +127,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 17] = [
     ("plain_text.rs", "plain text"),
     ("plain_text.rs", "script"),
     ("rtf.rs", "RTF"),
-    ("tar.rs", "tar"),
     (
         "windows_executable_sections.rs",
         "Windows executable sections",
