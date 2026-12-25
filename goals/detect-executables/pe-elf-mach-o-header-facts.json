@@ -1,0 +1,6 @@
+{
+  "have": [
+    "PE, ELF, Mach-O header facts"
+  ],
+  "gaps": []
+}
