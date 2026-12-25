@@ -12,7 +12,7 @@ pub type Lzw = FirstAttempt<LzwInflater>;
 
 pub fn lzw(limit: Option<u64>) -> Lzw {
     let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::AtAnUnknownCode);
-    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit)
+    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit).leaving_what_follows_the_mark()
 }
 
 pub fn lzw_of_the_format(limit: Option<u64>) -> Lzw {
@@ -20,6 +20,7 @@ pub fn lzw_of_the_format(limit: Option<u64>) -> Lzw {
     FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit)
         .decoding_a_first_return()
         .taking_empty_data()
+        .leaving_what_follows_the_mark()
 }
 
 #[derive(Debug, Clone, Copy, Default)]

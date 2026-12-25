@@ -3,8 +3,7 @@ use debar_platform::input::InputError;
 
 use std::cmp::Ordering;
 
-use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, StageOutcome, step_full};
-use crate::pdf::tokens::is_structure_space;
+use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 const END_OF_DATA: u8 = 128;
 const REPEATS_FROM: u16 = 257;
@@ -13,7 +12,7 @@ pub struct RunLength {
     produced: u64,
     runs_uncharged: usize,
     capacity: Capacity,
-    ends: EndOfTheData,
+    past_the_mark: Option<PastTheMark>,
     finished: Option<StageOutcome>,
     work: WorkMeter,
 }
@@ -24,7 +23,7 @@ impl RunLength {
             produced: 0,
             runs_uncharged: 0,
             capacity: Capacity::new(limit),
-            ends: EndOfTheData::WhereTheInputEnds,
+            past_the_mark: None,
             finished: None,
             work: work.clone(),
         }
@@ -36,20 +35,18 @@ impl RunLength {
     }
 
     fn after_the_mark(&mut self, input: &[u8], from: usize, last: bool) -> usize {
-        let rest = input.get(from..).unwrap_or_default();
-        if !rest.iter().copied().all(is_structure_space) {
-            self.ends = EndOfTheData::BeforeDataLeftUndecoded;
-        }
-        if last || self.ends == EndOfTheData::BeforeDataLeftUndecoded {
-            self.finished = Some(StageOutcome::Decoded);
-        }
+        let past_the_mark = self
+            .past_the_mark
+            .get_or_insert(PastTheMark::of_data_that_was(StageOutcome::Decoded));
+        past_the_mark.reads(input.get(from..).unwrap_or_default(), last);
+        self.finished = past_the_mark.finished();
         input.len()
     }
 }
 
 impl RunLength {
     fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
-        if self.ends != EndOfTheData::WhereTheInputEnds {
+        if self.past_the_mark.is_some() {
             return self.after_the_mark(input, 0, last);
         }
         let mut at = 0usize;
@@ -104,10 +101,7 @@ impl RunLength {
                     self.produced = self.produced.saturating_add(u64::from(count));
                     at = body.saturating_add(1);
                 }
-                Ordering::Equal => {
-                    self.ends = EndOfTheData::Marked;
-                    return self.after_the_mark(input, body, last);
-                }
+                Ordering::Equal => return self.after_the_mark(input, body, last),
             }
         }
     }
@@ -133,7 +127,8 @@ impl Decoder for RunLength {
     }
 
     fn ends(&self) -> EndOfTheData {
-        self.ends
+        self.past_the_mark
+            .map_or(EndOfTheData::WhereTheInputEnds, PastTheMark::ends)
     }
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {

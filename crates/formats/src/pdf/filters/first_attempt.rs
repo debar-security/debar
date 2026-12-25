@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, StageOutcome, step_full};
+use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inflation {
@@ -51,6 +51,12 @@ pub enum LoneReturn {
 pub enum EndWithoutOutput {
     ReadAgainFromTheNextLine,
     TakenAsEmptyData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhatFollowsTheMark {
+    IsNoPartOfTheData,
+    IsLeftUndecoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +111,9 @@ pub struct FirstAttempt<I> {
     given: Given,
     first_line_blank: bool,
     second_attempt_from: Option<u64>,
+    what_follows_the_mark: WhatFollowsTheMark,
+    past_the_mark: Option<PastTheMark>,
+    first_return_passed_over: bool,
 }
 
 const fn is_white_space(byte: u8) -> bool {
@@ -131,7 +140,25 @@ impl<I: Inflater> FirstAttempt<I> {
             given: Given::WhiteSpaceSoFar,
             first_line_blank: true,
             second_attempt_from: None,
+            what_follows_the_mark: WhatFollowsTheMark::IsNoPartOfTheData,
+            past_the_mark: None,
+            first_return_passed_over: false,
         }
+    }
+
+    pub const fn leaving_what_follows_the_mark(mut self) -> Self {
+        self.what_follows_the_mark = WhatFollowsTheMark::IsLeftUndecoded;
+        self
+    }
+
+    fn reads_past_the_mark(&mut self, rest: &[u8], last: bool) {
+        let outcome = self.finished.unwrap_or(StageOutcome::Decoded);
+        let past_the_mark = self
+            .past_the_mark
+            .get_or_insert(PastTheMark::of_data_that_was(outcome));
+        past_the_mark.reads(rest, last);
+        self.ends = past_the_mark.ends();
+        self.finished = past_the_mark.finished();
     }
 
     pub const fn decoding_a_first_return(mut self) -> Self {
@@ -302,7 +329,8 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
     }
 
     fn decoded_from(&self) -> u64 {
-        self.second_attempt_from.unwrap_or(0)
+        self.second_attempt_from
+            .unwrap_or_else(|| u64::from(self.first_return_passed_over))
     }
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {
@@ -316,6 +344,7 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
     fn may_read_again(&self) -> bool {
         self.produced == 0
             && self.finished.is_none()
+            && self.past_the_mark.is_none()
             && matches!(self.phase, Phase::Start | Phase::Decoding(Attempt::First))
     }
 
@@ -340,6 +369,10 @@ impl<I: Inflater> FirstAttempt<I> {
             if self.finished.is_some() {
                 return Ok(input.len());
             }
+            if self.past_the_mark.is_some() {
+                self.reads_past_the_mark(input, last);
+                return Ok(input.len());
+            }
             match self.phase {
                 Phase::Start => {
                     if let Some(consumed) = self.start(input, last, output) {
@@ -348,6 +381,7 @@ impl<I: Inflater> FirstAttempt<I> {
                     if input.first() == Some(&b'\r') && self.first_return == FirstReturn::PassedOver
                     {
                         at = 1;
+                        self.first_return_passed_over = true;
                     }
                 }
                 Phase::FindingTheNextLine { after_a_line_end } => {
@@ -389,6 +423,12 @@ impl<I: Inflater> FirstAttempt<I> {
                         Inflation::Ended => {
                             self.ends = EndOfTheData::Marked;
                             self.ended(attempt, Ending::Whole);
+                            if self.finished.is_some()
+                                && self.what_follows_the_mark == WhatFollowsTheMark::IsLeftUndecoded
+                            {
+                                self.reads_past_the_mark(input.get(at..).unwrap_or_default(), last);
+                                return Ok(input.len());
+                            }
                         }
                         Inflation::Broken => {
                             self.ends = EndOfTheData::Marked;

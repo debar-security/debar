@@ -14,6 +14,7 @@ use crate::pdf::filter_chain::{BytesRead, StreamWindow, read_as_the_format_defin
 use crate::pdf::objects::object_id;
 use crate::pdf::reading_by_the_format::window_deciphered;
 use crate::pdf::searchable::Searchable;
+use crate::pdf::settled_reading::DoubtfulReading;
 use crate::pdf::syntax::{
     Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader, Ration,
     RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, count_held_at,
@@ -117,7 +118,7 @@ pub struct ObjectMembers<'o> {
     is_sought_in_order: bool,
     sought: Sought,
     one_is_unknown: bool,
-    last_read: Option<(usize, DocumentBytes<'o>)>,
+    last_read: Option<(usize, DoubtfulReading<DocumentBytes<'o>>)>,
     failure: Option<ModuleError>,
 }
 
@@ -190,8 +191,8 @@ impl<'o> ObjectMembers<'o> {
         self.failure.take().map_or(Ok(()), Err)
     }
 
-    pub const fn one_is_unknown(&self) -> bool {
-        self.one_is_unknown
+    const fn were_all_found(&self) -> WereAllFound {
+        WereAllFound::unless(self.one_is_unknown)
     }
 
     pub const fn a_head_is_passed_over(&mut self) {
@@ -260,9 +261,9 @@ impl<'o> ObjectMembers<'o> {
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
-    ) -> Result<(), ModuleError> {
+    ) -> Result<WereAllFound, ModuleError> {
         if std::mem::replace(&mut self.sought.attached_files, true) {
-            return Ok(());
+            return Ok(self.were_all_found());
         }
         self.holders_are_sought(searched, surroundings);
         let text = RationedText::new(searched.document, searched.ration);
@@ -270,16 +271,16 @@ impl<'o> ObjectMembers<'o> {
         for holder in 0..self.holders.len() {
             self.files_attached_are_read_in(holder, searched, surroundings, attached)?;
         }
-        Ok(())
+        Ok(self.were_all_found())
     }
 
     pub fn are_all_sought(
         &mut self,
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
-    ) -> Result<(), ModuleError> {
+    ) -> Result<WereAllFound, ModuleError> {
         if std::mem::replace(&mut self.sought.members, true) {
-            return Ok(());
+            return Ok(self.were_all_found());
         }
         self.holders_are_sought(searched, surroundings);
         for holder in 0..self.holders.len() {
@@ -298,7 +299,7 @@ impl<'o> ObjectMembers<'o> {
             self.one_is_unknown |=
                 !self.numbered(number).is_empty() || self.listed_as(number).next().is_some();
         }
-        Ok(())
+        Ok(self.were_all_found())
     }
 
     fn holders_are_sought(
@@ -367,7 +368,7 @@ impl<'o> ObjectMembers<'o> {
             return Ok(());
         }
         self.is_read(holder, searched, surroundings);
-        let Some((_, text)) = &self.last_read else {
+        let Some(text) = text_of(self.last_read.as_ref(), &mut self.one_is_unknown) else {
             return Ok(());
         };
         searched.ration.grown_by_a_text_of(Searchable::length(text));
@@ -383,8 +384,10 @@ impl<'o> ObjectMembers<'o> {
         surroundings: &Surroundings<'_>,
     ) -> Result<(), ModuleError> {
         self.is_read(holder, searched, surroundings);
-        let (Some(held), Some((_, text))) = (self.holders.get(holder), &self.last_read) else {
-            self.one_is_unknown = true;
+        let (Some(held), Some(text)) = (
+            self.holders.get(holder),
+            text_of(self.last_read.as_ref(), &mut self.one_is_unknown),
+        ) else {
             return Ok(());
         };
         searched.ration.grown_by_a_text_of(Searchable::length(text));
@@ -451,17 +454,17 @@ impl<'o> ObjectMembers<'o> {
                 return;
             }
         };
-        let (bytes, doubt) = read.bytes.taken_with_its_doubt();
-        self.one_is_unknown |= doubt.is_some();
-        let text = match bytes {
+        let text = read.bytes.holding(|bytes| match bytes {
             BytesRead::AsStored { offset, length } => window.document.window(offset, length),
             BytesRead::Decoded(decoded) => work
                 .charge_bytes_within_the_budget(ByteWork::PassedBetweenPdfFilters, decoded.length())
                 .is_ok()
                 .then(|| Object::kept(decoded, work)),
             BytesRead::Nothing => None,
-        };
-        self.last_read = text.map(|text| (holder, DocumentBytes::new(text)));
+        });
+        self.last_read = text
+            .and_then(|text| text.holding(|text| Some(DocumentBytes::new(text))))
+            .map(|text| (holder, text));
     }
 
     fn numbered(&self, number: u32) -> std::ops::Range<usize> {
@@ -476,7 +479,7 @@ impl<'o> ObjectMembers<'o> {
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
         read: &mut dyn FnMut(&dyn Searchable, u64),
-    ) -> Result<(), ModuleError> {
+    ) -> Result<WereAllFound, ModuleError> {
         for index in self.numbered(number) {
             let Some(member) = self.members.as_slice().get(index).copied() else {
                 continue;
@@ -486,8 +489,7 @@ impl<'o> ObjectMembers<'o> {
                 continue;
             };
             self.is_read(holder, searched, surroundings);
-            let Some((_, text)) = &self.last_read else {
-                self.one_is_unknown = true;
+            let Some(text) = text_of(self.last_read.as_ref(), &mut self.one_is_unknown) else {
                 continue;
             };
             let rationed = RationedText::new(text, searched.ration);
@@ -495,10 +497,15 @@ impl<'o> ObjectMembers<'o> {
             read(&rationed, u64::from(member.at));
             text.take_failure()?;
         }
-        Ok(())
+        Ok(self.were_all_found())
     }
 
-    pub fn listed_as(&self, number: u32) -> impl Iterator<Item = &ListedObject> {
+    pub fn each_listed(&self, number: u32, take: &mut dyn FnMut(&ListedObject)) -> WereAllFound {
+        self.listed_as(number).for_each(take);
+        self.were_all_found()
+    }
+
+    fn listed_as(&self, number: u32) -> impl Iterator<Item = &ListedObject> {
         let listed = self.listed.as_slice();
         listed
             .get(listed.partition_point(|listed| listed.number < number)..)
@@ -512,7 +519,7 @@ impl<'o> ObjectMembers<'o> {
         number: u32,
         text: &dyn Searchable,
         take: &mut dyn FnMut(Option<u64>),
-    ) {
+    ) -> WereAllFound {
         let counts = self.counts.as_slice();
         let mut without_a_count = self.numbered(number).len();
         for member in counts
@@ -523,7 +530,7 @@ impl<'o> ObjectMembers<'o> {
         {
             text.count_bytes_examined(1);
             if text.refused() {
-                return;
+                return WereAllFound::No;
             }
             take(Some(member.count));
             without_a_count = without_a_count.saturating_sub(1);
@@ -531,7 +538,17 @@ impl<'o> ObjectMembers<'o> {
         if without_a_count > 0 {
             take(None);
         }
+        self.were_all_found()
     }
+}
+
+fn text_of<'t, 'o>(
+    last_read: Option<&'t (usize, DoubtfulReading<DocumentBytes<'o>>)>,
+    one_is_unknown: &mut bool,
+) -> Option<&'t DocumentBytes<'o>> {
+    let read = last_read.map(|(_, reading)| reading.read_with_its_doubt());
+    *one_is_unknown |= read.is_none_or(|(_, doubt)| doubt.is_some());
+    read.map(|(text, _)| text)
 }
 
 fn holds_members_or_rows(read: &StreamRead) -> bool {

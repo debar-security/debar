@@ -594,6 +594,7 @@ fn refused_deciphering() -> Measured {
             first_filter_damaged: None,
             decoded_from: 0,
             refused_by: None,
+            is_refused_before_a_byte: false,
         },
         kept: None,
         retry_points: Vec::new(),

@@ -34,12 +34,16 @@ pub struct ChainVerdict {
     pub ends: EndOfTheData,
     pub decoded_from: u64,
     pub refused_by: Option<usize>,
+    pub is_refused_before_a_byte: bool,
 }
 
 fn end_of_the_data(reports: &[StageReport]) -> EndOfTheData {
     let data_is_left = |report: &StageReport| report.ends == EndOfTheData::BeforeDataLeftUndecoded;
+    let lacks_its_mark = |report: &StageReport| report.ends == EndOfTheData::WithoutTheMarkItNeeds;
     if reports.iter().any(data_is_left) {
         EndOfTheData::BeforeDataLeftUndecoded
+    } else if reports.iter().any(lacks_its_mark) {
+        EndOfTheData::WithoutTheMarkItNeeds
     } else {
         reports
             .first()
@@ -87,6 +91,9 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
         object_stream,
         needed_beyond_the_limit,
         refused_by: failed.then_some(decoded),
+        is_refused_before_a_byte: failed
+            && decoded == 0
+            && reports.first().is_none_or(|report| report.produced == 0),
         decoded_from: reports.first().map_or(0, |report| report.decoded_from),
         ends: end_of_the_data(reports),
         first_filter_damaged: reports.iter().position(|report| report.cut_short_by_damage),

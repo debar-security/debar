@@ -403,7 +403,7 @@ impl<'o> Extraction<'_, 'o> {
         let alternatives = &mut self.by_the_format.alternatives;
         if read.verdict.needed_beyond_the_limit.is_some() {
             context.reached_beyond_the_reference(Limit::LargestFile);
-        } else if read.verdict.refused_by == Some(0) {
+        } else if read.verdict.is_refused_before_a_byte {
             alternatives.one_was_refused_outright = true;
         } else {
             name_a_doubt(doubt, context);
@@ -461,8 +461,21 @@ impl<'o> Extraction<'_, 'o> {
             objects.is_opened_on_its_own(end_of(read.start, read.length));
         }
         let document = objects.text().object();
+        let is_deciphered = |read: &StreamRead| {
+            !matches!(
+                deciphering(self.decryption, &read.dictionary, candidate.object.id),
+                Deciphering::Copied
+            )
+        };
+        let gives_no_more_than_another = |read: &StreamRead| {
+            !is_deciphered(read)
+                && readings
+                    .iter()
+                    .any(|another| decodes_the_same_after_white_space(read, another))
+        };
         let readings: Vec<ReadAgain<'o>> = readings
-            .into_iter()
+            .iter()
+            .filter(|read| !gives_no_more_than_another(read))
             .filter_map(|read| {
                 let stream = |attached| {
                     read_otherwise(document, read.clone(), candidate, attached, self.decryption)
@@ -523,20 +536,16 @@ fn read_otherwise<'o>(
         && read.dictionary.filters.is_empty()
         && !object.marks.has(Mark::HasFilters);
     let is_a_file = attached || read.dictionary.holds == Holds::AnEmbeddedFile;
-    let held_by_the_reference = by_the_reference
+    let held_by_the_reference = candidate
+        .by_the_reference
         .is_some_and(|reference| holds_all_but_a_line_end_of(&reference, object, &read));
-    let ends_where_the_reference_does_not = read.ends_where == EndsWhere::AShorterLengthSays
-        || by_the_reference.is_some_and(|reference| {
-            end_of(reference.start, reference.length) < end_of(read.start, read.length)
-        });
     let a_line_end_apart = held_by_the_reference
-        && !ends_where_the_reference_does_not
-        && by_the_reference
+        && read.ends_where != EndsWhere::AShorterLengthSays
+        && candidate
+            .by_the_reference
             .is_some_and(|reference| starts_alike_and_ends_a_line_end_later(&reference, &read));
-    let is_no_file =
-        object.marks.has(Mark::Contents) || read.dictionary.holds == Holds::SomethingElse;
-    let read_alike = by_the_reference.is_some_and(|reference| agree(&reference, object, &read))
-        || held_by_the_reference && is_no_file && !ends_where_the_reference_does_not;
+    let read_alike =
+        by_the_reference.is_some_and(|reference| gives_the_same_bytes(&reference, object, &read));
     if (read_alike || a_line_end_apart && !is_a_file) && !(left_as_stored && is_a_file) {
         let settled = settled_as_the_reference_read_it(&read);
         return if left_as_stored {
@@ -560,6 +569,20 @@ fn read_otherwise<'o>(
         read,
         window,
     }))
+}
+
+fn decodes_the_same_after_white_space(read: &StreamRead, starting_later: &StreamRead) -> bool {
+    let passes_over_white_space = read.dictionary.filters.first().is_some_and(|read| {
+        matches!(
+            read.filter,
+            Filter::Flate | Filter::AsciiHex | Filter::Ascii85
+        )
+    });
+    passes_over_white_space
+        && read.dictionary == starting_later.dictionary
+        && read.start < starting_later.start
+        && end_of(read.start, read.length)
+            <= end_of(starting_later.start, starting_later.length).saturating_add(LINE_END_BYTES)
 }
 
 fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) -> bool {
@@ -586,7 +609,11 @@ fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) ->
         || object.marks.has(Mark::Contents)
 }
 
-fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) -> bool {
+fn gives_the_same_bytes(
+    reference: &ReadByTheReference,
+    object: &PdfObject,
+    read: &StreamRead,
+) -> bool {
     let filters = &read.dictionary.filters;
     let the_same_filters = read.dictionary.unsettled.is_none()
         && filters.iter().all(|read| read.prediction.is_none())
@@ -597,17 +624,18 @@ fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) 
     let reference_ends = end_of(reference.start, reference.length);
     let ends = end_of(read.start, read.length);
     let the_same_end = match reference.ends {
-        EndOfTheData::Marked => reference_ends.saturating_add(LINE_END_BYTES) >= ends,
-        EndOfTheData::WhereTheInputEnds => reference_ends == ends,
+        EndOfTheData::Marked => reference_ends.abs_diff(ends) <= LINE_END_BYTES,
+        EndOfTheData::WhereTheInputEnds | EndOfTheData::WithoutTheMarkItNeeds => {
+            reference_ends == ends
+        }
         EndOfTheData::BeforeDataLeftUndecoded => false,
     };
-    let skips_a_line_end = filters
+    let is_read_from_the_next_line_by_the_format_too = filters
         .first()
-        .is_some_and(|read| matches!(read.filter, Filter::Flate | Filter::Lzw));
-    let the_same_start = reference.start == read.start
-        || reference.first_tried_at == read.start
-        || skips_a_line_end
-            && (1..=LINE_END_BYTES).contains(&read.start.saturating_sub(reference.start));
+        .is_some_and(|read| read.filter == Filter::Flate)
+        && reference.first_tried_at == read.start;
+    let the_same_start =
+        reference.start == read.start || is_read_from_the_next_line_by_the_format_too;
     reference.how_it_was_decoded().filters == Undone::EveryFilter
         && the_same_start
         && the_same_filters
@@ -631,7 +659,9 @@ const fn starts_alike_and_ends_a_line_end_later(
     reference: &ReadByTheReference,
     read: &StreamRead,
 ) -> bool {
-    reference.start == read.start && reference.length <= read.length.saturating_add(LINE_END_BYTES)
+    reference.start == read.start
+        && read.length <= reference.length
+        && reference.length <= read.length.saturating_add(LINE_END_BYTES)
 }
 
 const fn end_of(start: u64, length: u64) -> u64 {

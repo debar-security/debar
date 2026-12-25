@@ -54,4 +54,15 @@ impl<B> DoubtfulReading<B> {
     pub fn taken_with_its_doubt(self) -> (B, Option<Unsettled>) {
         (self.bytes, self.doubt)
     }
+
+    pub const fn read_with_its_doubt(&self) -> (&B, Option<Unsettled>) {
+        (&self.bytes, self.doubt)
+    }
+
+    pub fn holding<C>(self, hold: impl FnOnce(B) -> Option<C>) -> Option<DoubtfulReading<C>> {
+        Some(DoubtfulReading {
+            bytes: hold(self.bytes)?,
+            doubt: self.doubt,
+        })
+    }
 }

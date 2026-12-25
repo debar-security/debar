@@ -48,7 +48,41 @@ pub enum StageOutcome {
 pub enum EndOfTheData {
     Marked,
     WhereTheInputEnds,
+    WithoutTheMarkItNeeds,
     BeforeDataLeftUndecoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PastTheMark {
+    ends: EndOfTheData,
+    outcome: StageOutcome,
+    is_finished: bool,
+}
+
+impl PastTheMark {
+    pub const fn of_data_that_was(outcome: StageOutcome) -> Self {
+        Self {
+            ends: EndOfTheData::Marked,
+            outcome,
+            is_finished: false,
+        }
+    }
+
+    pub fn reads(&mut self, rest: &[u8], last: bool) {
+        let is_white_space_alone = rest.iter().copied().all(is_structure_space);
+        if !is_white_space_alone {
+            self.ends = EndOfTheData::BeforeDataLeftUndecoded;
+        }
+        self.is_finished |= last || !is_white_space_alone;
+    }
+
+    pub fn finished(self) -> Option<StageOutcome> {
+        self.is_finished.then_some(self.outcome)
+    }
+
+    pub const fn ends(self) -> EndOfTheData {
+        self.ends
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

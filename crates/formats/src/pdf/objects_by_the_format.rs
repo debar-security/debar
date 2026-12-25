@@ -251,8 +251,10 @@ impl<'o> ObjectsByTheFormat<'o> {
             header: self.header,
             heads: &self.heads,
         };
-        self.members
-            .attached_files_are_sought(&searched, surroundings, &mut self.attached)?;
+        let were_all_found =
+            self.members
+                .attached_files_are_sought(&searched, surroundings, &mut self.attached)?;
+        self.a_stream_was_left_out |= were_all_found == WereAllFound::No;
         loop {
             if let Some(attached) = self.attached_objects.pop() {
                 return Ok(Some(candidate_at(
@@ -287,27 +289,34 @@ impl<'o> ObjectsByTheFormat<'o> {
             header: *header,
             heads,
         };
-        members.are_all_sought(&searched, surroundings)?;
+        let were_all_sought = members.are_all_sought(&searched, surroundings)?;
         let numbered = heads.numbered(number);
         self.a_stream_was_left_out |= numbered.is_err();
         let numbered = numbered
             .into_iter()
             .flatten()
             .map(|head| (id_of(head), head.start));
-        let listed = members
-            .listed_as(number)
-            .map(|listed| (listed.id, listed.start));
-        for (id, start) in numbered.chain(listed) {
+        let mut one_had_no_room = false;
+        let mut follows = |id: u32, start: u64| {
             text.count_an_object_read();
-            if text.refused() {
-                break;
+            if !text.refused() {
+                one_had_no_room |= !attached_objects.pushed(AttachedObject { id, start });
+                objects_referred_to(&text, start, &mut |number| attached.meet(number));
             }
-            self.a_stream_was_left_out |= !attached_objects.pushed(AttachedObject { id, start });
-            objects_referred_to(&text, start, &mut |number| attached.meet(number));
+        };
+        for (id, start) in numbered {
+            follows(id, start);
         }
-        members.each_value(number, &searched, surroundings, &mut |member, start| {
-            objects_referred_to(member, start, &mut |number| attached.meet(number));
-        })?;
+        let were_all_listed = members.each_listed(number, &mut |object| {
+            follows(object.id, object.start);
+        });
+        self.a_stream_was_left_out |= one_had_no_room;
+        let were_all_read =
+            members.each_value(number, &searched, surroundings, &mut |member, start| {
+                objects_referred_to(member, start, &mut |number| attached.meet(number));
+            })?;
+        let were_all_found = were_all_sought.and(were_all_listed).and(were_all_read);
+        self.a_stream_was_left_out |= were_all_found == WereAllFound::No;
         Ok(document.take_failure()?)
     }
 }
@@ -350,20 +359,19 @@ struct Claimants<'c, 'o> {
 }
 
 impl Claimants<'_, '_> {
-    fn had_no_failure(&self, read: Result<(), ModuleError>) -> bool {
-        let succeeded = read.is_ok();
-        if !succeeded {
-            *self.failure.borrow_mut() = read;
-        }
-        succeeded
+    fn unless_it_failed(&self, read: Result<WereAllFound, ModuleError>) -> WereAllFound {
+        read.unwrap_or_else(|failure| {
+            *self.failure.borrow_mut() = Err(failure);
+            WereAllFound::No
+        })
     }
 
-    fn members_are_sought(&self) -> bool {
+    fn members_are_sought(&self) -> WereAllFound {
         let sought = self
             .members
             .borrow_mut()
             .are_all_sought(self.searched, self.surroundings);
-        self.had_no_failure(sought)
+        self.unless_it_failed(sought)
     }
 }
 
@@ -376,20 +384,20 @@ impl NumberedObjects for Claimants<'_, '_> {
             self.text.count_an_object_read();
             read(self.text, head.start);
         }
-        if !self.members_are_sought() {
+        let were_all_sought = self.members_are_sought();
+        if self.failure.borrow().is_err() {
             return WereAllFound::No;
         }
         let members = &mut **self.members.borrow_mut();
-        for listed in members.listed_as(number) {
+        let were_all_listed = members.each_listed(number, &mut |listed| {
             self.text.count_an_object_read();
             read(self.text, listed.start);
-        }
-        let members_read = members.each_value(number, self.searched, self.surroundings, read);
-        if self.had_no_failure(members_read) && !members.one_is_unknown() && !self.text.refused() {
-            WereAllFound::Yes
-        } else {
-            WereAllFound::No
-        }
+        });
+        let were_all_read = members.each_value(number, self.searched, self.surroundings, read);
+        were_all_sought
+            .and(were_all_listed)
+            .and(self.unless_it_failed(were_all_read))
+            .and(WereAllFound::unless(self.text.refused()))
     }
 
     fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) -> WereAllFound {
@@ -397,18 +405,18 @@ impl NumberedObjects for Claimants<'_, '_> {
             self.text.count_an_object_read();
             take(count_held_at(self.text, head.start));
         }
-        if !self.members_are_sought() {
+        let were_all_sought = self.members_are_sought();
+        if self.failure.borrow().is_err() {
             return WereAllFound::No;
         }
         let members = self.members.borrow();
-        members.each_count(number, self.text, take);
-        for listed in members.listed_as(number) {
+        let were_all_counted = members.each_count(number, self.text, take);
+        let were_all_listed = members.each_listed(number, &mut |listed| {
             take(count_held_at(self.text, listed.start));
-        }
-        if members.one_is_unknown() || self.text.refused() {
-            WereAllFound::No
-        } else {
-            WereAllFound::Yes
-        }
+        });
+        were_all_sought
+            .and(were_all_counted)
+            .and(were_all_listed)
+            .and(WereAllFound::unless(self.text.refused()))
     }
 }

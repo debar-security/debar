@@ -21,9 +21,20 @@ pub trait NumberedObjects {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub enum WereAllFound {
     Yes,
     No,
+}
+
+impl WereAllFound {
+    pub const fn unless(one_is_missing: bool) -> Self {
+        if one_is_missing { Self::No } else { Self::Yes }
+    }
+
+    pub fn and(self, others: Self) -> Self {
+        Self::unless(self == Self::No || others == Self::No)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,40 +143,41 @@ impl ObjectReader {
         if !lexer.takes(STREAM) {
             return Ok(WhatFollows::NoStream);
         }
-        let first_byte = after_the_line_of_the_keyword(lexer);
+        let starts = StartOfTheData::after_the_keyword(lexer);
         Ok(WhatFollows::AStreamReadByEachClaimant(
-            self.read_by_each_claimant(text, first_byte, &entries, neighbours),
+            self.read_by_each_claimant(text, starts, &entries, neighbours),
         ))
     }
 
     fn read_by_each_claimant<T: Searchable + ?Sized>(
         &mut self,
         text: &T,
-        first_byte: u64,
+        starts: StartOfTheData,
         entries: &Entries,
         neighbours: &Neighbours<'_>,
     ) -> Vec<StreamRead> {
         let dictionaries = entries.read_by_each_claimant(neighbours.numbered);
         let lengths = entries.lengths(neighbours.numbered);
         let mut every_reading_is_told_apart = lengths.are_all_told_apart;
-        let stated = stated_bounds(text, first_byte, &lengths);
+        let stated = stated_bounds(text, starts, &lengths);
         every_reading_is_told_apart &= !stated.is_empty() || lengths.are_all_found;
+        let no_length_tells_the_end_from: Vec<u64> = starts
+            .each()
+            .filter(|start| !stated.iter().any(|bounds| bounds.start == *start))
+            .collect();
         let mut readings = Vec::new();
         for dictionary in &dictionaries {
-            let found;
-            let bounds = if stated.is_empty() {
-                found = self.found_bounds(
+            let mut every_bounds = stated.clone();
+            for start in &no_length_tells_the_end_from {
+                every_bounds.extend(self.found_bounds(
                     text,
-                    first_byte,
+                    *start,
                     dictionary,
                     &lengths,
                     neighbours.next_object,
-                );
-                found.as_slice()
-            } else {
-                stated.as_slice()
-            };
-            for bounds in bounds {
+                ));
+            }
+            for bounds in &every_bounds {
                 let read = StreamRead {
                     dictionary: dictionary.clone(),
                     start: bounds.start,
@@ -219,13 +231,20 @@ impl ObjectReader {
             }
         };
         let found = match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
-            Some(at) => Bounds {
-                start: first_byte,
-                length: at
-                    .saturating_add(Searchable::length(end_of_the_data))
-                    .saturating_sub(first_byte),
-                ends_where: EndsWhere::ItsEndIsFound,
-            },
+            Some(at) => {
+                let after_its_mark = at.saturating_add(Searchable::length(end_of_the_data));
+                let is_all_read =
+                    white_space_before_the_end_of_a_stream(text, first_byte, after_its_mark);
+                Bounds {
+                    start: first_byte,
+                    length: after_its_mark.saturating_sub(first_byte),
+                    ends_where: if is_all_read.is_some() {
+                        EndsWhere::ItsEndIsFound
+                    } else {
+                        EndsWhere::MoreDataMayFollow
+                    },
+                }
+            }
             None => Bounds {
                 ends_where: EndsWhere::MoreDataMayFollow,
                 ..found
@@ -235,33 +254,81 @@ impl ObjectReader {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StartOfTheData {
+    after_its_line: u64,
+    before_a_line_end_after_a_tab: Option<u64>,
+}
+
+impl StartOfTheData {
+    fn after_the_keyword<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> Self {
+        let after_the_keyword = lexer.at();
+        let mut passes_a_tab = false;
+        loop {
+            if lexer.taken(b'\t') {
+                passes_a_tab = true;
+            } else if !lexer.taken(b' ') {
+                break;
+            }
+        }
+        let after_the_blanks = lexer.at();
+        let line_ends = lexer.taken(b'\r');
+        if lexer.taken(b'\n') || line_ends {
+            Self {
+                after_its_line: lexer.at(),
+                before_a_line_end_after_a_tab: passes_a_tab.then_some(after_the_blanks),
+            }
+        } else {
+            Self {
+                after_its_line: after_the_keyword,
+                before_a_line_end_after_a_tab: None,
+            }
+        }
+    }
+
+    fn each(self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.after_its_line).chain(self.before_a_line_end_after_a_tab)
+    }
+}
+
 fn stated_bounds<T: Searchable + ?Sized>(
     text: &T,
-    first_byte: u64,
+    starts: StartOfTheData,
     lengths: &Counts,
 ) -> Vec<Bounds> {
+    let first_byte = starts.after_its_line;
     let after_white_space = after_the_white_space_at(text, first_byte);
     let after_one_byte = first_byte.saturating_add(1).min(after_white_space);
     let mut confirmed = Vec::new();
     for length in &lengths.stated {
-        let start = [first_byte, after_one_byte, after_white_space]
+        let white_space_after = |start: u64| {
+            let stated_end = start.saturating_add(*length);
+            white_space_before_the_end_of_a_stream(text, start, stated_end)
+        };
+        let ends_from_the_first_byte = white_space_after(first_byte);
+        let mut fitting: Vec<u64> = ends_from_the_first_byte
+            .map(|_| first_byte)
             .into_iter()
-            .filter_map(|start| {
-                let stated_end = start.saturating_add(*length);
-                let white_space = white_space_before_the_end_of_a_stream(text, start, stated_end)?;
-                Some((white_space > LINE_END_BYTES, start))
-            })
-            .min();
-        if let Some((_, start)) = start {
-            confirmed.push(Bounds {
-                start,
-                length: *length,
-                ends_where: EndsWhere::ItsLengthSays,
-            });
+            .collect();
+        if ends_from_the_first_byte.is_none_or(|white_space| white_space > LINE_END_BYTES) {
+            for start in [after_one_byte, after_white_space] {
+                if fitting.last().is_none_or(|last| *last < start)
+                    && start > first_byte
+                    && white_space_after(start).is_some()
+                {
+                    fitting.push(start);
+                }
+            }
         }
+        confirmed.extend(fitting.into_iter().map(|start| Bounds {
+            start,
+            length: *length,
+            ends_where: EndsWhere::ItsLengthSays,
+        }));
     }
     let are_all_confirmed = lengths.are_all_found
         && lengths.each_is_a_count
+        && starts.before_a_line_end_after_a_tab.is_none()
         && confirmed.len() == lengths.stated.len()
         && confirmed.iter().all(|bounds| bounds.start == first_byte);
     if !are_all_confirmed {
@@ -299,6 +366,7 @@ impl Bounds {
             && text
                 .find(END_OF_AN_OBJECT, end_of_the_object, after_the_object)
                 .is_some()
+            && a_word_ends_at(text, after_the_object)
             && text
                 .find(END_OF_A_STREAM, after_the_object, next_object)
                 .is_none()
@@ -325,23 +393,17 @@ impl Bounds {
     }
 }
 
-fn after_the_line_of_the_keyword<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> u64 {
-    let after_the_keyword = lexer.at();
-    while lexer.taken(b' ') || lexer.taken(b'\t') {}
-    let line_ends = lexer.taken(b'\r');
-    if lexer.taken(b'\n') || line_ends {
-        lexer.at()
-    } else {
-        after_the_keyword
-    }
-}
-
 fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) -> u64 {
     let mut at = start;
     while text.byte(at).is_some_and(is_structure_space) {
         at = at.saturating_add(1);
     }
     at
+}
+
+fn a_word_ends_at<T: Searchable + ?Sized>(text: &T, at: u64) -> bool {
+    text.byte(at)
+        .is_none_or(|next| is_structure_space(next) || is_delimiter(next))
 }
 
 fn white_space_before_the_end_of_a_stream<T: Searchable + ?Sized>(
@@ -352,20 +414,17 @@ fn white_space_before_the_end_of_a_stream<T: Searchable + ?Sized>(
     let at = after_the_white_space_at(text, end);
     let after = at.saturating_add(Searchable::length(END_OF_A_STREAM));
     text.find(END_OF_A_STREAM, at, after)?;
-    let a_word_ends_at = |at: u64| {
-        text.byte(at)
-            .is_none_or(|next| is_structure_space(next) || is_delimiter(next))
-    };
     let after_the_object = after.saturating_add(Searchable::length(END_OF_AN_OBJECT));
     let runs_into_the_end_of_its_object = || {
         text.find(END_OF_AN_OBJECT, after, after_the_object)
             .is_some()
-            && a_word_ends_at(after_the_object)
+            && a_word_ends_at(text, after_the_object)
             && [END_OF_A_STREAM, END_OF_AN_OBJECT]
                 .into_iter()
                 .all(|word| text.find(word, start, at).is_none())
     };
-    (a_word_ends_at(after) || runs_into_the_end_of_its_object()).then(|| at.saturating_sub(end))
+    (a_word_ends_at(text, after) || runs_into_the_end_of_its_object())
+        .then(|| at.saturating_sub(end))
 }
 
 fn without_its_line_end<T: Searchable + ?Sized>(text: &T, start: u64, end: u64) -> u64 {
@@ -444,17 +503,9 @@ mod tests {
                 b"<</Length 4>> % stream\nstream\ndataendstream",
                 Some(b"data"),
             ),
-            (
-                b"<</Length 4>>stream \t\ndata \n\n endstream",
-                Some(b"data"),
-            ),
+            (b"<</Length 4>>stream  \ndata \n\n endstream", Some(b"data")),
             (b"<</Length 4>>stream\rdata\rendstream", Some(b"data")),
-            (b"<</Length 4>>stream\r\n\ndata\nendstream", Some(b"data")),
             (b"<</Length 5>>stream\n\ndata\nendstream", Some(b"\ndata")),
-            (
-                b"<</Length 5>>stream\r\n\ndata \r\nendstream",
-                Some(b"data "),
-            ),
             (
                 b"<</Length 12>>stream\nd endstreamxendstream",
                 Some(b"d endstreamx"),
@@ -484,6 +535,54 @@ mod tests {
             (b"<</D(>>stream\nendstream", None),
         ] {
             assert_eq!(data_of(text), data, "{}", String::from_utf8_lossy(text));
+        }
+    }
+
+    #[test]
+    fn data_is_read_from_every_place_it_may_start() {
+        for (text, readings) in [
+            (
+                &b"<</Length 4>>stream\r\n\ndata\nendstream"[..],
+                &[&b"data"[..], b"\ndata", b"\ndat"][..],
+            ),
+            (
+                b"<</Length 4>>stream\n\r\ndata\nendstream",
+                &[b"data", b"\r\ndata", b"\r\nda"],
+            ),
+            (
+                b"<</Length 4>>stream\n\n\ndata   \nendstream",
+                &[b"data", b"\n\ndata   ", b"\n\nda"],
+            ),
+            (
+                b"<</Length 4>>stream\t\ndata\nendstream",
+                &[b"data", b"\ndata", b"\ndat"],
+            ),
+            (
+                b"<</Length 5>>stream\r\n\ndata \r\nendstream",
+                &[b"\ndata", b"data "],
+            ),
+            (b"<</Length 4>>stream\ndata\nendstream", &[b"data"]),
+        ] {
+            let neighbours = Neighbours {
+                next_object: text.length(),
+                numbered: &NoOtherObjects,
+            };
+            let read = ObjectReader::default().read(text, 0, &neighbours);
+            let WhatFollows::AStreamReadByEachClaimant(streams) = read.follows else {
+                panic!("{}", String::from_utf8_lossy(text));
+            };
+            let data: Vec<&[u8]> = streams
+                .iter()
+                .map(|read| {
+                    let start = usize::try_from(read.start).unwrap();
+                    &text[start..start + usize::try_from(read.length).unwrap()]
+                })
+                .collect();
+            assert_eq!(data, readings, "{}", String::from_utf8_lossy(text));
+            let is_settled = streams
+                .iter()
+                .all(|read| read.ends_where == EndsWhere::ItsLengthSays);
+            assert_eq!(is_settled, readings.len() == 1);
         }
     }
 
