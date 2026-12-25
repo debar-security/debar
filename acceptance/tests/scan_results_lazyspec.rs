@@ -5238,6 +5238,35 @@ fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2]
     ]
 }
 
+fn text_naming_a_next_header_past_the_decoder_history() -> Checked<(String, Vec<u8>)> {
+    Ok((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    ))
+}
+
+fn a_member_cut_short_in_a_comment_is_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-whose-comment-reads-as-a-members-header");
+    write_file(
+        &path,
+        &zip_archive_whose_comment_reads_as_a_member_cut_short()?,
+    )?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&path))?;
+    assert_eq!(
+        record_for(&records, &path)?["findings"],
+        serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
+        "{requirement}: a member cut short in a comment"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure()
 -> Checked<()> {
@@ -5275,18 +5304,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
         ),
     ));
-    let cut_short_in_a_comment = files.join("zip-whose-comment-reads-as-a-members-header");
-    write_file(
-        &cut_short_in_a_comment,
-        &zip_archive_whose_comment_reads_as_a_member_cut_short()?,
-    )?;
-    let past_the_decoder_history = (
-        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
-        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
-            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
-            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
-        ),
-    );
+    let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
     for (name, contents) in damaged
         .iter()
@@ -5331,13 +5349,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             "{REQUIREMENT}: {name}: {reference}"
         );
     }
-    let (_, in_a_comment) = scanned(debar_scan(&official.image)?.arg(&cut_short_in_a_comment))?;
-    let record = record_for(&in_a_comment, &cut_short_in_a_comment)?;
-    assert_eq!(
-        record["findings"],
-        serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
-        "{REQUIREMENT}: a member cut short in a comment"
-    );
+    a_member_cut_short_in_a_comment_is_named(REQUIREMENT, &official.image, &files)?;
     let (name, _) = &past_the_decoder_history;
     let record = record_for(&records, &files.join(name))?;
     assert_eq!(

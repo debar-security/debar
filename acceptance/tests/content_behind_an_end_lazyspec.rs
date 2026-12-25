@@ -168,6 +168,7 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     white_space_before_an_archive_hides_nothing(&bench, requirement);
     a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
+    an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
 }
@@ -296,6 +297,31 @@ fn each_format_behind_an_end_is_opened_as_a_whole_file(bench: &Bench, requiremen
     cut_short.truncate(cut_short.len() - 8);
     let found = bench.scan(&[RTF, &cut_short].concat(), &[]);
     assert_eq!(found.verdict, "incomplete", "{requirement}: a 7z cut short");
+}
+
+fn an_archive_taken_for_a_part_of_the_one_before_is_named(bench: &Bench, requirement: &str) {
+    let of = |name: &str| {
+        let format = samples::FORMATS
+            .iter()
+            .find(|format| format.name == name)
+            .unwrap();
+        (format.samples)(&QUIET).remove(0).file
+    };
+    for (before, between, behind) in [
+        ("arj", &[0; 300][..], "arj"),
+        ("arj", b"\r\n", "arj"),
+        ("alz", b"", "egg"),
+        ("alz", &[0; 300], "egg"),
+        ("egg", b"", "alz"),
+        ("egg", &[0; 300], "alz"),
+    ] {
+        let found = bench.scan(&[&of(before), between, &of(behind)].concat(), &[]);
+        assert_eq!(
+            (found.verdict.as_str(), found.named),
+            ("incomplete", vec!["damaged-structure".to_owned()]),
+            "{requirement}: {behind} behind {before}"
+        );
+    }
 }
 
 fn a_chain_is_followed_to_the_depth_allowed(bench: &Bench, requirement: &str) {
