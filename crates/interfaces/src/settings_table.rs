@@ -1109,7 +1109,7 @@ pub fn settings_table() -> [Setting; 85] {
             does: "The most matching state the image's signatures may need one scan to hold: the record of which signatures and parts of signatures an object's matching has seen and counted, and the candidates one position of one matching pass can bring, which grow with the signatures the image holds. A scan whose record grows past what the image declares it needs fails as a malformed image. An image that needs more is refused: at start, which then does not scan, and when a newer image is published, which is then not used and the image in use is kept. It never changes what a scan sees.",
             bound: Bound::Ceiling {
                 bounds: "the matching state one scan holds for the image's signatures",
-                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 60,950,441 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow, or for about 80,000 container signatures (`.cdb`) of your own beside them, at 912 bytes each; processor and disk: none",
+                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 61,474,729 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow, or for about 80,000 container signatures (`.cdb`) of your own beside them, at 912 bytes each; processor and disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
