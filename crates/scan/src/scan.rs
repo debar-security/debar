@@ -5889,6 +5889,10 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
         | ObjectKind::Ole2
+        | ObjectKind::XmlWord
+        | ObjectKind::XmlSpreadsheet
+        | ObjectKind::XmlDataPackage
+        | ObjectKind::XmlHangul
         | ObjectKind::OneNote => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
@@ -5958,10 +5962,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::EggSelfExtracting
         | ObjectKind::NullsoftInstaller
         | ObjectKind::InstallShieldMsi
-        | ObjectKind::XmlDataPackage
-        | ObjectKind::XmlWord
-        | ObjectKind::XmlSpreadsheet
-        | ObjectKind::XmlHangul
         | ObjectKind::WindowsShortcut
         | ObjectKind::Other
         | ObjectKind::Ignored

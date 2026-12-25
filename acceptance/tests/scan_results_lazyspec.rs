@@ -50,6 +50,7 @@ use acceptance::windows_executable::{
     WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
     raw_data_resource,
 };
+use acceptance::xml_document::{DECLARATION, Language};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -1560,10 +1561,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
-    ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
-    ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
-    ("CL_TYPE_XDP", "xdp-package"),
-    ("CL_TYPE_XML_HWP", "hwp-xml-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1586,47 +1583,18 @@ const CONTAINER_TYPES: &str = "\
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FoundInside {
-    Text,
-    AnExecutable,
-}
-
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 4] = [
-    (
-        "CL_TYPE_XML_WORD",
-        "word-2003-xml-document",
-        FoundInside::Text,
-    ),
-    (
-        "CL_TYPE_XML_XL",
-        "excel-2003-xml-document",
-        FoundInside::Text,
-    ),
-    ("CL_TYPE_XML_HWP", "hwp-xml-document", FoundInside::Text),
-    (
-        "CL_TYPE_NULSFT",
-        "nsis-installer",
-        FoundInside::AnExecutable,
-    ),
-];
+const TYPES_FOUND_IN_AN_EXECUTABLE: [(&str, &str); 1] = [("CL_TYPE_NULSFT", "nsis-installer")];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
     format!("FOUNDINSIDE{index:02}").into_bytes()
 }
 
 fn content_found_at_an_offset() -> Vec<LeftUnopened> {
-    TYPES_FOUND_AT_AN_OFFSET
+    TYPES_FOUND_IN_AN_EXECUTABLE
         .iter()
         .enumerate()
-        .map(|(index, (type_name, what, inside))| {
-            let mark = mark_found_at_an_offset(index);
-            let contents = match inside {
-                FoundInside::Text => {
-                    [b"plain text before ".as_slice(), &mark, b" and after"].concat()
-                }
-                FoundInside::AnExecutable => executable_carrying(&mark),
-            };
+        .map(|(index, (type_name, what))| {
+            let contents = executable_carrying(&mark_found_at_an_offset(index));
             left(
                 &format!("{type_name}-found-at-an-offset"),
                 contents,
@@ -1663,7 +1631,7 @@ fn unopened_type_rules() -> Checked<String> {
             lowercase_hex(&tag_of(index))
         )?;
     }
-    for (index, (type_name, _, _)) in TYPES_FOUND_AT_AN_OFFSET.iter().enumerate() {
+    for (index, (type_name, _)) in TYPES_FOUND_IN_AN_EXECUTABLE.iter().enumerate() {
         writeln!(
             rules,
             "1:*:{}:Found inside:CL_TYPE_ANY:{type_name}",
@@ -3693,6 +3661,20 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
         behind_its_size.extend_from_slice(&hangul5);
         behind_its_size.resize(hangul5.len().saturating_add(OLE2_SECTOR_BYTES), 0);
         documents.push(("ole2-behind-its-size", marked(&behind_its_size, &entries)));
+    }
+    if marks
+        .iter()
+        .all(|(_, mark)| mark.iter().all(|byte| matches!(byte, b' '..=b'~')))
+    {
+        for (language, starts, named) in [
+            (Language::Word, "", "word-2003-xml"),
+            (Language::Package, "", "xdp"),
+            (Language::Hangul, "\u{feff}", "hwpml"),
+        ] {
+            let document = language.document(&format!("<!--{}-->", " ".repeat(DISK_IMAGE_LENGTH)));
+            let free = [starts.as_bytes(), DECLARATION.as_bytes(), &document].concat();
+            documents.push((named, marked(&free, marks)));
+        }
     }
     Ok(documents)
 }

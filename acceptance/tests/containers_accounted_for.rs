@@ -86,6 +86,7 @@ use acceptance::tnef_file::{
     message_properties, message_text, packed_rich_text, property, property_list,
     rich_text_property, title, tnef_file, version,
 };
+use acceptance::xml_document::{Language, base64_lines, file_types, stored_deflate};
 use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::zip_archive::{Member as ZipMember, zip_archive};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
@@ -147,6 +148,7 @@ const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
+const EMBEDDED_FILE_BYTES: usize = 100;
 const ZIP_MAGIC_BYTES: usize = 4;
 const SECTION_MARK_BYTES: usize = 16;
 const DISK_IMAGE_MARK_BYTES: usize = 6;
@@ -467,6 +469,101 @@ fn structure_before(first_file: &[u8], image: &[u8]) -> Vec<Range<usize>> {
         .filter(|at| !mark.contains(at) && near_something_stored(*at))
         .map(|at| at..at + 1)
         .collect()
+}
+
+fn planted_xml_document(name: &'static str, language: Language, parts: [&str; 5]) -> Planted {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, EMBEDDED_FILE_BYTES));
+    let mut file = Vec::new();
+    let mut structure = Vec::new();
+    let body = parts
+        .iter()
+        .zip(&texts)
+        .map(|(part, text)| {
+            part.replace("CODED", &base64_lines(text))
+                .replace("PACKED", &base64_lines(&stored_deflate(text)))
+                .replace("PLAIN", std::str::from_utf8(text).unwrap())
+        })
+        .collect::<String>();
+    let document = language.document(&body);
+    let mark_ends_at = document
+        .windows(language.mark().len())
+        .position(|window| window == language.mark().as_bytes())
+        .unwrap()
+        + language.mark().len();
+    file.extend_from_slice(&document);
+    let mut from = mark_ends_at;
+    for (part, text) in parts.iter().zip(&texts) {
+        let coded = [
+            base64_lines(text),
+            base64_lines(&stored_deflate(text)),
+            std::str::from_utf8(text).unwrap().to_owned(),
+        ]
+        .into_iter()
+        .zip(["CODED", "PACKED", "PLAIN"])
+        .find_map(|(coded, stands_for)| part.contains(stands_for).then_some(coded))
+        .unwrap();
+        let at = from
+            + file[from..]
+                .windows(coded.len())
+                .position(|window| window == coded.as_bytes())
+                .unwrap();
+        structure.push(from..at);
+        from = at + coded.len();
+    }
+    structure.push(from..file.len());
+    Planted {
+        name: name.to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_word_document() -> Planted {
+    let picture = "<w:pict><w:binData w:name=\"wordml://1.jpg\">CODED</w:binData></w:pict>";
+    planted_xml_document(
+        "word-2003-xml",
+        Language::Word,
+        [
+            picture,
+            "<w:styles><w:binData>CODED</w:binData></w:styles>",
+            "<w:p a=\"1\"><w:t>words &amp; more</w:t></w:p><w:binData>CODED</w:binData>",
+            "<!-- a comment --><w:binData>CODED</w:binData>",
+            picture,
+        ],
+    )
+}
+
+fn planted_hwpml_document() -> Planted {
+    planted_xml_document(
+        "hwpml",
+        Language::Hangul,
+        [
+            "<BINDATA Encoding=\"Base64\">CODED</BINDATA>",
+            "<BINDATA Compress=\"true\" Encoding=\"Base64\">PACKED</BINDATA>",
+            "<BODY><BINDATA Encoding=\"Base64\">CODED</BINDATA></BODY>",
+            "<SCRIPTHEADER>PLAIN</SCRIPTHEADER>",
+            "<BINDATA Encoding=\"Base64\" Compress=\"true\">PACKED</BINDATA>",
+        ],
+    )
+}
+
+fn planted_package() -> Planted {
+    let chunk = "<pdf><document><chunk>CODED</chunk></document></pdf>";
+    planted_xml_document(
+        "xdp",
+        Language::Package,
+        [
+            chunk,
+            chunk,
+            "<document><chunk>CODED</chunk></document>",
+            chunk,
+            chunk,
+        ],
+    )
 }
 
 fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
@@ -1262,7 +1359,11 @@ fn scanner(directory: &Path, markers_lie: MarkersLie) -> (Image, Scanner) {
         MarkersLie::AnywhereInAnObject => "*",
     };
     std::fs::create_dir(&databases).unwrap();
-    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        (FILE_TYPES.to_owned() + &file_types()).as_bytes(),
+    )
+    .unwrap();
     let signatures: String = MARKERS
         .iter()
         .enumerate()
@@ -1547,4 +1648,19 @@ fn three_archives_behind_each_other_never_lose_a_file_silently() {
             file[at] = whole;
         }
     }
+}
+
+#[test]
+fn a_word_2003_xml_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently("word-2003-xml", &[planted_word_document()]);
+}
+
+#[test]
+fn an_hwpml_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently("hwpml", &[planted_hwpml_document()]);
+}
+
+#[test]
+fn an_xdp_package_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently("xdp", &[planted_package()]);
 }

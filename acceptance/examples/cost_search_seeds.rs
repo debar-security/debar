@@ -770,6 +770,18 @@ fn onenote() {
     out("onenote", "saved_online.one", &section_saved_online(&files));
 }
 
+fn xml_documents() {
+    use acceptance::xml_document::Language;
+    for (name, language) in [
+        ("word_2003.xml", Language::Word),
+        ("hangul.hml", Language::Hangul),
+        ("package.xdp", Language::Package),
+    ] {
+        let files = [b"%PDF-1.4 a small file\n".as_slice(), TEXT, CSV];
+        out("xml_documents", name, &language.document_holding(&files));
+    }
+}
+
 fn pdf_encrypted() {
     use encrypted_pdf::{Handler, Part, encrypted_pdf};
     let parts = [
@@ -987,6 +999,7 @@ fn main() {
     ole2();
     rtf();
     onenote();
+    xml_documents();
     pdf_encrypted();
     pictures();
     packers();

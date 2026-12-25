@@ -90,6 +90,9 @@ mod tar_archive;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
 #[path = "../../../acceptance/src/zip_archive.rs"]
 #[allow(dead_code)]
 mod zip_archive;
@@ -101,9 +104,10 @@ use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, CABINET_ARCHIVES, CPIO_ARCHIVES,
-    EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError,
-    ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES,
-    SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, ZIP_ARCHIVES,
+    EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, LHA_ARCHIVES,
+    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
+    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES,
+    WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -128,6 +132,7 @@ use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
     property_list, rich_text_property, title, tnef_file, version,
 };
+use xml_document::base64_lines;
 use zip_archive::{Member as ZipMember, zip_archive};
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
@@ -279,6 +284,51 @@ fn a_file_or_picture_in_a_section_saved_online_that_a_module_forgets_is_named_wh
     objects.push(author(0x20_021));
     let section = section_of(vec![page(0, vec![id(0x20_010)], objects)]).bytes();
     each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section, 4);
+}
+
+#[test]
+fn a_file_in_an_xml_document_that_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 513];
+    let forms: [(&'static dyn FormatModule, [&str; 4]); 3] = [
+        (
+            &WORD_XML_DOCUMENTS,
+            [
+                "<?xml version='1.0'?><w:wordDocument xmlns:w='u'>",
+                "<w:binData>",
+                "</w:binData>",
+                "</w:wordDocument>",
+            ],
+        ),
+        (
+            &HANGUL_XML_DOCUMENTS,
+            [
+                "<?xml version='1.0'?><HWPML>",
+                "<BINDATA Encoding='Base64'>",
+                "</BINDATA>",
+                "</HWPML>",
+            ],
+        ),
+        (
+            &XML_DATA_PACKAGES,
+            [
+                "<?xml version='1.0'?><xdp:xdp xmlns:xdp='u'>",
+                "<document><chunk>",
+                "</chunk></document>",
+                "</xdp:xdp>",
+            ],
+        ),
+    ];
+    for (by, [opens, before, after, closes]) in forms {
+        let mut document = opens.to_owned();
+        for (name, length) in (0u32..).zip(lengths) {
+            let file = [b"%PDF-1.4 ".as_slice(), &text(name, length)].concat();
+            document.push_str(before);
+            document.push_str(&base64_lines(&file));
+            document.push_str(after);
+        }
+        document.push_str(closes);
+        each_part_forgotten_is_named(by, document.as_bytes(), lengths.len());
+    }
 }
 
 #[test]

@@ -130,6 +130,7 @@ mod windows_executable_signatures;
 mod windows_executables;
 mod wwpack_packed_executables;
 mod xar_archive;
+mod xml;
 mod xml_document;
 mod xml_documents;
 mod xz;
@@ -251,6 +252,9 @@ pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
 pub use xml_document::{XmlDocument, office_document_in_xml};
+pub use xml_documents::{
+    EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
+};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 

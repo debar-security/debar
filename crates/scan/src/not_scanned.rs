@@ -310,6 +310,10 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
         what: match unopened {
             LeftByASwitch::RtfDocument => "rtf-document",
             LeftByASwitch::OneNoteSection => "onenote-document",
+            LeftByASwitch::WordXmlDocument => "word-2003-xml-document",
+            LeftByASwitch::ExcelXmlDocument => "excel-2003-xml-document",
+            LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
+            LeftByASwitch::XmlDataPackage => "xdp-package",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",

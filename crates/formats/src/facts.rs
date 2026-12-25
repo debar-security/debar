@@ -63,6 +63,10 @@ pub enum DocumentAction {
 pub enum LeftByASwitch {
     RtfDocument,
     OneNoteSection,
+    WordXmlDocument,
+    ExcelXmlDocument,
+    HangulXmlDocument,
+    XmlDataPackage,
     CompressedFlashFile,
     MachOUniversalBinary,
     UpxPackedImage,
@@ -90,6 +94,9 @@ impl LeftByASwitch {
         match self {
             Self::RtfDocument => EngineFeature::DocumentRtf,
             Self::OneNoteSection => EngineFeature::ArchiveSis,
+            Self::WordXmlDocument | Self::ExcelXmlDocument => EngineFeature::DocumentMsXml,
+            Self::HangulXmlDocument => EngineFeature::DocumentHwp,
+            Self::XmlDataPackage => EngineFeature::DocumentPdf,
             Self::CompressedFlashFile => EngineFeature::DocumentSwf,
             Self::MachOUniversalBinary => EngineFeature::MachOParsing,
             Self::UpxPackedImage | Self::UpackPackedImageInTwoSections => EngineFeature::UnpackUpx,
