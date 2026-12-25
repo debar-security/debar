@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T04:16:08Z",
+ "generatedAt": "2026-12-25T04:17:04Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -3813,7 +3813,7 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 13,
+    "open": 14,
     "closed14d": 6,
     "active": 0,
     "waiting": 1
@@ -3938,6 +3938,19 @@
      "closedAt": null,
      "progress": "Open",
      "claim": null,
+     "pr": null
+    },
+    {
+     "number": 983,
+     "title": "Branches that open different formats conflict in the list of what Debar does not scan",
+     "url": "https://github.com/debar-security/debar/issues/983",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -4075,5 +4088,7 @@
    }
   }
  ],
- "problems": []
+ "problems": [
+  "#983 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+ ]
 }
