@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T08:15:30Z",
+ "generatedAt": "2026-12-25T08:21:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -729,9 +729,9 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1856,9 +1856,9 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1877,9 +1877,9 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -3961,7 +3961,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
