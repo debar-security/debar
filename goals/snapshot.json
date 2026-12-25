@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T08:54:21Z",
+ "generatedAt": "2026-12-25T09:07:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -364,7 +364,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -2237,7 +2237,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "none"
      }
     },
@@ -3344,9 +3344,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "cff2a96f2dfc49139e9afdba58ac2608cb5f1502",
-     "committedAt": "2026-12-25T07:57:21Z",
-     "commitsBehindMain": 1,
+     "sha": "1e92d75a07a1e189e0dac878fbcd4bfb0d521dc3",
+     "committedAt": "2026-12-25T08:23:41Z",
+     "commitsBehindMain": 0,
      "mainHead": "1e92d75a07a1e189e0dac878fbcd4bfb0d521dc3"
     },
     "checks": {
@@ -3848,9 +3848,9 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 10,
-    "active": 2,
+    "active": 3,
     "waiting": 2
    },
    "measurement": null,
@@ -3993,6 +3993,27 @@
      "number": 1014,
      "title": "Two branches that open formats conflict in the bounds and reasons",
      "url": "https://github.com/debar-security/debar/issues/1014",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1016,
+      "title": "Branches that open formats no longer conflict in the bounds and reasons",
+      "url": "https://github.com/debar-security/debar/pull/1016",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
+    },
+    {
+     "number": 1015,
+     "title": "A change to one format is built and checked at the cost of that format",
+     "url": "https://github.com/debar-security/debar/issues/1015",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4199,7 +4220,7 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
-  "#1014 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1010 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
