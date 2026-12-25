@@ -1,6 +1,6 @@
 use debar_image::{
     ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
-    ImageBuilder, KindDescription, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
+    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
     RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
 };
 
@@ -200,11 +200,78 @@ const RETYPED_WHEN_FOUND: [(ObjectKind, &[ObjectKind]); 2] = [
 pub struct KindFoundBeyondTheReference {
     pub format_name: &'static str,
     pub kind: ObjectKind,
-    pub scanned_as: ObjectKind,
-    pub mark: &'static [u8],
+    marks: &'static [Mark],
+    characters: Characters,
     pub mark_at: Placement,
     pub priority: u32,
-    pub found_in: FoundIn,
+    once_found: OnceFound,
+}
+
+struct Mark {
+    text: &'static [u8],
+    octal_digits_after: usize,
+}
+
+impl Mark {
+    const fn of(text: &'static [u8]) -> Self {
+        Self {
+            text,
+            octal_digits_after: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnceFound {
+    ScannedAs { kind: ObjectKind, found_in: FoundIn },
+    NamedAsLeftUnopened,
+}
+
+const ANY_OCTAL_DIGIT: MaskedByte = MaskedByte {
+    value: b'0',
+    mask: 0xf8,
+};
+const DIGITS_OF_THE_SHORTEST_FILE_MODE: usize = 3;
+
+const NUL: MaskedByte = MaskedByte::exactly(0);
+
+fn in_utf_16(mark: &[MaskedByte], unit: impl Fn(MaskedByte) -> [MaskedByte; 2]) -> Vec<MaskedByte> {
+    mark.iter().copied().flat_map(unit).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Characters {
+    OneByte,
+    OneByteOrUtf16,
+}
+
+impl KindFoundBeyondTheReference {
+    pub fn marks(&self) -> Vec<Vec<MaskedByte>> {
+        let of_one_byte_characters = self.marks.iter().map(|mark| {
+            let digits = std::iter::repeat_n(ANY_OCTAL_DIGIT, mark.octal_digits_after);
+            let text = mark.text.iter().copied().map(MaskedByte::exactly);
+            text.chain(digits).collect::<Vec<MaskedByte>>()
+        });
+        match self.characters {
+            Characters::OneByte => of_one_byte_characters.collect(),
+            Characters::OneByteOrUtf16 => of_one_byte_characters
+                .flat_map(|mark| {
+                    [
+                        in_utf_16(&mark, |low| [low, NUL]),
+                        in_utf_16(&mark, |low| [NUL, low]),
+                        mark,
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    pub fn groups_searching_for_it(&self) -> &'static [SignatureGroup] {
+        match self.once_found {
+            OnceFound::ScannedAs { .. } => &[TYPE_RECOGNITION_GROUP, GENERIC_GROUP],
+            OnceFound::NamedAsLeftUnopened => &[TYPE_RECOGNITION_GROUP],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,49 +281,108 @@ pub enum FoundIn {
 }
 
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
+const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 4] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
-        scanned_as: ObjectKind::Rar,
-        mark: b"Rar!\x1a\x07\x01\x00",
+        marks: &[Mark::of(b"Rar!\x1a\x07\x01\x00")],
+        characters: Characters::OneByte,
         mark_at: Placement::Anywhere,
         priority: 1_000,
-        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
     KindFoundBeyondTheReference {
         format_name: "RAR14-SFX",
         kind: ObjectKind::Rar14SelfExtracting,
-        scanned_as: ObjectKind::Rar,
-        mark: b"RSFX",
+        marks: &[Mark::of(b"RSFX")],
+        characters: Characters::OneByte,
         mark_at: Placement::FromStart {
             distance: RAR14_SELF_EXTRACTOR_MARK_AT,
             shift: 0,
         },
         priority: 1_001,
-        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
     KindFoundBeyondTheReference {
         format_name: "RAR4-BEYOND-THE-REFERENCE",
         kind: ObjectKind::Rar4FoundByDebarAlone,
-        scanned_as: ObjectKind::Rar,
-        mark: b"Rar!\x1a\x07\x00",
+        marks: &[Mark::of(b"Rar!\x1a\x07\x00")],
+        characters: Characters::OneByte,
         mark_at: Placement::Anywhere,
         priority: 1_002,
-        found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+        },
+    },
+    KindFoundBeyondTheReference {
+        format_name: "UUENCODED-IN-TEXT",
+        kind: ObjectKind::UuencodedDataInAText,
+        marks: &[
+            Mark {
+                text: b"begin ",
+                octal_digits_after: DIGITS_OF_THE_SHORTEST_FILE_MODE,
+            },
+            Mark::of(b"begin-base64"),
+            Mark::of(b"begin-encoded"),
+        ],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_003,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "BINHEX-IN-TEXT",
+        kind: ObjectKind::BinHexDataInAText,
+        marks: &[Mark::of(b"(This file must be converted with BinHex")],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_004,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "SCRENC-IN-TEXT",
+        kind: ObjectKind::EncodedScriptInAText,
+        marks: &[Mark::of(b"#@~^")],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_005,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "BTRFS",
+        kind: ObjectKind::BtrfsVolume,
+        marks: &[Mark::of(b"_BHRfS_M")],
+        characters: Characters::OneByte,
+        mark_at: Placement::FromStart {
+            distance: BTRFS_MARK_AT,
+            shift: 0,
+        },
+        priority: 1_006,
+        once_found: OnceFound::NamedAsLeftUnopened,
     },
     KindFoundBeyondTheReference {
         format_name: "INSTALLSHIELD-CABINET",
         kind: ObjectKind::InstallShieldCabinet,
-        scanned_as: ObjectKind::InstallShieldMsi,
-        mark: b"ISc(",
+        marks: &[Mark::of(b"ISc(")],
+        characters: Characters::OneByte,
         mark_at: Placement::FromStart {
             distance: 0,
             shift: 0,
         },
-        priority: 1_003,
-        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        priority: 1_007,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::InstallShieldMsi,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
 ];
 
@@ -460,7 +586,8 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
     let mut entries_beyond_the_reference = 0u32;
     for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
         image.describe_object_kind(found.kind, beyond_the_reference(found));
-        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(1);
+        let marks = u32::try_from(found.marks().len()).unwrap_or(u32::MAX);
+        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(marks);
     }
     image.set_typing(TypingRules {
         prefix_length: TYPING_PREFIX_LENGTH,
@@ -497,20 +624,23 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
         },
         matched_again_as: None,
         found_in_full_scan_retypes: Vec::new(),
-        found_at_an_offset: Some(FoundAtAnOffset::Embedded {
-            object: EmbeddedObject {
-                scanned_as: found.scanned_as,
-                starts_before_the_match: 0,
-                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
-                held_starts: HeldStarts::CompletingStartFirst,
-            },
-            hosts: match found.found_in {
-                FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![found.scanned_as]),
-                FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
-                    Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
-                }
-            },
-        }),
+        found_at_an_offset: match found.once_found {
+            OnceFound::NamedAsLeftUnopened => Some(FoundAtAnOffset::Recorded),
+            OnceFound::ScannedAs { kind, found_in } => Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: kind,
+                    starts_before_the_match: 0,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
+                },
+                hosts: match found_in {
+                    FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![kind]),
+                    FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
+                        Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
+                    }
+                },
+            }),
+        },
         executable: false,
     }
 }

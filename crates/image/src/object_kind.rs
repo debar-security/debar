@@ -93,10 +93,14 @@ pub enum ObjectKind {
     Rar14SelfExtracting,
     Rar4FoundByDebarAlone,
     InstallShieldCabinet,
+    UuencodedDataInAText,
+    BinHexDataInAText,
+    EncodedScriptInAText,
+    BtrfsVolume,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 93] = [
+    pub const ALL: [Self; 97] = [
         Self::Untyped,
         Self::Text,
         Self::TextUtf8,
@@ -190,6 +194,10 @@ impl ObjectKind {
         Self::Rar14SelfExtracting,
         Self::Rar4FoundByDebarAlone,
         Self::InstallShieldCabinet,
+        Self::UuencodedDataInAText,
+        Self::BinHexDataInAText,
+        Self::EncodedScriptInAText,
+        Self::BtrfsVolume,
     ];
 
     #[must_use]

@@ -216,9 +216,37 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A detection beyond the reference's must be one a comparison proves, and no extractor independent of Debar opens a RAR 1.4 archive: 7-Zip, the comparison harness's, does not.
 - **Status**: Not yet; scanned once an independent extractor that opens RAR 1.4 lets the comparison harness prove it.
 
+## LHA files Debar cannot decode
+
+- **What**: Files of an LHA or LZH archive compressed by a method no public description covers (any but `-lh0-` to `-lh7-`, `-lhx-`, `-lzs-`, `-lz4-`, `-lz5-` and `-pm0-` to `-pm2-`), and files whose data does not decode or does not give the size and CRC-16 their header lists. Some `-pm2-` files of real archives are among these: what the public description of the method decodes them to fails their CRC-16.
+- **What Debar does instead**: Each file is tested against container signatures and the archive's other files are scanned, those behind a damaged header among them. A file that decodes to its listed size is scanned whatever its CRC-16, when the scanner whose signatures Debar supports scans it. The archive is reported not wholly scanned, naming `undecoded-compression` or `damaged-structure` (`specs/lha-archives.lazyspec.md`). A file name of more than 65,535 bytes, which only a level 3 header can hold, is cut there for container signatures, and the archive names `damaged-structure`.
+- **Why**: No packer in use is known to write another method.
+- **Status**: Never silent.
+
+## Other data behind an LHA archive
+
+- **What**: Data of another kind that follows an LHA archive's last file, such as uuencoded text or a gzip file.
+- **What Debar does instead**: It is matched as the bytes of the file that holds it. Nothing is unpacked from it and nothing names it, so a file with nothing detected can be `clean`. A further LHA archive, and what is left of a damaged LHA header, are found there (`specs/lha-archives.lazyspec.md`).
+- **Why**: What stands behind an archive's last file belongs to no format Debar has recognised there, as with the other archives it opens.
+- **Status**: No.
+
+## LHA headers damaged in several places behind an end mark
+
+- **What**: A file of an LHA archive that stands behind another archive's end mark, when its header is damaged by more than one byte changed, inserted or deleted, or two bytes side by side changed, so that its method mark is lost, and no readable header follows it. A header of level 2 or 3 that states a wrong length for itself counts as damaged once already.
+- **What Debar does instead**: The bytes are matched as part of the archive, and the file is not unpacked. Nothing names them.
+- **Why**: Too little is left of such a header to tell it from the bytes ordinary archives have behind their end mark.
+- **Status**: No.
+
+## LHA archives the file types do not recognise
+
+- **What**: An archive whose first file is compressed by `-pm1-` or `-pm2-`, an LHA archive that stands behind other bytes, such as an LHA self-extractor, one whose first header's method mark is damaged, and one with the mark of another format in its first 1,024 bytes that the file types put before LHA's, such as a stored ZIP file's.
+- **What Debar does instead**: The file is matched as its own bytes and nothing is unpacked from it as an LHA, as in the scanner whose signatures Debar supports: its file-type database does not recognise any of them. A ZIP file found inside is still opened. A file that starts with an LHA header and that Debar takes for plain binary data or a compiled AutoIt script, as it does the first of these and one with a stored ZIP file, is reported not wholly scanned when nothing is detected, naming `lha-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). Nothing names the others.
+- **Why**: A file only Debar recognises needs a kind of its own, as RAR 4 archives found by Debar alone have.
+- **Status**: Not yet. Roadmap piece 6.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
+- **What**: ARJ, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
@@ -232,8 +260,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, DMG images, sparse and encrypted ones among them, and partition tables (MBR, GPT and APM). Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies; an encrypted DMG image has the cause `encrypted`. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -246,7 +274,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What**: NSIS and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
 - **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
@@ -257,6 +285,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The archive is matched as its own bytes. It is not recognised, so the result does not name it.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## What a compiled AutoIt script holds that Debar cannot read
+
+- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; what follows an `EA05` or `EA06` mark or an archive's last member and does not start as a member does, a last member whose first four bytes and another part of whose header are damaged, or whose first four are off by more than a byte, among it; a member with a kind of 300 characters or more that the members before it do not lead to; an archive whose mark does not end within the first 1,024 bytes of a file that is neither a program nor a script itself; an archive in a file that Debar takes for another kind; an archive in a program that the search for files inside it passes over; the marker member's own checksum.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts where the members before it do not lead names `damaged-structure` too, and so does a file, no program, that is taken for a script by its mark and has no member behind it. Bytes ahead of the mark in such a file name `bytes-in-use`. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened, so a file with nothing detected can be `clean`. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, bytes after the last member may be anything a program ends with, and the marker member's checksum has not been checked against files AutoIt itself wrote.
+- **Status**: Not yet for older scripts. An archive passed over inside a program is #901. The rest waits for real files.
+
+## Web pages in the text of a compiled AutoIt script
+
+- **What**: The views of a web page, its scripts and the files in its `data:` links, when the page stands in a member of a compiled AutoIt script and starts past the member's first 1,024 bytes.
+- **What Debar does instead**: The member is matched as text, whole and in the text's own view, and nothing says that a page's views were not made (`specs/autoit-scripts.lazyspec.md`, "Text Taken From A Compiled AutoIt Script Stays Text Whatever A Full Scan Finds In It").
+- **Why**: Signatures for text inside AutoIt scripts depend on it. The scanner they were written for leaves these pages out because scripts that only write a page were taken for one, so reading them as pages could make a false detection.
+- **Status**: No.
 
 ## Password-protected ZIP, 7z, RAR and OLE2 content
 
@@ -308,7 +350,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Uuencoded files, encoded scripts and CryptFF files
 
-- **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What**: A uuencoded file, in base64 too, a script encoded by the Windows Script Encoder, and a CryptFF file. Encoded data counts wherever in a text it starts. Forms of these and of the other kinds on this page that Debar does not recognise yet are listed in [#904](https://github.com/debar-security/debar/issues/904).
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.

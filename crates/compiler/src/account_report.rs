@@ -2,8 +2,9 @@ use debar_clamav_signatures::{
     Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 use debar_image::{
-    Image, ImageError, LeftOutBecause, Provenance, RecordedForm, SectionExtent, SectionKind,
-    SignatureGroup, SignaturePrograms, WhenSwitchedOff,
+    Image, ImageError, LeftOutBecause, PatternSignatureId, Provenance, RecordedForm,
+    RecordedOutcome, SectionExtent, SectionKind, SignatureGroup, SignaturePrograms,
+    WhenSwitchedOff,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -153,8 +154,10 @@ fn section_report(
     };
     let recognises_types = is(recognition.from_the_databases);
     let holds_kinds_beyond_the_reference = recognises_types || is(recognition.beyond_the_reference);
-    let beyond_the_reference = if holds_kinds_beyond_the_reference {
+    let beyond_the_reference = if recognises_types {
         recognition.entries_beyond_the_reference
+    } else if holds_kinds_beyond_the_reference {
+        types_sought_by(opened, SignatureGroup(section.qualifier))?
     } else {
         0
     };
@@ -174,6 +177,24 @@ fn section_report(
         "items_beyond_the_reference": holds_kinds_beyond_the_reference
             .then_some(beyond_the_reference),
     }))
+}
+
+fn types_sought_by(image: &Image<'_>, group: SignatureGroup) -> Result<u64, ImageError> {
+    let unreadable = || ImageError::CarriedSectionMalformed(SectionKind::PatternGroup);
+    let Some(group) = image.pattern_group(group)? else {
+        return Ok(0);
+    };
+    let mut sought = 0u64;
+    for index in 0..group.signature_count() {
+        let id = u32::try_from(index).map_err(|_| unreadable())?;
+        let signature = group
+            .signature(PatternSignatureId(id))
+            .map_err(|_| unreadable())?;
+        if matches!(signature.outcome, RecordedOutcome::TypeFound(_)) {
+            sought = sought.saturating_add(1);
+        }
+    }
+    Ok(sought)
 }
 
 fn program_record_unreadable() -> ImageError {
