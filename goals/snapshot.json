@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T18:19:44Z",
+ "generatedAt": "2026-12-25T18:26:54Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -3063,7 +3063,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 134,
+    "open": 135,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -4415,6 +4415,16 @@
      "number": 1071,
      "title": "Follow a ZIP archive that stands behind another file's end to its own end",
      "url": "https://github.com/debar-security/debar/issues/1071",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1072,
+     "title": "Rare forwarded mail is incomplete with nothing hidden in it",
+     "url": "https://github.com/debar-security/debar/issues/1072",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
