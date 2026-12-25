@@ -1559,7 +1559,8 @@ impl<'m> SignaturePrograms<'m> {
     pub fn index(&self) -> Result<ProgramIndex<'m>, ProgramsMalformed> {
         let programs = self
             .programs()
-            .map(|program| program.and_then(IndexedProgram::of))
+            .zip((0..).map(SignatureProgramId))
+            .map(|(program, id)| program.and_then(|program| IndexedProgram::of(id, program)))
             .collect::<Result<Vec<_>, _>>()?;
         if u32::try_from(programs.len()).ok() != Some(self.count()) {
             return Err(ProgramsMalformed);
@@ -1633,6 +1634,7 @@ impl<'m> ProgramIndex<'m> {
 }
 
 pub struct IndexedProgram<'m> {
+    pub id: SignatureProgramId,
     pub identifier: &'m str,
     pub kind: ProgramKind,
     pub from_signed_container: bool,
@@ -1642,8 +1644,9 @@ pub struct IndexedProgram<'m> {
 }
 
 impl<'m> IndexedProgram<'m> {
-    fn of(record: ProgramRecord<'m>) -> Result<Self, ProgramsMalformed> {
+    fn of(id: SignatureProgramId, record: ProgramRecord<'m>) -> Result<Self, ProgramsMalformed> {
         Ok(Self {
+            id,
             identifier: record.identifier,
             kind: record.kind,
             from_signed_container: record.from_signed_container,

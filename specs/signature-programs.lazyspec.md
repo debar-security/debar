@@ -72,7 +72,8 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## limits.all-programs-work Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File
 
 - The runs of a scan's programs count against `limits.all-programs-work` together, and never against `limits.scan-work`.
-- Once it is spent, the run under way stops and reports nothing, and no later program runs; `all-programs-work` is named among the limits reached.
+- The runs of one program together do at most seven eighths of the work the other programs' runs leave of it, and one run at most three quarters of what its program may still do, so a program that does all the work it may leaves room for the runs after it, of other programs and its own.
+- A run that would do more stops there and reports nothing, and a program with no work left to it does not run; `all-programs-work` is named among the limits reached.
 - Each program stopped or left out so is named in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `limit`, at a hook point as where a trigger matches.
 - The rest of the file is scanned: what any other signature detects in it is reported, and a file with no detection is `incomplete`, never `clean`.
 - A run stopped by `limits.program-work` leaves what is left of `limits.all-programs-work` to the programs after it.
