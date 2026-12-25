@@ -63,6 +63,17 @@ impl RarWindow {
         let _ = self.history.made_at(self.held_at(at), byte, tally);
     }
 
+    pub fn write(&mut self, at: u64, bytes: &[u8], tally: &mut DecodingTally) {
+        let start = self.held_at(at);
+        let to_the_end = self.history.len().saturating_sub(start).min(bytes.len());
+        let (first, wrapped) = bytes.split_at(to_the_end);
+        for (at, run) in [(start, first), (0, wrapped)] {
+            if !run.is_empty() {
+                let _ = self.history.run_made_at(at, run, tally);
+            }
+        }
+    }
+
     pub fn copy_from_behind(
         &mut self,
         position: u64,

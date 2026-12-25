@@ -1,13 +1,17 @@
 use debar_platform::spill::PAGE_BYTES;
 
 use super::MOST_PARTS_CHARGED_AT_ONCE;
-use super::instructions::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, PARTS_OF_A_UNIT};
+use super::instructions::{
+    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, PARTS_OF_A_UNIT, parts_for_instructions,
+};
 
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 2;
 const BYTES_SEARCHED_FOR_A_UNIT: u64 = 256;
+const INSTRUCTIONS_FOR_A_BYTE_HASHED_BY_BLAKE2SP: u64 = 43;
+const INSTRUCTIONS_FOR_A_BYTE_READ_AS_COMMENT_TEXT: u64 = 60;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
@@ -56,6 +60,8 @@ pub enum ByteWork {
     MatchedBeyondItsRead,
     Decoded,
     Digested,
+    HashedByBlake2sp,
+    ReadAsCommentText,
     ConvertedAgain,
     Searched,
     PassedBetweenPdfFilters,
@@ -77,6 +83,8 @@ impl ByteWork {
             Self::MatchedBeyondItsRead
             | Self::Decoded
             | Self::Digested
+            | Self::HashedByBlake2sp
+            | Self::ReadAsCommentText
             | Self::ConvertedAgain
             | Self::Searched
             | Self::PassedBetweenPdfFilters => parts,
@@ -89,6 +97,12 @@ impl ByteWork {
             Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
+            Self::HashedByBlake2sp => {
+                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_HASHED_BY_BLAKE2SP)
+            }
+            Self::ReadAsCommentText => {
+                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_READ_AS_COMMENT_TEXT)
+            }
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
             Self::PassedBetweenPdfFilters => PARTS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS,

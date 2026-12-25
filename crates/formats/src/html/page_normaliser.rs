@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use debar_matching::LinkFoundIn;
+use debar_matching::{LinkFoundIn, PageStep};
 
 use crate::context::CharacterReferences;
 use crate::html::data_uri_files::DataUriFiles;
@@ -8,6 +8,7 @@ use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -276,6 +277,7 @@ pub struct PageNormaliser {
     style: StyleText,
     byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
+    work: ViewWork,
     link_events: Option<Vec<LinkEvent>>,
 }
 
@@ -292,11 +294,7 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(
-        without_comments: Output,
-        without_tags: Output,
-        references: CharacterReferences,
-    ) -> Self {
+    pub fn new(references: CharacterReferences, work: &ViewWork) -> Self {
         Self {
             references,
             state: State::Text,
@@ -309,15 +307,16 @@ impl PageNormaliser {
             entity_value: 0,
             script_text_awaited: false,
             script_edges: ScriptEdges::default(),
-            without_comments,
-            without_tags,
+            without_comments: Output::new(work.clone()),
+            without_tags: Output::new(work.clone()),
             media_type: Vec::new(),
-            data_uri_files: DataUriFiles::default(),
+            data_uri_files: DataUriFiles::new(work.clone()),
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
             style: StyleText::default(),
             byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
+            work: work.clone(),
             link_events: None,
         }
     }
@@ -471,7 +470,7 @@ impl PageNormaliser {
             _ => None,
         };
         if let Some(from) = entered_from {
-            match named_entity_value(&self.entity_name) {
+            match self.value_of_the_named_entity() {
                 Some(value) => self.write_entity_value(from, value),
                 None => self.write_undecoded_entity(from),
             }
@@ -692,7 +691,7 @@ impl PageNormaliser {
         match byte {
             _ if is_whitespace(byte) => {}
             b'>' => {
-                self.tag.store_argument_without_value();
+                self.store_an_argument_without_value();
                 self.without_comments.write(b'>');
                 self.state = State::ClosedInItsArguments;
             }
@@ -702,7 +701,7 @@ impl PageNormaliser {
             }
             _ => {
                 if self.tag.argument_name_ended {
-                    self.tag.store_argument_without_value();
+                    self.store_an_argument_without_value();
                 }
                 if self.tag.argument_name.is_empty() {
                     self.without_comments.write(b' ');
@@ -721,7 +720,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b'>' {
-            self.tag.store_argument_without_value();
+            self.store_an_argument_without_value();
             self.without_comments.write(b'>');
             self.state = State::ClosedInItsArguments;
             return Step::Consumed;
@@ -766,7 +765,7 @@ impl PageNormaliser {
         if self.tag.quote == Some(byte) {
             self.without_comments.write(b'"');
             self.tag.push_value_byte(b'"');
-            self.tag.store_argument_with_its_value();
+            self.store_an_argument_with_its_value();
             self.state = State::Arguments;
             return Step::Consumed;
         }
@@ -784,7 +783,7 @@ impl PageNormaliser {
                 self.tag.skipping_whitespace_in_value = true;
                 return Step::Consumed;
             }
-            self.tag.store_argument_with_its_value();
+            self.store_an_argument_with_its_value();
             self.state = State::Arguments;
             return Step::Again;
         }
@@ -849,8 +848,24 @@ impl PageNormaliser {
         Step::Again
     }
 
+    fn store_an_argument_without_value(&mut self) {
+        self.work.take(PageStep::ArgumentStored, 1);
+        self.tag.store_argument_without_value();
+    }
+
+    fn store_an_argument_with_its_value(&mut self) {
+        self.work.take(PageStep::ArgumentStored, 1);
+        self.tag.store_argument_with_its_value();
+    }
+
+    fn value_of_the_named_entity(&self) -> Option<u64> {
+        self.work.take(PageStep::ReferenceWritten, 1);
+        named_entity_value(&self.entity_name)
+    }
+
     fn act_on_the_tag(&mut self) {
         let acted_at = self.byte_in_hand_at;
+        self.work.take(PageStep::TagActedOn, 1);
         self.note(|tag| tag.link_event(acted_at));
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
@@ -952,7 +967,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b';' {
-            if let Some(value) = named_entity_value(&self.entity_name) {
+            if let Some(value) = self.value_of_the_named_entity() {
                 self.write_entity_value(from, value);
             } else {
                 self.write_undecoded_entity(from);
@@ -1022,6 +1037,7 @@ impl PageNormaliser {
                 let lowercased = low_byte(value).to_ascii_lowercase();
                 self.write_numeric_byte(from, lowercased);
             } else {
+                self.work.take(PageStep::ReferenceWritten, 1);
                 match self.references {
                     CharacterReferences::NamedAndNumeric => self
                         .without_comments
@@ -1074,6 +1090,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b',' {
+            self.work.take(PageStep::DataUriOpened, 1);
             self.data_uri_files.open(&self.media_type);
             self.next_data_uri_quote = DataUriQuote::EndsTheData;
             self.state = State::DataUriData;

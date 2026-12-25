@@ -684,7 +684,7 @@ fn an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_l
                     &[
                         "--matching.every-match=true",
                         &format!("--memory.produced-bytes={produced}"),
-                        &format!("--memory.regenerated-reading={reading}"),
+                        &format!("--memory.container-reading={reading}"),
                     ],
                     &input,
                 )
@@ -913,13 +913,16 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
             1,
             "{REQUIREMENT}: {case}"
         );
-        let left_out = native(&document, &[EVERY_MATCH, "--limits.extra-files=0"]);
+        let left_out = native(
+            &document,
+            &[EVERY_MATCH, "--limits.extra-content-objects=0"],
+        );
         assert!(
             left_out["findings"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|finding| finding["limit"] == "extra-files"),
+                .any(|finding| finding["limit"] == "extra-content-objects"),
             "{REQUIREMENT}: {case}: {left_out}"
         );
     }
@@ -1509,7 +1512,7 @@ fn what_the_reference_reads_as_damaged_is_named_where_nothing_else_is_read(requi
     );
     write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached])).unwrap();
     for memory in ["1KiB", "2KiB", "4KiB", "64MiB"] {
-        let given = format!("--limits.extra-size={memory}");
+        let given = format!("--memory.extra-content={memory}");
         let scanned = native_scan(&compiled.image, &[given.as_str()], &input).unwrap();
         let limits: Vec<&Value> = scanned["findings"]
             .as_array()
@@ -3059,7 +3062,7 @@ fn many_objects_beside_an_image_are_read_within_little_memory(requirement: &str)
         (10, &holder_of_nulls(10, 8_020, 30)),
     ]);
     write_file(&input, &document).unwrap();
-    let scanned = native_scan(&compiled.image, &["--limits.extra-size=512KiB"], &input).unwrap();
+    let scanned = native_scan(&compiled.image, &["--memory.extra-content=512KiB"], &input).unwrap();
     assert_eq!(scanned["verdict"], "clean", "{requirement}: {scanned}");
 }
 
@@ -3331,7 +3334,7 @@ fn a_limit_on_one_stream_leaves_the_document_scanned(requirement: &str) {
     let last = stream("", &text_holding(STREAM_BODY, "the last stream"));
     write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached, &last])).unwrap();
     for (setting, limit) in [
-        ("--limits.extra-size=16KiB", "extra-size"),
+        ("--memory.extra-content=16KiB", "extra-content"),
         ("--limits.file-size=64KiB", "file-size"),
     ] {
         let scanned = native_scan(&compiled.image, &[EVERY_MATCH, setting], &input).unwrap();
@@ -3371,7 +3374,7 @@ fn a_misplaced_stream_leaves_the_files_the_reference_reaches_their_limit(require
         let attached = attachment(keys, "", ON_ITS_OWN_LINE, &quiet);
         write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached, &last])).unwrap();
         (1..10).find(|files| {
-            let limit = format!("--limits.files={files}");
+            let limit = format!("--limits.objects={files}");
             native_scan(&compiled.image, &[&limit], &input).unwrap()["verdict"] == "clean"
         })
     };

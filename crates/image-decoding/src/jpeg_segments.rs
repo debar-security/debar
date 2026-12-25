@@ -5,6 +5,7 @@ use crate::jpeg_huffman_tables::{
 
 pub(crate) const MOST_COMPONENTS: usize = 4;
 const MARK_LENGTH: usize = 2;
+const BYTES_LOOKED_AT_ONCE: usize = 16;
 const HUFFMAN_TABLE_HEAD_LENGTH: usize = LONGEST_CODE + 1;
 pub(crate) const ZIGZAG_TO_NATURAL: [usize; 80] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -90,6 +91,58 @@ impl Marker {
     }
 }
 
+pub(crate) fn bytes_before_a_mark(bytes: &[u8]) -> usize {
+    let (chunks, _) = bytes.as_chunks::<BYTES_LOOKED_AT_ONCE>();
+    let clean = chunks
+        .iter()
+        .take_while(|chunk| {
+            chunk
+                .iter()
+                .fold(0_u8, |any, byte| any | u8::from(*byte == MARK))
+                == 0
+        })
+        .count()
+        .saturating_mul(BYTES_LOOKED_AT_ONCE);
+    clean.saturating_add(
+        bytes
+            .get(clean..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|byte| **byte != MARK)
+            .count(),
+    )
+}
+
+pub(crate) fn only_scans_and_their_tables_follow(object: &[u8], first_scan: usize) -> bool {
+    let mut cursor = ByteCursor::at(object, first_scan);
+    while let Some(marker) = cursor.next_marker() {
+        match marker {
+            Marker::EndOfImage => return true,
+            Marker::Restart => {}
+            Marker::StartOfScan
+            | Marker::HuffmanTables
+            | Marker::RestartInterval
+            | Marker::Comment => {
+                if skip_segment(&mut cursor).is_err() {
+                    return false;
+                }
+            }
+            Marker::Frame(_)
+            | Marker::ArithmeticConditioning
+            | Marker::StartOfImage
+            | Marker::QuantisationTables
+            | Marker::NumberOfLines
+            | Marker::PictureInformation
+            | Marker::Exif
+            | Marker::ColourProfile
+            | Marker::Photoshop
+            | Marker::Adobe
+            | Marker::Unknown => return false,
+        }
+    }
+    true
+}
+
 pub(crate) struct ByteCursor<'object> {
     bytes: &'object [u8],
     position: usize,
@@ -102,6 +155,32 @@ impl<'object> ByteCursor<'object> {
 
     pub(crate) const fn position(&self) -> usize {
         self.position
+    }
+
+    pub(crate) const fn object(&self) -> &'object [u8] {
+        self.bytes
+    }
+
+    pub(crate) fn next_marker(&mut self) -> Option<Marker> {
+        while !self.at_the_end() {
+            self.skip(bytes_before_a_mark(
+                self.bytes.get(self.position..).unwrap_or_default(),
+            ));
+            if self.byte().ok()? == MARK {
+                let mut next = self.byte().ok()?;
+                while next == MARK {
+                    next = self.byte().ok()?;
+                }
+                if next != STUFFING {
+                    return Some(Marker::of(next));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) const fn move_to(&mut self, position: usize) {
+        self.position = position;
     }
 
     pub(crate) fn at_the_end(&self) -> bool {
@@ -200,6 +279,10 @@ pub(crate) struct Scan {
     pub(crate) components: u8,
     pub(crate) order: [usize; MOST_COMPONENTS],
     pub(crate) subsampled: bool,
+    pub(crate) spectral_start: u8,
+    pub(crate) spectral_end: u8,
+    pub(crate) approximation_high: u8,
+    pub(crate) approximation_low: u8,
 }
 
 #[derive(Clone)]
@@ -240,6 +323,10 @@ impl DecoderState {
                 components: 0,
                 order: [0; MOST_COMPONENTS],
                 subsampled: false,
+                spectral_start: 0,
+                spectral_end: 0,
+                approximation_high: 0,
+                approximation_low: 0,
             },
         }
     }
@@ -506,6 +593,10 @@ impl DecoderState {
             && spectral_start <= LARGEST_SPECTRAL_INDEX
             && approximation >> 4 <= LARGEST_APPROXIMATION
             && approximation & 0x0f <= LARGEST_APPROXIMATION;
+        self.scan.spectral_start = spectral_start;
+        self.scan.spectral_end = spectral_end;
+        self.scan.approximation_high = approximation >> 4;
+        self.scan.approximation_low = approximation & 0x0f;
         if valid { Ok(()) } else { Err(Corrupt) }
     }
 

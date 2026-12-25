@@ -33,7 +33,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 - So does an archive whose own main header is damaged, when a header whose check holds stands anywhere behind it.
 - A header counts where it starts, though it reaches over an object that was opened.
 - Another archive a type signature recognises, however far behind, is opened and leaves no finding, however many stand there with other bytes between them. An archive of no files is left out without a finding.
-- The search for all this stops at the added-scan-time limit, which is named.
+- The search for all this stops at `limits.extra-content-work`, which is named.
 - With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `database-switch` and the switch, and one past the recorded count of objects names `object-found-past-the-recorded-count`.
 - With one byte of any header changed, a detection in a file is still made or the file is not `clean`, for an archive at the start of a file and behind a program, as long as a type signature recognises its main header, and for an archive directly behind another.
 
@@ -60,4 +60,4 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 
 - A file larger than the file-size limit is not scanned and names `file-size`; the files after it are scanned.
 - The scan-size limit ends the archive, and is named.
-- What only Debar reads in an archive stops at the added-scan-time limit, which is named; the files the reference scanner reads are scanned all the same.
+- What only Debar reads in an archive stops at `limits.extra-content-work`, which is named; the files the reference scanner reads are scanned all the same.
