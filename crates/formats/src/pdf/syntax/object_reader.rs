@@ -6,10 +6,11 @@ use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, is_delimiter};
 use crate::pdf::syntax::stream_dictionary::{
     Counts, Entries, StreamDictionary, Unsettled, entries_after_the_opening, skip_to_the_close,
 };
-use crate::pdf::tokens::is_structure_space;
+use crate::pdf::tokens::{
+    END_OF_A_STREAM, FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT, is_structure_space,
+};
 
 pub const STREAM: &[u8] = b"stream";
-const END_OF_A_STREAM: &[u8] = b"endstream";
 const END_OF_AN_OBJECT: &[u8] = b"endobj";
 const LINE_END_BYTES: u64 = 2;
 const END_OF_HEXADECIMAL_DATA: &[u8] = b">";
@@ -265,7 +266,7 @@ impl ObjectReader {
             }
             None => {
                 let is_past_every_length = end_of_the_stream.is_some_and(|end| {
-                    found.no_length_reaches_past_it(text, end, lengths, next_object)
+                    found.no_length_leads_past_it(text, end, lengths, next_object)
                 });
                 bounds.extend(
                     found.beside_each_shorter_length(is_past_every_length, &lengths.stated),
@@ -276,8 +277,11 @@ impl ObjectReader {
         let found = match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
             Some(at) => {
                 let after_its_mark = at.saturating_add(Searchable::length(end_of_the_data));
-                let is_all_read =
-                    white_space_before_the_end_of_a_stream(text, first_byte, after_its_mark);
+                let is_all_read = white_space_before_the_end_of_a_stream(
+                    text,
+                    first_byte,
+                    after_a_keyword_cut_short_at(text, after_its_mark),
+                );
                 Bounds {
                     start: first_byte,
                     length: after_its_mark.saturating_sub(first_byte),
@@ -364,12 +368,14 @@ fn stated_bounds<T: Searchable + ?Sized>(
     let after_white_space = after_the_white_space_at(text, first_byte);
     let after_one_byte = first_byte.saturating_add(1).min(after_white_space);
     let mut confirmed = Vec::new();
+    let mut each_fits_from_the_first_byte = true;
     for length in &lengths.stated {
         let white_space_after = |start: u64| {
             let stated_end = start.saturating_add(*length);
             white_space_before_the_end_of_a_stream(text, start, stated_end)
         };
         let ends_from_the_first_byte = white_space_after(first_byte);
+        each_fits_from_the_first_byte &= ends_from_the_first_byte.is_some();
         let mut fitting: Vec<u64> = ends_from_the_first_byte
             .map(|_| first_byte)
             .into_iter()
@@ -393,8 +399,7 @@ fn stated_bounds<T: Searchable + ?Sized>(
     let are_all_confirmed = lengths.are_all_found
         && lengths.each_is_a_count
         && starts.is_only_one()
-        && confirmed.len() == lengths.stated.len()
-        && confirmed.iter().all(|bounds| bounds.start == first_byte);
+        && each_fits_from_the_first_byte;
     if !are_all_confirmed {
         for bounds in &mut confirmed {
             bounds.ends_where = EndsWhere::ItsEndIsFound;
@@ -411,7 +416,7 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn no_length_reaches_past_it<T: Searchable + ?Sized>(
+    fn no_length_leads_past_it<T: Searchable + ?Sized>(
         &self,
         text: &T,
         end_of_the_stream: u64,
@@ -426,7 +431,7 @@ impl Bounds {
             && lengths.are_all_told_apart
             && lengths.are_all_found
             && lengths.each_is_a_count
-            && lengths.stated.iter().all(|stated| *stated <= self.length)
+            && (self.length == 0 || lengths.stated.iter().all(|stated| *stated <= self.length))
             && text
                 .find(END_OF_AN_OBJECT, end_of_the_object, after_the_object)
                 .is_some()
@@ -467,6 +472,26 @@ pub fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) ->
         at = at.saturating_add(1);
     }
     at
+}
+
+fn after_a_keyword_cut_short_at<T: Searchable + ?Sized>(text: &T, end: u64) -> u64 {
+    let start = after_the_white_space_at(text, end);
+    let mut at = start;
+    let mut letters: usize = 0;
+    for letter in END_OF_A_STREAM {
+        if text.byte(at) != Some(*letter) {
+            break;
+        }
+        at = at.saturating_add(1);
+        letters = letters.saturating_add(1);
+    }
+    let is_cut_short =
+        (FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT..END_OF_A_STREAM.len()).contains(&letters);
+    if is_cut_short && text.byte(at).is_some_and(is_structure_space) {
+        at
+    } else {
+        end
+    }
 }
 
 fn a_word_ends_at<T: Searchable + ?Sized>(text: &T, at: u64) -> bool {
@@ -612,49 +637,92 @@ mod tests {
     }
 
     #[test]
+    fn a_keyword_cut_short_behind_the_mark_of_the_data_leaves_its_end_certain() {
+        for (behind_the_mark, is_certain) in [
+            ("\r\nendstr\r\n", true),
+            (" end ", true),
+            ("endstrea\n", true),
+            ("\nen\n", false),
+            ("\nendstr", false),
+            ("\nendstr endstr\n", false),
+            ("\nstream\n", false),
+            ("\nendstr 41\n", false),
+        ] {
+            let text = format!(
+                "<</Filter/ASCIIHexDecode/Length 0>>stream\n4142>{behind_the_mark}endstream\nendobj"
+            );
+            let neighbours = Neighbours {
+                next_object: text.as_bytes().length(),
+                numbered: &NoOtherObjects,
+            };
+            let read = ObjectReader::of(LzwStreams::Decoded).read(text.as_bytes(), 0, &neighbours);
+            let WhatFollows::AStreamReadByEachClaimant(streams) = read.follows else {
+                panic!("{text}");
+            };
+            assert_eq!(
+                streams
+                    .iter()
+                    .any(|read| read.length == 5 && read.ends_where == EndsWhere::ItsEndIsFound),
+                is_certain,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn data_is_read_from_every_place_it_may_start() {
-        for (text, readings) in [
+        for (text, readings, its_length_fits_from_the_first_byte) in [
             (
                 &b"<</Length 4>>stream\r\n\ndata\nendstream"[..],
                 &[&b"data"[..], b"\ndata", b"\ndat"][..],
+                false,
             ),
             (
                 b"<</Length 4>>stream\n\r\ndata\nendstream",
                 &[b"data", b"\r\ndata", b"\r\nda"],
+                false,
             ),
             (
                 b"<</Length 4>>stream\n\n\ndata   \nendstream",
                 &[b"data", b"\n\ndata   ", b"\n\nda"],
+                false,
             ),
             (
                 b"<</Length 4>>stream\t\ndata\nendstream",
                 &[b"data", b"\ndata", b"\ndat"],
+                false,
             ),
             (
                 b"<</Length 5>>stream\r\n\ndata \r\nendstream",
                 &[b"\ndata", b"data "],
+                true,
             ),
             (
                 b"<</Length 4>>stream\tdata\nendstream",
                 &[b"data", b"\tdata", b"\tdat"],
+                false,
             ),
             (
                 b"<</Length 4>>stream\t\t\ndata\nendstream",
                 &[b"data", b"\t\ndata", b"\t\nda"],
+                false,
             ),
             (
                 b"<</Length 4>>stream\x0b\ndata\nendstream",
                 &[b"data", b"\x0b\ndata", b"\x0b\nda", b"\ndata", b"\ndat"],
+                false,
             ),
             (
                 b"<</Length 9>>stream  data\nendstream",
                 &[b"  data", b"data", b"ata"],
+                false,
             ),
             (
                 b"<</Length 5>>stream\n\n\ndata\nendstream",
                 &[b"\ndata", b"data\n", b"\n\ndata", b"\n\ndat"],
+                false,
             ),
-            (b"<</Length 4>>stream\ndata\nendstream", &[b"data"]),
+            (b"<</Length 4>>stream\ndata\nendstream", &[b"data"], true),
         ] {
             let neighbours = Neighbours {
                 next_object: text.length(),
@@ -675,7 +743,12 @@ mod tests {
             let is_settled = streams
                 .iter()
                 .all(|read| read.ends_where == EndsWhere::ItsLengthSays);
-            assert_eq!(is_settled, readings.len() == 1);
+            assert_eq!(
+                is_settled,
+                its_length_fits_from_the_first_byte,
+                "{}",
+                String::from_utf8_lossy(text)
+            );
         }
     }
 

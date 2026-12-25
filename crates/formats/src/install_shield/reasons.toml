@@ -1,0 +1,11 @@
+[[reason]]
+path = "crates/formats/src/install_shield/cabinet_sets.rs"
+never-of-its-format = "what lies behind the tables of a cabinet is no file"
+
+[[reason]]
+path = "crates/formats/src/install_shield/cabinet_sets.rs"
+never-of-its-format = "what lies between the headers of a cabinet is no file"
+
+[[reason]]
+path = "crates/formats/src/install_shield.rs"
+found-by-its-mark-and-holding-nothing = "a mark with no cabinet header that holds behind it"

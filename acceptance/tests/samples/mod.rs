@@ -9,6 +9,7 @@ pub mod egg;
 pub mod hangul;
 pub mod hangul3_documents;
 pub mod help_file;
+pub mod install_shield;
 pub mod iso_9660;
 pub mod lha;
 pub mod ole2;
@@ -43,6 +44,7 @@ pub const FORMATS: &[&Format] = &[
     &hangul::FORMAT,
     &hangul3_documents::FORMAT,
     &help_file::FORMAT,
+    &install_shield::FORMAT,
     &iso_9660::FORMAT,
     &lha::FORMAT,
     &ole2::FORMAT,

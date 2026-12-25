@@ -619,7 +619,7 @@ pub const LZMA_KEPT: &[Shape] = &[
 
 pub const LZMA_THROWN_AWAY: &[Shape] = &[
     ordinary("disk image of xz of text", |n| {
-        let contents = text(16 * n);
+        let contents = text(32 * n);
         let sectors = contents.len() / SECTOR;
         disk_image(sectors, xz_of(lzma2_encoded(&contents)))
     }),

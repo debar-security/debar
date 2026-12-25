@@ -44,6 +44,7 @@ use acceptance::binhex::BinHexFile;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::hangul3_document::{self, Hangul3Document, picture};
+use acceptance::install_shield::{EncodedFile, encoded_package};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::symbian::OldSymbianPackage;
@@ -725,6 +726,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "szdd-file",
             "archive-szdd",
         ),
+        unopened(
+            encoded_package(&[EncodedFile::holding("a.exe", MARK)]),
+            "ARCHIVE:0x3fff7fff",
+            "installshield-installer",
+            "archive-installshield",
+        ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];
     for variant in cpio_archive::Variant::ALL {
@@ -787,6 +794,53 @@ fn a_filter_given_by_reference_is_left_encoded_where_lzw_is_switched_off() {
     assert_eq!(
         left["findings"],
         json!([finding("pdf-lzw-streams", "other-lzw")]),
+        "{left}"
+    );
+}
+
+#[test]
+fn a_pdf_stream_left_encoded_where_the_reference_does_not_read_it_is_never_clean() {
+    let stored = String::from_utf8(lzw_in_hexadecimal(MARK)).unwrap();
+    let length = stored.len();
+    let keys = format!("/Type/EmbeddedFile/Filter[/ASCIIHexDecode/LZWDecode]/Length {length}>>");
+    let data = format!("stream\n{stored}\nendstream");
+    let seen_by_the_format_alone = [
+        format!("%PDF-1.4\n1 0 obj\n<</A(>>stream\n){keys}\n{data}\nendobj\n%%EOF\n"),
+        format!("%PDF-1.4\n1 0 obj\n<</A(endobj){keys}\n{data}\nendobj\n%%EOF\n"),
+        format!("%PDF-1.4\n2 0 obj\n<<>>\n1 0 obj\n<<{keys}\n{data}\n"),
+    ];
+    let held = format!(
+        "%PDF-1.4\n5 0 obj\n<</Type/EmbeddedFile/Filter 9 0 R/Length {length}>>\n{data}\nendobj\n%%EOF\n"
+    );
+    let in_a_document_held_as_stored = format!(
+        "%PDF-1.4\n1 0 obj\n<</Length {}>>\nstream\n{held}\nendstream\nendobj\n\
+         9 0 obj\n[/ASCIIHexDecode/LZWDecode]\nendobj\n\
+         2 0 obj\n<</Type/ObjStm/N 0/First 0/Length 0>>\nstream\n\nendstream\nendobj\n%%EOF\n",
+        held.len()
+    );
+    let databases = Databases::recognising_every_type(
+        "switched-off-lzw-read-by-the-format",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let every_one = databases.image("on", &[]);
+    let switched_off = databases.image("off", &[("own.cfg", "OTHER:0x7bbf")]);
+    let named = finding("pdf-lzw-streams", "other-lzw");
+    for document in &seen_by_the_format_alone {
+        let decoded = databases.native(&every_one, document.as_bytes());
+        assert_eq!(decoded["verdict"], "detected", "{document}: {decoded}");
+        let left = databases.native(&switched_off, document.as_bytes());
+        assert_eq!(left["verdict"], "incomplete", "{document}: {left}");
+        assert_eq!(left["findings"], json!([named]), "{document}: {left}");
+    }
+    let left = databases.native(&switched_off, in_a_document_held_as_stored.as_bytes());
+    assert_eq!(left["verdict"], "incomplete", "{left}");
+    assert!(
+        left["findings"]
+            .as_array()
+            .is_some_and(|findings| findings.contains(&named)),
         "{left}"
     );
 }

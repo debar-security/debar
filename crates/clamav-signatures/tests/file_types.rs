@@ -125,6 +125,7 @@ fn recognition_lines_compile_into_the_type_recognition_group() {
                 found: ObjectKind::Rar5SelfExtracting
                     | ObjectKind::Rar14SelfExtracting
                     | ObjectKind::Rar4FoundByDebarAlone
+                    | ObjectKind::InstallShieldCabinet
                     | ObjectKind::SymbianPackageFoundByDebarAlone,
                 required: None,
             })

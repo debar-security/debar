@@ -36,6 +36,12 @@ mod hangul3_document;
 #[path = "../../../acceptance/src/hangul_document.rs"]
 #[allow(dead_code)]
 mod hangul_document;
+#[path = "../../../acceptance/src/install_shield.rs"]
+#[allow(dead_code)]
+mod install_shield;
+#[path = "../../../acceptance/src/install_shield_cabinets.rs"]
+#[allow(dead_code)]
+mod install_shield_cabinets;
 #[path = "../../../acceptance/tests/builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
@@ -116,11 +122,12 @@ use binhex::BinHexFile;
 use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, BINHEX_FILES, CABINET_ARCHIVES,
-    CPIO_ARCHIVES, EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS,
-    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS,
-    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage,
-    TAR_ARCHIVES, TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
+    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
+    HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
+    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
+    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
+    TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -129,6 +136,8 @@ use hangul3_document::{
     Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK,
     background_picture, block, body, checksum_and_length, drawing, links, paragraph, picture,
 };
+use install_shield::{EncodedFile, encoded_package};
+use install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use lha_archive::{Entry as LhaEntry, lha_archive};
 use lzx_compression::LzxBlocks;
 use ole2_document::{
@@ -177,6 +186,14 @@ impl FormatModule for Forgetting {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         self.by.accounts_for_itself()
+    }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        self.by.header_check(from, entry)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
@@ -317,6 +334,48 @@ fn a_file_of_a_symbian_package_a_module_forgets_is_named_whichever_it_is() {
                 Verdict::NotWhollyScanned,
                 "{the_part}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_file_of_an_installshield_package_a_module_forgets_is_named_whichever_it_is() {
+    let files: Vec<EncodedFile> = (0u32..)
+        .zip([70, 6_000, 512])
+        .map(|(name, length)| EncodedFile::holding(&format!("{name}.exe"), &text(name, length)))
+        .collect();
+    let package = encoded_package(&files);
+    let by = &INSTALL_SHIELD_PACKAGES;
+    for the_part in [None, Some(0), Some(1), Some(2)] {
+        let report = scanned_by(&Forgetting { by, the_part }, &package, None);
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part:?}");
+        assert!(!report.not_scanned.is_empty(), "{the_part:?}");
+    }
+}
+
+#[test]
+fn a_file_of_an_installshield_cabinet_a_module_forgets_is_named_whichever_it_is() {
+    for edition in [Edition::FilesPointedAt, Edition::FilesInRecords] {
+        for packed in [Packed::InChunks, Packed::AsOneStream, Packed::NotAtAll] {
+            let files: Vec<CabinetFile> = (0u32..)
+                .zip([70, 30_000, 512])
+                .map(|(name, length)| {
+                    CabinetFile::holding(&format!("{name}.exe"), &text(name, length), packed)
+                })
+                .collect();
+            let cabinet = CabinetSet::in_one_cabinet(edition, &files);
+            let scanned = |the_part| {
+                let by = &INSTALL_SHIELD_PACKAGES;
+                scanned_by(&Forgetting { by, the_part }, &cabinet, None).verdict
+            };
+            assert_eq!(scanned(None), Verdict::NothingFound);
+            for the_part in 0..files.len() {
+                assert_eq!(
+                    scanned(Some(the_part)),
+                    Verdict::NotWhollyScanned,
+                    "{edition:?}, {packed:?}: {the_part}"
+                );
+            }
         }
     }
 }

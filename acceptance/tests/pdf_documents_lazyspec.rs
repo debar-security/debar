@@ -1137,6 +1137,7 @@ fn a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean() {
     an_end_a_length_may_reach_past_is_named(REQUIREMENT);
     a_compressed_stream_is_read_to_a_certain_end(REQUIREMENT);
     a_reading_that_is_not_certain_is_named(REQUIREMENT);
+    white_space_and_a_keyword_cut_short_around_the_data_name_nothing(REQUIREMENT);
     data_holding_the_words_that_end_it_is_named(REQUIREMENT);
 }
 
@@ -2884,6 +2885,40 @@ fn a_reading_that_is_not_certain_is_named(requirement: &str) {
             ),
         ],
     );
+}
+
+fn white_space_and_a_keyword_cut_short_around_the_data_name_nothing(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-of-ordinary-ends");
+    let input = directory.join("input.pdf");
+    let font = b"01000402000101010F48696464656E486F727A4F4352>\r\nendstr\r\n";
+    let page = b"\tq\r\n\t594 0 0 774 0 0 cm\r\n\t/Im1 Do\r\n\tQ";
+    let mut cases = Vec::new();
+    for length in 0..=font.len() {
+        let stream = format!(
+            "<< /Subtype /CIDFontType0C /Filter /ASCIIHexDecode /Length {length} >>stream\r\n"
+        );
+        cases.push((
+            [stream.as_bytes(), font, b"endstream"].concat(),
+            format!("a font whose data the word that ends it follows twice, the first cut short, of a length of {length}"),
+        ));
+    }
+    let stream = format!("<< /Length {} >>\r\n\tstream\r\n", page.len());
+    cases.push((
+        [stream.as_bytes(), page, b"\r\n\tendstream"].concat(),
+        String::from("a page whose lines all start with a tab"),
+    ));
+    cases.push((
+        b"<</Length 1100\r/Type\r/Metadata\r/Subtype \r/XML>>\rstream\rendstream".to_vec(),
+        String::from("metadata of a length beside no data, as software of a scanner writes it"),
+    ));
+    for (stream, case) in cases {
+        write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &stream])).unwrap();
+        let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+        assert_eq!(
+            scanned["verdict"], "clean",
+            "{requirement}: {case}: {scanned}"
+        );
+    }
 }
 
 fn data_holding_the_words_that_end_it_is_named(requirement: &str) {
