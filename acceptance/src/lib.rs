@@ -88,24 +88,29 @@ pub struct Binaries {
     pub process_gate_probe: PathBuf,
 }
 
+const OF_THE_PACKAGE_A_PROCESS_BELONGS_TO: [&str; 2] = ["CARGO_PKG_", "CARGO_MANIFEST_"];
+
+#[must_use]
+pub fn cargo() -> Command {
+    let mut cargo = Command::new(option_env!("CARGO").unwrap_or("cargo"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            OF_THE_PACKAGE_A_PROCESS_BELONGS_TO
+                .iter()
+                .any(|of_a_package| name.starts_with(of_a_package))
+        }) {
+            cargo.env_remove(name);
+        }
+    }
+    cargo
+}
+
 pub fn release_binaries() -> Outcome<&'static Binaries> {
     static BUILT: OnceLock<Result<Binaries, String>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let status = Command::new(option_env!("CARGO").unwrap_or("cargo"))
-                .args([
-                    "build",
-                    "--release",
-                    "--locked",
-                    "--bin",
-                    "debar",
-                    "--bin",
-                    "debar-compiler",
-                    "--bin",
-                    "swap-cost",
-                    "--bin",
-                    "process-gate-probe",
-                ])
+            let status = cargo()
+                .arg("release-binaries")
                 .current_dir(workspace_root())
                 .status()
                 .map_err(|error| format!("cannot run cargo: {error}"))?;
@@ -886,6 +891,24 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, a_completed_scan, scratch_directory, write_file};
+
+    #[test]
+    fn a_build_a_test_asks_for_is_not_told_the_tests_package_so_it_finds_what_was_built() {
+        let cargo = super::cargo();
+        let removed: Vec<_> = cargo
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION_MAJOR",
+        ] {
+            assert!(removed.contains(&name), "{name}: {removed:?}");
+        }
+    }
 
     #[test]
     fn a_kept_official_image_is_used_only_for_the_compiler_and_databases_it_was_made_from() {
