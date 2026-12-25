@@ -25,8 +25,8 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
         "a resource of an image's property list that is empty",
     ),
     ("arj/members.rs", "a member of no bytes"),
-    ("egg/files.rs", "a file of no bytes"),
     ("cabinet/files.rs", "a file of no bytes"),
+    ("egg/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
