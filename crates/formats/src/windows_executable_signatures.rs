@@ -420,6 +420,10 @@ impl ObjectBytes for TableHeldOnce<'_> {
         self.outside_the_table.length()
     }
 
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        self.outside_the_table.pieces_read_uncharged(offset, length)
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let table_end = self.table.offset.saturating_add(self.table.length);
         let mut done = 0usize;
