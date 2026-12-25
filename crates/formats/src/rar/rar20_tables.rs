@@ -2,7 +2,7 @@ use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_codes::RarCode;
 
 pub const MAIN_SYMBOLS: usize = 298;
@@ -120,9 +120,7 @@ pub fn table_header(
         if bits.beyond_the_data() {
             return Ok(HeaderRead::Failed);
         }
-        let symbol = length_code.decoded(bits.peek(PEEKED_BITS)?);
-        bits.skip(symbol.bits);
-        let (value, run) = match symbol.symbol {
+        let (value, run) = match length_code.read_from(bits)? {
             added if added < ADDED_LENGTHS => {
                 let before = state.lengths.get(at).copied().unwrap_or(0);
                 let value = u8::try_from(added).unwrap_or(0).wrapping_add(before) & LENGTH_MASK;

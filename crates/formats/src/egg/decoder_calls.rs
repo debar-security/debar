@@ -1,7 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::bzip2_stream::Bzip2;
-use crate::decoded_byte_work::DecodedBy;
 use crate::decoding::Decoding;
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::egg::block_decoding::{BlockEnd, Produced, Reading, next_piece};
@@ -22,8 +21,6 @@ pub trait DecoderCalls {
     fn call(&mut self, output: &mut Vec<u8>) -> Result<After, InputError>;
 
     fn read(&self) -> u64;
-
-    fn decoded_by(&self) -> DecodedBy;
 }
 
 pub fn called(
@@ -36,7 +33,6 @@ pub fn called(
     loop {
         output.clear();
         let after = decoder.call(&mut output)?;
-        decoder.decoded_by().charge(packed, &output)?;
         let nothing_yet = produced.length() == 0 && output.is_empty();
         produced.more(packed, &output)?;
         let all_read = decoder.read() >= packed.length();
@@ -103,10 +99,6 @@ impl DecoderCalls for InflateCalls<'_, '_> {
         self.piece_at
             .saturating_add(u64::try_from(self.used).unwrap_or(u64::MAX))
     }
-
-    fn decoded_by(&self) -> DecodedBy {
-        DecodedBy::Inflating
-    }
 }
 
 pub struct BunzipCalls<'o>(Bzip2<'o>);
@@ -135,9 +127,5 @@ impl DecoderCalls for BunzipCalls<'_> {
 
     fn read(&self) -> u64 {
         self.0.bytes_taken()
-    }
-
-    fn decoded_by(&self) -> DecodedBy {
-        DecodedBy::WritingBzip2Blocks
     }
 }

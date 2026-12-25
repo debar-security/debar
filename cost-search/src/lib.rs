@@ -8,6 +8,14 @@
 )]
 #[path = "../../acceptance/tests/builders/alz_archive.rs"]
 pub mod alz_archive;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
+#[path = "../../acceptance/tests/builders/arj_archive.rs"]
+pub mod arj_archive;
 pub mod assembling;
 #[allow(
     clippy::arithmetic_side_effects,

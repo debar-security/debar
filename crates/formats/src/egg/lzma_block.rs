@@ -1,8 +1,7 @@
 use debar_matching::SetupWork;
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::decoded_byte_work::{DecodedBy, charge_bytes_into_lzma};
 use crate::egg::block_decoding::{BlockEnd, PIECE_BYTES, Produced, next_piece};
 use crate::egg::records::bytes_at;
 use crate::limits::Limit;
@@ -17,6 +16,8 @@ const ROOM_TO_SEE_AN_END_MARKER: usize = 1;
 const RANGE_CODER_BYTES_LEFT_UNREAD: u64 = 5;
 const LITERAL_CONTEXT_VALUES: u8 = 9;
 const LITERAL_POSITION_VALUES: u8 = 5;
+const UNITS_FOR_A_BYTE_OUT: u64 = 5;
+const UNITS_FOR_A_BYTE_IN: u64 = 8;
 
 pub fn decoded(
     packed: &Object<'_>,
@@ -100,12 +101,12 @@ impl LzmaStream<'_, '_> {
                 .consumed_up_to
                 .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
             if step.stop != LzmaStop::InputShort || self.read_up_to >= self.packed.length() {
-                DecodedBy::Lzma.charge(self.packed, output)?;
+                charge(self.packed, output, UNITS_FOR_A_BYTE_OUT)?;
                 return Ok(step.stop);
             }
             let mut piece = Vec::with_capacity(PIECE_BYTES);
             next_piece(self.packed, self.read_up_to, &mut piece)?;
-            charge_bytes_into_lzma(self.packed, &piece)?;
+            charge(self.packed, &piece, UNITS_FOR_A_BYTE_IN)?;
             self.read_up_to = self.read_up_to.saturating_add(piece.as_slice().length());
             self.input.extend_from_slice(&piece);
         }
@@ -126,6 +127,12 @@ impl LzmaStream<'_, '_> {
             | LzmaStop::HistoryOutgrown => ends_at,
         })
     }
+}
+
+fn charge(packed: &Object<'_>, bytes: &[u8], units_for_each: u64) -> Result<(), InputError> {
+    packed
+        .work()
+        .charge_within_the_budget(bytes.length().saturating_mul(units_for_each))
 }
 
 fn literal_coders(literals_and_positions: u8) -> u64 {

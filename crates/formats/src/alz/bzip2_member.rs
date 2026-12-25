@@ -3,7 +3,6 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::alz::decoded_output::{DecodedOutput, Room};
 use crate::alz::member_decoding::{Reading, StreamEnd, StreamRead};
 use crate::bzip2_stream::{Bzip2, Event};
-use crate::decoded_byte_work::DecodedBy;
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -78,7 +77,6 @@ fn every_block(
         while !blocks.block_emitted() {
             let written = blocks.emit(&mut piece);
             let emitted = piece.get(..written).unwrap_or_default();
-            DecodedBy::WritingBzip2Blocks.charge(packed, emitted)?;
             if output.take(packed, emitted)? == Room::IsUsedUp {
                 return Ok(StreamRead {
                     read,

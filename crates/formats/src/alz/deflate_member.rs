@@ -2,7 +2,6 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::alz::decoded_output::{DecodedOutput, Room, next_piece};
 use crate::alz::member_decoding::{Reading, StreamEnd, StreamRead};
-use crate::decoded_byte_work::DecodedBy;
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -30,7 +29,6 @@ pub fn decoded(
         );
         used = used.saturating_add(step.used);
         let made = steps.bytes.len().saturating_sub(from);
-        DecodedBy::Inflating.charge(packed, steps.bytes.get(from..).unwrap_or_default())?;
         steps.in_the_ring = steps.in_the_ring.saturating_add(made) % RING_BYTES;
         let (kept, end) = match step.stop {
             DeflateStop::OutputFull => (steps.kept_at_the_end_of_the_ring(), None),

@@ -1,18 +1,15 @@
 mod codes_by_place;
 mod randomised_blocks;
 mod symbol_words;
-mod symbols_followed;
 
 use std::sync::LazyLock;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::bzip2_stream::codes_by_place::CodesByPlace;
 use crate::bzip2_stream::randomised_blocks::FlippedBits;
-use crate::bzip2_stream::symbols_followed::{
-    PaidAsTheyAreDecoded, PaidWithTheBytesScanned, SymbolsFollowed, units_for,
-};
+use crate::bzip2_stream::symbol_words::{NotFollowed, SymbolWords, SymbolsFollowed};
 use crate::compressed_bits::HighBitsFirst;
 use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
@@ -126,14 +123,8 @@ pub struct Bzip2<'o> {
     largest_block: u32,
     combined_crc: u32,
     state: State,
+    bytes_charged: u64,
     work: WorkMeter,
-    symbols_paid: SymbolsPaid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SymbolsPaid {
-    WithTheBytesScanned,
-    AsTheyAreDecoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +187,7 @@ impl<'o> Bzip2<'o> {
             largest_block: 0,
             combined_crc: 0,
             state: State::StreamHeader,
-            symbols_paid: SymbolsPaid::WithTheBytesScanned,
+            bytes_charged: 0,
         }
     }
 
@@ -205,7 +196,6 @@ impl<'o> Bzip2<'o> {
             heads: BlockHeads::Bzip2 {
                 randomised: RandomisedBlocks::Decoded,
             },
-            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
             ..Self::new(compressed)
         }
     }
@@ -220,7 +210,6 @@ impl<'o> Bzip2<'o> {
     pub fn as_the_reference_reads_alz(compressed: Object<'o>) -> Self {
         Self {
             reading: BlockReading::ByTheReferenceInAlz,
-            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
             ..Self::new(compressed)
         }
     }
@@ -230,7 +219,6 @@ impl<'o> Bzip2<'o> {
             heads: BlockHeads::Alz,
             largest_block: LARGEST_BLOCK,
             state: State::BlockHeader,
-            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
             ..Self::new(compressed)
         }
     }
@@ -291,10 +279,14 @@ impl<'o> Bzip2<'o> {
     }
 
     pub fn emit(&mut self, into: &mut [u8]) -> usize {
-        match &mut self.state {
-            State::Emitting(block) => block.emit(into),
-            State::StreamHeader | State::BlockHeader | State::Ended(_) => 0,
-        }
+        let State::Emitting(block) = &mut self.state else {
+            return 0;
+        };
+        let written = block.emit(into);
+        self.work.charge_decoding(DecodingWork::HandedOutByBzip2 {
+            bytes: as_count(written),
+        });
+        written
     }
 
     const fn the_reference_loses_what_it_just_wrote(&self) -> bool {
@@ -328,6 +320,17 @@ impl<'o> Bzip2<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bits.bytes_taken()
+    }
+
+    fn charge_what_was_taken(&mut self) -> Result<(), InputError> {
+        let taken = self.bits.bytes_taken();
+        let bytes = taken.saturating_sub(self.bytes_charged);
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.bytes_charged = taken;
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::TakenByBzip2 { bytes })
     }
 
     fn stream_header(&mut self) -> Result<State, InputError> {
@@ -453,9 +456,7 @@ impl<'o> Bzip2<'o> {
         if !(FEWEST_GROUPS..=MOST_GROUPS).contains(&groups) {
             return Ok(Some(Read::Invalid));
         }
-        let selectors_at = self.bits.bits_taken();
         let selectors = self.selectors(groups)?;
-        self.charge_bits_since(selectors_at)?;
         let selectors = match selectors {
             Some(Read::Value(selectors)) => selectors,
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
@@ -463,9 +464,7 @@ impl<'o> Bzip2<'o> {
         };
         let mut codes = CodesOfABlock::none_yet(self.reading);
         for _ in 0..groups {
-            let lengths_at = self.bits.bits_taken();
             let lengths = self.code_lengths(alphabet)?;
-            self.charge_bits_since(lengths_at)?;
             match lengths {
                 Some(Read::Value(lengths)) => {
                     if let Read::Invalid = codes.take_in(&lengths, &self.work)? {
@@ -476,11 +475,15 @@ impl<'o> Bzip2<'o> {
                 None => return Ok(None),
             }
         }
-        let vector = match self.symbols_paid_for(&used, &selectors, &codes)? {
+        let vector = match self.symbols_by(&used, &selectors, &codes)? {
             Some(Read::Value(vector)) => vector,
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::SortedBackByBzip2 {
+                bytes: as_count(vector.len()),
+            })?;
         self.last_block.ends_at_bit = self.bits.bits_taken();
         let flipped = self.last_block.randomised.then(FlippedBits::from_the_start);
         Ok(Some(inverted(vector, origin).map_or(
@@ -530,6 +533,7 @@ impl<'o> Bzip2<'o> {
             .collect();
         let mut selectors = Vec::new();
         for _ in 0..count {
+            self.charge_what_was_taken()?;
             let mut moved = 0u32;
             loop {
                 match self.bits.bit()? {
@@ -563,6 +567,7 @@ impl<'o> Bzip2<'o> {
         let mut lengths = Vec::with_capacity(alphabet);
         for _ in 0..alphabet {
             loop {
+                self.charge_what_was_taken()?;
                 if !(SHORTEST_CODE..=LONGEST_CODE).contains(&current) {
                     return Ok(Some(Read::Invalid));
                 }
@@ -581,32 +586,17 @@ impl<'o> Bzip2<'o> {
         Ok(Some(Read::Value(lengths)))
     }
 
-    fn charge_bits_since(&self, bit: u64) -> Result<(), InputError> {
-        match self.symbols_paid {
-            SymbolsPaid::WithTheBytesScanned => Ok(()),
-            SymbolsPaid::AsTheyAreDecoded => {
-                let bits = self.bits.bits_taken().saturating_sub(bit);
-                self.work.charge_within_the_budget(units_for(bits, 0))
-            }
-        }
-    }
-
-    fn symbols_paid_for(
+    fn symbols_by(
         &mut self,
         used: &[u8],
         selectors: &[u8],
         codes: &CodesOfABlock,
     ) -> Result<Option<Read<Vec<u32>>>, InputError> {
-        let paid_as_decoded = PaidAsTheyAreDecoded::starting_at(self.bits.bits_taken(), &self.work);
-        match (codes, self.symbols_paid) {
-            (CodesOfABlock::Canonical(codes), SymbolsPaid::WithTheBytesScanned) => {
-                self.symbols(used, selectors, codes, PaidWithTheBytesScanned)
-            }
-            (CodesOfABlock::Canonical(codes), SymbolsPaid::AsTheyAreDecoded) => {
-                self.symbols(used, selectors, codes, paid_as_decoded)
-            }
-            (CodesOfABlock::ByPlace(codes), _) => {
-                self.symbols(used, selectors, codes, paid_as_decoded)
+        match codes {
+            CodesOfABlock::Canonical(codes) => self.symbols(used, selectors, codes, NotFollowed),
+            CodesOfABlock::ByPlace(codes) => {
+                let words = SymbolWords::starting_at(self.bits.bits_taken());
+                self.symbols(used, selectors, codes, words)
             }
         }
     }
@@ -627,7 +617,7 @@ impl<'o> Bzip2<'o> {
         let mut run_weight = 1u32;
         loop {
             if decoded.is_multiple_of(SYMBOLS_PER_GROUP) {
-                followed.before_a_group()?;
+                self.charge_what_was_taken()?;
             }
             let group = usize::try_from(decoded / SYMBOLS_PER_GROUP).unwrap_or(usize::MAX);
             let Some(code) = selectors
@@ -658,12 +648,12 @@ impl<'o> Bzip2<'o> {
                 if vector.len().saturating_add(run_length) > largest {
                     return Ok(Some(Read::Invalid));
                 }
-                followed.before_a_run(run)?;
                 vector.resize(vector.len().saturating_add(run_length), u32::from(byte));
                 run = 0;
                 run_weight = 1;
             }
             if symbol == end_of_block {
+                self.charge_what_was_taken()?;
                 self.last_block.words_reach = followed.words_reach();
                 return Ok(Some(Read::Value(vector)));
             }
@@ -836,6 +826,10 @@ impl Block {
     }
 }
 
+fn as_count(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
 static CRC_TABLE: LazyLock<[u32; 256]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
         let byte = u32::try_from(index).unwrap_or(0);
@@ -881,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn selectors_and_code_lengths_are_paid_for_by_the_bit() {
+    fn selectors_and_code_lengths_are_paid_for_as_they_are_read() {
         const BITS: usize = 32_000;
         let none = units_until(Event::InputEnded, "");
         let selectors = units_until(Event::InputEnded, &format!("{:1>15}{:0>BITS$}", "", ""));
@@ -907,10 +901,10 @@ mod tests {
             Event::BlockDecoded,
             &format!("{one_selector}{three_codes_of_two_bits}{run_of_17_digits}10000000"),
         );
-        let bytes = (1u64 << 17) - 1;
-        assert!(
-            units >= bytes * symbols_followed::UNITS_FOR_A_SORTED_BYTE,
-            "{units}"
-        );
+        let price = WorkMeter::unlimited();
+        price.charge_decoding(DecodingWork::SortedBackByBzip2 {
+            bytes: (1 << 17) - 1,
+        });
+        assert!(units >= price.spent(), "{units}");
     }
 }

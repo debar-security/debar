@@ -13,6 +13,9 @@
 #[path = "../tests/builders/alz_archive.rs"]
 #[allow(dead_code)]
 mod alz_archive;
+#[path = "../tests/builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
 #[path = "../tests/builders/aspack_packed.rs"]
 mod aspack_packed;
 #[path = "../tests/builders/bmps.rs"]
@@ -74,9 +77,13 @@ fn out(format: &str, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
+};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
+use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::quantum_compression::QuantumMatches;
@@ -86,6 +93,11 @@ use acceptance::seven_zip_archive::{
 };
 use acceptance::signed_executable::{Certificate, SignedData, signed_executable};
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::tnef_file::{
+    BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, TEXT_VALUE, attachment_properties, data,
+    message_properties, message_text, number_property, packed_rich_text, property, property_list,
+    recipients, rendering, rich_text_property, title, tnef_file, version,
+};
 use acceptance::vba_project::{
     Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
 };
@@ -97,6 +109,63 @@ const TEXT: &[u8] = b"Quarterly notes\n\nThe team met on Monday to review the pl
 const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4,delta,120.00\n";
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
+
+fn disk_images() {
+    let in_sectors = |text: &[u8]| {
+        let mut contents = text.repeat(9);
+        contents.resize(contents.len().next_multiple_of(SECTOR), 0);
+        contents
+    };
+    let (notes, records, source) = (in_sectors(TEXT), in_sectors(CSV), in_sectors(C_SOURCE));
+    let zlib = |contents: &[u8]| {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, contents).unwrap();
+        encoder.finish().unwrap()
+    };
+    let sectors = |contents: &[u8]| contents.len() / SECTOR;
+    let ordinary = Partition::named("whole disk (Apple_HFS : 0)")
+        .followed_by(Holding::Zlib, sectors(&notes), zlib(&notes))
+        .followed_by(Holding::Zeros, 8, Vec::new())
+        .followed_by(Holding::Zlib, sectors(&records), zlib(&records))
+        .followed_by(Holding::Ignored, 4, Vec::new())
+        .followed_by(Holding::Stored, sectors(&source), source.clone())
+        .terminated();
+    let every_method = [
+        (Holding::Adc, &notes, adc_run(&notes)),
+        (
+            Holding::Bzip2,
+            &records,
+            acceptance::bzip2_files::bzip2_file(&records),
+        ),
+        (
+            Holding::Lzfse,
+            &source,
+            lzfse_stream(&source, &[BlockKind::PackedWeights], source.len()),
+        ),
+        (
+            Holding::Lzma,
+            &notes,
+            compressed_xz_file(&notes, Check::Crc32).unwrap(),
+        ),
+    ]
+    .into_iter()
+    .map(|(holding, contents, packed)| {
+        Partition::named("one method")
+            .followed_by(holding, sectors(contents), packed)
+            .terminated()
+    })
+    .collect();
+    let mut with_a_licence = DiskImage::of(vec![ordinary.clone()]);
+    with_a_licence.other_resources = vec![("TEXT".to_owned(), TEXT.to_vec())];
+    for (name, image) in [
+        ("one_partition.dmg", DiskImage::of(vec![ordinary])),
+        ("every_method.dmg", DiskImage::of(every_method)),
+        ("with_a_licence.dmg", with_a_licence),
+    ] {
+        out("apple_disk_image", name, &apple_disk_image(&image).bytes);
+    }
+}
 
 fn archives() {
     out(
@@ -270,6 +339,18 @@ fn archives() {
             LhaEntry::compressed("data5.lz", "-lz5-", CSV),
             LhaEntry::compressed("more1.txt", "-pm1-", TEXT),
             LhaEntry::compressed("more2.txt", "-pm2-", TEXT),
+        ]),
+    );
+    use arj_archive::{Entry as ArjEntry, arj_archive};
+    out(
+        "arj",
+        "stored_and_every_method.arj",
+        &arj_archive(&[
+            ArjEntry::stored("notes.txt", TEXT).commented(b"kept as it is"),
+            ArjEntry::compressed("data.csv", 1, CSV),
+            ArjEntry::compressed("more.txt", 2, TEXT),
+            ArjEntry::compressed("more.csv", 3, CSV),
+            ArjEntry::compressed("last.txt", 4, TEXT),
         ]),
     );
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
@@ -720,8 +801,38 @@ fn executables_from_builders() {
     );
 }
 
+fn mail_attachments() {
+    let embedded = tnef_file(&[version(), message_text(BODY, TEXT)]);
+    let object = [EMBEDDED_MESSAGE.as_slice(), &embedded].concat();
+    out(
+        "mail",
+        "message_with_properties_and_attachments.tnef",
+        &tnef_file(&[
+            version(),
+            message_text(BODY, TEXT),
+            recipients(&[property_list(&[property(TEXT_VALUE, 0x3001, &[b"A name"])])]),
+            message_properties(&property_list(&[
+                number_property(0x0e07, 1),
+                property(TEXT_VALUE, 0x1000, &[TEXT]),
+                rich_text_property(&packed_rich_text(b"{\\rtf1\\ansi\\pard hello, hello\\par}")),
+            ])),
+            rendering(),
+            title(b"records.csv"),
+            data(CSV),
+            rendering(),
+            attachment_properties(&property_list(&[property(
+                OBJECT_VALUE,
+                0x3701,
+                &[&object],
+            )])),
+        ]),
+    );
+}
+
 fn main() {
+    mail_attachments();
     archives();
+    disk_images();
     ole2();
     rtf();
     pdf_encrypted();

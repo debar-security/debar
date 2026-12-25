@@ -308,13 +308,17 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveLha
         | EngineFeature::ArchiveEgg
         | EngineFeature::ArchiveAlz
+        | EngineFeature::ArchiveArj
+        | EngineFeature::ArchiveDmg
         | EngineFeature::DocumentHtml
         | EngineFeature::DocumentRtf
         | EngineFeature::DocumentPdf
         | EngineFeature::DocumentScript
         | EngineFeature::DocumentJavaScriptNormalisation
         | EngineFeature::DocumentSwf
+        | EngineFeature::DocumentHwp
         | EngineFeature::MailMbox
+        | EngineFeature::MailTnef
         | EngineFeature::OtherJpeg
         | EngineFeature::OtherPdfNameObjects
         | EngineFeature::OtherLzw
@@ -344,10 +348,8 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveBinhex
         | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveNsis
-        | EngineFeature::ArchiveArj
         | EngineFeature::ArchiveInstallShield
         | EngineFeature::ArchiveIso9660
-        | EngineFeature::ArchiveDmg
         | EngineFeature::ArchiveXar
         | EngineFeature::ArchiveHfsPlus
         | EngineFeature::ArchiveEncrypted
@@ -356,9 +358,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveApm
         | EngineFeature::ArchiveUdf
         | EngineFeature::DocumentMsXml
-        | EngineFeature::DocumentHwp
         | EngineFeature::DocumentOneNote
-        | EngineFeature::MailTnef
         | EngineFeature::OtherUuencoded
         | EngineFeature::OtherScriptEncoder
         | EngineFeature::OtherRiff

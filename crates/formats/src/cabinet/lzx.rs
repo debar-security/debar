@@ -1,4 +1,4 @@
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -59,6 +59,12 @@ impl From<InputHalt> for Halt {
             InputHalt::Input(error) => Self::Input(error),
             InputHalt::Failed => Self::InputFailed,
         }
+    }
+}
+
+impl From<InputError> for Halt {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
     }
 }
 
@@ -155,7 +161,7 @@ impl<'o> LzxFrames<'o> {
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
         Self {
             work: cabinet.work(),
-            input: DecoderInput::new(cabinet, blocks),
+            input: DecoderInput::new(cabinet, blocks, Codec::Lzx),
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -227,6 +233,9 @@ impl<'o> LzxFrames<'o> {
             self.ensure(WORD_BITS)?;
         }
         self.skip(self.bits_left & (WORD_BITS - 1));
+        self.input
+            .tally()
+            .bytes_made(u64::try_from(frame_size).unwrap_or(u64::MAX));
         self.frame.clear();
         let held_start = self.held_at(self.frame_start);
         self.frame.extend_from_slice(
@@ -240,7 +249,8 @@ impl<'o> LzxFrames<'o> {
                 self.frames_decoded,
                 self.produced,
                 self.translation_size,
-            );
+                self.input.tally(),
+            )?;
         }
         self.frames_decoded = self.frames_decoded.saturating_add(1);
         self.produced = self
@@ -485,29 +495,22 @@ impl<'o> LzxFrames<'o> {
             return Err(Halt::Malformed);
         }
         let frame_start_total = usize::try_from(self.produced).unwrap_or(usize::MAX);
-        let from = if offset > self.window_position {
-            let behind_the_start = offset.saturating_sub(self.window_position);
-            if offset > frame_start_total || behind_the_start > self.window_size {
-                return Err(Halt::Malformed);
-            }
-            self.window_size
-                .checked_sub(offset.saturating_sub(self.window_position))
-                .ok_or(Halt::Malformed)?
-        } else {
-            self.window_position.saturating_sub(offset)
-        };
-        let mut source = from;
-        for _ in 0..length {
-            let byte = self
-                .window
-                .byte(self.held_at(source))
-                .ok_or(Halt::Malformed)?;
-            self.put(byte)?;
-            source = source.saturating_add(1);
-            if source == self.window_size {
-                source = 0;
-            }
+        if offset > self.window_position
+            && (offset > frame_start_total
+                || offset.saturating_sub(self.window_position) > self.window_size)
+        {
+            return Err(Halt::Malformed);
         }
+        if !self.window.copy_from_behind(
+            self.window_size,
+            self.window_position,
+            offset,
+            length,
+            self.input.tally(),
+        )? {
+            return Err(Halt::Malformed);
+        }
+        self.window_position = self.window_position.saturating_add(length);
         Ok(())
     }
 
@@ -516,13 +519,10 @@ impl<'o> LzxFrames<'o> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        self.input
-            .cabinet()
-            .charge_decoded(1)
-            .map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
-        let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
-        *slot = byte;
+        if !self.window.made_at(held_at, byte, self.input.tally()) {
+            return Err(Halt::Malformed);
+        }
         self.window_position = self.window_position.saturating_add(1);
         Ok(())
     }
@@ -530,7 +530,9 @@ impl<'o> LzxFrames<'o> {
     fn symbol(&mut self, code: &LzxCode) -> Step<u16> {
         self.ensure(LONGEST_CODE_BITS)?;
         let next = self.peek(LONGEST_CODE_BITS);
-        let symbol = code.symbol(next).ok_or(Halt::Malformed)?;
+        let symbol = code
+            .symbol(next, self.input.tally())?
+            .ok_or(Halt::Malformed)?;
         self.remove(symbol.bits);
         Ok(symbol.value)
     }
@@ -601,8 +603,6 @@ fn less_by(previous: u8, delta: u16) -> Step<u8> {
 }
 
 const MAIN_TREE_SLOTS: usize = (MAIN_TREE_SYMBOLS - LITERALS) / LENGTH_HEADERS;
-pub const LZX_STARTING_WORK: usize =
-    MAIN_TREE_SYMBOLS + LENGTH_TREE_SYMBOLS + 2 * LENGTHS_PAST_THE_TREE + MAIN_TREE_SLOTS;
 
 fn extra_bits(slot: usize) -> u32 {
     u32::try_from(slot.saturating_sub(2) / 2)
