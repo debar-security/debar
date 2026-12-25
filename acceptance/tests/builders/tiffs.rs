@@ -2846,6 +2846,16 @@ pub fn tiff_of_one_jpeg_strip(side: u16) -> Vec<u8> {
     jpeg_picture(BLACK_IS_ZERO, 1, &jpegs::grey(side, side)).encoded()
 }
 
+pub fn tiff_of_a_progressive_jpeg_strip_making_up_symbols(scans: usize) -> Vec<u8> {
+    let jpeg =
+        jpegs::jpeg_of_scans_of_symbols(scans, jpegs::ScanSymbols::OfTheLongestCodeInFirstScans);
+    let side = u32::from(jpegs::SIDE_OF_MADE_UP_SYMBOLS);
+    grey8(side, side)
+        .compressed(JPEG)
+        .with_chunk_data(vec![jpeg])
+        .encoded()
+}
+
 pub fn tiff_of_a_jpeg_strip_with_segments(segments: &[u8]) -> Vec<u8> {
     let chunk = jpegs::with_segments(
         &jpegs::grey(16, 16).encoded(),

@@ -47,7 +47,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
 - Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF, JPEG, BMP or TIFF, `unsupported` for a picture over 512 MiB decoded, a 12-bit, arithmetic-coded or lossless JPEG, or a BMP wider than 65,535 pixels, taller than 65,535 pixels unless stored top row first, compressed as JPEG, PNG or CMYK or with a header of a size the reference does not read, or a TIFF of a colour, sample format, plane layout or compression the reference does not read or past one of its size bounds.
 - A picture over 512 MiB decoded is refused from its header, and a damaged PNG or GIF is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
-- A JPEG is charged before it is decoded for all the work its header and length allow, so one whose charge passes what is left of the scan time leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-time`, even where it would decode in less.
+- A JPEG is charged before it is decoded for all the work its header and length allow, and may be charged more as its scans are read, for the symbols and the coefficient places its decoder goes over in them, so one whose charge passes what is left of the scan time leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-time`, even where it would decode in less.
 
 ## A Picture Is Decoded Only When A Loaded Signature Tests Its Fingerprint
 
@@ -65,7 +65,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture
 
 - A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
-- A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size is not, since its whole picture and every component's coefficients are held.
+- A progressive JPEG of the same size is not, since every component's coefficients are held, nor is a baseline one whose components arrive in separate scans, since its whole picture is held beside them.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
 
