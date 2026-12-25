@@ -22,7 +22,6 @@ const OPENED_FORMATS_WITHOUT_SAMPLES: &[&str] = &[
     "xz",
     "any_partition",
     "hfs_plus",
-    "nullsoft_installer",
     "partition_tables",
     "mach_o_universal",
     "ole2_behind_its_size",
