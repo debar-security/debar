@@ -206,10 +206,14 @@ fn authority(serial: u8, validity: Validity) -> Vec<u8> {
 }
 
 fn signer(validity: Validity) -> Vec<u8> {
+    signer_numbered(9, validity)
+}
+
+fn signer_numbered(serial: u8, validity: Validity) -> Vec<u8> {
     Issued {
         holder: "signer",
         key: &SIGNER_KEY,
-        serial: 9,
+        serial,
         issuer: "authority",
         issuer_key: &AUTHORITY_KEY,
         authority: false,
@@ -219,6 +223,14 @@ fn signer(validity: Validity) -> Vec<u8> {
 }
 
 fn signature_line(certificates: &[Vec<u8>]) -> String {
+    signature_line_of(&signed_information(certificates, &[9]))
+}
+
+fn signature_line_of(information: &[u8]) -> String {
+    format!("230::pkcs7-pem:{}", Base64::encode_string(information))
+}
+
+fn signed_information(certificates: &[Vec<u8>], signers: &[u8]) -> Vec<u8> {
     let attribute = |arcs: &[u8], value: Vec<u8>| {
         tagged(0x30, &[tagged(0x06, arcs), tagged(0x31, &value)].concat())
     };
@@ -228,26 +240,33 @@ fn signature_line(certificates: &[Vec<u8>]) -> String {
     ]
     .concat();
     let signature = SIGNER_KEY.sign(&tagged(0x31, &attributes));
-    let signer = [
-        tagged(0x02, &[0x01]),
-        tagged(0x30, &[name("authority"), tagged(0x02, &[9])].concat()),
-        algorithm(SHA256),
-        tagged(0xa0, &attributes),
-        algorithm(RSA_ENCRYPTION),
-        tagged(0x04, &signature),
-    ]
-    .concat();
+    let signers: Vec<u8> = signers
+        .iter()
+        .flat_map(|serial| {
+            let fields = [
+                tagged(0x02, &[0x01]),
+                tagged(
+                    0x30,
+                    &[name("authority"), tagged(0x02, &[*serial])].concat(),
+                ),
+                algorithm(SHA256),
+                tagged(0xa0, &attributes),
+                algorithm(RSA_ENCRYPTION),
+                tagged(0x04, &signature),
+            ];
+            tagged(0x30, &fields.concat())
+        })
+        .collect();
     let signed_data = [
         tagged(0x02, &[0x01]),
         tagged(0x31, &algorithm(SHA256)),
         tagged(0x30, &tagged(0x06, DATA)),
         tagged(0xa0, &certificates.concat()),
-        tagged(0x31, &tagged(0x30, &signer)),
+        tagged(0x31, &signers),
     ]
     .concat();
     let content = tagged(0xa0, &tagged(0x30, &signed_data));
-    let information = tagged(0x30, &[tagged(0x06, SIGNED_DATA), content].concat());
-    format!("230::pkcs7-pem:{}", Base64::encode_string(&information))
+    tagged(0x30, &[tagged(0x06, SIGNED_DATA), content].concat())
 }
 
 fn verified_through(
@@ -420,7 +439,9 @@ fn a_date_that_cannot_be_read_is_invalid_and_never_left_to_another_signature() {
         ];
         assert_eq!(
             verified(&chain, DAY_2026),
-            DetachedVerification::Invalid(DetachedSignatureInvalid::CertificateDateUnreadable),
+            DetachedVerification::Invalid(
+                DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable
+            ),
             "{:?} until {:?}",
             unreadable.from,
             unreadable.until
@@ -515,4 +536,187 @@ fn a_later_line_never_replaces_one_signed_with_an_expired_certificate() {
     let verification = verified_through(&root, &[expired, valid], DAY_2030);
 
     assert!(why_out_of_date(&verification).is_some(), "{verification:?}");
+}
+
+#[test]
+fn the_first_certificate_out_of_date_from_the_signer_up_is_named() {
+    let chain = [
+        signer(IN_2026_ONLY),
+        authority(2, IN_2026_ONLY),
+        root(IN_2026_ONLY),
+    ];
+
+    let why = why_out_of_date(&verified(&chain, DAY_2030));
+
+    assert!(why.is_some_and(|why| why.contains("CN=signer,")));
+}
+
+#[test]
+fn every_signer_must_verify_and_each_one_s_certificates_are_judged() {
+    let long = FROM_2020_TO_2049;
+    let root = root(long);
+    let verified_by = |signers: &[u8], expired: u8| {
+        let certificates = [9, 10]
+            .map(|serial| {
+                signer_numbered(
+                    serial,
+                    if serial == expired {
+                        IN_2026_ONLY
+                    } else {
+                        long
+                    },
+                )
+            })
+            .into_iter()
+            .chain([authority(2, long), root.clone()])
+            .collect::<Vec<_>>();
+        let line = signature_line_of(&signed_information(&certificates, signers));
+        verified_through(&root, &[line], DAY_2030)
+    };
+
+    assert_eq!(verified_by(&[9, 10], 0), DetachedVerification::Verified);
+    for expired in [9, 10] {
+        assert!(why_out_of_date(&verified_by(&[9, 10], expired)).is_some());
+    }
+    assert_eq!(
+        verified_by(&[9, 11], 0),
+        DetachedVerification::Invalid(DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot)
+    );
+    assert_eq!(
+        verified_by(&[], 0),
+        DetachedVerification::Invalid(DetachedSignatureInvalid::SignatureDoesNotVerify)
+    );
+}
+
+#[test]
+fn a_signature_for_this_level_that_cannot_be_read_is_never_left_to_another_signature() {
+    let chain = [
+        signer(FROM_2020_TO_2049),
+        authority(2, FROM_2020_TO_2049),
+        root(FROM_2020_TO_2049),
+    ];
+    let [_, _, root] = &chain;
+    let sound = signed_information(&chain, &[9]);
+    let mut cut_short = sound.clone();
+    cut_short.pop();
+    let trailing = [&sound[..], &[0]].concat();
+    let repeated = signed_information(&[&chain[..], &chain[..1]].concat(), &[9]);
+    let unreadable = [
+        signature_line_of(&cut_short),
+        signature_line_of(&trailing),
+        signature_line_of(&repeated),
+        signature_line_of(&[]),
+        "230::pkcs7-pem:!".to_owned(),
+    ];
+    for line in unreadable {
+        assert_eq!(
+            verified_through(root, std::slice::from_ref(&line), DAY_2026),
+            DetachedVerification::Invalid(
+                DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable
+            ),
+            "{line}"
+        );
+        let for_later_levels = line.replacen("230::", "235::", 1);
+        assert_eq!(
+            verified_through(root, &[for_later_levels, signature_line(&chain)], DAY_2026),
+            DetachedVerification::Verified,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_signature_file_is_read_up_to_64_kib_and_refused_beyond_before_it_is_decoded() {
+    let chain = [
+        signer(FROM_2020_TO_2049),
+        authority(2, FROM_2020_TO_2049),
+        root(FROM_2020_TO_2049),
+    ];
+    let [_, _, root] = &chain;
+    let line = signature_line(&chain);
+    let around_the_lines = "#clamsign-1.0\n#\n\n".len();
+    let comment = |bytes: usize| format!("#{}", "a".repeat(bytes - around_the_lines - line.len()));
+
+    assert_eq!(
+        verified_through(root, &[comment(65_536), line.clone()], DAY_2026),
+        DetachedVerification::Verified
+    );
+    assert_eq!(
+        verified_through(root, &[comment(65_537), line.clone()], DAY_2026),
+        DetachedVerification::Invalid(DetachedSignatureInvalid::LongerThan { most_bytes: 65_536 })
+    );
+}
+
+fn below_the_root(holder: &str, issuer: &str, authority: bool) -> Vec<u8> {
+    Issued {
+        holder,
+        key: &AUTHORITY_KEY,
+        serial: 7,
+        issuer,
+        issuer_key: if issuer == "root" {
+            &ROOT_KEY
+        } else {
+            &AUTHORITY_KEY
+        },
+        authority,
+        validity: FROM_2020_TO_2049,
+    }
+    .certificate()
+}
+
+#[test]
+fn a_chain_reaches_the_root_through_at_most_eight_certificates() {
+    let names = ["authority", "b", "c", "d", "e", "f", "g"];
+    for (between, reaches) in [(6, true), (7, false)] {
+        let root = root(FROM_2020_TO_2049);
+        let mut certificates = vec![signer(FROM_2020_TO_2049), root.clone()];
+        let issuers = names[1..between].iter().chain([&"root"]);
+        certificates.extend(
+            names
+                .iter()
+                .zip(issuers)
+                .map(|(holder, issuer)| below_the_root(holder, issuer, true)),
+        );
+        assert_eq!(certificates.len(), between + 2);
+        assert_eq!(
+            verified_through(&root, &[signature_line(&certificates)], DAY_2026)
+                == DetachedVerification::Verified,
+            reaches,
+            "{between} between the signer and the root"
+        );
+    }
+}
+
+#[test]
+fn an_issuer_that_leads_nowhere_does_not_hide_one_that_leads_to_the_root() {
+    let root = root(FROM_2020_TO_2049);
+    for elsewhere in [
+        below_the_root("authority", "a", true),
+        below_the_root("authority", "zzzzzzzz", true),
+    ] {
+        let certificates = [
+            signer(FROM_2020_TO_2049),
+            elsewhere,
+            below_the_root("authority", "root", true),
+            root.clone(),
+        ];
+        assert_eq!(
+            verified_through(&root, &[signature_line(&certificates)], DAY_2026),
+            DetachedVerification::Verified
+        );
+    }
+}
+
+#[test]
+fn a_certificate_that_is_no_authority_vouches_for_no_other() {
+    let root = root(FROM_2020_TO_2049);
+    let certificates = [
+        signer(FROM_2020_TO_2049),
+        below_the_root("authority", "root", false),
+        root.clone(),
+    ];
+    assert_eq!(
+        verified_through(&root, &[signature_line(&certificates)], DAY_2026),
+        DetachedVerification::Invalid(DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot)
+    );
 }

@@ -1138,6 +1138,131 @@ fn an_update_judges_the_certificates_of_the_operator_s_own_databases_as_the_publ
     assert_eq!(deployment.published(), image, "{REQUIREMENT}");
 }
 
+const THE_CLOCK_SAYS_2100: &str = r"#define _GNU_SOURCE
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+int clock_gettime(clockid_t clock, struct timespec *moment) {
+    int ended = syscall(SYS_clock_gettime, clock, moment);
+    if (ended == 0 && clock == CLOCK_REALTIME) moment->tv_sec = 4102444800;
+    return ended;
+}
+";
+
+#[test]
+fn debar_update_and_debar_compiler_judge_certificates_by_the_clock_and_say_which_they_allow() {
+    const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";
+    let deployment = Deployment::new("clock-of-2100", &SMALLEST_SIGNED_SET);
+    let source = deployment.root.join("clock.c");
+    fs::write(&source, THE_CLOCK_SAYS_2100).unwrap();
+    let clock = deployment.root.join("clock.so");
+    let built = Command::new("g++")
+        .args(["-x", "c", "-shared", "-fPIC", "-o"])
+        .args([&clock, &source])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{REQUIREMENT}: {built:?}");
+    let in_2100 = |mut command: Command| command.env("LD_PRELOAD", &clock).output().unwrap();
+    let says_which = |stream: &[u8]| {
+        text(stream).lines().any(|line| {
+            line.contains("bytecode.cvd is used all the same")
+                && line.ends_with("clock says 2100-01-01T00:00:00Z")
+        })
+    };
+    let mirror = mirror_serving(
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect(),
+    );
+    let mirrors = [mirror.address.as_str()];
+    let compile = |settings: &[&str]| {
+        let mut command = Command::new(&release_binaries().unwrap().compiler);
+        command
+            .args(settings)
+            .arg("--databases")
+            .arg(&deployment.source)
+            .arg("--image")
+            .arg(deployment.root.join("compiled.image"))
+            .arg("--account")
+            .arg(deployment.root.join("compiled.json"));
+        in_2100(command)
+    };
+
+    for refused in [
+        in_2100(deployment.command(&[])),
+        in_2100(deployment.command_from_mirrors(&mirrors, &["--update.attempts=1"])),
+        compile(&[]),
+    ] {
+        assert_refused_for_its_certificate(&refused, "bytecode.cvd", "has expired", REQUIREMENT);
+        assert!(
+            text(&refused.stderr).contains("clock says 2100-01-01T00:00:00Z"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+    assert_eq!(deployment.published(), None, "{REQUIREMENT}");
+
+    let compiled = compile(&["--allow-expired-database-certificates"]);
+    assert!(
+        compiled.status.success() && says_which(&compiled.stderr),
+        "{REQUIREMENT}: {compiled:?}"
+    );
+    for (finds, allowed) in [
+        ("published", in_2100(deployment.command(&[ALLOW_EXPIRED]))),
+        ("nothing new", in_2100(deployment.command(&[ALLOW_EXPIRED]))),
+        (
+            "nothing new",
+            in_2100(deployment.command_from_mirrors(&mirrors, &[ALLOW_EXPIRED])),
+        ),
+    ] {
+        assert!(
+            allowed.status.success()
+                && text(&allowed.stdout).contains(finds)
+                && says_which(&allowed.stdout),
+            "{REQUIREMENT}: {allowed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
+    const REQUIREMENT: &str =
+        "A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused";
+    let deployment = Deployment::new("signature-length", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    let genuine = String::from_utf8(pinned("bytecode-339.cvd.sign")).unwrap();
+    let too_long = format!("{genuine}#{}\n", "a".repeat(65_536));
+    let cut_short = genuine.trim_end().get(..5_000).unwrap().to_owned();
+    for (signature, named) in [
+        (too_long, "LongerThan { most_bytes: 65536 }"),
+        (cut_short, "SignatureOrCertificateDateUnreadable"),
+    ] {
+        fs::write(deployment.source.join("bytecode-339.cvd.sign"), &signature).unwrap();
+        let refused = deployment.update(&[ALLOW_EXPIRED]);
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        let compiled = Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&deployment.source)
+            .arg("--image")
+            .arg(deployment.root.join("compiled.image"))
+            .arg("--account")
+            .arg(deployment.root.join("compiled.json"))
+            .output()
+            .unwrap();
+        assert!(!compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+        for output in [refused, compiled] {
+            let message = text(&output.stderr);
+            assert!(
+                message.contains("bytecode.cvd") && message.contains(named),
+                "{REQUIREMENT}: {message}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_expired_certificate_is_allowed_only_on_a_database_that_verifies() {
     const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";

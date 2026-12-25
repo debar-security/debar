@@ -33,6 +33,12 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - A source file's name is printed with its control characters escaped.
 - A source entry that is a symbolic link or a socket is refused without being opened.
 
+## A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused
+
+- One longer than 64 KiB is refused before it is decoded, naming the bound.
+- One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
+- `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
+
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
 - The update is refused, naming the bound.
