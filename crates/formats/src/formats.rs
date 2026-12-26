@@ -54,6 +54,7 @@ pub const FORMATS: &[Format] = &[
     crate::flash::FORMAT,
     crate::rtf::FORMAT,
     crate::xml_documents::FORMAT,
+    crate::active_mime::FORMAT,
     crate::html::FORMAT,
     crate::mail::FORMAT,
     crate::plain_text::FORMAT,

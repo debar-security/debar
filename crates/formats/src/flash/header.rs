@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::object::Object;
 
 pub const HEADER_BYTES: u64 = 8;
-const UNCOMPRESSED_MAGIC: [u8; 3] = *b"FWS";
+pub const UNCOMPRESSED_MAGIC: [u8; 3] = *b"FWS";
 const COMPRESSED_MAGICS: [([u8; 3], Compression); 2] =
     [(*b"CWS", Compression::Zlib), (*b"ZWS", Compression::Lzma)];
 

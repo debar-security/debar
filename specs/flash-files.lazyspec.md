@@ -6,15 +6,15 @@
 
 # Flash files
 
-What a scan finds inside a compressed Flash (SWF) file, as a user of the supported signature format observes it.
+What a scan finds inside a Flash (SWF) file, as a user of the supported signature format observes it.
 
 ## A Compressed Flash File's Content Is Scanned As An Uncompressed Flash File
 
 - A Flash file starting `CWS` (zlib) or `ZWS` (LZMA) has one object one level below it, typed from its bytes.
 - That object is `FWS`, the file's version byte and its declared length as written, followed by the decompressed body.
 - The file's own bytes are matched as a Flash file too.
-- An uncompressed Flash file, starting `FWS`, has no object below it.
-- With a switch line turning Flash reading off, a compressed Flash file has no object below it and names `compressed-flash-file` as not scanned, so with nothing detected it is not wholly scanned; an uncompressed one names nothing.
+- An uncompressed Flash file, starting `FWS`, has no object below it but the files it carries ("A File Another Flash File Carries Is Scanned As An Object Of Its Own In Native Mode").
+- With a switch line turning Flash reading off, a compressed Flash file has no object below it and names `compressed-flash-file` as not scanned, so with nothing detected it is not wholly scanned; an uncompressed one names nothing, unless it carries a file.
 
 ## A Zlib-Compressed Flash File's Body Is Everything Its Stream Inflates To
 
@@ -52,3 +52,12 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 
 - A body whose matches refer back no further than its declared dictionary, of at most 1 GiB, is decoded whole, with no limit reached.
 - Its history is read back from the content as the scan keeps it, so `memory.decoder` does not bound it, and it is decoded whole alike at any value of `memory.produced-bytes`, 0B among them.
+
+## A File Another Flash File Carries Is Scanned As An Object Of Its Own In Native Mode
+
+- The data of each `DefineBinaryData` tag, which a Flash program loads or reads when it runs, is an object one level below the uncompressed Flash file holding the tag, typed from its bytes: another Flash file, compressed or not, a document, a program or an archive is opened as any other.
+- The tag is found wherever it stands among the file's tags, those within a `DefineSprite` tag included, and a file carried in a carried file is found at any depth `limits.depth` allows.
+- The bytes of the file holding the tag are matched as before.
+- What a tag carries is extra content (`specs/extra-content.lazyspec.md`): a limit that leaves it out is named, and a comparison report leaves it out unless given `--unproved-extra-content`.
+- A tag whose data the end of the file cuts gives what is there and names `damaged-structure`; any other tag reaching past the end of the file ends the search and names nothing, for no reader of the format finds a tag behind it.
+- With a switch line turning Flash reading off, an uncompressed Flash file that carries a file names `files-in-flash-file` as not scanned.

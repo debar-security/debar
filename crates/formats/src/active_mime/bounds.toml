@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/active_mime/packed_data.rs"
+name = "START_SOUGHT_WITHIN"
+security = "a search for the compressed data through a whole file that only starts as ActiveMime would try every byte of it"

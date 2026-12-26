@@ -8,13 +8,13 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EngineFeature, FoundBy, Image, ImageBuilder, Indicator, KindDescription,
+    MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
+    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -132,8 +132,9 @@ fn wrapped(flags: u8, contents: &[u8]) -> Vec<u8> {
 
 struct Bounds {
     deepest_level: u32,
-    most_files: u64,
-    finished: u64,
+    most_files_of_each: u64,
+    finished_by_the_reference: u64,
+    finished_by_debar_alone: u64,
 }
 
 impl ObjectObserver for Bounds {
@@ -144,12 +145,15 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
-        self.finished = self.finished.saturating_add(1);
+        let finished = match object.found_by {
+            FoundBy::TheReference => &mut self.finished_by_the_reference,
+            FoundBy::DebarAlone => &mut self.finished_by_debar_alone,
+        };
+        *finished = finished.saturating_add(1);
         assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
+            *finished <= self.most_files_of_each,
+            "{finished} objects finished where {} files are allowed",
+            self.most_files_of_each
         );
     }
 }
@@ -184,6 +188,11 @@ fn fuzzed(input: &[u8]) {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
         deepest_level: deepest_level(u32::from(flags >> 4) % 8),
+        extra_content: ExtraContentLimits {
+            most_bytes_held: SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps)),
+            most_files,
+            ..ExtraContentLimits::default()
+        },
         ..Limits::default()
     };
     let settings = ScanSettings {
@@ -200,8 +209,9 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
+        most_files_of_each: most_files,
+        finished_by_the_reference: 0,
+        finished_by_debar_alone: 0,
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(

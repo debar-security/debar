@@ -34,7 +34,7 @@ What a scan finds inside a Word 2003 or Excel 2003 XML document, an HWP document
 - In a Word or Excel 2003 document that is the content below `styles` and `fonts`, below 20 other elements or more, in a CDATA section, without a line break, or with a prefix nothing declares, the values of `binaryData` elements and `gfxdata` attributes, and any attribute of 64 characters or more that is base64 throughout and no number in hexadecimal.
 - In an HWPML document it is the content below `BODY` and the lists of styles, and data that inflates though nothing says that it is compressed.
 - In an XDP package it is the chunks that hold no PDF, the chunks of one document joined, pictures, and every element that says it is base64.
-- An ActiveMime file, the form in which Word and Excel keep a macro project, is scanned unpacked as well.
+- An ActiveMime file, the form in which Word and Excel keep a macro project, is scanned unpacked as well, as one level below it (`specs/active-mime-files.lazyspec.md`).
 - A comparison report leaves all of it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
 ## An XML Document That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named

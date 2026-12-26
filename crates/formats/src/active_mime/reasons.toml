@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/active_mime.rs"
+never-of-its-format = "a text that starts with the word ActiveMime"

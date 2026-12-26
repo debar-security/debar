@@ -1,4 +1,3 @@
-mod active_mime;
 mod base64_text;
 mod content;
 mod readings;
@@ -26,7 +25,6 @@ use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
 use crate::xml::transcoded::{InUtf8, TranscodedDocument, in_utf_8};
-use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
 use crate::xml_documents::readings::{
@@ -428,7 +426,7 @@ impl<'o> EmbeddedContent<'o> {
         let whole = match packing {
             Packing::Deflated => self.inflated_as_the_reference_does(&source, coding, context)?,
             Packing::None => {
-                self.decoded_as_the_reference_does(&source, coding, length, run, context)?
+                self.decoded_as_the_reference_does(&source, coding, length, context)?
             }
         };
         Ok(match coding {
@@ -449,7 +447,6 @@ impl<'o> EmbeddedContent<'o> {
         source: &Source<'_, 'o>,
         coding: Coding,
         length: u64,
-        run: &Run,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
         let owed = context.content_owed();
@@ -459,15 +456,13 @@ impl<'o> EmbeddedContent<'o> {
         }
         let mut production = context.produce()?;
         source.decode_into(coding, &mut |bytes| Ok(production.write(bytes)?))?;
-        let kept = production.finished();
         self.ready.push_back(owed.handed_on_as(decoded_part(
-            Rc::clone(&kept),
+            production.finished(),
             source.windows,
             FoundBy::TheReference,
             DecodingEnd::WhereTheFormatEndsIt,
             context,
         )));
-        self.unpacked(run.content, kept, context)?;
         Ok(true)
     }
 
@@ -519,37 +514,6 @@ impl<'o> EmbeddedContent<'o> {
         Ok(whole)
     }
 
-    fn unpacked(
-        &mut self,
-        found_as: Content,
-        kept: Rc<dyn ObjectBytes>,
-        context: &mut ModuleContext,
-    ) -> Result<(), ModuleError> {
-        if !matches!(found_as, Content::OfficeBinary | Content::PackagePart)
-            || !is_active_mime(&Object::kept(Rc::clone(&kept), context.work()))?
-        {
-            return Ok(());
-        }
-        self.beyond_the_reference(context, |beyond| {
-            let packed = Object::kept(kept, beyond.work());
-            let mut production = beyond.produce()?;
-            let Some(ended) = unpack_into(&packed, beyond.largest_file(), production.as_mut())?
-            else {
-                released_unfinished(production);
-                return Err(refused(Limit::DamagedStructure));
-            };
-            name_the_end(ended, beyond);
-            Ok(Some(Part {
-                bytes: PartBytes::Decoded {
-                    kept: production.finished(),
-                    from: ReadFrom::BytesOtherPartsHold,
-                    ended: DecodingEnd::WhereTheFormatEndsIt,
-                },
-                role: found_by(FoundBy::DebarAlone),
-            }))
-        })
-    }
-
     fn beyond_the_reference(
         &mut self,
         context: &mut ModuleContext,
@@ -577,7 +541,6 @@ impl<'o> EmbeddedContent<'o> {
         let windows = [run.window];
         let numbers = self.walk.numbers;
         let is_a_document = self.walk.is_a_document();
-        let mut decoded = None;
         self.beyond_the_reference(context, |beyond| {
             let object = object.read_again_and_metered_by(beyond.work());
             let source = Source {
@@ -586,14 +549,8 @@ impl<'o> EmbeddedContent<'o> {
                 markup: Markup::IsPassedOver(run.asides),
                 numbers,
             };
-            let (part, kept) = whole_reading(run, handed_on, is_a_document, &source, beyond)?;
-            decoded = kept;
-            Ok(part)
-        })?;
-        if let Some(kept) = decoded {
-            self.unpacked(run.content, kept, context)?;
-        }
-        Ok(())
+            whole_reading(run, handed_on, is_a_document, &source, beyond)
+        })
     }
 
     fn joined_chunks(
@@ -618,13 +575,10 @@ impl<'o> EmbeddedContent<'o> {
                 surveyed.whole.length,
                 beyond,
             )
-            .map(|(part, _)| Some(part))
-        })?;
-        Ok(())
+            .map(Some)
+        })
     }
 }
-
-type WholeReadingMade<'o> = (Option<Part<'o>>, Option<Rc<dyn ObjectBytes>>);
 
 fn whole_reading<'o>(
     run: &Run,
@@ -632,10 +586,10 @@ fn whole_reading<'o>(
     is_a_document: bool,
     source: &Source<'_, 'o>,
     beyond: &mut ModuleContext,
-) -> Result<WholeReadingMade<'o>, ModuleError> {
+) -> Result<Option<Part<'o>>, ModuleError> {
     let surveyed = source.surveyed()?;
     if surveyed.blank {
-        return Ok((None, None));
+        return Ok(None);
     }
     if run.declared.oddly && is_a_document {
         beyond.reached_silently(Limit::DamagedStructure);
@@ -671,7 +625,7 @@ fn whole_reading<'o>(
             }
             (Coding::TheWholeBase64, surveyed.whole.length)
         } else if may_not_be_base64 {
-            return Ok((None, None));
+            return Ok(None);
         } else {
             (Coding::TheTextItself, surveyed.text_length)
         };
@@ -689,16 +643,13 @@ fn whole_reading<'o>(
             && inflated.after_the_end <= LARGEST_OBJECT_LEFT_UNSCANNED;
         if length > 0 && (is_whole || (run.declared.compressed && !was_handed_on)) {
             name_the_end(inflated.ended, beyond);
-            return Ok((
-                Some(decoded_part(
-                    production.finished(),
-                    source.windows,
-                    FoundBy::DebarAlone,
-                    DecodingEnd::WhereTheFormatEndsIt,
-                    beyond,
-                )),
-                None,
-            ));
+            return Ok(Some(decoded_part(
+                production.finished(),
+                source.windows,
+                FoundBy::DebarAlone,
+                DecodingEnd::WhereTheFormatEndsIt,
+                beyond,
+            )));
         }
         released_unfinished(production);
         if run.declared.compressed && !was_handed_on {
@@ -706,15 +657,15 @@ fn whole_reading<'o>(
         }
     }
     if was_handed_on {
-        return Ok((None, None));
+        return Ok(None);
     }
     if length == 0 {
         if !may_name_damage {
-            return Ok((None, None));
+            return Ok(None);
         }
         return Err(refused(Limit::DamagedStructure));
     }
-    decoded_beyond(source, coding, length, beyond).map(|(part, kept)| (Some(part), Some(kept)))
+    decoded_beyond(source, coding, length, beyond).map(Some)
 }
 
 fn decoded_beyond<'o>(
@@ -722,19 +673,17 @@ fn decoded_beyond<'o>(
     coding: Coding,
     length: u64,
     beyond: &mut ModuleContext,
-) -> Result<(Part<'o>, Rc<dyn ObjectBytes>), ModuleError> {
+) -> Result<Part<'o>, ModuleError> {
     beyond.admit_a_part(length).map_err(refused)?;
     let mut production = beyond.produce()?;
     source.decode_into(coding, &mut |bytes| Ok(production.write(bytes)?))?;
-    let kept = production.finished();
-    let part = decoded_part(
-        Rc::clone(&kept),
+    Ok(decoded_part(
+        production.finished(),
         source.windows,
         FoundBy::DebarAlone,
         DecodingEnd::WhereTheFormatEndsIt,
         beyond,
-    );
-    Ok((part, kept))
+    ))
 }
 
 const fn is_mostly_base64(surveyed: &Surveyed) -> bool {

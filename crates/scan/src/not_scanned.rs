@@ -324,6 +324,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::XmlDataPackage => "xdp-package",
             LeftByASwitch::XarArchive => "xar-archive",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
+            LeftByASwitch::FilesInFlashFile => "files-in-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
             LeftByASwitch::UpackPackedImage | LeftByASwitch::UpackPackedImageInTwoSections => {

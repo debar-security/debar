@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use acceptance::active_mime_file::active_mime_file;
 use acceptance::xml_document::{
     LANGUAGES, Language, WORD_MARK, base64, base64_lines, file_types, stored_deflate,
 };
@@ -25,8 +26,6 @@ const SECOND: &[u8] = b"the second embedded file, a longer one";
 const PDF: &[u8] = b"%PDF-1.4\nwhat stands for a PDF";
 const UNPROVED: &str = "--unproved-extra-content";
 const FILLING_BYTES: usize = 2_000;
-const PROLOGUE_OF_AN_ACTIVE_MIME_FILE: &[u8] =
-    b"ActiveMime\0\0\x01\xf0\x04\0\0\0\xff\xff\xff\xff\0\0\x07\xf0";
 
 fn databases(test: &str, more: &[(&str, &str)]) -> (ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -455,7 +454,6 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
             format!("</w:{name}>").repeat(times)
         )
     };
-    let active_mime = active_mime_file(SECOND);
     let of_word = |named, body: String| case(named, Language::Word, body, &[], &[FIRST]);
     check(
         REQUIREMENT,
@@ -497,13 +495,6 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
                 &[],
                 &[FIRST, SECOND, &[b'x'; 96]],
             ),
-            case(
-                "an ActiveMime file",
-                Language::Word,
-                office(&active_mime),
-                &[&active_mime],
-                &[SECOND],
-            ),
         ],
     );
     check(
@@ -512,6 +503,9 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
         &compiled.image,
         &left_out_of_hangul_documents_and_packages(),
     );
+    let holding_active_mime = Language::Word.document(&office(&active_mime_file(HOLDING).unwrap()));
+    let seen = scanned(&directory, &compiled.image, &holding_active_mime);
+    assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: ActiveMime");
     let hidden = Language::Word.document(&below("styles", 1, &office(HOLDING)));
     let seen = scanned(&directory, &compiled.image, &hidden);
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
@@ -564,33 +558,6 @@ fn left_out_of_hangul_documents_and_packages() -> Vec<Case> {
             &[SECOND, FIRST],
         ),
     ]
-}
-
-fn active_mime_file(unpacked: &[u8]) -> Vec<u8> {
-    let zlib = [
-        b"\x78\x01".as_slice(),
-        &stored_deflate(unpacked),
-        &adler32(unpacked).to_be_bytes(),
-    ]
-    .concat();
-    [
-        PROLOGUE_OF_AN_ACTIVE_MIME_FILE,
-        &4u32.to_le_bytes(),
-        &[0; 4],
-        &4u32.to_le_bytes(),
-        &[0; 4],
-        &u32::try_from(unpacked.len()).unwrap().to_le_bytes(),
-        &zlib,
-    ]
-    .concat()
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    let (low, high) = bytes.iter().fold((1u32, 0u32), |(low, high), byte| {
-        let low = (low + u32::from(*byte)) % 65_521;
-        (low, (high + low) % 65_521)
-    });
-    (high << 16) | low
 }
 
 #[test]
