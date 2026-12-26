@@ -25,6 +25,13 @@ use encrypted_pdf::{
     Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, pdf_with_a_security_handler,
 };
 
+#[path = "builders/pdf_of_many_objects.rs"]
+mod pdf_of_many_objects;
+
+use pdf_of_many_objects::{
+    Laid, OBJECTS_THE_REFERENCE_READS, ObjectStream, object_stream_ending_with,
+};
+
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
     0:20:255044462d:PDF document behind 20 bytes:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
@@ -3896,4 +3903,260 @@ fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {
             );
         }
     }
+}
+
+const HEX_SCRIPT: &str = "<< /S /JavaScript /JS <504446534352495054424f4459> >>";
+const SCRIPT_FOUND: &str = "Test.Script.UNOFFICIAL";
+const PAGE_TEXT_FOUND: &str = "Test.PageText.UNOFFICIAL";
+const FAR: usize = OBJECTS_THE_REFERENCE_READS + 10;
+
+fn laid(first: &[(u32, &[u8])], between: usize, last: &[(u32, &[u8])]) -> Vec<u8> {
+    let owned = |objects: &[(u32, &[u8])]| {
+        objects
+            .iter()
+            .map(|(number, object)| (*number, object.to_vec()))
+            .collect()
+    };
+    Laid {
+        first: owned(first),
+        between,
+        last: owned(last),
+        trailer: "/Root 1 0 R",
+    }
+    .out()
+}
+
+fn flated(held: &ObjectStream) -> Vec<u8> {
+    let ObjectStream {
+        first,
+        members,
+        text,
+    } = held;
+    stream(
+        &format!("/Type/ObjStm /N {members} /First {first} /Filter /FlateDecode"),
+        &zlib(text),
+    )
+}
+
+fn stored(held: &ObjectStream) -> Vec<u8> {
+    let ObjectStream {
+        first,
+        members,
+        text,
+    } = held;
+    stream(&format!("/Type/ObjStm /N {members} /First {first}"), text)
+}
+
+fn encrypted_with_a_script_behind(between: usize) -> Vec<u8> {
+    let handler = Handler::AesOfRevision4;
+    let of_the_handler_alone = encrypted_pdf(handler, b"", &[]);
+    let of_the_handler_alone = String::from_utf8(of_the_handler_alone).unwrap();
+    let dictionary = of_the_handler_alone
+        .split_once("1 0 obj\n")
+        .and_then(|(_, rest)| rest.split_once("\nendobj"))
+        .unwrap()
+        .0;
+    let number_of_the_handler = between + 3;
+    let catalogue_then_handler =
+        format!("<< /Type /Catalog >>\nendobj\n{number_of_the_handler} 0 obj\n{dictionary}");
+    let mut parts = vec![Part::Plain(catalogue_then_handler.as_bytes())];
+    parts.extend((0..between).map(|_| Part::Plain(b"<< /Quiet 1 >>")));
+    parts.push(Part::Script(SCRIPT_BODY));
+    encrypted_pdf(handler, b"", &parts)
+}
+
+type DocumentBehind = Box<dyn Fn(usize) -> Vec<u8>>;
+
+const CATALOGUE: (u32, &[u8]) = (1, b"<< /Type /Catalog >>");
+
+type CaseBehind = (&'static str, &'static str, DocumentBehind);
+
+fn scripts_behind_other_objects() -> Vec<CaseBehind> {
+    vec![
+        (
+            "a script",
+            SCRIPT_FOUND,
+            Box::new(|between| laid(&[CATALOGUE], between, &[(5, HEX_SCRIPT.as_bytes())])),
+        ),
+        (
+            "a script in an object stream",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, between, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE], 0, &[(5, &flated(&held))])
+            }),
+        ),
+        (
+            "a script in an object stream with no filter",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, between, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE], 0, &[(5, &stored(&held))])
+            }),
+        ),
+        (
+            "a script in the second object stream",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let quiet = object_stream_ending_with(10, between, &[]);
+                let held = object_stream_ending_with(10 + between, 3, &[HEX_SCRIPT]);
+                laid(
+                    &[CATALOGUE],
+                    0,
+                    &[(5, &flated(&quiet)), (6, &flated(&held))],
+                )
+            }),
+        ),
+        (
+            "a script in an object stream among other objects",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, 3, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE, (5, &flated(&held))], between, &[])
+            }),
+        ),
+        (
+            "a script in an encrypted document",
+            SCRIPT_FOUND,
+            Box::new(encrypted_with_a_script_behind),
+        ),
+    ]
+}
+
+fn objects_naming_one_across_other_objects() -> Vec<CaseBehind> {
+    const CONTENT: &[u8] = b"BT /F1 12 Tf 72 712 Td\n[(Hello) -250 ( PDF   Page)] TJ\nET\n";
+    const NAMES_THE_SCRIPT: &[u8] = b"<< /JavaScript 5 0 R >>";
+    const NAMES_THE_CONTENT: &[u8] = b"<< /Type /Page /Contents 5 0 R >>";
+    let content = || stream("/Filter /FlateDecode", &zlib(CONTENT));
+    let script = || stream("/Filter /LZWDecode", &lzw(&[], SCRIPT_BODY));
+    vec![
+        (
+            "a page and its content",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[CATALOGUE],
+                    between,
+                    &[(4, NAMES_THE_CONTENT), (5, &content())],
+                )
+            }),
+        ),
+        (
+            "the content of an earlier page",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| laid(&[(4, NAMES_THE_CONTENT)], between, &[(5, &content())])),
+        ),
+        (
+            "the page of an earlier content",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| laid(&[(5, &content())], between, &[(4, NAMES_THE_CONTENT)])),
+        ),
+        (
+            "the page of a later content in an object stream",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| {
+                let page = std::str::from_utf8(NAMES_THE_CONTENT).unwrap();
+                let held = object_stream_ending_with(10, 3, &[page]);
+                laid(&[(4, &flated(&held)), (5, &content())], between, &[])
+            }),
+        ),
+        (
+            "the script an earlier object names",
+            SCRIPT_FOUND,
+            Box::new(move |between| laid(&[(4, NAMES_THE_SCRIPT)], between, &[(5, &script())])),
+        ),
+        (
+            "the later of two objects of the number of a script",
+            SCRIPT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[(5, b"(quiet)"), (4, NAMES_THE_SCRIPT)],
+                    between,
+                    &[(5, &script())],
+                )
+            }),
+        ),
+        (
+            "the object that names an earlier script",
+            SCRIPT_FOUND,
+            Box::new(move |between| laid(&[(5, &script())], between, &[(4, NAMES_THE_SCRIPT)])),
+        ),
+        (
+            "an escaped name",
+            OBFUSCATED_NAME,
+            Box::new(|between| {
+                laid(
+                    &[CATALOGUE],
+                    between,
+                    &[(5, b"<< /S /J#61vaScript /JS (var x = 1;) >>")],
+                )
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn everything_in_a_pdf_is_read_however_many_objects_it_has() {
+    const REQUIREMENT: &str = "Everything In A PDF Is Read, However Many Objects It Has";
+    const NEAR: usize = 10;
+    let (directory, compiled) = databases("pdf-many-objects");
+    let compared = |contents: &[u8], options: &[&str]| {
+        all_detections(&objects(&directory, &compiled.image, contents, options))
+    };
+    let holds = |found: &[String], sought: &str| found.iter().any(|name| name.starts_with(sought));
+
+    for (case, sought, document) in scripts_behind_other_objects()
+        .into_iter()
+        .chain(objects_naming_one_across_other_objects())
+    {
+        for between in [NEAR, FAR] {
+            let found = compared(&document(between), &["--unproved-extra-content"]);
+            assert!(
+                holds(&found, sought),
+                "{REQUIREMENT}: {case} behind {between} objects: {found:?}"
+            );
+        }
+        let as_the_reference_reads = compared(&document(FAR), &[]);
+        assert!(
+            !holds(&as_the_reference_reads, sought),
+            "{REQUIREMENT}: {case} in a comparison report: {as_the_reference_reads:?}"
+        );
+    }
+
+    what_does_not_fit_the_memory_for_reading_again_is_named(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+    let twice_as_many = laid(&[(1, b"<< /Type /Catalog >>")], 2 * FAR - 100, &[]);
+    let quiet =
+        acceptance::native_scan::native_scan(&directory, &compiled.image, &twice_as_many, &[])
+            .unwrap();
+    assert_eq!(quiet.verdict, "clean", "{REQUIREMENT}: {quiet:?}");
+}
+
+fn what_does_not_fit_the_memory_for_reading_again_is_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT: &str = "--memory.container-reading=12MiB";
+    let document = laid(
+        &[(1, b"<< /Type /Catalog >>")],
+        FAR,
+        &[(5, HEX_SCRIPT.as_bytes())],
+    );
+    let bounded = acceptance::native_scan::native_scan(
+        directory,
+        image,
+        &document,
+        &[ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT],
+    )
+    .unwrap();
+    assert_eq!(bounded.verdict, "incomplete", "{requirement}: {bounded:?}");
+    assert_eq!(bounded.named, ["container-reading"], "{requirement}");
+    let given_room =
+        acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+    assert_eq!(given_room.detections, [SCRIPT_FOUND], "{requirement}");
+    assert!(given_room.named.is_empty(), "{requirement}: {given_room:?}");
 }

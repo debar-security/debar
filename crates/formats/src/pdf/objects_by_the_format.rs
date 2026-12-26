@@ -23,33 +23,54 @@ struct Remembered {
 }
 
 pub struct RememberedReadings {
-    readings: ChargedList<Remembered>,
+    up_to_the_count: ChargedList<Remembered>,
+    past_the_count: Option<ChargedList<Remembered>>,
 }
 
 impl RememberedReadings {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
-            readings: ChargedList::within(memory),
+            up_to_the_count: ChargedList::within(memory),
+            past_the_count: None,
         }
     }
 
     #[must_use]
     pub fn remembered(&mut self, index: usize, read: ReadByTheReference) -> bool {
-        self.readings.pushed(Remembered { index, read })
+        self.up_to_the_count.pushed(Remembered { index, read })
+    }
+
+    #[must_use]
+    pub fn remembered_past_the_count(
+        &mut self,
+        index: usize,
+        read: ReadByTheReference,
+        memory: &BoundedMemory,
+    ) -> bool {
+        self.past_the_count
+            .get_or_insert_with(|| ChargedList::within(memory))
+            .pushed(Remembered { index, read })
+    }
+
+    fn each_list(&self) -> impl Iterator<Item = &[Remembered]> {
+        [Some(&self.up_to_the_count), self.past_the_count.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(ChargedList::as_slice)
     }
 
     pub fn of(&self, index: usize) -> Option<ReadByTheReference> {
-        let readings = self.readings.as_slice();
-        readings
-            .get(readings.partition_point(|remembered| remembered.index < index))
-            .filter(|remembered| remembered.index == index)
-            .map(|remembered| remembered.read)
+        self.each_list().find_map(|readings| {
+            readings
+                .get(readings.partition_point(|remembered| remembered.index < index))
+                .filter(|remembered| remembered.index == index)
+                .map(|remembered| remembered.read)
+        })
     }
 
     pub fn one_from_was_damaged(&self, index: usize) -> bool {
-        self.readings
-            .as_slice()
-            .iter()
+        self.each_list()
+            .flatten()
             .any(|remembered| remembered.index >= index && remembered.read.damaged)
     }
 }

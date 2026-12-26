@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
-use crate::context::{LzwStreams, ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, LeftByASwitch, ScriptLanguage};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
@@ -10,17 +10,19 @@ use crate::object::Object;
 use crate::pdf::cross_reference::CrossReferences;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
-use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
+use crate::pdf::extraction::{
+    Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
+};
 use crate::pdf::names::DocumentSigns;
-use crate::pdf::object_dictionary::read_object;
+use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
-use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, find_objects};
+use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
+use crate::pdf::past_the_count::{Before, PastTheCount};
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::{OpenedEncryption, StatedEncryption};
-use crate::pdf::stream_length::LengthValueWalk;
 
 const HEADER: &[u8] = b"%PDF-";
 const HEADER_SEARCHED_WITHIN: u64 = 1032;
@@ -36,6 +38,8 @@ pub struct OpenDocument<'o> {
     document: DocumentBytes<'o>,
     header: u64,
     table: ObjectTable,
+    left_at_the_count: Option<LeftAtTheCount>,
+    past_the_count: Option<Box<PastTheCount<'o>>>,
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
     encrypted: bool,
@@ -66,9 +70,9 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
                     let walk_memory = context.regenerated_reading().clone();
                     if let Some(mut open) = open(&object, encryption_wanted, &walk_memory)? {
-                        if context.content_switches().lzw_streams == LzwStreams::LeftEncoded {
-                            open.leave_lzw_streams_encoded();
-                        }
+                        open.lzw_streams_left_encoded = open
+                            .table
+                            .lzw_streams_follow(context.content_switches().lzw_streams);
                         if open.may_be_opened_otherwise() {
                             context.reached_silently(Limit::DamagedStructure);
                         }
@@ -133,23 +137,11 @@ fn open<'o>(
     };
     let mut table = ObjectTable::within(walk_memory);
     let mut signs = DocumentSigns::default();
-    find_objects(&document, &mut table);
+    let left_at_the_count = find_objects(&document, 0, &mut table);
     let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
-    let mut length_value_walk = LengthValueWalk::new(&document);
-    for index in 0..table.len() {
-        if let Some(hint_table) = read_object(&document, &mut table, index, &mut signs) {
-            stated_encryption.replace_by_the_trailer_before(hint_table, &document);
-        }
-        if document.refused() {
-            break;
-        }
-        let Some(object) = table.get_mut(index) else {
-            break;
-        };
-        if length_value_walk.record(object).is_err() {
-            break;
-        }
-    }
+    read_objects(&document, &mut table, &mut signs, &mut |hint_table| {
+        stated_encryption.replace_by_the_trailer_before(hint_table, &document);
+    });
     let encrypted = encryption_wanted && {
         let in_the_trailer_window = ends_with_an_encrypt_key(&document);
         in_the_trailer_window || document.encrypt_key_seen()
@@ -165,6 +157,8 @@ fn open<'o>(
         document,
         header,
         table,
+        left_at_the_count,
+        past_the_count: None,
         streams: ObjectStreams::within(walk_memory),
         signs,
         encrypted,
@@ -188,22 +182,8 @@ impl<'o> OpenDocument<'o> {
         matches!(&self.opened_encryption, Some(opened) if !opened.is_confirmed)
     }
 
-    fn leave_lzw_streams_encoded(&mut self) {
-        for index in 0..self.table.len() {
-            let Some(object) = self.table.get_mut(index) else {
-                return;
-            };
-            for filter in &mut object.filters {
-                if *filter == Filter::Lzw {
-                    *filter = Filter::LzwLeftEncoded;
-                    self.lzw_streams_left_encoded = true;
-                }
-            }
-        }
-    }
-
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
-        self.name_refused_walk_state(context);
+        self.name_refused_walk_state(FoundBy::TheReference, context);
         if self.read_by_the_format_until.is_none() {
             let until = match self.next_output_by_the_reference(context)? {
                 Next::Output(output) => return Ok(Next::Output(output)),
@@ -214,9 +194,15 @@ impl<'o> OpenDocument<'o> {
                 Next::Ended => Until::TheEnd,
             };
             self.read_by_the_format_until = Some(until);
+            if until == Until::TheEnd && self.is_read_beyond_the_reference(context) {
+                self.goes_past_the_count(context)?;
+            }
         }
         let until = self.read_by_the_format_until.unwrap_or(Until::TheEnd);
-        if !self.still_encrypted() && is_read_by_the_format_too(context) {
+        if self.is_read_beyond_the_reference(context) {
+            if let Some(part) = self.next_part_past_the_count(context)? {
+                return Ok(Next::Output(ModuleOutput::Part(part)));
+            }
             let part = self.extraction().next_part_by_the_format(until, context)?;
             if let Some(part) = part {
                 return Ok(Next::Output(ModuleOutput::Part(part)));
@@ -226,6 +212,48 @@ impl<'o> OpenDocument<'o> {
             Until::TheObjectAt(_) if !self.table.refused_for_memory() => Next::Stopped,
             Until::TheObjectAt(_) | Until::TheEnd => Next::Ended,
         })
+    }
+
+    fn is_read_beyond_the_reference(&self, context: &ModuleContext) -> bool {
+        !self.still_encrypted() && is_read_by_the_format_too(context)
+    }
+
+    fn goes_past_the_count(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
+        if self.left_at_the_count.is_none() && !self.streams.one_was_left_at_the_count() {
+            return Ok(());
+        }
+        self.extraction().objects_are_found_by_the_format(context)?;
+        self.past_the_count = PastTheCount::of(
+            &self.document,
+            &Before {
+                table: &self.table,
+                left_in_the_document: self.left_at_the_count,
+            },
+            context,
+        )
+        .map(Box::new);
+        Ok(())
+    }
+
+    fn next_part_past_the_count(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Part<'o>>, ModuleError> {
+        let Some(mut past_the_count) = self.past_the_count.take() else {
+            return Ok(None);
+        };
+        let PastTheCount { document, reading } = &mut *past_the_count;
+        let part = reading.next_part(
+            &mut Extraction {
+                document,
+                ..self.extraction()
+            },
+            context,
+        );
+        self.lzw_streams_left_encoded |= reading.left_an_lzw_stream_encoded();
+        self.past_the_count = Some(past_the_count);
+        self.name_refused_walk_state(FoundBy::DebarAlone, context);
+        part
     }
 
     fn start_after_the_last_object_found(&self) -> u64 {
@@ -278,14 +306,13 @@ impl<'o> OpenDocument<'o> {
             let index = self.next;
             self.next = self.next.saturating_add(1);
             self.read_by_the_reference = None;
-            let extracted = self.extraction().extract(index, context);
+            let extracted = self.extraction().extract(index, Wanted::EveryPart, context);
             if let Some(read) = self.read_by_the_reference.take()
-                && !self.still_encrypted()
-                && is_read_by_the_format_too(context)
+                && self.is_read_beyond_the_reference(context)
             {
                 self.by_the_format.remember(index, read, context);
             }
-            self.name_refused_walk_state(context);
+            self.name_refused_walk_state(FoundBy::TheReference, context);
             self.document.take_failure()?;
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
@@ -316,12 +343,12 @@ impl<'o> OpenDocument<'o> {
         }
     }
 
-    fn name_refused_walk_state(&mut self, context: &mut ModuleContext) {
+    fn name_refused_walk_state(&mut self, found_by: FoundBy, context: &mut ModuleContext) {
         if (self.table.refused_for_memory() || self.streams.refused_for_memory())
             && !self.refused_walk_state_named
         {
             self.refused_walk_state_named = true;
-            context.reached_silently(Limit::RegeneratedReadingMemory);
+            context.reached_silently_where_found(found_by, Limit::RegeneratedReadingMemory);
         }
     }
 
@@ -333,6 +360,10 @@ impl<'o> OpenDocument<'o> {
                     .objects()
                     .iter()
                     .any(|object| object.marks.has(mark))
+                    || self
+                        .past_the_count
+                        .as_ref()
+                        .is_some_and(|past| past.reading.one_was_marked_before(mark))
             };
             if marked(Mark::EmbeddedFile) {
                 facts.push(Fact::DocumentAction(DocumentAction::AttachesFile));

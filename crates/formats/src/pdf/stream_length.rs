@@ -645,7 +645,7 @@ mod tests {
     fn bytes_read_for_every_declared_length(document: &[u8]) -> (Vec<u64>, u64) {
         let text = CountedReads::of(document);
         let mut table = ObjectTable::default();
-        find_objects(&text, &mut table);
+        assert!(find_objects(&text, 0, &mut table).is_none());
         let mut walk = LengthValueWalk::new(&text);
         for index in 0..table.len() {
             walk.record(table.get_mut(index).unwrap()).unwrap();
