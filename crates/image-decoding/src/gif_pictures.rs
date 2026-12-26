@@ -12,8 +12,8 @@ use crate::{
 const SCREEN_BYTES_PER_PIXEL: u64 = 4;
 const LINE_BYTES_PER_PIXEL: u64 = 5;
 const DECODER_FIXED_BYTES: u64 = 64 * 1024;
-const DECODER_METADATA_CEILING: u64 = 200_000_000;
-const METADATA_GROWTH: u64 = 2;
+const DECODER_METADATA_CEILING: u64 = 300_000_000;
+const METADATA_GROWTH: u64 = 3;
 
 struct Frame {
     left: u32,

@@ -41,7 +41,7 @@ use jpegs::{
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
-    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
+    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, chunk,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
     gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
     png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
@@ -50,7 +50,7 @@ use pictures::{
 use serde_json::{Value, json};
 use tiffs::{
     DEFLATE_TABLE_THE_INFLATER_REFUSES, STUDY_TIFF, STUDY_TIFF_FINGERPRINT, TIFF_REFERENCE,
-    tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
+    rgb_float, tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
 };
 
 const FILE_TYPES: &str = "\
@@ -65,6 +65,11 @@ const FILE_TYPES: &str = "\
 const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
 const BODY: &[u8] = b"nothing here at adl";
 const SCANNED_DETECTED: i32 = 1;
+const ADDRESS_SPACE_KIBIBYTES: u64 = 4 << 20;
+const ADDRESS_SPACE_FOR_LESS_THAN_THE_METADATA_KIBIBYTES: u64 = 512 << 10;
+const METADATA_BYTES: usize = 95_000_000;
+const FLOAT_PREDICTOR: u16 = 3;
+const PICTURES_NEEDING_MOST_OF_IT: usize = 24;
 const JPEG_THAT_PANICS_THE_DECODER: &str = "jpeg-luma-upsampled-h2v2-96x64.jpg";
 const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
 
@@ -152,9 +157,9 @@ fn detected_in(directory: &Path, image: &Path, file: &[u8]) -> Vec<String> {
 
 fn tall_grey_png(interlaced: bool) -> Vec<u8> {
     let rows: Rows = (0..20_000_u32)
-        .map(|y| (0..64_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
+        .map(|y| (0..256_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
         .collect();
-    png(64, 20_000, 0, 8, &rows, interlaced, &[])
+    png(256, 20_000, 0, 8, &rows, interlaced, &[])
 }
 
 #[test]
@@ -755,6 +760,26 @@ fn a_picture_is_decoded_only_when_a_loaded_signature_tests_its_fingerprint() {
     );
 }
 
+fn pngs_of_large_metadata() -> [(&'static str, Vec<u8>); 2] {
+    let rows: Rows = (0..64_u32)
+        .map(|y| (0..96_u32).map(|x| vec![(x + y) % 256]).collect())
+        .collect();
+    let after = |chunks: &[u8]| png(96, 64, 0, 8, &rows, false, chunks);
+    let plain = after(&[]);
+    let mut header = plain[16..29].to_vec();
+    header.resize(METADATA_BYTES, 0);
+    [
+        (
+            "metadata.png",
+            after(&chunk(b"eXIf", &vec![0; METADATA_BYTES])),
+        ),
+        (
+            "header.png",
+            [&plain[..8], &chunk(b"IHDR", &header), &plain[33..]].concat(),
+        ),
+    ]
+}
+
 #[test]
 fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is_named() {
     const REQUIREMENT: &str = "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named";
@@ -771,6 +796,168 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
+    for (name, picture) in pngs_of_large_metadata() {
+        let record = native(
+            &compiled.image,
+            &directory,
+            &picture,
+            &["--memory.picture-or-script=64MiB"],
+        );
+        assert_eq!(
+            not_scanned(&record),
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+}
+
+fn tiff_of_a_tile_padded_to(columns: u32, samples: u16) -> Vec<u8> {
+    rgb_float(1, 1, samples)
+        .predicted(FLOAT_PREDICTOR)
+        .tiled(columns, 1)
+        .with_chunk_data(vec![vec![0; 16]])
+        .encoded()
+}
+
+#[test]
+fn a_picture_the_system_refuses_memory_for_ends_its_own_scan_not_the_run() {
+    const REQUIREMENT: &str =
+        "A Picture The System Refuses Memory For Ends Its Own Scan, Not The Run";
+    let (directory, compiled) = databases("picture-memory-refused");
+    let run_of_files = directory.join("run");
+    std::fs::create_dir(&run_of_files).unwrap();
+    for (samples, columns) in [
+        (3, 400_000_000),
+        (3, 1_000_000_000),
+        (3, u32::MAX),
+        (4, 400_000_000),
+        (4, u32::MAX),
+    ] {
+        write_file(
+            &run_of_files.join(format!("{samples}-{columns}.tif")),
+            &tiff_of_a_tile_padded_to(columns, samples),
+        )
+        .unwrap();
+    }
+    for place in 0..PICTURES_NEEDING_MOST_OF_IT {
+        write_file(
+            &run_of_files.join(format!("fits-{place}.tif")),
+            &tiff_of_a_tile_padded_to(250_000_000, 3),
+        )
+        .unwrap();
+    }
+    for text in ["text-first", "text-last"] {
+        write_file(&run_of_files.join(text), BODY).unwrap();
+    }
+    for settings in [&[][..], &["--limits.scan-work=unbounded"]] {
+        let output = Command::new("sh")
+            .env_clear()
+            .arg("-c")
+            .arg(format!(
+                r#"ulimit -v {ADDRESS_SPACE_KIBIBYTES} && exec "$0" "$@""#
+            ))
+            .arg(&release_binaries().unwrap().debar)
+            .args([
+                "scan",
+                "--threads.scans=4",
+                "--memory.picture-or-script=unbounded",
+            ])
+            .args(settings)
+            .arg("--image")
+            .arg(&compiled.image)
+            .arg(&run_of_files)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(SCANNED_DETECTED),
+            "{REQUIREMENT}: {settings:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let records: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            records.len(),
+            7 + PICTURES_NEEDING_MOST_OF_IT,
+            "{REQUIREMENT}: {settings:?}: {records:?}"
+        );
+        for record in records {
+            let path = record["path"].as_str().unwrap();
+            if path.contains("/text-") {
+                assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
+                continue;
+            }
+            assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
+            let expected = if path.contains("/fits-") {
+                picture_finding("damage")
+            } else {
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            };
+            assert_eq!(
+                not_scanned(&record),
+                [expected],
+                "{REQUIREMENT}: {settings:?}: {record}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_png_the_system_refuses_memory_for_its_metadata_ends_its_own_scan_not_the_run() {
+    const REQUIREMENT: &str =
+        "A Picture The System Refuses Memory For Ends Its Own Scan, Not The Run";
+    let (directory, compiled) = databases("picture-metadata-refused");
+    let run_of_files = directory.join("run");
+    std::fs::create_dir(&run_of_files).unwrap();
+    for (name, picture) in pngs_of_large_metadata() {
+        write_file(&run_of_files.join(name), &picture).unwrap();
+    }
+    write_file(&run_of_files.join("text"), BODY).unwrap();
+    let output = Command::new("sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!(
+            r#"ulimit -v {ADDRESS_SPACE_FOR_LESS_THAN_THE_METADATA_KIBIBYTES} && exec "$0" "$@""#
+        ))
+        .arg(&release_binaries().unwrap().debar)
+        .args(["scan", "--threads.scans=1"])
+        .args(["--memory.picture-or-script=unbounded", "--image"])
+        .arg(&compiled.image)
+        .arg(&run_of_files)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(SCANNED_DETECTED),
+        "{REQUIREMENT}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut records: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    records.sort_by_key(|record| record["path"].to_string());
+    let [pictures @ .., text] = records.as_slice() else {
+        panic!("{REQUIREMENT}: {records:?}");
+    };
+    assert_eq!(pictures.len(), 2, "{REQUIREMENT}: {pictures:?}");
+    assert_eq!(text["verdict"], "detected", "{REQUIREMENT}: {text}");
+    for picture in pictures {
+        assert_eq!(picture["verdict"], "incomplete", "{REQUIREMENT}: {picture}");
+        assert_eq!(
+            not_scanned(picture),
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
+            "{REQUIREMENT}: {picture}"
+        );
+    }
 }
 
 #[test]
@@ -781,19 +968,19 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(false),
-        &["--memory.picture-or-script=256KiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(streamed["verdict"], "clean", "{REQUIREMENT}: {streamed}");
     assert_eq!(
         not_scanned(&streamed),
         Vec::<Value>::new(),
-        "{REQUIREMENT}: 64 x 20000 pixels within 256 KiB: {streamed}"
+        "{REQUIREMENT}: 256 x 20000 pixels within 1 MiB: {streamed}"
     );
     let held = native(
         &compiled.image,
         &directory,
         &tall_grey_png(true),
-        &["--memory.picture-or-script=256KiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&held),

@@ -14,7 +14,8 @@ const SHRUNKEN_PIXELS: u64 = 1024;
 const ROWS_ADDED_AT_ONCE: usize = 4;
 const COLUMNS_ADDED_AT_ONCE: usize = 512;
 const ROWS_WAITING: u64 = 4;
-const _: () = assert!(ROWS_ADDED_AT_ONCE == 4 && ROWS_WAITING == 4);
+const ROWS_OPENED_TOGETHER: u32 = 4;
+const _: () = assert!(ROWS_ADDED_AT_ONCE == 4 && ROWS_WAITING == 4 && ROWS_OPENED_TOGETHER == 4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PictureSize {
@@ -134,10 +135,12 @@ fn most_open_at_once(spans: &[Span; SIDE]) -> (u64, u64) {
     let mut most_rows = 0_u64;
     let mut most_weights = 0_u64;
     for (opening, span) in spans.iter().enumerate() {
+        let into_the_rows = span.first.checked_rem(ROWS_OPENED_TOGETHER).unwrap_or(0);
+        let opened_from = span.first.saturating_sub(into_the_rows);
         let open = spans
             .iter()
             .take(opening.saturating_add(1))
-            .filter(|earlier| earlier.end > span.first);
+            .filter(|earlier| earlier.end > opened_from);
         let rows = u64::try_from(open.clone().count()).unwrap_or(u64::MAX);
         let weights = open
             .map(|earlier| earlier.length())

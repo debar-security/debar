@@ -71,6 +71,8 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .map_err(|_| NoFingerprint::Damaged)?;
 
     let marks = MarksCounted::of(&object);
+    let held_object = held_object.saturating_add(marks.records_kept_bytes());
+    allowance_after(memory, held_object.saturating_add(DECODER_FIXED_BYTES))?;
     paid(&mut pay, marks.read_times(READINGS_OF_THE_HEADERS))?;
     let first_scan = DecoderState::through_the_first_scan_header(&object).ok();
     let coefficients = match &first_scan {

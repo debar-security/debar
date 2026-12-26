@@ -5,6 +5,7 @@ use crate::jpeg_huffman_tables::{
 
 pub(crate) const MOST_COMPONENTS: usize = 4;
 const MARK_LENGTH: usize = 2;
+const RECORD_OF_A_COLOUR_PROFILE_BYTES: u64 = 128;
 const BYTES_LOOKED_AT_ONCE: usize = 16;
 const HUFFMAN_TABLE_HEAD_LENGTH: usize = LONGEST_CODE + 1;
 pub(crate) const ZIGZAG_TO_NATURAL: [usize; 80] = [
@@ -639,6 +640,7 @@ pub(crate) struct MarksCounted {
     pub(crate) longest_restart_interval: u64,
     segments: u64,
     huffman_tables: u64,
+    colour_profiles: u64,
 }
 
 impl MarksCounted {
@@ -649,6 +651,7 @@ impl MarksCounted {
             longest_restart_interval: 0,
             segments: 0,
             huffman_tables: 0,
+            colour_profiles: 0,
         };
         let mut tables_counted_to = 0_usize;
         for (position, pair) in object.windows(MARK_LENGTH).enumerate() {
@@ -663,6 +666,9 @@ impl MarksCounted {
             match Marker::of(byte) {
                 Marker::StartOfScan => counted.scans = counted.scans.saturating_add(1),
                 Marker::Restart => counted.restarts = counted.restarts.saturating_add(1),
+                Marker::ColourProfile => {
+                    counted.colour_profiles = counted.colour_profiles.saturating_add(1);
+                }
                 Marker::RestartInterval => {
                     counted.longest_restart_interval = counted
                         .longest_restart_interval
@@ -686,6 +692,11 @@ impl MarksCounted {
             }
         }
         counted
+    }
+
+    pub(crate) const fn records_kept_bytes(&self) -> u64 {
+        self.colour_profiles
+            .saturating_mul(RECORD_OF_A_COLOUR_PROFILE_BYTES)
     }
 
     pub(crate) const fn read_times(&self, readings: u64) -> PictureWork {
