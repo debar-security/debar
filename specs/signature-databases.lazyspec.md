@@ -145,6 +145,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
 
 - The hashes before the first damage detect, and the compile is not refused.
+- An element with 257 around it is such damage.
 - The compiler names the file, the line and the damage, and the account lists them in `damaged`.
 - Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 

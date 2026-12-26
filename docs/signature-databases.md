@@ -88,7 +88,7 @@ An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the has
 - An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
 - A document is read in UTF-8, UTF-16, UTF-32, ASCII and the single-byte and East Asian encodings that extend ASCII. Nothing a document refers to is fetched.
 
-**A damaged document is read up to the damage.** Its hashes before that detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler` prints a line such as `own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+**A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep. Its hashes before that detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler` prints a line such as `own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 
 ## Lines that load but never detect
 

@@ -3,6 +3,7 @@ use std::fmt;
 
 use crate::xml_definitions::{Definitions, Reference, reference_at_the_start_of};
 
+const MOST_ELEMENTS_WITHIN_ONE_ANOTHER: usize = 257;
 const COMMENT: &str = "<!--";
 const COMMENT_END: &str = "-->";
 const LITERAL_TEXT: &str = "<![CDATA[";
@@ -24,6 +25,7 @@ pub enum MarkupDamage {
     AttributeNotWritten,
     EndTagOfAnotherElement,
     DeclarationNotWritten,
+    ElementsTooDeep,
 }
 
 impl fmt::Display for MarkupDamage {
@@ -38,6 +40,10 @@ impl fmt::Display for MarkupDamage {
             Self::DeclarationNotWritten => {
                 formatter.write_str("a malformed declaration in the document type definition")
             }
+            Self::ElementsTooDeep => write!(
+                formatter,
+                "an element more than {MOST_ELEMENTS_WITHIN_ONE_ANOTHER} deep"
+            ),
         }
     }
 }
@@ -242,6 +248,9 @@ impl<'t> MarkupReader<'t> {
         let (name, from_the_attributes) = name_at_the_start_of(named);
         if name.is_empty() || name.starts_with(['!', '&', '-', '.']) {
             return Err(self.damaged(MarkupDamage::NotMarkup));
+        }
+        if self.open.len() >= MOST_ELEMENTS_WITHIN_ONE_ANOTHER {
+            return Err(self.damaged(MarkupDamage::ElementsTooDeep));
         }
         let mut attributes = Attributes(from_the_attributes);
         let mut prefixes = 0_u32;

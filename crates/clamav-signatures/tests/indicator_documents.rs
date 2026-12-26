@@ -296,6 +296,49 @@ fn a_damaged_document_is_read_up_to_the_damage_which_is_named() {
 }
 
 #[test]
+fn elements_up_to_257_deep_are_read_and_a_deeper_one_is_damage() {
+    let within = |elements: usize| {
+        let above = elements
+            - "ioc definition Indicator IndicatorItem Content"
+                .split(' ')
+                .count();
+        holding(&format!(
+            "{}\n{}{}",
+            "<Indicator>".repeat(above),
+            item("", "md5", MD5),
+            "</Indicator>".repeat(above)
+        ))
+    };
+
+    let deepest = compiled("own.ioc", within(257).as_bytes());
+    assert!(deepest.name_reported_for(MD5).is_some());
+    assert_eq!(deepest.account.damaged, []);
+
+    for elements in [258, 100_000] {
+        let deeper = compiled("own.ioc", within(elements).as_bytes());
+        assert_eq!(deeper.name_reported_for(MD5), None, "{elements}");
+        assert_eq!(
+            deeper.account.damaged[0].damage,
+            DocumentDamage::Markup(MarkupDamage::ElementsTooDeep),
+            "{elements}"
+        );
+    }
+
+    let first = item("", "md5", MD5);
+    let behind = holding(&format!(
+        "{first}{}{}",
+        "<b>".repeat(255),
+        "</b>".repeat(255)
+    ));
+    let behind = compiled("own.ioc", behind.as_bytes());
+    assert!(behind.name_reported_for(MD5).is_some());
+    assert_eq!(
+        behind.account.damaged[0].to_string(),
+        "own.ioc line 2: an element more than 257 deep; what follows is not read"
+    );
+}
+
+#[test]
 fn a_document_is_read_in_the_encodings_such_documents_come_in() {
     let plain = holding(&item("FileItem/Md5sum", "md5", MD5));
     let undeclared = plain.split_once('\n').unwrap().1;

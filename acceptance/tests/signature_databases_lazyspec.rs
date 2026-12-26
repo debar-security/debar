@@ -1530,6 +1530,19 @@ fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
         "{REQUIREMENT}: {accepted:?}"
     );
 
+    let deep = whole.replace(
+        "</definition>",
+        &format!("{}{}</definition>", "<a>".repeat(256), "</a>".repeat(256)),
+    );
+    let databases = folder_of(&directory, "deep", &[("own.ioc", deep.as_bytes())]);
+    let accepted = compiled_with(&[], &databases, &directory, "deep");
+    assert!(
+        accepted.status.success()
+            && String::from_utf8_lossy(&accepted.stderr)
+                .contains("an element more than 257 deep; what follows is not read"),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+
     let image = directory.join("cut.image");
     let clean = directory.join("clean.txt");
     write_file(&clean, b"nothing any indicator names\n").unwrap();
