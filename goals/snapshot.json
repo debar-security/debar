@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T20:01:35Z",
+ "generatedAt": "2026-12-26T20:03:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -154,7 +154,7 @@
       "title": "Scan Office documents encrypted with the default password decrypted",
       "url": "https://github.com/debar-security/debar/pull/1068",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -175,7 +175,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -196,7 +196,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -271,7 +271,7 @@
      "title": "Test macro text as content the document holds",
      "url": "https://github.com/debar-security/debar/pull/1115",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass",
@@ -325,7 +325,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -428,7 +428,7 @@
       "title": "Scan the files inside NSIS installers",
       "url": "https://github.com/debar-security/debar/pull/1100",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -769,7 +769,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -901,7 +901,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1107,7 +1107,7 @@
      "title": "Load .db, .sdb, .zmd and .rmd signature files",
      "url": "https://github.com/debar-security/debar/pull/1081",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass",
@@ -1205,9 +1205,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 17,
     "closed14d": 40,
-    "active": 6,
+    "active": 5,
     "waiting": 0
    },
    "measurement": null,
@@ -1235,7 +1235,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1763,22 +1763,10 @@
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
      "url": "https://github.com/debar-security/debar/pull/1057",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1099,
-     "title": "Confirm a PDF's encryption only by a cross-reference nothing has to rebuild",
-     "url": "https://github.com/debar-security/debar/pull/1099",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
       "harness": "pending"
      }
     },
@@ -1787,7 +1775,7 @@
      "title": "Scan what an ActiveMime file packs and a Flash file carries",
      "url": "https://github.com/debar-security/debar/pull/1103",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1811,7 +1799,7 @@
      "title": "Match files typed as never scanned as data",
      "url": "https://github.com/debar-security/debar/pull/1110",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1954,7 +1942,7 @@
       "title": "Count what formats keep in memory between the parts of a file",
       "url": "https://github.com/debar-security/debar/pull/1092",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -2354,7 +2342,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2506,9 +2494,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "206cc3f98fd72d935ea652fa08c19d2c646b0943",
-     "committedAt": "2026-12-26T02:58:16Z",
-     "commitsBehindMain": 1,
+     "sha": "7f75f51d95b901a7797da1a9f24c949617b841e6",
+     "committedAt": "2026-12-26T20:01:09Z",
+     "commitsBehindMain": 0,
      "mainHead": "7f75f51d95b901a7797da1a9f24c949617b841e6"
     },
     "checks": {
@@ -2564,7 +2552,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2956,7 +2944,7 @@
      "title": "Say where a release runs, how to check it and what it holds",
      "url": "https://github.com/debar-security/debar/pull/1076",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -2968,7 +2956,7 @@
      "title": "Refuse an update whose own-databases folder holds no database, and say which own databases an image is published without",
      "url": "https://github.com/debar-security/debar/pull/1116",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -4734,7 +4722,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
