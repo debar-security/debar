@@ -47,7 +47,7 @@ use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::html::view_work::{MostToWrite, UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, ViewOf,
 };
 use crate::object::Object;
 
@@ -300,7 +300,10 @@ impl<'o> ViewBytes<'o> {
                     PartBytes::Regenerable(Box::new(page.form(Form::Normalised(view))))
                 }
             },
-            role: PartRole::View { matched_as },
+            role: PartRole::View {
+                matched_as,
+                of: ViewOf::TheObject,
+            },
         })
     }
 }

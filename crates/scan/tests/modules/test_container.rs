@@ -482,7 +482,10 @@ trait IntoPart<'o> {
 impl<'o> IntoPart<'o> for PartBytes<'o> {
     fn into_part(self, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         let role = match viewed_as {
-            Some(matched_as) => PartRole::View { matched_as },
+            Some(matched_as) => PartRole::View {
+                matched_as,
+                of: debar_formats::ViewOf::TheObject,
+            },
             None => PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,

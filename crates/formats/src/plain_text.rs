@@ -9,7 +9,7 @@ use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, ViewOf,
 };
 use crate::object::Object;
 use crate::plain_text::normalised_text::{PieceLength, made_again_from_places, normalise};
@@ -126,6 +126,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
                     bytes: PartBytes::Window { offset: 0, length },
                     role: PartRole::View {
                         matched_as: ObjectKind::Mail,
+                        of: ViewOf::TheObject,
                     },
                 })));
             }
@@ -176,6 +177,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
             bytes,
             role: PartRole::View {
                 matched_as: ObjectKind::Text,
+                of: ViewOf::TheObject,
             },
         })))
     }
