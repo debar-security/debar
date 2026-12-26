@@ -277,9 +277,8 @@ impl VolumeListing {
         }
     }
 
-    pub fn a_file_found_no_room(&self) -> bool {
+    pub const fn a_file_found_no_room(&self) -> bool {
         self.a_file_found_no_room
-            || matches!(&self.udf, UdfBeside::BeingRead(udf) if udf.a_file_found_no_room())
     }
 
     fn name_only_what_was_left_before(&mut self, left_before: LeftUnread) {

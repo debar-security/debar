@@ -18,12 +18,12 @@ use crate::udf::descriptor_tags::{
 };
 use crate::udf::directory_listing::{DirectoryListing, FileIdentifier};
 use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
-use crate::udf::extents::{Content, Extent, Extents, ReadHere, RunsOfExtents};
+use crate::udf::extents::{Content, Extent, Extents, FilledPart, ReadHere, RunsOfExtents};
 use crate::udf::file_entries::{
     AllocationDescriptor, FileEntry, Form, LONG_DESCRIPTOR_BYTES, Place,
 };
 use crate::udf::partition_maps::{KeptBeside, MapsRead, TableWanted, VolumeDigest};
-use crate::udf::partitions::{Partitions, Replaced, StretchOfBlocks};
+use crate::udf::partitions::{Partitions, Placed, Replaced, StretchOfBlocks};
 use crate::udf::readings::{NthReading, Reading};
 use crate::udf::recognition::note_each_mark_from;
 use crate::udf::space_kept::{BitmapBeingRead, FreeSpace, SpaceAround, SpaceStated};
@@ -296,7 +296,7 @@ impl UdfListing {
                         memory: &self.memory,
                         object,
                     };
-                    if let Some(bitmap) = BitmapBeingRead::of(partition, &bitmap, &around)? {
+                    if let Some(bitmap) = BitmapBeingRead::of(partition, bitmap, &around)? {
                         self.left.for_want_of_room |= !bitmaps.pushed(bitmap);
                     }
                 }
@@ -381,7 +381,7 @@ impl UdfListing {
             let Ok(block) = u32::try_from(blocks.first) else {
                 return Ok(true);
             };
-            let _ = read.partitions.place(
+            let placed = read.partitions.place(
                 blocks.partition,
                 StretchOfBlocks {
                     block,
@@ -391,12 +391,13 @@ impl UdfListing {
                 object,
                 &mut left_there,
             )?;
-            if let Some(filled) = left_there.filled_part(&self.volume, object, &self.memory)? {
+            self.left.for_want_of_room |= placed == Placed::NoRoom;
+            if let Some(filled) = left_there.narrowed_to_what_is_filled(&self.volume, object)? {
                 self.list_beside(filled);
             }
             return Ok(true);
         }
-        let mut next = if let Some(bitmap) = read.bitmaps.pop() {
+        let next = if let Some(bitmap) = read.bitmaps.pop() {
             Some(FreeSpace::InABitmap(bitmap))
         } else if let Some(table) = read.space_tables.pop() {
             let starts_at = self.sequence.as_ref().map_or(0, |sequence| {
@@ -425,10 +426,12 @@ impl UdfListing {
         } else {
             return self.read_the_next_replaced_packet(read, object);
         };
-        if let Some(free) = &mut next
-            && let Some(held) = free.what_it_holds_itself(&around)?
-        {
-            self.list_beside(held);
+        if let Some(free) = &next {
+            match free.what_it_holds_itself(&around)? {
+                FilledPart::Nothing => {}
+                FilledPart::Filled(held) => self.list_beside(held),
+                FilledPart::NoRoom => self.left.for_want_of_room = true,
+            }
         }
         read.free = next;
         Ok(true)
@@ -454,7 +457,7 @@ impl UdfListing {
         read.next_replaced = (partition, nth.saturating_add(1));
         let mut old = Extents::within(&self.memory);
         self.left.for_want_of_room |= !old.read_on_in(packet);
-        if let Some(filled) = old.filled_part(&self.volume, object, &self.memory)? {
+        if let Some(filled) = old.narrowed_to_what_is_filled(&self.volume, object)? {
             self.list_beside(filled);
         }
         Ok(true)

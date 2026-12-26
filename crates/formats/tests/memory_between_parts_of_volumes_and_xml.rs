@@ -39,9 +39,9 @@ mod xml_document;
 mod xz_files;
 
 use debar_formats::{
-    BoundedMemory, CharacterReferences, EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS,
-    HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, UDF_IMAGES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
-    XML_DATA_PACKAGES, links_in,
+    BoundedMemory, CharacterReferences, ContentBeingScanned, EXCEL_XML_DOCUMENTS,
+    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, UDF_IMAGES, WORD_XML_DOCUMENTS,
+    XAR_ARCHIVES, XML_DATA_PACKAGES, links_in,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -49,11 +49,17 @@ use hfs_plus_volume::{
     File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
     hfs_plus_volume,
 };
-use iso_9660_image::{OrderOnTheDisc, a_disc_of};
+use iso_9660_image::{
+    Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, OrderOnTheDisc, SECTOR_BYTES, a_disc_of,
+    iso_9660_image,
+};
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
-use udf_image::{Form, UdfFile, UdfNode, Volume, udf_image};
+use udf_image::{
+    Extent, Form, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image, udf_volume_put_on,
+};
 use walked_between_parts::{
-    ALLOCATOR, HELD_OUTSIDE_EVERY_BOUND, Module, PartSeen, Walked, measured_alone, walked_within,
+    ALLOCATOR, HELD_OUTSIDE_EVERY_BOUND, Module, PartSeen, Walked, measured_alone,
+    walked_with_its_accounts_within_each, walked_within,
 };
 use xml_document::{LANGUAGES, Language, base64};
 
@@ -303,7 +309,7 @@ fn the_links_of_a_text_and_the_text_are_held_in_the_reading() {
         )
         .unwrap();
 
-        let held = ALLOCATOR.allocated() + LINKS_ARE_SOUGHT_IN - before;
+        let held = (ALLOCATOR.allocated() + LINKS_ARE_SOUGHT_IN).saturating_sub(before);
         let charged = usize::try_from(memory.held()).unwrap();
         assert!(held <= charged + HELD_OUTSIDE_EVERY_BOUND, "{piece}");
         assert!(links.had_room());
@@ -436,12 +442,14 @@ fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading_and
 fn every_part_left_out_is_named(name: &str, module: Module, file: &[u8], up_to: u64) {
     let whole = walked_within(module, file.to_vec(), None);
     for most in (0..up_to).step_by(16) {
-        let walked = walked_within(module, file.to_vec(), Some(most));
-        let named = [NO_ROOM, Limit::ExtraSize]
-            .iter()
-            .any(|limit| walked.limits.contains(limit));
+        let walked = walked_with_its_accounts_within_each(
+            module,
+            file.to_vec(),
+            [Some(most), None],
+            ContentBeingScanned::Required,
+        );
         assert!(
-            named || each_part_once(&walked) == each_part_once(&whole),
+            walked.limits.contains(&NO_ROOM) || each_part_once(&walked) == each_part_once(&whole),
             "{name} within {most}: {:?}",
             walked.limits
         );
@@ -480,14 +488,190 @@ fn a_udf_image_no_file_of_which_is_listed_for_want_of_room_names_it() {
     }
 }
 
+fn a_disc_whose_second_tree_lists(nodes: Vec<Node>) -> Vec<u8> {
+    iso_9660_image(&Contents {
+        primary: vec![Node::file("FIRST", &text(1, 100))],
+        joliet: nodes,
+        ..Contents::default()
+    })
+}
+
+fn files_of_two_extents(files: usize) -> Vec<Node> {
+    let goes_on = Fields {
+        flags: GOES_ON,
+        ..Fields::default()
+    };
+    (0..files)
+        .flat_map(|nth| {
+            let name = format!("F{nth}");
+            [
+                Node::file_with(&name, &text(nth, 100), goes_on),
+                Node::file(&name, &text(nth, 100 + nth)),
+            ]
+        })
+        .collect()
+}
+
+fn a_disc_of_files_in_a_directory_the_reference_does_not_open() -> Vec<u8> {
+    const FLAGS_AND_UNIT_BEFORE_A_NAME: usize = 7;
+    let files = (0..40)
+        .map(|nth| Node::file(&format!("F{nth}"), &text(nth, 100 + nth)))
+        .collect();
+    let mut disc = iso_9660_image(&Contents {
+        primary: vec![Node::directory("INNER", files)],
+        ..Contents::default()
+    });
+    let name_at = disc
+        .windows(6)
+        .position(|bytes| bytes == b"\x05INNER")
+        .unwrap();
+    disc[name_at + 1 - FLAGS_AND_UNIT_BEFORE_A_NAME] = 1;
+    disc
+}
+
+fn packed_by_zisofs(contents: &[u8]) -> Vec<u8> {
+    let packed = xar_archive::zlib(contents).unwrap();
+    let length = u32::try_from(contents.len()).unwrap();
+    let ends_at = 24 + u32::try_from(packed.len()).unwrap();
+    [
+        b"\x37\xe4\x53\x96\xc9\xdb\xd6\x07".as_slice(),
+        &length.to_le_bytes(),
+        &[4, 15, 0, 0],
+        &24u32.to_le_bytes(),
+        &ends_at.to_le_bytes(),
+        &packed,
+    ]
+    .concat()
+}
+
+fn a_disc_of_packed_files() -> Vec<u8> {
+    let primary = (0..12)
+        .map(|nth| {
+            let packed = packed_by_zisofs(&text(nth, 1000 + nth));
+            Node::file(&format!("P{nth}"), &packed)
+        })
+        .collect();
+    iso_9660_image(&Contents {
+        primary,
+        ..Contents::default()
+    })
+}
+
+fn a_disc_with_a_udf_volume_beside(nodes: &[UdfNode]) -> Vec<u8> {
+    let disc = iso_9660_image(&Contents {
+        primary: vec![Node::file("FIRST", &text(1, 100))],
+        sectors_after_the_descriptors: 3,
+        ..Contents::default()
+    });
+    udf_volume_put_on(
+        &disc,
+        Volume::default(),
+        FIRST_DESCRIPTOR_AT + 2 * SECTOR_BYTES,
+        nodes,
+    )
+}
+
+fn udf_files(files: usize) -> Vec<UdfNode> {
+    (0..files)
+        .map(|nth| UdfNode::file(&format!("u{nth}"), &text(nth + 2, 100 + nth)))
+        .collect()
+}
+
+fn udf_files_one_of_which_lies_in_pieces() -> Vec<UdfNode> {
+    let in_pieces = UdfNode::File(UdfFile {
+        extents: vec![
+            Extent::Recorded(SECTOR_BYTES),
+            Extent::Hole(SECTOR_BYTES),
+            Extent::Recorded(100),
+        ],
+        ..UdfFile::new("pieces", &text(90, 2 * SECTOR_BYTES + 100))
+    });
+    let mut files = udf_files(12);
+    files.push(in_pieces);
+    files
+}
+
+fn a_udf_image_with_content_in_blocks_it_calls_free() -> Vec<u8> {
+    const PARTITION_AT: usize = 257 * SECTOR_BYTES;
+    const PARTITION_DESCRIPTOR_AT: usize = 131 * SECTOR_BYTES;
+    const BITMAP_BLOCK: usize = 127;
+    const SPACE_BITMAP: u16 = 264;
+    let mut disc = udf_image(
+        Volume {
+            reserve_sequence: false,
+            ..Volume::default()
+        },
+        &udf_files(1),
+    );
+    let mut bits = [0u8; 16];
+    for block in (40..BITMAP_BLOCK).step_by(2) {
+        bits[block / 8] |= 1 << (block % 8);
+        let at = PARTITION_AT + block * SECTOR_BYTES;
+        disc[at..at + 200].copy_from_slice(&text(block, 200));
+    }
+    let body = [&128u32.to_le_bytes()[..], &16u32.to_le_bytes(), &bits].concat();
+    let bitmap = tagged(SPACE_BITMAP, &body, BITMAP_BLOCK);
+    let at = PARTITION_AT + BITMAP_BLOCK * SECTOR_BYTES;
+    disc[at..at + bitmap.len()].copy_from_slice(&bitmap);
+    let partition = &mut disc[PARTITION_DESCRIPTOR_AT..][..SECTOR_BYTES];
+    partition[64..68].copy_from_slice(&2048u32.to_le_bytes());
+    partition[68..72].copy_from_slice(&127u32.to_le_bytes());
+    sealed_again(partition);
+    disc
+}
+
+#[test]
+fn a_file_of_a_disc_left_out_for_want_of_room_is_named_at_whatever_room() {
+    let _alone = measured_alone();
+    for (name, disc) in [
+        (
+            "one run",
+            a_disc_of_files_in_a_directory_the_reference_does_not_open(),
+        ),
+        (
+            "several runs",
+            a_disc_whose_second_tree_lists(files_of_two_extents(40)),
+        ),
+        ("packed", a_disc_of_packed_files()),
+        (
+            "udf beside",
+            a_disc_with_a_udf_volume_beside(&udf_files_one_of_which_lies_in_pieces()),
+        ),
+    ] {
+        every_part_left_out_is_named(name, ISO_9660, &disc, 24 * 1024);
+    }
+}
+
+#[test]
+fn a_file_of_a_udf_volume_left_out_for_want_of_room_is_named_at_whatever_room() {
+    let _alone = measured_alone();
+    let directories = (0..12)
+        .map(|nth| {
+            let file = UdfNode::file("held", &text(nth, 100 + nth));
+            UdfNode::directory(&format!("d{nth}"), vec![file])
+        })
+        .collect::<Vec<_>>();
+    let of = |nodes: Vec<UdfNode>| udf_image(Volume::default(), &nodes);
+    for (name, image) in [
+        ("directories", of(directories)),
+        ("in pieces", of(udf_files_one_of_which_lies_in_pieces())),
+        (
+            "content in free blocks",
+            a_udf_image_with_content_in_blocks_it_calls_free(),
+        ),
+    ] {
+        every_part_left_out_is_named(name, UDF, &image, 16 * 1024);
+    }
+}
+
 fn a_disc_of_directories(directories: usize) -> Vec<u8> {
     let primary = (0..directories)
-        .map(|nth| iso_9660_image::Node::directory(&format!("D{nth:05}"), Vec::new()))
-        .chain([iso_9660_image::Node::file("LAST", &text(1, 100))])
+        .map(|nth| Node::directory(&format!("D{nth:05}"), Vec::new()))
+        .chain([Node::file("LAST", &text(1, 100))])
         .collect();
-    iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+    iso_9660_image(&Contents {
         primary,
-        ..iso_9660_image::Contents::default()
+        ..Contents::default()
     })
 }
 

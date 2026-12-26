@@ -119,7 +119,7 @@ impl Gathered<'_, '_> {
         let end = entry
             .descriptors_at
             .saturating_add(entry.descriptors_length);
-        let _ = self.partitions.place(
+        let placed = self.partitions.place(
             self.of.lies_in.partition,
             StretchOfBlocks {
                 block: self.of.lies_in.block,
@@ -129,6 +129,7 @@ impl Gathered<'_, '_> {
             self.object,
             &mut entry_itself,
         )?;
+        self.left.for_want_of_room |= placed == Placed::NoRoom;
         let mut position = u64::try_from(entry.descriptors_at).unwrap_or(u64::MAX);
         while let Some(extent) = entry_itself.extent_at(position) {
             self.left.for_want_of_room |= !self.contents.read_on_in(extent);
