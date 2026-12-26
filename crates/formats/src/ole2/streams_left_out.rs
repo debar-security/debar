@@ -17,6 +17,7 @@ use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTOR
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
 use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
+use crate::ole2::pictures_left_out::{PicturesLeftOut, PicturesStep, SectorsToRead};
 use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
     CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
@@ -179,6 +180,7 @@ pub struct StreamsLeftOut<'o> {
     hangul_streams: HangulStreamsLeftOut,
     hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
+    pictures: PicturesLeftOut<'o>,
     holds_a_project_directory: bool,
     projects_wanted: ProjectsWanted,
     farthest_link: i32,
@@ -304,6 +306,7 @@ impl<'o> StreamsLeftOut<'o> {
             hangul_streams: HangulStreamsLeftOut::none_yet(memory),
             hangul_document: None,
             projects: None,
+            pictures: PicturesLeftOut::none_yet(memory),
             holds_a_project_directory: false,
             projects_wanted,
             farthest_link: 0,
@@ -374,7 +377,7 @@ impl<'o> StreamsLeftOut<'o> {
         };
         let projects = self.projects.insert(projects);
         let Some(folder) = projects.next_folder() else {
-            return Ok(LeftOutStep::Ended);
+            return self.next_picture(context, pending);
         };
         let mut text_decoded = |decoding| {
             let mut beside_them = projects.modules_of(folder.folder, decoding, &self.sectors);
@@ -395,6 +398,28 @@ impl<'o> StreamsLeftOut<'o> {
             text_decoded(Decoding::KeepingAscii)?;
         }
         Ok(LeftOutStep::On)
+    }
+
+    fn next_picture(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<LeftOutStep, ModuleError> {
+        let memory = context.regenerated_reading().clone();
+        let units_unread = |sectors: &Sectors<'o>| {
+            UnitsRead::none_yet(&self.charge, bytes_that_may_be_read_again(sectors, &memory))
+        };
+        let sectors = SectorsToRead {
+            as_the_format_defines: &self.sectors,
+            as_the_reference_does: self.read_otherwise_by_the_reference.as_ref(),
+        };
+        let step = self
+            .pictures
+            .next(&sectors, units_unread, context, pending)?;
+        Ok(match step {
+            PicturesStep::On => LeftOutStep::On,
+            PicturesStep::NoPlaceLeft | PicturesStep::Ended => LeftOutStep::Ended,
+        })
     }
 
     fn next_hangul_stream(
@@ -545,6 +570,7 @@ impl<'o> StreamsLeftOut<'o> {
             name
         };
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
+        self.pictures.note(&self.sectors, name, entry.chain)?;
         if let Some(name) = name {
             self.findings.note_a_streams_name(name);
             self.findings.note_a_document_information(name, entry.chain);

@@ -38,6 +38,7 @@ pub mod largest_file;
 pub mod lzfse_stream;
 pub mod lzx_compression;
 pub mod native_scan;
+pub mod office_pictures;
 pub mod ole2_document;
 pub mod onenote_file;
 pub mod partition_tables;

@@ -106,6 +106,21 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Each EMF, WMF, PICT, JPEG, PNG, DIB or TIFF picture in the drawing group of a listed `Workbook` stream is an object one level below the document, typed from its bytes.
 - A picture's bytes start after its record's header and fixed fields and run for the record's stated length counted from there, as far as the drawing group's bytes go.
 
+## The Compressed Pictures Of Excel Workbooks And Word Documents Are Scanned Decompressed In Native Mode
+
+- In native mode each EMF, WMF or PICT picture held compressed in the `Workbook` or `Book` stream of an Excel workbook, or in the `WordDocument`, `Data`, `0Table` or `1Table` stream of a Word document, is scanned as what it decompresses to: an object one level below the document, typed from its bytes, beside what the reference scanner reads of it.
+- In a workbook those are the pictures of the drawing group, of a sheet's drawing, of a header's or footer's picture and of a chart's frame, however many records each is split over.
+- A picture is found by its own record, whether or not a drawing refers to it, and so is a second picture held behind the first in one record.
+- A picture whose fields disagree about where its data starts, or about whether it is compressed, is decompressed from every place that holds compressed data.
+- Those pictures are extra content (`extra-content`): one the extra-content limits leave out names its limit, and one that decompresses to more than `limits.file-size` names `file-size`.
+- A comparison report holds a picture only as the reference scanner reads it; `debar comparison-report --unproved-extra-content` adds what it decompresses to.
+
+## A Compressed Picture That Is Not Read Whole Is Named, And An Ordinary One Is Not
+
+- `damaged-structure` is named among the limits reached for a compressed picture that does not decompress whole, that decompresses to another length or takes up another length than its record states, or that has bytes behind it that are no picture. Everything it decompresses to before the damage is scanned.
+- It is named too for a picture whose record says it is compressed where no compressed data stands, and for a picture in use whose entry in the list of pictures leads to no picture; in the text and tables of a Word document, such a record outside the list of pictures is taken for text.
+- Nothing is named for a stored picture, a picture of no bytes, an entry nothing refers to, or text that only reads like a picture's record.
+
 ## Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds
 
 - Where the reference scanner leaves a workbook's streams unscanned, native mode scans each stream of more than five bytes as an object one level below the workbook, once, whatever storages hold it.
