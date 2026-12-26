@@ -32,7 +32,8 @@ use crate::mail::mailbox_separator::{MAILBOX_SEPARATOR, is_dated_as_a_mailbox_se
 use crate::mail::marker_lines::is_a_binhex_notice;
 use crate::mail::message_start::message_an_ordinary_reader_opens;
 use crate::mail::open_sections::{
-    Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated, starts_a_part_of,
+    BoundaryTaken, Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated,
+    starts_a_part_of,
 };
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::written_encodings::WrittenEncodings;
@@ -94,6 +95,7 @@ struct UndeclaredDelimiter {
     starts: u64,
     content_before_it_ends: u64,
     ends: u64,
+    may_be_cut_from_a_boundary: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +157,7 @@ enum After {
     Text,
     AClosingDelimiter,
     AnUndeclaredDelimiter,
+    LinesRightBelowAnUndeclaredDelimiter,
     AnUncertainDelimiter,
 }
 
@@ -533,7 +536,10 @@ impl<'o> GenerousReader<'o> {
             }
             return Ok(());
         }
-        if let Some(delimiter) = self.sections.delimiter(line, &self.object)? {
+        if let Some(delimiter) =
+            self.sections
+                .delimiter(line, self.how_boundaries_are_taken(), &self.object)?
+        {
             if self.sections.read_by(delimiter) == ReadBy::SomeReaders && delimiter.certain {
                 self.may_be_read_in_another_way();
             }
@@ -542,18 +548,15 @@ impl<'o> GenerousReader<'o> {
             }
             self.uncertain = Some((delimiter, line.start));
         }
-        if self.goes_on_as_data_past_any_text()
+        if self.is_right_below_an_undeclared_delimiter(line)
             && is_a_content_header(&line.text)
-            && self.is_mail_up_to(line.start)?
-            && let Some(delimiter) = self
-                .undeclared
-                .take_if(|delimiter| delimiter.ends == line.start)
+            && self.takes_undeclared_delimiters(line)?
+            && let Some(delimiter) = self.undeclared.take()
         {
+            self.may_be_read_in_another_way();
             return self.part_behind(delimiter, line, context);
         }
-        if line.text.starts_with(b"--") {
-            self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends);
-        }
+        self.note_an_undeclared_delimiter_on(line);
         if self.first_line != FirstLine::OfAMessage && line.text.starts_with(MAILBOX_SEPARATOR) {
             let in_headers = matches!(self.at, At::Start | At::Headers(_));
             let here = PossibleMessage {
@@ -597,6 +600,55 @@ impl<'o> GenerousReader<'o> {
         self.written.a_body_starts_at(from);
     }
 
+    fn note_an_undeclared_delimiter_on(&mut self, line: &RawLine) {
+        if line.text.starts_with(b"--") {
+            self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends).map(|delimiter| {
+                UndeclaredDelimiter {
+                    may_be_cut_from_a_boundary: self
+                        .sections
+                        .may_be_cut_to_the_dashes_of(&delimiter.boundary),
+                    ..delimiter
+                }
+            });
+        } else if let Some(delimiter) = &mut self.undeclared
+            && delimiter.may_be_cut_from_a_boundary
+            && delimiter.ends == line.start
+        {
+            delimiter.ends = line.after();
+        }
+    }
+
+    fn is_right_below_an_undeclared_delimiter(&self, line: &RawLine) -> bool {
+        self.undeclared
+            .as_ref()
+            .is_some_and(|delimiter| delimiter.ends == line.start)
+    }
+
+    fn takes_undeclared_delimiters(&mut self, line: &RawLine) -> Result<bool, InputError> {
+        let may_be_cut_so = matches!(&self.at, At::Content(_))
+            && self.how_boundaries_are_taken() == BoundaryTaken::AlsoAsAReaderMayCutIt
+            && self.is_below_the_dashes_of_a_boundary();
+        Ok(may_be_cut_so
+            || self.goes_on_as_data_past_any_text() && self.is_mail_up_to(line.start)?)
+    }
+
+    fn is_below_the_dashes_of_a_boundary(&self) -> bool {
+        self.undeclared
+            .as_ref()
+            .is_some_and(|delimiter| delimiter.may_be_cut_from_a_boundary)
+    }
+
+    fn how_boundaries_are_taken(&self) -> BoundaryTaken {
+        let a_header_within_the_part_is_read_beside_it = self.manner == Manner::OnlyWhatIsFound
+            && self.around.is_none()
+            && matches!(&self.at, At::Content(_));
+        if a_header_within_the_part_is_read_beside_it {
+            BoundaryTaken::AsStated
+        } else {
+            BoundaryTaken::AlsoAsAReaderMayCutIt
+        }
+    }
+
     const fn goes_on_as_data_past_any_text(&self) -> bool {
         match &self.at {
             At::Content(content) => {
@@ -635,7 +687,6 @@ impl<'o> GenerousReader<'o> {
         header: &RawLine,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        self.may_be_read_in_another_way();
         self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
         let level = self
             .sections
@@ -749,17 +800,20 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let blank = line.text.trim_ascii().is_empty();
-        let is_in_a_stated_section = after == After::AnUndeclaredDelimiter
+        let is_right_below = after == After::LinesRightBelowAnUndeclaredDelimiter;
+        let is_below_a_delimiter = is_right_below || after == After::AnUndeclaredDelimiter;
+        let is_in_a_stated_section = is_below_a_delimiter
             && self.sections.how_many_are_open() > 0
-            && !self.is_decoded_around();
+            && (!self.is_decoded_around() || self.is_below_the_dashes_of_a_boundary());
         if after != After::Text
             && is_a_content_header(&line.text)
             && (is_in_a_stated_section || self.is_mail == IsMail::Shown)
         {
-            if after == After::AnUndeclaredDelimiter
-                && let Some(delimiter) = self.undeclared.take()
-            {
+            if is_below_a_delimiter && let Some(delimiter) = self.undeclared.take() {
                 self.at = At::OutsideEveryPart { after, encoded };
+                if !is_right_below {
+                    self.may_be_read_in_another_way();
+                }
                 return self.part_behind(delimiter, line, context);
             }
             self.blocks.end(line.start);
@@ -788,8 +842,12 @@ impl<'o> GenerousReader<'o> {
             encoded,
             after: if line.text.starts_with(b"--") {
                 After::AnUndeclaredDelimiter
-            } else if blank {
+            } else if blank && (!is_right_below || !line.text.is_empty()) {
                 after
+            } else if is_right_below && !line.text.is_empty()
+                || after == After::AnUndeclaredDelimiter && self.manner == Manner::OnlyWhatIsFound
+            {
+                After::LinesRightBelowAnUndeclaredDelimiter
             } else {
                 After::Text
             },
@@ -1183,10 +1241,15 @@ impl<'o> GenerousReader<'o> {
         {
             self.content_around_ended(content_ends, context)?;
         }
+        let cut_in_two_ways = self.sections.is_cut_in_another_way_by(delimiter);
         let closed = self.sections.reached(delimiter);
         self.name_the_sections_never_read(&closed);
         if every_reader_ends_it_here && delimiter.kind == DelimiterKind::StartsAPart {
             self.is_mail = IsMail::Shown;
+        }
+        if cut_in_two_ways {
+            self.is_mail = IsMail::Shown;
+            self.may_be_read_in_another_way();
         }
         self.at = match delimiter.kind {
             DelimiterKind::Closes => At::OutsideEveryPart {
@@ -1558,12 +1621,16 @@ impl<'o> GenerousReader<'o> {
 impl UndeclaredDelimiter {
     fn on(line: &RawLine, content_before_it_ends: u64) -> Option<Self> {
         let named = line.text.strip_prefix(b"--")?.trim_ascii_end();
-        let boundary = named.strip_suffix(b"--").unwrap_or(named);
+        let boundary = named
+            .strip_suffix(b"--")
+            .filter(|closed| closed.iter().any(|byte| *byte != b'-'))
+            .unwrap_or(named);
         (!line.cut && !boundary.is_empty()).then(|| Self {
             boundary: boundary.to_vec(),
             starts: line.start,
             content_before_it_ends,
             ends: line.after(),
+            may_be_cut_from_a_boundary: false,
         })
     }
 }

@@ -5,6 +5,7 @@ use std::ops::Bound;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
 const BYTES_HELD_BESIDE_A_BOUNDARY: usize = 12 * size_of::<Vec<u8>>();
+const BYTES_HELD_FOR_A_NUMBER_OF_DASHES: u64 = 64;
 const COPIES_HELD_OF_A_BOUNDARY: usize = 3;
 const BOUNDARIES_ALL_COMPARED: usize = 4;
 const WORK_OF_A_COMPARISON_IN_BYTES: usize = 6;
@@ -19,6 +20,7 @@ pub struct Boundaries {
     written_in_another_case: BTreeMap<Vec<u8>, Place>,
     after_their_dashes: BTreeMap<(Vec<u8>, usize), Place>,
     as_the_header_writes_them: BTreeSet<Vec<u8>>,
+    dashes_they_may_be_cut_to: BTreeSet<usize>,
     room: GrowingRoom,
     any_did_not_fit: bool,
     work_in_bytes: Cell<usize>,
@@ -32,6 +34,7 @@ impl Boundaries {
             written_in_another_case: BTreeMap::new(),
             after_their_dashes: BTreeMap::new(),
             as_the_header_writes_them: BTreeSet::new(),
+            dashes_they_may_be_cut_to: BTreeSet::new(),
             room: memory.growing_room(),
             any_did_not_fit: false,
             work_in_bytes: Cell::new(0),
@@ -119,6 +122,20 @@ impl Boundaries {
     }
 
     pub fn add_as_the_header_writes_it(&mut self, written: &[u8]) {
+        let from_what_is_seen = written
+            .iter()
+            .position(u8::is_ascii_graphic)
+            .and_then(|first| written.get(first..))
+            .unwrap_or_default();
+        let dashes = dashes_at_the_start_of(from_what_is_seen);
+        if dashes > 0
+            && from_what_is_seen
+                .get(dashes)
+                .is_some_and(|next| may_end_a_boundary(*next))
+            && self.room.grown_by(BYTES_HELD_FOR_A_NUMBER_OF_DASHES)
+        {
+            self.dashes_they_may_be_cut_to.insert(dashes);
+        }
         let from_its_first_letter = from_the_first_letter(written);
         self.add_what_may_be_cut(from_its_first_letter.clone());
         if from_its_first_letter
@@ -149,6 +166,10 @@ impl Boundaries {
         self.as_the_header_writes_them.insert(written);
     }
 
+    pub fn a_reader_may_cut_one_to_dashes(&self, dashes: usize) -> bool {
+        self.dashes_they_may_be_cut_to.contains(&dashes)
+    }
+
     pub fn a_reader_may_cut_one_to(&self, named: &[u8]) -> bool {
         if self.as_the_header_writes_them.is_empty()
             || named.first().is_none_or(u8::is_ascii_whitespace)
@@ -156,7 +177,7 @@ impl Boundaries {
             return false;
         }
         let cut = from_the_first_letter(named);
-        if cut.is_empty() {
+        if cut.iter().all(|byte| *byte == b'-') {
             return false;
         }
         let mut from = cut.clone();
@@ -288,8 +309,16 @@ fn from_the_first_letter(text: &[u8]) -> Vec<u8> {
     let first = text
         .iter()
         .position(u8::is_ascii_alphanumeric)
+        .or_else(|| {
+            text.iter()
+                .position(|byte| !may_stand_before_a_boundary(*byte))
+        })
         .unwrap_or(text.len());
     text.get(first..).unwrap_or_default().to_ascii_lowercase()
+}
+
+fn may_stand_before_a_boundary(byte: u8) -> bool {
+    !byte.is_ascii_graphic() || b"\"\\'<".contains(&byte)
 }
 
 const fn is_taken_out_by_readers(byte: u8) -> bool {

@@ -13,6 +13,7 @@ const NONE_AS_STATED: usize = usize::MAX;
 pub struct OpenSection {
     boundaries: Boundaries,
     boundary_used: Option<usize>,
+    cut_to: Option<usize>,
     message: u32,
     pub stated: SectionStated,
     pub level: u32,
@@ -67,6 +68,12 @@ pub enum Closed {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryTaken {
+    AsStated,
+    AlsoAsAReaderMayCutIt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadBy {
     EveryReader,
     SomeReaders,
@@ -96,6 +103,7 @@ impl OpenSections {
         self.sections.push(OpenSection {
             boundaries,
             boundary_used: None,
+            cut_to: None,
             message: self.message,
             stated,
             level,
@@ -170,9 +178,28 @@ impl OpenSections {
         }
     }
 
+    pub fn is_cut_in_another_way_by(&self, delimiter: Delimiter) -> bool {
+        delimiter.boundary == NONE_AS_STATED
+            && self.sections.get(delimiter.section).is_some_and(|section| {
+                section
+                    .cut_to
+                    .is_some_and(|length| length != delimiter.length)
+            })
+    }
+
+    pub fn may_be_cut_to_the_dashes_of(&self, named: &[u8]) -> bool {
+        named.iter().all(|byte| *byte == b'-')
+            && self.sections.iter().any(|section| {
+                section
+                    .boundaries
+                    .a_reader_may_cut_one_to_dashes(named.len())
+            })
+    }
+
     pub fn delimiter(
         &self,
         line: &RawLine,
+        taken: BoundaryTaken,
         object: &Object<'_>,
     ) -> Result<Option<Delimiter>, InputError> {
         if self.sections.is_empty() || !line.text.contains(&b'-') {
@@ -212,7 +239,10 @@ impl OpenSections {
             }
             work = work.saturating_add(section.boundaries.take_work_in_bytes());
         }
-        if best.is_none_or(|delimiter| !delimiter.certain) && !line.cut {
+        if taken == BoundaryTaken::AlsoAsAReaderMayCutIt
+            && best.is_none_or(|delimiter| !delimiter.certain)
+            && !line.cut
+        {
             for text in [Some(written), cleaned].into_iter().flatten() {
                 best = best.max(self.as_a_reader_may_cut_it(text));
             }
@@ -226,14 +256,17 @@ impl OpenSections {
 
     fn as_a_reader_may_cut_it(&self, text: &[u8]) -> Option<Delimiter> {
         let named = text.strip_prefix(b"--")?;
-        let (named, kind) = match named.strip_suffix(b"--") {
-            Some(closed) => (closed, DelimiterKind::Closes),
-            None => (named, DelimiterKind::StartsAPart),
+        let section_of = |named: &[u8]| {
+            self.sections
+                .iter()
+                .rposition(|section| section.boundaries.a_reader_may_cut_one_to(named))
         };
-        let section = self
-            .sections
-            .iter()
-            .rposition(|section| section.boundaries.a_reader_may_cut_one_to(named))?;
+        let (named, kind, section) = if let Some(section) = section_of(named) {
+            (named, DelimiterKind::StartsAPart, section)
+        } else {
+            let closed = named.strip_suffix(b"--")?;
+            (closed, DelimiterKind::Closes, section_of(closed)?)
+        };
         Some(Delimiter {
             certain: true,
             exactly_as_stated: false,
@@ -268,6 +301,9 @@ impl OpenSections {
         let closed = self.close_down_to(delimiter.section.saturating_add(1));
         if let Some(section) = self.sections.last_mut() {
             section.boundary_used = Some(delimiter.boundary);
+            if delimiter.boundary == NONE_AS_STATED {
+                section.cut_to = Some(delimiter.length);
+            }
             section.progress = match delimiter.kind {
                 DelimiterKind::Closes
                     if matches!(

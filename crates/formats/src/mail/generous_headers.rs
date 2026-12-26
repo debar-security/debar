@@ -220,6 +220,9 @@ impl HeadersRead {
                 self.reached(Limit::DamagedStructure);
             }
             add_boundaries_in(value, &mut self.stated.boundaries);
+            if decoded != value {
+                add_boundaries_in(&decoded, &mut self.stated.boundaries);
+            }
             if value.contains(&b'(') {
                 add_boundaries_in(
                     &without_comments_or_as_is(value),
@@ -502,7 +505,7 @@ fn name_and_value(line: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
-    let mut segments: Option<Vec<u8>> = None;
+    let mut segments: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut rest = value;
     while let Some(at) = rest
         .windows(BOUNDARY.len())
@@ -541,22 +544,42 @@ fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
             Value::Quoted(text) => text,
             Value::Bare(text) => text.trim_ascii_end().to_vec(),
         };
-        let joined = segments.get_or_insert_with(Vec::new);
-        let segment = if extended && joined.is_empty() {
-            without_its_charset(&segment)
-        } else {
-            segment
+        let number = number_of_a_segment(marker);
+        let begins = segments.is_empty() || number == 0;
+        let segment = match (extended, begins) {
+            (true, true) => without_percent_signs(&without_its_charset(&segment)),
+            (true, false) => without_percent_signs(&segment),
+            (false, _) => segment,
         };
-        joined.extend(if extended {
-            without_percent_signs(&segment)
-        } else {
-            segment
-        });
+        segments.push((number, segment));
     }
-    if let Some(joined) = segments {
+    if segments.is_empty() {
+        return;
+    }
+    let as_written = joined(&segments);
+    segments.sort_by_key(|(number, _)| *number);
+    for joined in [as_written, joined(&segments)] {
         boundaries.add_as_the_header_writes_it(&joined);
         boundaries.add(joined);
     }
+}
+
+fn joined(segments: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    segments
+        .iter()
+        .flat_map(|(_, segment)| segment.iter().copied())
+        .collect()
+}
+
+fn number_of_a_segment(marker: &[u8]) -> usize {
+    marker
+        .iter()
+        .filter(|byte| byte.is_ascii_digit())
+        .fold(0_usize, |number, digit| {
+            number
+                .saturating_mul(10)
+                .saturating_add(usize::from(digit.saturating_sub(b'0')))
+        })
 }
 
 fn as_written_up_to_the_next<'h>(stated: &'h [u8], after: &[u8]) -> &'h [u8] {
