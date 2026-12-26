@@ -19,9 +19,10 @@ use crate::partition_tables::boot_record::{BootRecord, first_sector};
 use crate::partition_tables::everything_listed::apple_maps::apple_maps_read;
 use crate::partition_tables::everything_listed::boot_records::boot_records_read;
 use crate::partition_tables::everything_listed::guid_tables::{
-    guid_tables_read, places_of_a_header,
+    first_and_last_place_of_a_header, guid_tables_read,
 };
 use crate::partition_tables::guid_header::{SECTOR_SIZES, is_marked_at};
+use crate::partition_tables::marks::from_the_start_to_the_end;
 
 pub struct EverythingListed {
     pub partitions: ChargedList<ObjectWindow>,
@@ -98,11 +99,16 @@ pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputErro
 }
 
 pub fn holds_a_guid_header(disk: &Object<'_>, tables: TablesToRead) -> Result<bool, InputError> {
-    for sector_size in SECTOR_SIZES {
-        for place in places_of_a_header(disk, tables, sector_size)? {
-            if is_marked_at(disk, place.saturating_mul(sector_size))? {
-                return Ok(true);
-            }
+    let places = SECTOR_SIZES
+        .into_iter()
+        .flat_map(|sector_size| {
+            first_and_last_place_of_a_header(disk, tables, sector_size)
+                .map(|place| place.saturating_mul(sector_size))
+        })
+        .collect();
+    for place in from_the_start_to_the_end(places) {
+        if is_marked_at(disk, place)? {
+            return Ok(true);
         }
     }
     Ok(false)

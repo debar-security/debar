@@ -501,7 +501,7 @@ impl<'o> Walking<'o> {
             within_the_solid_blocks,
             state_charged,
             context.regenerated_reading(),
-        )?)))
+        ))))
     }
 }
 

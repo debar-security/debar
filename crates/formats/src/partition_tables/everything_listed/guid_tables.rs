@@ -11,24 +11,33 @@ struct HeadersFound {
     one_is_whole: bool,
 }
 
-pub fn places_of_a_header(
+pub fn first_and_last_place_of_a_header(
     disk: &Object<'_>,
     tables: TablesToRead,
     sector_size: u64,
-) -> Result<[u64; 4], InputError> {
+) -> [u64; 2] {
     let last = disk
         .length()
         .checked_div(sector_size)
         .unwrap_or_default()
         .saturating_sub(1);
-    let stated_by = |place: u64| {
-        GuidHeader::at(disk, place.saturating_mul(sector_size))
-            .map(|header| header.map_or(place, |header| header.other_place))
-    };
     let first = match tables {
         TablesToRead::OnTheWholeDisk => 1,
         TablesToRead::AtItsEnd => last,
     };
+    [first, last]
+}
+
+fn places_of_a_header(
+    disk: &Object<'_>,
+    tables: TablesToRead,
+    sector_size: u64,
+) -> Result<[u64; 4], InputError> {
+    let stated_by = |place: u64| {
+        GuidHeader::at(disk, place.saturating_mul(sector_size))
+            .map(|header| header.map_or(place, |header| header.other_place))
+    };
+    let [first, last] = first_and_last_place_of_a_header(disk, tables, sector_size);
     Ok([first, last, stated_by(first)?, stated_by(last)?])
 }
 

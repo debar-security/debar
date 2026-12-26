@@ -180,21 +180,21 @@ impl<'o> FolderBytes<'o> {
         source: FolderSource,
         reading: Reading,
         decoder_memory: DecoderMemory,
-    ) -> Result<Self, InputError> {
-        Ok(match source {
+    ) -> Self {
+        match source {
             FolderSource::OneCoder(source) => Self::OneCoder(Box::new(CoderBytes::new(
                 archive,
                 source,
                 reading,
                 decoder_memory,
-            )?)),
+            ))),
             FolderSource::FourStreams(source) => Self::FourStreams(Box::new(FourStreamBytes::new(
                 archive,
                 source,
                 reading,
                 decoder_memory,
             ))),
-        })
+        }
     }
 
     pub fn ending(&self) -> Ending {

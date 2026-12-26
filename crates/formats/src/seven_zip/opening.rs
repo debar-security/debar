@@ -336,7 +336,7 @@ fn encoded_header(
         source,
         Reading::First,
         decoder_memory.clone(),
-    )?
+    )
     .accounting_for_its_end_through(read_apart);
     let mut decoded = Vec::new();
     while bytes.pull(&mut decoded)? {}

@@ -7,7 +7,10 @@ use acceptance::lzx_compression::{
 };
 
 use super::rar_archive::{Entry, Format, rar_archive};
-use super::{BitWriter, HeaderLengths, canonical, code_length_lengths, dynamic_header};
+use super::{
+    BitWriter, HeaderLengths, RUN_CODE_LENGTH_CODES, canonical, code_length_lengths,
+    dynamic_header, empty_dynamic_blocks,
+};
 use super::{rar3_compression, rar5_compression, rar20_compression};
 
 const SMALL_WINDOW_BITS: u32 = 15;
@@ -23,6 +26,7 @@ const OFFSET_IN_A_FILE_ENTRY: usize = 4;
 const DEFLATE_LITERAL_SYMBOLS: usize = 286;
 const DEFLATE_DISTANCE_SYMBOLS: usize = 30;
 const END_OF_BLOCK: usize = 256;
+const PACKED_BYTES_OF_EMPTY_BLOCKS: usize = 30_000;
 const RAR3_MAIN: usize = 299;
 const RAR3_DISTANCES: usize = 60;
 const RAR3_LOW_DISTANCES: usize = 17;
@@ -304,14 +308,14 @@ fn mszip_of_literals(literal: Vec<u8>, frames: usize) -> Vec<u8> {
     })
 }
 
-pub fn mszip_literals_of_the_shortest_codes() -> Vec<u8> {
+pub fn mszip_literals_of_the_shortest_codes(frames: usize) -> Vec<u8> {
     let literal = code_of(&[(1, 1), (2, 2), (END_OF_BLOCK, 2)], END_OF_BLOCK + 1);
-    mszip_of_literals(literal, 8)
+    mszip_of_literals(literal, frames)
 }
 
-pub fn mszip_literals_of_the_longest_codes() -> Vec<u8> {
+pub fn mszip_literals_of_the_longest_codes(frames: usize) -> Vec<u8> {
     let literal = complete_code(&[1, 2, END_OF_BLOCK], DEFLATE_LITERAL_SYMBOLS, 15);
-    mszip_of_literals(literal, 3)
+    mszip_of_literals(literal, frames)
 }
 
 fn mszip_of_repeats(literal: Vec<u8>, length: usize, frames: usize) -> Vec<u8> {
@@ -337,24 +341,24 @@ fn short_codes_of_a_match_of(length: usize) -> Vec<u8> {
     code_of(&[(0, 2), (END_OF_BLOCK, 2), (symbol, 1)], symbol + 1)
 }
 
-pub fn mszip_repeats_of_three_bytes() -> Vec<u8> {
-    mszip_of_repeats(short_codes_of_a_match_of(3), 3, 8)
+pub fn mszip_repeats_of_three_bytes(frames: usize) -> Vec<u8> {
+    mszip_of_repeats(short_codes_of_a_match_of(3), 3, frames)
 }
 
-pub fn mszip_repeats_of_eight_bytes() -> Vec<u8> {
-    mszip_of_repeats(short_codes_of_a_match_of(8), 8, 16)
+pub fn mszip_repeats_of_eight_bytes(frames: usize) -> Vec<u8> {
+    mszip_of_repeats(short_codes_of_a_match_of(8), 8, frames)
 }
 
-pub fn mszip_repeats_of_the_longest_codes() -> Vec<u8> {
+pub fn mszip_repeats_of_the_longest_codes(frames: usize) -> Vec<u8> {
     let literal = complete_code(
         &[0, END_OF_BLOCK, END_OF_BLOCK + 1],
         DEFLATE_LITERAL_SYMBOLS,
         15,
     );
-    mszip_of_repeats(literal, 3, 4)
+    mszip_of_repeats(literal, 3, frames)
 }
 
-fn mszip_of_far_matches(distance_symbol: usize) -> Vec<u8> {
+fn mszip_of_far_matches(distance_symbol: usize, frames: usize) -> Vec<u8> {
     let codes = DeflateCodes {
         literal: complete_code(
             &[1, END_OF_BLOCK, END_OF_BLOCK + 1],
@@ -364,7 +368,7 @@ fn mszip_of_far_matches(distance_symbol: usize) -> Vec<u8> {
         distance: complete_code(&[0, distance_symbol], DEFLATE_DISTANCE_SYMBOLS, 15),
     };
     let extra = u32::try_from(distance_symbol / 2 - 1).unwrap();
-    codes.mszip(4, |writer, literals, distances| {
+    codes.mszip(frames, |writer, literals, distances| {
         let half = BLOCK_BYTES / 2;
         for _ in 0..half {
             writer.code(literals[1]);
@@ -383,12 +387,127 @@ fn mszip_of_far_matches(distance_symbol: usize) -> Vec<u8> {
     })
 }
 
-pub fn mszip_near_matches_of_the_longest_codes() -> Vec<u8> {
-    mszip_of_far_matches(6)
+pub fn mszip_near_matches_of_the_longest_codes(frames: usize) -> Vec<u8> {
+    mszip_of_far_matches(6, frames)
 }
 
-pub fn mszip_far_matches_of_the_longest_codes() -> Vec<u8> {
-    mszip_of_far_matches(26)
+pub fn mszip_far_matches_of_the_longest_codes(frames: usize) -> Vec<u8> {
+    mszip_of_far_matches(26, frames)
+}
+
+fn mszip_after(frames: usize, blocks: impl Fn(&mut BitWriter)) -> Vec<u8> {
+    let mut writer = BitWriter::raw();
+    while writer.bytes.len() < PACKED_BYTES_OF_EMPTY_BLOCKS {
+        blocks(&mut writer);
+    }
+    fixed_block_filling_a_frame(&mut writer);
+    writer.align();
+    let frame = [b"CK".as_slice(), &writer.bytes].concat();
+    last_byte_of_frames(Compression::Mszip, vec![frame; frames])
+}
+
+fn fixed_codes() -> Vec<(u32, u32)> {
+    let lengths: Vec<u8> = [(144, 8), (112, 9), (24, 7), (8, 8)]
+        .into_iter()
+        .flat_map(|(symbols, bits)| repeat_n(bits, symbols))
+        .collect();
+    canonical(&lengths)
+}
+
+fn fixed_block_filling_a_frame(writer: &mut BitWriter) {
+    const LONGEST: usize = 258;
+    const SYMBOL_OF_THE_LONGEST: usize = 285;
+    let codes = fixed_codes();
+    writer.put(0b011, 3);
+    for _ in 0..BLOCK_BYTES % LONGEST {
+        writer.code(codes[0]);
+    }
+    for _ in 0..BLOCK_BYTES / LONGEST {
+        writer.code(codes[SYMBOL_OF_THE_LONGEST]);
+        writer.put(0, 5);
+    }
+    writer.code(codes[END_OF_BLOCK]);
+}
+
+pub fn mszip_empty_fixed_blocks(frames: usize) -> Vec<u8> {
+    let codes = fixed_codes();
+    mszip_after(frames, |writer| {
+        writer.put(0b010, 3);
+        writer.code(codes[END_OF_BLOCK]);
+    })
+}
+
+pub fn mszip_empty_stored_blocks(frames: usize) -> Vec<u8> {
+    mszip_after(frames, |writer| {
+        writer.put(0, 3);
+        writer.align();
+        writer.put(0, 16);
+        writer.put(0xffff, 16);
+    })
+}
+
+pub fn mszip_empty_blocks_of_codes_in_runs(frames: usize) -> Vec<u8> {
+    mszip_after(frames, |writer| {
+        empty_dynamic_blocks(
+            writer,
+            1,
+            false,
+            &RUN_CODE_LENGTH_CODES,
+            HeaderLengths::InRuns,
+        );
+    })
+}
+
+pub fn mszip_empty_blocks_of_codes_one_by_one(frames: usize) -> Vec<u8> {
+    let literal = complete_code(&[END_OF_BLOCK], DEFLATE_LITERAL_SYMBOLS, 15);
+    let distance = complete_code(&[0], DEFLATE_DISTANCE_SYMBOLS, 15);
+    let every_length: Vec<(usize, u8)> = (0..16).map(|length| (length, 4)).collect();
+    let codes = canonical(&literal);
+    mszip_after(frames, |writer| {
+        dynamic_header(
+            writer,
+            false,
+            &literal,
+            &distance,
+            &code_length_lengths(&every_length),
+            HeaderLengths::EachCoded,
+        );
+        writer.code(codes[END_OF_BLOCK]);
+    })
+}
+
+pub fn mszip_literals_of_the_fixed_codes(frames: usize) -> Vec<u8> {
+    let codes = fixed_codes();
+    let mut writer = BitWriter::raw();
+    writer.put(0b011, 3);
+    for at in 0..BLOCK_BYTES {
+        writer.code(codes[drawn(at) & 0x7f]);
+    }
+    writer.code(codes[END_OF_BLOCK]);
+    writer.align();
+    let frame = [b"CK".as_slice(), &writer.bytes].concat();
+    last_byte_of_frames(Compression::Mszip, vec![frame; frames])
+}
+
+pub fn mszip_stored_blocks_of_one_byte(frames: usize) -> Vec<u8> {
+    const STORED: usize = 6000;
+    let mut writer = BitWriter::raw();
+    for _ in 0..STORED {
+        writer.put(0, 3);
+        writer.align();
+        writer.put(1, 16);
+        writer.put(0xfffe, 16);
+        writer.put(u32::from(b'A'), 8);
+    }
+    let codes = fixed_codes();
+    writer.put(0b011, 3);
+    for _ in STORED..BLOCK_BYTES {
+        writer.code(codes[0]);
+    }
+    writer.code(codes[END_OF_BLOCK]);
+    writer.align();
+    let frame = [b"CK".as_slice(), &writer.bytes].concat();
+    last_byte_of_frames(Compression::Mszip, vec![frame; frames])
 }
 
 fn rar4_entry(contents: &[u8], packed: Vec<u8>, version: u8) -> Vec<u8> {

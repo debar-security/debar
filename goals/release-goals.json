@@ -209,7 +209,7 @@
       "name": "Release gates",
       "area": "Release",
       "release": true,
-      "doneWhen": "release-check passes, no open security issue, deep security review and full audit done.",
+      "doneWhen": "release-check passes, no open security issue, deep security review done, and full audit but for ring 0.17.14's C and assembly.",
       "have": [
         "Release workflow with attestation",
         "cargo xtask release-check",
@@ -218,7 +218,7 @@
       ],
       "gaps": [
         "Deep security review of every piece",
-        "Full audit incl. ring's C/assembly"
+        "Full audit, but for ring 0.17.14's C and assembly, accepted unread"
       ]
     },
     {

@@ -1,0 +1,341 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::io::Write as _;
+use std::path::Path;
+use std::process::Command;
+
+use acceptance::{
+    CompiledImage, compile, instruction_counter, lowercase_hex, release_binaries, run,
+    scratch_directory, write_file,
+};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use serde_json::Value;
+
+const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
+const BYTES_PASSED_ON: usize = 4 << 20;
+
+fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn pdf_attaching(filters: &str, data: &[u8]) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /EmbeddedFile /Filter [{filters}] /Length {} >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    pdf.extend_from_slice(data);
+    pdf.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<<>>\n%%EOF\n");
+    pdf
+}
+
+fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
+fn instructions_to_scan(image: &Path, input: &Path, into: &Path) -> u64 {
+    let profile = into.join("callgrind.out");
+    let output = instruction_counter("callgrind")
+        .arg(format!("--callgrind-out-file={}", profile.display()))
+        .arg(&release_binaries().unwrap().debar)
+        .args(["scan", "--confinement.required=false", "--image"])
+        .arg(image)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(!output.stdout.is_empty(), "the scan wrote no result");
+    let text = std::fs::read_to_string(&profile).unwrap();
+    text.lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap()
+}
+
+fn image_matching_nothing(directory: &Path) -> CompiledImage {
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let absent = format!("Test.Absent:0:*:{}\n", lowercase_hex(b"debar measurement"));
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), absent.as_bytes()).unwrap();
+    compile(&databases, directory, "loose").unwrap()
+}
+
+fn too_costly_for_their_charge(
+    documents: &[(&str, Vec<u8>)],
+    image: &Path,
+    directory: &Path,
+) -> Vec<String> {
+    let input = directory.join("scanned.pdf");
+    write_file(&input, &pdf_attaching("/FlateDecode", &zlib(b""))).unwrap();
+    let started = instructions_to_scan(image, &input, directory);
+    let mut too_costly = Vec::new();
+    for (name, document) in documents {
+        write_file(&input, document).unwrap();
+        let spent = instructions_to_scan(image, &input, directory).saturating_sub(started);
+        let charged = work_units_to_scan(image, &input);
+        let paid_for = charged
+            .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
+            .saturating_mul(MOST_WORK_DONE_FOR_THE_WORK_CHARGED);
+        let line = format!("{name}: {spent} instructions for {charged} units");
+        println!("{line}");
+        if spent > paid_for {
+            too_costly.push(line);
+        }
+    }
+    too_costly
+}
+
+fn repeated(count: usize, object: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for number in 1..=count {
+        pdf.extend_from_slice(&object(number));
+    }
+    pdf.extend_from_slice(b"\ntrailer\n<<>>\n%%EOF\n");
+    pdf
+}
+
+fn attached(number: usize, keys: &str, data: &[u8]) -> Vec<u8> {
+    let mut object =
+        format!("{number} 0 obj\n<< /Type /EmbeddedFile {keys} >>\nstream\n").into_bytes();
+    object.extend_from_slice(data);
+    object.extend_from_slice(b"\nendstream\nendobj\n");
+    object
+}
+
+fn documents_costly_by_their_objects() -> Vec<(&'static str, Vec<u8>)> {
+    let members = (0..2_000_usize).fold(String::new(), |members, at| {
+        members + &format!("{} {at} ", at.saturating_add(10))
+    });
+    let object_stream = [members.as_bytes(), &[b'1'; 4_000]].concat();
+    let listed = (0..20_000_usize).fold(String::new(), |listed, row| {
+        listed + &format!("{:010} 00000 n \n", row.saturating_mul(7))
+    });
+    vec![
+        (
+            "heads of objects",
+            repeated(20_000, |number| format!("{number} 0 obj ").into_bytes()),
+        ),
+        (
+            "heads behind comments",
+            repeated(20_000, |number| format!("{number} % \n0 obj ").into_bytes()),
+        ),
+        (
+            "objects inside a string that never ends",
+            repeated(5_000, |_| b"9 0 obj << /X (endobj\n".to_vec()),
+        ),
+        (
+            "streams that never end",
+            repeated(5_000, |number| {
+                format!("{number} 0 obj<</Filter/AHx>>stream\n4").into_bytes()
+            }),
+        ),
+        (
+            "lengths by reference",
+            repeated(1_500, |number| {
+                attached(number, "/Length 1 0 R /Filter /AHx", b"41>")
+            }),
+        ),
+        (
+            "every object of one number",
+            repeated(1_500, |number| {
+                format!("7 0 obj {number} endobj\n").into_bytes()
+            })
+            .into_iter()
+            .chain(attached(8, "/Length 7 0 R /Filter /FlateDecode", b"x"))
+            .collect(),
+        ),
+        (
+            "members of object streams",
+            repeated(20, |number| {
+                attached(
+                    number,
+                    &format!(
+                        "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
+                        members.len()
+                    ),
+                    &zlib(&object_stream),
+                )
+            }),
+        ),
+        (
+            "rows of a table",
+            repeated(1, |_| {
+                format!("1 0 obj << /EF 2 0 R >> endobj\nxref\n0 20000\n{listed}").into_bytes()
+            }),
+        ),
+        (
+            "brackets that never close",
+            repeated(1, |_| {
+                [b"1 0 obj << /A ".as_slice(), &b"[ ".repeat(60_000)].concat()
+            }),
+        ),
+    ]
+}
+
+fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
+    const IMAGE: &str = "8 0 obj<</Subtype/Image/Length 1>>stream\na\nendstream endobj\n";
+    let files =
+        (9..30_000_usize).fold(String::new(), |files, file| files + &format!("{file} 0 R "));
+    let counts = "5 0 ".repeat(8_000);
+    let counts_of_one_number = attached(
+        1,
+        &format!(
+            "/Type /ObjStm /N 8000 /First {} /Filter /FlateDecode",
+            counts.len()
+        ),
+        &zlib(&[counts.as_bytes(), b"7"].concat()),
+    );
+    let nothing_compressed = zlib(b"");
+    let shorter_lengths = (0..15_usize).fold(String::new(), |lengths, length| {
+        lengths
+            + &format!(
+                "7 0 obj {} endobj\n",
+                length.saturating_mul(150).saturating_add(9)
+            )
+    });
+    let text = b"some text ".repeat(300);
+    vec![
+        (
+            "files attached by one list",
+            repeated(1, |_| {
+                format!("{IMAGE}1 0 obj << /EF [ {files} ] >> endobj\n").into_bytes()
+            }),
+        ),
+        (
+            "files attached one by one",
+            repeated(20_000, |file| {
+                let image = if file == 1 { IMAGE } else { "" };
+                format!("{image}/EF {} 0 R ", file.saturating_add(9)).into_bytes()
+            }),
+        ),
+        (
+            "lengths held by members of one number",
+            repeated(500, |number| {
+                if number == 1 {
+                    counts_of_one_number.clone()
+                } else {
+                    b"9 0 obj<</Length 5 0 R/Filter/Fl>>stream\nx\nendstream endobj\n".to_vec()
+                }
+            }),
+        ),
+        (
+            "streams that hold nothing",
+            repeated(1_500, |number| {
+                attached(number, "/Filter /FlateDecode", &nothing_compressed)
+            }),
+        ),
+        (
+            "streams with shorter lengths",
+            [
+                repeated(60, |number| {
+                    attached(number.saturating_add(9), "/Length 7 0 R", &text)
+                }),
+                shorter_lengths.into_bytes(),
+            ]
+            .concat(),
+        ),
+    ]
+}
+
+fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
+    let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
+    let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
+    let rows = zlib(&vec![0; 1 << 20]);
+    let outgrowing = zlib(&vec![b' '; 2 * BYTES_PASSED_ON]);
+    let runs = zlib(&b"\x81a".repeat(1 << 18));
+    vec![
+        (
+            "small streams",
+            repeated(500, |number| {
+                attached(number, "/Filter /FlateDecode", &zlib(b"a"))
+            }),
+        ),
+        (
+            "streams that outgrow the memory for more content",
+            repeated(24, |number| attached(number, "/Filter 99 0 R", &outgrowing))
+                .into_iter()
+                .chain(*b"99 0 obj /FlateDecode endobj\n")
+                .collect(),
+        ),
+        (
+            "filters in a chain",
+            repeated(200, |number| {
+                attached(number, &six_filters, &inflated_six_times)
+            }),
+        ),
+        (
+            "predictions of short rows",
+            repeated(1, |number| {
+                attached(
+                    number,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>",
+                    &rows,
+                )
+            }),
+        ),
+        (
+            "predictions of a picture",
+            repeated(1, |number| {
+                attached(
+                    number,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 1 >>",
+                    &rows,
+                )
+            }),
+        ),
+        (
+            "repeated runs",
+            repeated(1, |number| {
+                attached(number, "/Filter [/FlateDecode /RunLengthDecode]", &runs)
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged() {
+    let directory = scratch_directory("pdf-shape-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
+    let documents = [
+        documents_costly_by_their_objects(),
+        documents_costly_by_what_they_refer_to(),
+        documents_costly_by_their_filters(),
+    ]
+    .concat();
+    let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
+    assert_eq!(too_costly, Vec::<String>::new());
+}
+
+#[test]
+fn bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_are_charged() {
+    let directory = scratch_directory("pdf-filter-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
+    let spaces = zlib(&vec![b' '; BYTES_PASSED_ON]);
+    let zeros = zlib(&vec![0; BYTES_PASSED_ON]);
+    let chains = [
+        ("/FlateDecode /ASCIIHexDecode", spaces.clone()),
+        ("/FlateDecode /ASCII85Decode", spaces.clone()),
+        ("/FlateDecode /FlateDecode /ASCII85Decode", zlib(&spaces)),
+        ("/FlateDecode /LZWDecode", zeros.clone()),
+        ("/FlateDecode /FlateDecode", zeros),
+    ];
+    let documents = chains.map(|(filters, data)| (filters, pdf_attaching(filters, &data)));
+    let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
+    assert_eq!(too_costly, Vec::<String>::new());
+}

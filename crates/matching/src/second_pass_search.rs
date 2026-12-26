@@ -280,8 +280,9 @@ impl SecondPassSearch {
             .map(|anchor| bucket_of(anchor.lowered_prefix, bucket_bits))
             .enumerate()
             .peekable();
-        let mut bucket_starts = Vec::new();
-        for bucket in 0..=1u32 << bucket_bits {
+        let buckets = 0..=1u32 << bucket_bits;
+        let mut bucket_starts = Vec::with_capacity(buckets.clone().count());
+        for bucket in buckets {
             while placed
                 .next_if(|(_, placed_in)| *placed_in < bucket)
                 .is_some()

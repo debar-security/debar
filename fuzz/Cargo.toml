@@ -652,6 +652,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "install_shield_files"
+path = "../crates/formats/fuzz_targets/install_shield_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "onenote_sections"
 path = "../crates/formats/fuzz_targets/onenote_sections.rs"
 test = false
@@ -682,6 +689,20 @@ bench = false
 [[bin]]
 name = "tnef_files"
 path = "../crates/formats/fuzz_targets/tnef_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "binhex_files"
+path = "../crates/formats/fuzz_targets/binhex_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "symbian_files"
+path = "../crates/formats/fuzz_targets/symbian_files.rs"
 test = false
 doc = false
 bench = false

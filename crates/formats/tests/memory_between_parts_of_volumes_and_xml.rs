@@ -25,6 +25,9 @@ mod prefix_code_lengths;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
+#[path = "modules/walked_between_parts.rs"]
+#[allow(dead_code)]
+mod walked_between_parts;
 #[path = "../../../acceptance/src/xar_archive.rs"]
 #[allow(dead_code)]
 mod xar_archive;
@@ -35,324 +38,37 @@ mod xml_document;
 #[allow(dead_code)]
 mod xz_files;
 
-use std::alloc::System;
-use std::cell::Cell;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
-use cap::Cap;
 use debar_formats::{
-    BoundedMemory, ByteStore, CharacterReferences, ContextOfTheObject,
-    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, EXCEL_XML_DOCUMENTS, FormatModule,
-    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, ModuleContext, ModuleOutput,
-    Object, PartBytes, PartOutcome, ProducedBytesHeld, Production, Reached, Regenerable, Room,
-    Settlement, StoreError, StoreFault, UDF_IMAGES, WORD_XML_DOCUMENTS, WorkBeyondTheReference,
+    BoundedMemory, CharacterReferences, ContentBeingScanned, EXCEL_XML_DOCUMENTS,
+    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, UDF_IMAGES, WORD_XML_DOCUMENTS,
     XAR_ARCHIVES, XML_DATA_PACKAGES, links_in,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
 use hfs_plus_volume::{
     File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
     hfs_plus_volume,
 };
-use iso_9660_image::{OrderOnTheDisc, a_disc_of};
+use iso_9660_image::{
+    Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, OrderOnTheDisc, SECTOR_BYTES, a_disc_of,
+    iso_9660_image,
+};
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
-use udf_image::{Form, UdfFile, UdfNode, Volume, udf_image};
+use udf_image::{
+    Extent, Form, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image, udf_volume_put_on,
+};
+use walked_between_parts::{
+    ALLOCATOR, HELD_OUTSIDE_EVERY_BOUND, Module, PartSeen, Walked, measured_alone,
+    walked_with_its_accounts_within_each, walked_within,
+};
 use xml_document::{LANGUAGES, Language, base64};
 
-#[global_allocator]
-static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
-static MEASURED_ALONE: Mutex<()> = Mutex::new(());
-
-const HELD_OUTSIDE_EVERY_BOUND: usize = 4096;
 const DEFAULT_READING: u64 = 40 * 1024 * 1024;
 const DEFAULT_EXTRA_CONTENT: u64 = 4 * 1024 * 1024;
 const LEVELS_NESTED: u64 = 17;
 const NO_ROOM: Limit = Limit::RegeneratedReadingMemory;
-const MOST_PARTS: usize = 50_000;
-const MOST_LIMITS: usize = 64;
 const MARK_OF_A_DISC: Option<u64> = Some(32_768);
 const LINKS_ARE_SOUGHT_IN: usize = 100 * 1024;
-
-struct KeepingStore(Rc<Cell<usize>>);
-
-struct Kept {
-    bytes: Vec<u8>,
-    held: Rc<Cell<usize>>,
-}
-
-const HELD_FOR_A_UNIT: usize = size_of::<Kept>() + 2 * size_of::<usize>();
-
-impl ByteStore for KeepingStore {
-    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        Ok(Box::new(Kept {
-            bytes: Vec::new(),
-            held: self.0.clone(),
-        }))
-    }
-
-    fn memory_it_can_give_back(&self) -> u64 {
-        0
-    }
-
-    fn give_back_memory(&self, _bytes: u64) {}
-}
-
-impl Production for Kept {
-    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn length(&self) -> u64 {
-        self.bytes.as_slice().length()
-    }
-
-    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.bytes.as_slice().read_at(offset, into)
-    }
-
-    fn kept_whole(&self) -> Result<(), &StoreFault> {
-        Ok(())
-    }
-
-    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
-        let bytes = self.bytes.into_boxed_slice().into_vec();
-        self.held
-            .set(self.held.get() + bytes.capacity() + HELD_FOR_A_UNIT);
-        Rc::new(KeptUnit {
-            bytes,
-            held: self.held,
-        })
-    }
-}
-
-struct KeptUnit {
-    bytes: Vec<u8>,
-    held: Rc<Cell<usize>>,
-}
-
-impl Drop for KeptUnit {
-    fn drop(&mut self) {
-        self.held
-            .set(self.held.get() - self.bytes.capacity() - HELD_FOR_A_UNIT);
-    }
-}
-
-impl ObjectBytes for KeptUnit {
-    fn length(&self) -> u64 {
-        self.bytes.as_slice().length()
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.bytes.as_slice().read_at(offset, into)
-    }
-}
-
-struct Beyond(WorkMeter);
-
-impl WorkBeyondTheReference for Beyond {
-    fn meter(&self) -> WorkMeter {
-        self.0.clone()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct PartSeen {
-    length: usize,
-    digest: u64,
-}
-
-impl PartSeen {
-    fn of(bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        Self {
-            length: bytes.len(),
-            digest: hasher.finish(),
-        }
-    }
-}
-
-type Module = (&'static dyn FormatModule, ObjectKind, Option<u64>);
-
-struct Walked {
-    most_uncharged: usize,
-    most_charged_to_the_reading: u64,
-    most_charged_to_the_extra: u64,
-    parts: Vec<PartSeen>,
-    limits: Vec<Limit>,
-    most_state_beyond_what_was_stated: usize,
-}
-
-impl Walked {
-    fn named(&mut self, refusals: Vec<Reached>) {
-        for refusal in refusals {
-            let limit = match refusal {
-                Reached::Alerting(limit)
-                | Reached::Silently(limit)
-                | Reached::CuttingShort(limit)
-                | Reached::BeyondTheReference(limit)
-                | Reached::ByTheReferenceAlone(limit)
-                | Reached::DecliningTrust(limit) => limit,
-            };
-            if !self.limits.contains(&limit) {
-                self.limits.push(limit);
-            }
-        }
-    }
-
-    fn holds_only_what_it_charges(&self, name: &str) {
-        assert!(
-            self.most_uncharged <= HELD_OUTSIDE_EVERY_BOUND,
-            "{name}: {} bytes held between two parts are in no bound",
-            self.most_uncharged,
-        );
-        assert_eq!(self.most_state_beyond_what_was_stated, 0, "{name}");
-    }
-
-    fn holds(&self, contents: &[u8]) -> bool {
-        self.parts.contains(&PartSeen::of(contents))
-    }
-}
-
-fn measured_alone() -> MutexGuard<'static, ()> {
-    MEASURED_ALONE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-fn opened_alone(kind: ObjectKind) -> ContextOfTheObject {
-    ContextOfTheObject {
-        room: Room {
-            scan_time_spent: false,
-            largest_file: None,
-            scan_bytes_left: None,
-            files_left: None,
-        },
-        room_to_produce: u64::MAX,
-        most_files: None,
-        deepest_level: 16,
-        most_decoded_script_bytes: None,
-        largest_page_normalised: None,
-        largest_page_without_tags: None,
-        largest_text_normalised: None,
-        largest_vba_module: None,
-        deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-        largest_decoder_history: 1 << 30,
-        found_inside_another: false,
-        facts_wanted: false,
-        records_wanted: false,
-        current_kind: kind,
-        text_normalised_in_pieces_of: None,
-    }
-}
-
-fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
-    let unread = ALLOCATOR.allocated();
-    let half = part.length() / 2;
-    let mut some = [0u8; 16];
-    let wanted = usize::try_from(part.length() - half)
-        .unwrap()
-        .min(some.len());
-    part.read_at(half, &mut some[..wanted]).unwrap();
-    let state = ALLOCATOR.allocated().saturating_sub(unread);
-    state.saturating_sub(usize::try_from(part.most_reading_state_bytes()).unwrap())
-}
-
-fn walked_within((module, kind, mark): Module, file: Vec<u8>, most: Option<u64>) -> Walked {
-    let work = WorkMeter::unlimited();
-    let beyond = Beyond(WorkMeter::unlimited());
-    let kept = Rc::new(Cell::new(0));
-    let store = KeepingStore(kept.clone());
-    let decoders = DecoderHistoryHeld::default();
-    let reading = BoundedMemory::bounded_by(most);
-    let extra = BoundedMemory::bounded_by(most);
-    let held = ProducedBytesHeld::default();
-    let context = |last_part: Option<PartOutcome>| {
-        ModuleContext::new(
-            opened_alone(kind),
-            last_part,
-            work.clone(),
-            &held,
-            &decoders,
-            &reading,
-        )
-        .keeping_produced_bytes_in(&store)
-        .keeping_bytes_beyond_the_reference_in(&store)
-        .reading_beyond_the_reference_within(extra.clone())
-        .metering_work_beyond_the_reference_by(&beyond)
-    };
-    let stored = file.clone();
-    let mut object = Object::held(file, work.clone());
-    object.note_the_mark_it_was_recognised_by(mark);
-    let mut walked = Walked {
-        most_uncharged: 0,
-        most_charged_to_the_reading: 0,
-        most_charged_to_the_extra: 0,
-        parts: Vec::with_capacity(MOST_PARTS),
-        limits: Vec::with_capacity(MOST_LIMITS),
-        most_state_beyond_what_was_stated: 0,
-    };
-    let before = ALLOCATOR.allocated();
-    let mut opening = context(None);
-    let mut source = module.open(object, &mut opening).unwrap();
-    walked.named(opening.into_refusals());
-    loop {
-        let last_part = (!walked.parts.is_empty()).then_some(PartOutcome::Scanned);
-        let mut asked = context(last_part);
-        let output = source.next(&mut asked).unwrap();
-        walked.named(asked.into_refusals());
-        let charged = reading.held() + decoders.bytes() + held.bytes() + extra.held();
-        let accounted = before + usize::try_from(charged).unwrap() + kept.get();
-        let live = ALLOCATOR.allocated();
-        let part = match output {
-            None => break,
-            Some(
-                ModuleOutput::Part(part)
-                | ModuleOutput::Settling {
-                    settlement: Settlement::Part(part),
-                    ..
-                },
-            ) => part,
-            Some(_) => continue,
-        };
-        walked.most_uncharged = walked.most_uncharged.max(live.saturating_sub(accounted));
-        walked.most_charged_to_the_reading = walked.most_charged_to_the_reading.max(reading.held());
-        walked.most_charged_to_the_extra = walked.most_charged_to_the_extra.max(extra.held());
-        walked.parts.push(match part.bytes {
-            PartBytes::Window { offset, length } => {
-                let start = usize::try_from(offset).unwrap();
-                let end = start + usize::try_from(length).unwrap();
-                PartSeen::of(&stored[start..end])
-            }
-            PartBytes::Produced(bytes) => PartSeen::of(&bytes),
-            PartBytes::HeldElsewhere {
-                bytes,
-                offset,
-                length,
-            } => seen_in(&*bytes, offset, length),
-            PartBytes::Regenerable(part) => {
-                walked.most_state_beyond_what_was_stated = walked
-                    .most_state_beyond_what_was_stated
-                    .max(state_beyond_what_is_stated(&*part));
-                seen_in(&*part, 0, part.length())
-            }
-            PartBytes::Kept(kept)
-            | PartBytes::Decoded { kept, .. }
-            | PartBytes::KeptCopy { kept, .. } => seen_in(&*kept, 0, kept.length()),
-        });
-    }
-    walked
-}
-
-fn seen_in(bytes: &(impl ObjectBytes + ?Sized), offset: u64, length: u64) -> PartSeen {
-    let mut whole = vec![0u8; usize::try_from(length).unwrap()];
-    bytes.read_at(offset, &mut whole).unwrap();
-    PartSeen::of(&whole)
-}
 
 fn text(name: usize, length: usize) -> Vec<u8> {
     (0u32..)
@@ -593,7 +309,7 @@ fn the_links_of_a_text_and_the_text_are_held_in_the_reading() {
         )
         .unwrap();
 
-        let held = ALLOCATOR.allocated() + LINKS_ARE_SOUGHT_IN - before;
+        let held = (ALLOCATOR.allocated() + LINKS_ARE_SOUGHT_IN).saturating_sub(before);
         let charged = usize::try_from(memory.held()).unwrap();
         assert!(held <= charged + HELD_OUTSIDE_EVERY_BOUND, "{piece}");
         assert!(links.had_room());
@@ -721,4 +437,250 @@ fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading_and
             walked.most_charged_to_the_extra,
         );
     }
+}
+
+fn every_part_left_out_is_named(name: &str, module: Module, file: &[u8], up_to: u64) {
+    let whole = walked_within(module, file.to_vec(), None);
+    for most in (0..up_to).step_by(16) {
+        let walked = walked_with_its_accounts_within_each(
+            module,
+            file.to_vec(),
+            [Some(most), None],
+            ContentBeingScanned::Required,
+        );
+        assert!(
+            walked.limits.contains(&NO_ROOM) || each_part_once(&walked) == each_part_once(&whole),
+            "{name} within {most}: {:?}",
+            walked.limits
+        );
+    }
+}
+
+#[test]
+fn contents_with_markup_inside_them_are_left_out_by_name_at_whatever_room() {
+    let _alone = measured_alone();
+    let held = Language::Word.holding(&text(1, 301));
+    let body = held.replace(
+        "</w:binData>",
+        &format!("<!--x-->{}</w:binData>", base64(&text(2, 302))),
+    );
+
+    every_part_left_out_is_named(
+        "markup inside contents",
+        xml_module(Language::Word),
+        &Language::Word.document(&body),
+        32 * 1024,
+    );
+}
+
+#[test]
+fn a_udf_image_no_file_of_which_is_listed_for_want_of_room_names_it() {
+    let _alone = measured_alone();
+
+    for most in (0..1024).step_by(8) {
+        let walked = walked_within(UDF, a_disc_of_udf_files(2, 5), Some(most));
+
+        assert!(
+            walked.limits.contains(&NO_ROOM),
+            "within {most}: {:?}",
+            walked.limits
+        );
+    }
+}
+
+fn a_disc_whose_second_tree_lists(nodes: Vec<Node>) -> Vec<u8> {
+    iso_9660_image(&Contents {
+        primary: vec![Node::file("FIRST", &text(1, 100))],
+        joliet: nodes,
+        ..Contents::default()
+    })
+}
+
+fn files_of_two_extents(files: usize) -> Vec<Node> {
+    let goes_on = Fields {
+        flags: GOES_ON,
+        ..Fields::default()
+    };
+    (0..files)
+        .flat_map(|nth| {
+            let name = format!("F{nth}");
+            [
+                Node::file_with(&name, &text(nth, 100), goes_on),
+                Node::file(&name, &text(nth, 100 + nth)),
+            ]
+        })
+        .collect()
+}
+
+fn a_disc_of_files_in_a_directory_the_reference_does_not_open() -> Vec<u8> {
+    const FLAGS_AND_UNIT_BEFORE_A_NAME: usize = 7;
+    let files = (0..40)
+        .map(|nth| Node::file(&format!("F{nth}"), &text(nth, 100 + nth)))
+        .collect();
+    let mut disc = iso_9660_image(&Contents {
+        primary: vec![Node::directory("INNER", files)],
+        ..Contents::default()
+    });
+    let name_at = disc
+        .windows(6)
+        .position(|bytes| bytes == b"\x05INNER")
+        .unwrap();
+    disc[name_at + 1 - FLAGS_AND_UNIT_BEFORE_A_NAME] = 1;
+    disc
+}
+
+fn packed_by_zisofs(contents: &[u8]) -> Vec<u8> {
+    let packed = xar_archive::zlib(contents).unwrap();
+    let length = u32::try_from(contents.len()).unwrap();
+    let ends_at = 24 + u32::try_from(packed.len()).unwrap();
+    [
+        b"\x37\xe4\x53\x96\xc9\xdb\xd6\x07".as_slice(),
+        &length.to_le_bytes(),
+        &[4, 15, 0, 0],
+        &24u32.to_le_bytes(),
+        &ends_at.to_le_bytes(),
+        &packed,
+    ]
+    .concat()
+}
+
+fn a_disc_of_packed_files() -> Vec<u8> {
+    let primary = (0..12)
+        .map(|nth| {
+            let packed = packed_by_zisofs(&text(nth, 1000 + nth));
+            Node::file(&format!("P{nth}"), &packed)
+        })
+        .collect();
+    iso_9660_image(&Contents {
+        primary,
+        ..Contents::default()
+    })
+}
+
+fn a_disc_with_a_udf_volume_beside(nodes: &[UdfNode]) -> Vec<u8> {
+    let disc = iso_9660_image(&Contents {
+        primary: vec![Node::file("FIRST", &text(1, 100))],
+        sectors_after_the_descriptors: 3,
+        ..Contents::default()
+    });
+    udf_volume_put_on(
+        &disc,
+        Volume::default(),
+        FIRST_DESCRIPTOR_AT + 2 * SECTOR_BYTES,
+        nodes,
+    )
+}
+
+fn udf_files(files: usize) -> Vec<UdfNode> {
+    (0..files)
+        .map(|nth| UdfNode::file(&format!("u{nth}"), &text(nth + 2, 100 + nth)))
+        .collect()
+}
+
+fn udf_files_one_of_which_lies_in_pieces() -> Vec<UdfNode> {
+    let in_pieces = UdfNode::File(UdfFile {
+        extents: vec![
+            Extent::Recorded(SECTOR_BYTES),
+            Extent::Hole(SECTOR_BYTES),
+            Extent::Recorded(100),
+        ],
+        ..UdfFile::new("pieces", &text(90, 2 * SECTOR_BYTES + 100))
+    });
+    let mut files = udf_files(12);
+    files.push(in_pieces);
+    files
+}
+
+fn a_udf_image_with_content_in_blocks_it_calls_free() -> Vec<u8> {
+    const PARTITION_AT: usize = 257 * SECTOR_BYTES;
+    const PARTITION_DESCRIPTOR_AT: usize = 131 * SECTOR_BYTES;
+    const BITMAP_BLOCK: usize = 127;
+    const SPACE_BITMAP: u16 = 264;
+    let mut disc = udf_image(
+        Volume {
+            reserve_sequence: false,
+            ..Volume::default()
+        },
+        &udf_files(1),
+    );
+    let mut bits = [0u8; 16];
+    for block in (40..BITMAP_BLOCK).step_by(2) {
+        bits[block / 8] |= 1 << (block % 8);
+        let at = PARTITION_AT + block * SECTOR_BYTES;
+        disc[at..at + 200].copy_from_slice(&text(block, 200));
+    }
+    let body = [&128u32.to_le_bytes()[..], &16u32.to_le_bytes(), &bits].concat();
+    let bitmap = tagged(SPACE_BITMAP, &body, BITMAP_BLOCK);
+    let at = PARTITION_AT + BITMAP_BLOCK * SECTOR_BYTES;
+    disc[at..at + bitmap.len()].copy_from_slice(&bitmap);
+    let partition = &mut disc[PARTITION_DESCRIPTOR_AT..][..SECTOR_BYTES];
+    partition[64..68].copy_from_slice(&2048u32.to_le_bytes());
+    partition[68..72].copy_from_slice(&127u32.to_le_bytes());
+    sealed_again(partition);
+    disc
+}
+
+#[test]
+fn a_file_of_a_disc_left_out_for_want_of_room_is_named_at_whatever_room() {
+    let _alone = measured_alone();
+    for (name, disc) in [
+        (
+            "one run",
+            a_disc_of_files_in_a_directory_the_reference_does_not_open(),
+        ),
+        (
+            "several runs",
+            a_disc_whose_second_tree_lists(files_of_two_extents(40)),
+        ),
+        ("packed", a_disc_of_packed_files()),
+        (
+            "udf beside",
+            a_disc_with_a_udf_volume_beside(&udf_files_one_of_which_lies_in_pieces()),
+        ),
+    ] {
+        every_part_left_out_is_named(name, ISO_9660, &disc, 24 * 1024);
+    }
+}
+
+#[test]
+fn a_file_of_a_udf_volume_left_out_for_want_of_room_is_named_at_whatever_room() {
+    let _alone = measured_alone();
+    let directories = (0..12)
+        .map(|nth| {
+            let file = UdfNode::file("held", &text(nth, 100 + nth));
+            UdfNode::directory(&format!("d{nth}"), vec![file])
+        })
+        .collect::<Vec<_>>();
+    let of = |nodes: Vec<UdfNode>| udf_image(Volume::default(), &nodes);
+    for (name, image) in [
+        ("directories", of(directories)),
+        ("in pieces", of(udf_files_one_of_which_lies_in_pieces())),
+        (
+            "content in free blocks",
+            a_udf_image_with_content_in_blocks_it_calls_free(),
+        ),
+    ] {
+        every_part_left_out_is_named(name, UDF, &image, 16 * 1024);
+    }
+}
+
+fn a_disc_of_directories(directories: usize) -> Vec<u8> {
+    let primary = (0..directories)
+        .map(|nth| Node::directory(&format!("D{nth:05}"), Vec::new()))
+        .chain([Node::file("LAST", &text(1, 100))])
+        .collect();
+    iso_9660_image(&Contents {
+        primary,
+        ..Contents::default()
+    })
+}
+
+#[test]
+fn the_directory_blocks_a_disc_was_seen_to_hold_are_held_in_the_reading() {
+    let _alone = measured_alone();
+
+    let walked = walked_within(ISO_9660, a_disc_of_directories(1000), None);
+
+    walked.holds_only_what_it_charges("directories");
+    assert!(walked.holds(&text(1, 100)));
 }

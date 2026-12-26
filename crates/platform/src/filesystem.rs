@@ -9,6 +9,7 @@ mod folders;
 mod free_space;
 mod memory_this_process_may_use;
 mod private_file;
+mod trusted_file;
 
 pub use folders::{
     FileIdentity, FilesystemIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError,
@@ -22,6 +23,7 @@ pub use memory_this_process_may_use::{
     MemoryLimitSetBy, MemoryLimitUnread, MemoryThisProcessMayUse, memory_this_process_may_use,
 };
 pub use private_file::{PrivateFileRefused, read_private_file};
+pub use trusted_file::{FileNotTrusted, read_file_no_other_user_may_write};
 
 #[derive(Debug)]
 pub struct FilesystemError {
@@ -224,25 +226,9 @@ impl fmt::Display for BoundedReadError {
 impl std::error::Error for BoundedReadError {}
 
 pub fn read_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, BoundedReadError> {
-    let unreadable = |reason| {
-        BoundedReadError::Unreadable(FilesystemError {
-            operation: Operation::Read,
-            path: path.to_path_buf(),
-            reason,
-        })
-    };
-    let file = File::open(path).map_err(unreadable)?;
-    let mut contents = Vec::new();
-    file.take(most_bytes.saturating_add(1))
-        .read_to_end(&mut contents)
-        .map_err(unreadable)?;
-    if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
-        return Err(BoundedReadError::LargerThan {
-            path: path.to_path_buf(),
-            most_bytes,
-        });
-    }
-    Ok(contents)
+    let file = File::open(path)
+        .map_err(|reason| BoundedReadError::Unreadable(failed(Operation::Read, path)(reason)))?;
+    contents_of_at_most(file, path, most_bytes)
 }
 
 pub fn read_regular_file_of_at_most(
@@ -267,10 +253,18 @@ pub fn read_regular_file_of_at_most(
             "not a regular file",
         )));
     }
+    contents_of_at_most(file, path, most_bytes)
+}
+
+fn contents_of_at_most(
+    file: File,
+    path: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
     let mut contents = Vec::new();
     file.take(most_bytes.saturating_add(1))
         .read_to_end(&mut contents)
-        .map_err(unreadable)?;
+        .map_err(|reason| BoundedReadError::Unreadable(failed(Operation::Read, path)(reason)))?;
     if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
         return Err(BoundedReadError::LargerThan {
             path: path.to_path_buf(),

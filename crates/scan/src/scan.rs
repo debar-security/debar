@@ -215,6 +215,26 @@ pub fn scan_for_a_comparison_report(
     )
 }
 
+fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<ObjectKind>)> {
+    match role {
+        PartRole::Child {
+            kind,
+            found_by: FoundBy::DebarAlone,
+        } => Some((Arrival::Part, kind)),
+        PartRole::OwnBytesOnlyBeyondTheReference => {
+            Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
+        }
+        PartRole::Child {
+            found_by: FoundBy::TheReference,
+            ..
+        }
+        | PartRole::ChildAnotherPartOpensAs { .. }
+        | PartRole::ReadingOfOtherParts { .. }
+        | PartRole::NormalisedChild
+        | PartRole::View { .. } => None,
+    }
+}
+
 fn scan_stopped_by(
     image: &Image<'_>,
     object: &dyn ObjectBytes,
@@ -529,7 +549,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded(_)) => Self::NotAny,
+            (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -550,6 +570,7 @@ struct MembersNotRead {
     listed: ChargedList<ListedMember>,
     starts_at: ChargedList<u64>,
     most: usize,
+    one_holds_something: bool,
     more_were_listed: bool,
     some_found_no_room: bool,
 }
@@ -560,26 +581,22 @@ impl MembersNotRead {
             listed: ChargedList::within(memory),
             starts_at: ChargedList::within(memory),
             most,
+            one_holds_something: false,
             more_were_listed: false,
             some_found_no_room: false,
         }
     }
 
     fn add(&mut self, member: ListedMember) {
+        self.one_holds_something |= !member.holds_nothing();
         if self.listed.len() >= self.most {
             self.more_were_listed = true;
-        } else if self.starts_at.room_for_one_more() && self.listed.pushed(member) {
-            self.some_found_no_room |= !self.starts_at.pushed(member.starts_at);
-        } else {
-            self.some_found_no_room = true;
+            return;
         }
-    }
-
-    fn hold_nothing(&self) -> bool {
-        self.listed
-            .as_slice()
-            .iter()
-            .all(ListedMember::holds_nothing)
+        let is_listed = self.starts_at.room_for_one_more()
+            && self.listed.pushed(member)
+            && self.starts_at.pushed(member.starts_at);
+        self.some_found_no_room |= !is_listed;
     }
 }
 
@@ -1157,8 +1174,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             LastPopped::NotScanned
         };
         self.last_part_scanned = popped.and_then(|popped| {
-            let search = (popped.arrival == Arrival::Part
-                && popped.own_bytes_pass == OwnBytesPass::Finished)
+            let search = (matches!(
+                popped.arrival,
+                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+            ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
             Some(LastPart {
@@ -1481,11 +1500,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &MembersReadInside {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
-                scanned_apart_around: &|at| {
+                scanned_apart_around: &|record| {
                     scan.borrow_mut()
-                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, at)
+                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, record)
                 },
-                part_waiting_around: &|at| scan.borrow().current().the_part_waiting_around(at),
+                part_waiting_around: &|record| {
+                    scan.borrow().current().the_part_waiting_around(record)
+                },
             },
             told_in_several_ways,
             &mut |member| not_read.add(member),
@@ -1522,7 +1543,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         if !unread_is_scanned {
-            if not_read.some_found_no_room || !not_read.hold_nothing() {
+            if not_read.one_holds_something {
                 self.damage_named_where_it_matters();
             }
             return Ok(());
@@ -1922,6 +1943,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = if matches!(
             part.role,
             PartRole::Child { .. }
+                | PartRole::OwnBytesOnlyBeyondTheReference
+                | PartRole::ChildAnotherPartOpensAs { .. }
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
@@ -1986,7 +2009,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child {
                     found_by: FoundBy::DebarAlone,
                     ..
-                }
+                } | PartRole::OwnBytesOnlyBeyondTheReference
             )
     }
 
@@ -2322,6 +2345,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && matches!(
                 part.role,
                 PartRole::Child { .. }
+                    | PartRole::OwnBytesOnlyBeyondTheReference
+                    | PartRole::ChildAnotherPartOpensAs { .. }
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
             )
@@ -2620,10 +2645,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
-            PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
-                its_own_windows.as_slice()
-            }
-            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+            PartRole::Child { .. }
+            | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => &[],
         };
         let places = self.places_of(&part, its_own_windows.as_slice());
         self.last_popped = LastPopped::NotScanned;
@@ -2684,7 +2711,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } => {
+            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -2696,7 +2723,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     &self.accounts,
                 );
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => {}
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => {}
         }
         places
     }
@@ -2819,7 +2848,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if fragments.holds(find.starts_at) {
             Embedding::FragmentOfAMemberAPartScanned
         } else if self
-            .the_part_searched_around(find.scanned_as, find.starts_at)
+            .the_part_searched_around(
+                find.scanned_as,
+                &(find.starts_at..find.starts_at.saturating_add(1)),
+            )
             .is_some()
         {
             Embedding::InBytesAPartWasScannedFrom
@@ -2867,30 +2899,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let tables_read = self.tables_read_of_a_part(&part.bytes);
-        if let PartRole::Child {
-            kind,
-            found_by: FoundBy::DebarAlone,
-        } = part.role
+        if let Some((arrival, kind)) = arrival_beyond_the_reference(part.role)
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
             let memory = self.regenerated_reading.clone();
-            let noted = &mut self.current_mut().windows_of_parts_waiting;
-            for window in windows.as_slice() {
-                noted.note(window.offset, window.end(), &memory);
-            }
+            self.current_mut()
+                .a_part_waits_in(windows.as_slice(), &memory);
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(
-                Arrival::Part,
-                kind,
-                bytes,
-                None,
-                tables_read,
-                places.read_from,
-            );
+            return self.left_waiting(arrival, kind, bytes, None, tables_read, places.read_from);
         }
         if let Some(refused) =
             self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
@@ -2925,6 +2945,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     reading_of_other_parts: places.begins,
                 },
             ),
+            PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
+                FoundBy::DebarAlone,
+                FoundChild {
+                    arrival: Arrival::OwnBytesOnly,
+                    kind: Some(ObjectKind::BinaryData),
+                    bytes,
+                    held,
+                    tables_read,
+                    reading_of_other_parts: None,
+                },
+            ),
+            PartRole::ChildAnotherPartOpensAs { format } => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::PartAnotherOpensAs(format),
+                    kind: None,
+                    bytes,
+                    held,
+                    tables_read,
+                    reading_of_other_parts: None,
+                },
+            ),
             PartRole::NormalisedChild => self.found_child(
                 FoundBy::TheReference,
                 FoundChild {
@@ -2952,6 +2994,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Option<Child>, ScanFailure> {
         match role {
             PartRole::Child { .. }
+            | PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
@@ -4052,6 +4096,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = self.description(kind)?.own_bytes
         else {
             self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
+            if self.found_where_an_unmatched_object_starts(kind)? == Flow::Abort {
+                return Ok(OwnBytesPassed::Aborted);
+            }
             return Ok(OwnBytesPassed::Finished {
                 matched_groups: GroupsHeld::default(),
                 waiting: FindsWaitingForTheParts {
@@ -4137,6 +4184,71 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             waiting,
         })
+    }
+
+    fn found_where_an_unmatched_object_starts(
+        &mut self,
+        found_in: ObjectKind,
+    ) -> Result<Flow, ScanFailure> {
+        if matches!(self.current().arrival, Arrival::Embedded(_))
+            || !self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(Flow::Continue);
+        }
+        for found_kind in ObjectKind::all_that_may_start_the_object_they_are_found_in() {
+            let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+            let Some(description) = kinds.describe(found_kind).map_err(TypingError::Kinds)? else {
+                continue;
+            };
+            let Some(OffsetAction::Embedded(embedded)) = description.offset_action else {
+                continue;
+            };
+            let scanned_as = embedded.scanned_as;
+            if !description.acts_in(found_in) || !self.starts_as(scanned_as)? {
+                continue;
+            }
+            let find = EmbeddedFind {
+                found_by: FoundBy::DebarAlone,
+                found_kind,
+                found_in,
+                scanned_as,
+                starts_at: 0,
+            };
+            let sought = TypesSought::BeyondTheReferenceEndingTheObject;
+            if self.embedded_find_checked(
+                find,
+                0,
+                sought,
+                &mut OpenedStretches::default(),
+                &mut 0,
+            )? == Flow::Abort
+            {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn starts_as(&mut self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        match self
+            .modules
+            .open_the_whole_object_beyond_the_reference(scanned_as, &read_apart)
+        {
+            Ok(starts) => Ok(starts),
+            Err(
+                ModuleError::Damaged { .. }
+                | ModuleError::Input(_)
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => Ok(false),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+        }
     }
 
     fn when_a_find_is_acted_on(&self, found: &TypeFound) -> Result<ActedOn, ScanFailure> {
@@ -4375,7 +4487,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         last_taken: &mut u64,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
-        if find.starts_at <= starts_before_the_match {
+        if find.starts_at <= starts_before_the_match
+            && !self.is_opened_where_the_object_starts(&find, starts_before_the_match)
+        {
             return Ok(Flow::Continue);
         }
         let starts_at = find.starts_at.saturating_sub(starts_before_the_match);
@@ -4452,11 +4566,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )
     }
 
+    fn is_opened_where_the_object_starts(
+        &self,
+        find: &EmbeddedFind,
+        starts_before_the_match: u64,
+    ) -> bool {
+        find.found_by == FoundBy::DebarAlone
+            && find.starts_at == starts_before_the_match
+            && find.found_kind.may_start_the_object_it_is_found_in()
+            && self.current_kind() != find.scanned_as
+            && self.current().arrival != Arrival::PartAnotherOpensAs(find.scanned_as)
+            && self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+    }
+
     fn name_a_find_left_out(&mut self, find: &EmbeddedFind, left_out: LeftOutOfAFind) -> Flow {
         if !self.content_left_unscanned_matters()
             || self.embedding_of(find) == Embedding::FragmentOfAMemberAPartScanned
             || self
-                .the_part_searched_around(find.scanned_as, find.starts_at)
+                .the_part_searched_around(
+                    find.scanned_as,
+                    &(find.starts_at..find.starts_at.saturating_add(1)),
+                )
                 .is_some()
         {
             return Flow::Continue;
@@ -4482,11 +4614,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn the_part_searched_around(&mut self, kind: ObjectKind, at: u64) -> Option<Range<u64>> {
+    fn the_part_searched_around(
+        &mut self,
+        kind: ObjectKind,
+        sought: &Range<u64>,
+    ) -> Option<Range<u64>> {
         let carrying = self
             .current_mut()
             .bytes_its_parts_carry
-            .holding_whole(at, at.saturating_add(1));
+            .holding_whole(sought.start, sought.end);
         let was_searched = |carrying: &CarriedStretch| {
             carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
                 || self
@@ -4499,7 +4635,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .map(|carrying| carrying.start..carrying.end)
             .or_else(|| {
                 let account = self.current().account.as_ref()?;
-                account.what_its_parts_scanned_around(at)
+                account.what_its_parts_scanned_around(sought)
             })
     }
 
@@ -6199,6 +6335,8 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::InstallShieldCabinet
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText

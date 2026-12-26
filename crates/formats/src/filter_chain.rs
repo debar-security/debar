@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use lzma_rust2::filter::StreamFilter;
 
 pub struct FilterChain {
@@ -19,6 +20,13 @@ impl FilterChain {
                     held_back: Vec::new(),
                 })
                 .collect(),
+        }
+    }
+
+    pub fn work_to_undo_in(&self, bytes: usize) -> DecodingWork {
+        DecodingWork::FiltersUndone {
+            filters: u64::try_from(self.stages.len()).unwrap_or(u64::MAX),
+            bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
         }
     }
 

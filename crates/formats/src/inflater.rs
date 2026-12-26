@@ -30,6 +30,7 @@ pub struct Inflater {
     window: Box<[u8]>,
     window_at: usize,
     window_held: usize,
+    window_written_to: usize,
     format: InflatedFormat,
     last_status: TINFLStatus,
     first_block_charged: bool,
@@ -41,6 +42,13 @@ pub struct Inflater {
     work: WorkMeter,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataWhenItRanOut {
+    Cut,
+    WholeAfterABlock,
+    WholeButForItsChecksum,
+}
+
 impl Inflater {
     #[must_use]
     pub fn new(format: InflatedFormat, work: WorkMeter) -> Self {
@@ -49,6 +57,7 @@ impl Inflater {
             window: vec![0u8; TINFL_LZ_DICT_SIZE].into_boxed_slice(),
             window_at: 0,
             window_held: 0,
+            window_written_to: 0,
             format,
             last_status: TINFLStatus::NeedsMoreInput,
             first_block_charged: false,
@@ -61,9 +70,17 @@ impl Inflater {
         }
     }
 
+    pub fn begin_another(&mut self, format: InflatedFormat, work: WorkMeter) {
+        self.work = work;
+        self.reset(format);
+    }
+
     pub fn reset(&mut self, format: InflatedFormat) {
         self.decompressor.init();
-        self.window.fill(0);
+        if let Some(written) = self.window.get_mut(..self.window_written_to) {
+            written.fill(0);
+        }
+        self.window_written_to = 0;
         self.window_at = 0;
         self.window_held = 0;
         self.format = format;
@@ -97,12 +114,30 @@ impl Inflater {
     }
 
     #[must_use]
-    pub fn ran_out_with_its_data_whole(&self) -> bool {
-        self.last_status == TINFLStatus::NeedsMoreInput
-            && (self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum()
-                || self
-                    .since_the_last_block
-                    .is_some_and(SinceTheLastBlock::holds_no_data))
+    pub fn ran_out_with_its_data_whole(&mut self) -> bool {
+        self.data_when_it_ran_out() != DataWhenItRanOut::Cut
+    }
+
+    #[must_use]
+    pub fn data_when_it_ran_out(&mut self) -> DataWhenItRanOut {
+        if self.last_status == TINFLStatus::HasMoreOutput && self.window_held == 0 {
+            let _ = self.inflate(&[], &mut []);
+            if self.window_held != 0 {
+                return DataWhenItRanOut::Cut;
+            }
+        }
+        if self.last_status != TINFLStatus::NeedsMoreInput {
+            DataWhenItRanOut::Cut
+        } else if self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum() {
+            DataWhenItRanOut::WholeButForItsChecksum
+        } else if self
+            .since_the_last_block
+            .is_some_and(SinceTheLastBlock::holds_no_data)
+        {
+            DataWhenItRanOut::WholeAfterABlock
+        } else {
+            DataWhenItRanOut::Cut
+        }
     }
 
     fn lacks_only_its_checksum(&self) -> bool {
@@ -199,6 +234,10 @@ impl Inflater {
             taken = taken.saturating_add(taken_now);
             self.taken_since_the_last_block(unread.get(..taken_now).unwrap_or_default());
             self.window_held = self.window_held.saturating_add(made);
+            self.window_written_to = self
+                .window_written_to
+                .max(self.window_at.saturating_add(self.window_held))
+                .min(self.window.len());
             let inflated = DecodingWork::Inflated {
                 from_bytes: as_count(taken_now),
                 bytes: as_count(made),
@@ -470,6 +509,9 @@ mod tests {
                 Last::Stalled
             }
         };
+        if !zlib && decoder.has_read_its_last_block() {
+            return (output, Last::Ended);
+        }
         (output, last)
     }
 
@@ -478,15 +520,13 @@ mod tests {
             let mut inflater = Inflater::new(format_of(zlib), WorkMeter::unlimited());
             let ours = by_the_inflater(&mut inflater, stream, piece, rooms);
             let theirs = by_the_strict_decoder(stream, zlib);
-            let judged = if zlib && theirs.1 != Last::Stalled {
-                theirs
+            let refused_sooner = theirs.1 == Last::Stalled && ours.1 == Last::Corrupt;
+            let theirs = if refused_sooner {
+                (theirs.0, Last::Corrupt)
             } else {
-                (theirs.0, ours.1.clone())
+                theirs
             };
-            Self {
-                ours,
-                theirs: judged,
-            }
+            Self { ours, theirs }
         }
 
         fn whole_cut_or_damaged(
@@ -939,6 +979,77 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_leaves_nothing_of_the_last_stream_in_the_window() {
+        let mut sequence = Sequence(5);
+        let mut inflater = Inflater::new(InflatedFormat::Raw, WorkMeter::unlimited());
+        let mut wrote = 0;
+        for round in 0..3_000 {
+            let mut data = vec![0u8; 1 + sequence.below([40, 900, 70_000][round % 3])];
+            let letters = [2, 256][round % 2];
+            for byte in &mut data {
+                *byte = 1 + u8::try_from(sequence.below(letters).min(254)).unwrap();
+            }
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&data).unwrap();
+            let mut stream = encoder.finish().unwrap();
+            for _ in 0..sequence.below(3) {
+                let at = sequence.below(stream.len());
+                stream[at] ^= 1 << sequence.below(8);
+            }
+            let mut out = vec![0u8; 1 + sequence.below(9_000)];
+            let mut read = 0;
+            for _ in 0..=sequence.below(12) {
+                let before = inflater.total_in();
+                let outcome = inflater.inflate(&stream[read..], &mut out);
+                read += usize::try_from(inflater.total_in() - before).unwrap();
+                if outcome != Inflated::Progressed {
+                    break;
+                }
+            }
+            wrote += usize::from(inflater.window.iter().any(|byte| *byte != 0));
+            inflater.reset(InflatedFormat::Raw);
+            assert!(
+                inflater.window.iter().all(|byte| *byte == 0),
+                "round {round}"
+            );
+        }
+        assert!(wrote > 2_000, "{wrote}");
+    }
+
+    #[test]
+    fn a_reset_window_holds_nothing_of_a_stream_written_to_it_in_pieces() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+        encoder.write_all(&[b'a'; 9_000]).unwrap();
+        let stream = encoder.finish().unwrap();
+        let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+        let mut output = [0u8; 4_096];
+        for piece in stream.chunks(1_000) {
+            let mut read = 0;
+            while read < piece.len() {
+                let before = inflater.total_in();
+                inflater.inflate(&piece[read..], &mut output);
+                read += usize::try_from(inflater.total_in() - before).unwrap();
+            }
+        }
+        assert_eq!(inflater.window[8_000], b'a');
+        inflater.reset(InflatedFormat::Zlib);
+        assert!(inflater.window.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn an_inflater_whose_work_was_spent_inflates_another_stream_paid_for() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(b"paid for").unwrap();
+        let stream = encoder.finish().unwrap();
+        let mut output = [0u8; 64];
+        let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::allowing(0));
+        assert_eq!(inflater.inflate(&stream, &mut output), Inflated::WorkSpent);
+        inflater.begin_another(InflatedFormat::Zlib, WorkMeter::unlimited());
+        assert_eq!(inflater.inflate(&stream, &mut output), Inflated::Ended);
+        assert_eq!(&output[..8], b"paid for");
+    }
+
+    #[test]
     fn a_stream_after_a_reset_is_refused_when_its_first_block_can_never_end() {
         let never_ends = with_a_dynamic_block_of_two_letters(BitWriter::default(), false);
         let zlib_never_ends = with_a_dynamic_block_of_two_letters(after_a_zlib_header(), false);
@@ -1069,6 +1180,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_flushed_stream_that_fills_the_window_has_its_data_whole() {
+        for length in [
+            WINDOW_BYTES - 1,
+            WINDOW_BYTES,
+            WINDOW_BYTES + 1,
+            2 * WINDOW_BYTES,
+        ] {
+            let flushed = deflated_and_flushed(&vec![b'a'; length], Compression::none());
+            for (stream, whole) in [(&flushed[..], true), (&flushed[..length / 2], false)] {
+                for room in [1000, WINDOW_BYTES, 3 * WINDOW_BYTES] {
+                    let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+                    by_the_inflater(&mut inflater, stream, stream.len(), &[room]);
+                    assert_eq!(
+                        inflater.ran_out_with_its_data_whole(),
+                        whole,
+                        "{length} bytes, {} given, {room} at a time",
+                        stream.len()
+                    );
+                }
+            }
+        }
+    }
+
+    fn deflated_and_flushed(body: &[u8], level: Compression) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), level);
+        encoder.write_all(body).unwrap();
+        encoder.flush().unwrap();
+        encoder.get_ref().clone()
     }
 
     #[test]

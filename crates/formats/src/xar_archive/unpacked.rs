@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork};
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::beyond_the_reference::refused;
@@ -18,9 +18,6 @@ const LZMA_OUTPUT_AT_ONCE: usize = 16 * 1024;
 const LZMA_HEADER_BYTES: usize = 13;
 const LARGEST_LZMA_DICTIONARY: u32 = 1 << 30;
 const UNITS_TO_SET_A_DECODER_UP: u64 = 400;
-const UNITS_FOR_AN_LZMA_SYMBOL: u64 = 6;
-const UNITS_FOR_A_BYTE_OF_LZMA: u64 = 3;
-const BYTES_COPIED_BY_LZMA_FOR_A_UNIT: u64 = 16;
 const BYTES_CHECKED_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,15 +115,13 @@ pub fn unpack_lzma(
     let most_decoded = declared
         .unwrap_or(u64::MAX)
         .min(most_written.saturating_add(1));
-    work.charge_setup_within_the_budget(SetupWork::LzmaModel {
-        literal_coders: properties.literal_coders(),
-    })?;
     let Ok(decoder) = LzmaDecoder::new(
         properties,
         LzmaBounds {
             most_output: most_decoded,
             history,
         },
+        work.clone(),
     ) else {
         return Ok(None);
     };
@@ -170,7 +165,6 @@ fn decode_lzma(
             return Ok((ended, waiting.length()));
         }
         fresh.clear();
-        let symbols_before = decoder.symbols_decoded();
         let room =
             usize::try_from(left).map_or(LZMA_OUTPUT_AT_ONCE, |left| left.min(LZMA_OUTPUT_AT_ONCE));
         let outcome = decoder.decode_reading_back(
@@ -184,14 +178,6 @@ fn decode_lzma(
             },
         )?;
         waiting.drain(..outcome.consumed.min(waiting.len()));
-        let symbols = decoder.symbols_decoded().wrapping_sub(symbols_before);
-        let consumed = u64::try_from(outcome.consumed).unwrap_or(u64::MAX);
-        work.charge_within_the_budget(
-            symbols
-                .saturating_mul(UNITS_FOR_AN_LZMA_SYMBOL)
-                .saturating_add(consumed.saturating_mul(UNITS_FOR_A_BYTE_OF_LZMA))
-                .saturating_add(fresh.length().div_ceil(BYTES_COPIED_BY_LZMA_FOR_A_UNIT)),
-        )?;
         work.charge_bytes_within_the_budget(ByteWork::Decoded, fresh.length())?;
         production.write(&fresh)?;
         match outcome.stop {

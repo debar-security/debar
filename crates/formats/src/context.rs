@@ -599,6 +599,10 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
+    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
+        self.reading_beyond_the_reference.as_ref()
+    }
+
     pub(crate) fn beyond_the_reference(&self) -> Option<Self> {
         if !self.content_the_reference_passes_over_is_scanned() {
             return None;

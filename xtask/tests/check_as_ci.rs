@@ -16,6 +16,7 @@ const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "fi",
     "exit \"$failed\"",
 ];
+const ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD: &str = "python3 -I .github/scripts/main_speed.py";
 const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
 echo "$(basename "$0") $* [${GH_TOKEN-no token}] [${NEXTEST_PROFILE-every test}]" >> "$COMMANDS_RUN"
 case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
@@ -100,7 +101,9 @@ fn commands_ci_runs() -> BTreeSet<String> {
                     continue;
                 }
             };
-            if SHELL_AROUND_THE_COMMANDS.contains(&command) {
+            if SHELL_AROUND_THE_COMMANDS.contains(&command)
+                || command == ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD
+            {
                 continue;
             }
             let command = command.trim_end_matches(" || failed=1");

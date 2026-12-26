@@ -21,11 +21,17 @@ impl<T> Default for NotedByOffset<T> {
     }
 }
 
-impl<T> NotedByOffset<T> {
+impl<T: PartialOrd> NotedByOffset<T> {
     const ENTRY_BYTES: u64 = widened(size_of::<(u64, T)>()) * FEWEST_OF_A_NODES_PLACES_FILLED
         + LINKS_BETWEEN_THE_NODES_FOR_AN_ENTRY_BYTES;
 
     pub(crate) fn note(&mut self, offset: u64, noted: T, memory: &BoundedMemory) {
+        if let Some(noted_there) = self.noted.get_mut(&offset) {
+            if *noted_there < noted {
+                *noted_there = noted;
+            }
+            return;
+        }
         let room = self.room.get_or_insert_with(|| memory.growing_room());
         if room.grown_by(Self::ENTRY_BYTES) {
             self.noted.insert(offset, noted);
