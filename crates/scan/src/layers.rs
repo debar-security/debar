@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use debar_formats::{
     Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
-    PlacesOnceDecoded, Regenerable, ReleasedLater, TablesRead, ToldByItsListing,
+    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -89,6 +89,16 @@ impl Arrival {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
             Self::Embedded(_) | Self::OwnBytesOnly | Self::View | Self::NormalisedPart => false,
         }
+    }
+
+    pub(crate) const fn brings_data_alone(self) -> bool {
+        matches!(
+            self,
+            Self::Embedded(Embedding::MemberToldOfByItsListing(ToldByItsListing {
+                read_as: ReadAs::DataAlone { .. },
+                ..
+            }))
+        )
     }
 
     pub(crate) const fn listing(self) -> Option<ToldByItsListing> {

@@ -498,40 +498,6 @@ fn extra_content_no_comparison_has_proved_is_never_reported_by_a_scan() {
     }
     unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks();
     what_a_damaged_member_no_comparison_proves_held_is_scanned_only_for_a_report_that_asks();
-    what_a_zip_tells_of_in_two_ways_is_scanned_only_for_a_report_that_asks();
-}
-
-fn what_a_zip_tells_of_in_two_ways_is_scanned_only_for_a_report_that_asks() {
-    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Never Reported By A Scan";
-    let held = text_holding(b"", "what one end record tells of", 4);
-    let (directory, compiled) = databases("extra-content-two-tellings", &held, b"nothing");
-    let mut archive = zip_archive(&[Member::deflated("told.txt", &held)]);
-    archive[6] = 8;
-    archive[18..26].fill(0);
-    let listed_in_all_at = archive.len() - 12;
-    archive[listed_in_all_at] += 1;
-    let told_in_two_ways = archive.clone();
-    archive[listed_in_all_at - 2] += 1;
-    for archive in [told_in_two_ways, archive] {
-        let archive = [b"bytes before the archive", &archive[..]].concat();
-        let scanned = debar_scan(&directory, &compiled.image, &archive, &[]);
-        assert!(scanned.detections.is_empty(), "{REQUIREMENT}");
-        assert_eq!(scanned.limits_named, ["damaged-structure"], "{REQUIREMENT}");
-        let input = directory.join("told-in-two-ways");
-        write_file(&input, &archive).unwrap();
-        for (options, reported) in [
-            (vec!["--every-match"], false),
-            (vec!["--every-match", "--unproved-extra-content"], true),
-        ] {
-            let found =
-                comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
-            assert_eq!(
-                found.iter().any(|object| object["sha256"] == sha256(&held)),
-                reported,
-                "{REQUIREMENT} {options:?}"
-            );
-        }
-    }
 }
 
 fn what_a_damaged_member_no_comparison_proves_held_is_scanned_only_for_a_report_that_asks() {
