@@ -173,6 +173,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .into_iter()
         .map(|reached| match reached {
             Reached::Alerting(limit)
+            | Reached::InTheLinesAt { limit, .. }
             | Reached::Silently(limit)
             | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)

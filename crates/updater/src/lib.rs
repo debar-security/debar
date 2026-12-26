@@ -23,7 +23,7 @@ use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine, first_a
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
-    real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
+    real_path_of, refuse_unless_only_this_user_may_write, refuse_unless_replaceable, sync_folder,
 };
 
 pub use debar_clamav_update_rules::{
@@ -184,6 +184,7 @@ pub fn update_from(
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
+    refuse_unless_replaceable(&settings.image_path).map_err(UpdateError::Filesystem)?;
     let source = match source {
         Source::Folder(folder) => PreparedSource::Folder(folder),
         Source::Mirrors(mirrors) => {

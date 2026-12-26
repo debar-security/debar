@@ -1,7 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use debar_formats::{
-    EncodedDataInAText, EncodedText, ExtentFound, Limit, ModuleError, Object, StoreError,
+    EncodedDataInAText, EncodedText, ExtentFound, GrowingRoom, Limit, ModuleError, Object,
+    StoreError,
 };
 use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::AdmitsBeyondTheReference;
@@ -11,14 +12,38 @@ use crate::format_modules::FormatModules;
 use crate::report::ScanFailure;
 use crate::scan::{KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described};
 
+const ROOM_FOR_A_PLACE: u64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MarkLeftUnopened {
+    pub(crate) kind: ObjectKind,
+    pub(crate) at: Option<u64>,
+}
+
+struct PlacesFound {
+    at: Vec<u64>,
+    room: GrowingRoom,
+}
+
 #[derive(Default)]
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
-    left_unopened: RefCell<Vec<ObjectKind>>,
+    kinds_left_unopened: RefCell<Vec<ObjectKind>>,
+    places_of_uuencoded_data: RefCell<Option<PlacesFound>>,
 }
 
 impl EndingArchiveSearch {
+    pub(crate) fn keeping_each_place_of_uuencoded_data(room: Option<GrowingRoom>) -> Self {
+        Self {
+            places_of_uuencoded_data: RefCell::new(room.map(|room| PlacesFound {
+                at: Vec::new(),
+                room,
+            })),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn left_unproved_by(self) -> Result<Option<Limit>, ScanFailure> {
         let cut_short = self.cut_short.into_inner().transpose()?;
         if self.proved.into_inner() {
@@ -27,16 +52,42 @@ impl EndingArchiveSearch {
         Ok(cut_short)
     }
 
-    pub(crate) fn kinds_left_unopened(&self) -> Vec<ObjectKind> {
-        self.left_unopened.take()
+    pub(crate) fn marks_left_unopened(&self) -> Vec<MarkLeftUnopened> {
+        let of_a_kind = self.kinds_left_unopened.take().into_iter();
+        let at_a_place = self
+            .places_of_uuencoded_data
+            .take()
+            .map_or_else(Vec::new, |places| places.at);
+        of_a_kind
+            .map(|kind| MarkLeftUnopened { kind, at: None })
+            .chain(at_a_place.into_iter().map(|at| MarkLeftUnopened {
+                kind: ObjectKind::UuencodedDataInAText,
+                at: Some(at),
+            }))
+            .collect()
     }
 
-    fn shown_by_its_mark(&self, kind: ObjectKind, shown: Result<bool, InputError>) {
+    fn shown_by_its_mark(&self, kind: ObjectKind, at: u64, shown: Result<bool, InputError>) {
         match shown {
-            Ok(true) => self.left_unopened.borrow_mut().push(kind),
+            Ok(true) => self.mark_left_unopened(kind, at),
             Ok(false) => {}
             Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
         }
+    }
+
+    fn mark_left_unopened(&self, kind: ObjectKind, at: u64) {
+        if kind == ObjectKind::UuencodedDataInAText
+            && let Some(places) = &mut *self.places_of_uuencoded_data.borrow_mut()
+            && places.room.grown_by(ROOM_FOR_A_PLACE)
+        {
+            places.at.push(at);
+        } else {
+            self.kinds_left_unopened.borrow_mut().push(kind);
+        }
+    }
+
+    fn is_named(&self, kind: ObjectKind) -> bool {
+        self.kinds_left_unopened.borrow().contains(&kind)
     }
 
     fn failed(&self) -> bool {
@@ -180,8 +231,8 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
             return false;
         }
         if let Some(mark) = MarkNaming::of(kind) {
-            if !search.left_unopened.borrow().contains(&kind) {
-                search.shown_by_its_mark(kind, named_in_the_object.shows(mark, offset));
+            if !search.is_named(kind) {
+                search.shown_by_its_mark(kind, offset, named_in_the_object.shows(mark, offset));
             }
             return false;
         }

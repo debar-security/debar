@@ -3,10 +3,10 @@ use std::ops::ControlFlow;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::autoit::charge_instructions;
 use crate::autoit::keystream::Keystream;
 use crate::autoit::members::Version;
 use crate::byte_store::Production;
+use crate::charged_instructions::charge_instructions;
 use crate::decoder_history::DecoderHistory;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
