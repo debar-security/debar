@@ -1472,10 +1472,15 @@ fn two_whole_runs_fit_in_the_default(requirement: &str) {
 }
 
 fn programs_that_do_all_the_work_they_may_leave_room_for_the_next(requirement: &str) {
-    const PROGRAMS_WITHOUT_AN_END: [(&str, &[u8]); 3] = [
+    const PROGRAMS_WITHOUT_AN_END: [(&str, &[u8]); 8] = [
         ("first-endless.cbc", b"FIRST-ENDLESS-MARK"),
         ("second-endless.cbc", b"SECOND-ENDLESS-MARK"),
         ("third-endless.cbc", b"THIRD-ENDLESS-MARK"),
+        ("fourth-endless.cbc", b"FOURTH-ENDLESS-MARK"),
+        ("fifth-endless.cbc", b"FIFTH-ENDLESS-MARK"),
+        ("sixth-endless.cbc", b"SIXTH-ENDLESS-MARK"),
+        ("seventh-endless.cbc", b"SEVENTH-ENDLESS-MARK"),
+        ("eighth-endless.cbc", b"EIGHTH-ENDLESS-MARK"),
     ];
     let mut builder = builder_with_kinds();
     builder.set_program_rules(rules());

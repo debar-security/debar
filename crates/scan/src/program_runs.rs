@@ -387,7 +387,11 @@ mod tests {
             let left = ALLOWED - work.meter().spent();
             assert!(work.most_for_a_run_of(GREEDY).unwrap() >= left);
             work.within_the_bound_of(OTHER, || {
-                assert!(work.most_for_a_run_of(GREEDY).unwrap() >= left);
+                let of_the_outer_runs_share = RESERVE / 8 / 2 / 2;
+                assert_eq!(
+                    work.most_for_a_run_of(GREEDY),
+                    Some(left + of_the_outer_runs_share)
+                );
             });
         }
         assert!(work.done_in_the_reserve.borrow().by_each_program.is_empty());
@@ -398,6 +402,10 @@ mod tests {
         let work = reserving();
         let past_the_setting = a_run_of(&work, GREEDY) - ALLOWED;
         assert_eq!(past_the_setting, RESERVE / 8 / 2);
+        assert_eq!(
+            work.most_for_a_run_of(GREEDY),
+            Some((RESERVE / 8 - past_the_setting) / 2)
+        );
         let mut taken = past_the_setting;
         let mut runs = 1;
         while !work.has_none_left_for(GREEDY) {

@@ -304,3 +304,28 @@ fn room_from(limits: &Limits, admitted: Admitted, counts: &Counts, work: &WorkMe
             .map(|most| most.saturating_sub(admitted.files)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_image::SignatureProgramId;
+    use debar_matching::WorkMeter;
+
+    use super::Ledger;
+    use crate::settings::Limits;
+
+    #[test]
+    fn programs_run_for_a_signature_trust_have_its_work_alone_and_no_reserve() {
+        let mut ledger = Ledger::new(&Limits::default(), None);
+        let trust_work = WorkMeter::allowing(1000);
+        let the_scans = ledger.charging_trust_instead(trust_work.clone());
+
+        let program_work = ledger.program_work();
+        assert_eq!(
+            program_work.most_for_a_run_of(SignatureProgramId(0)),
+            Some(1000)
+        );
+        program_work.meter().charge(100);
+        assert_eq!(trust_work.spent(), 100);
+        assert_eq!(the_scans.program_work_spent(), 0);
+    }
+}
