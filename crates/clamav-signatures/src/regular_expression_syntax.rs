@@ -79,6 +79,7 @@ pub enum MalformedRegularExpression {
     UnboundedLookbehind,
     LookbehindTooLong,
     MalformedCallout,
+    MalformedCondition,
     MalformedNamedGroup,
     MalformedOption,
     TooDeep,
@@ -123,6 +124,9 @@ impl fmt::Display for MalformedRegularExpression {
                 );
             }
             Self::MalformedCallout => "a callout is malformed",
+            Self::MalformedCondition => {
+                "a condition is neither an assertion nor a group, a name or a version"
+            }
             Self::MalformedNamedGroup => "a word after (* has no group",
             Self::MalformedOption => "an inline option is malformed",
             Self::TooDeep => {

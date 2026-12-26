@@ -24,6 +24,7 @@ pub struct Reader<'p> {
     pub(crate) names: GroupNames<'p>,
     pub(crate) groups_share_numbers: bool,
     pub(crate) unsupported: Option<UnsupportedConstruct>,
+    nesting: usize,
     highest_group_referred_to: u32,
     names_referred_to: Vec<&'p [u8]>,
 }
@@ -53,6 +54,7 @@ impl<'p> Reader<'p> {
             names: GroupNames::default(),
             groups_share_numbers: false,
             unsupported: None,
+            nesting: 0,
             highest_group_referred_to: 0,
             names_referred_to: Vec::new(),
         }
@@ -64,7 +66,7 @@ impl<'p> Reader<'p> {
     ) -> Result<(ReadExpression<'p>, Option<UnsupportedConstruct>), MalformedRegularExpression>
     {
         let mut options = options;
-        let branches = self.branches(&mut options, 0, &GroupNumbers::GoOn)?;
+        let branches = self.branches(&mut options, &GroupNumbers::GoOn)?;
         if self.peek().is_some() {
             return Err(MalformedRegularExpression::UnmatchedClosingParenthesis);
         }
@@ -185,20 +187,32 @@ impl<'p> Reader<'p> {
         }
     }
 
+    pub(crate) fn within_parentheses<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, MalformedRegularExpression>,
+    ) -> Result<T, MalformedRegularExpression> {
+        if self.nesting >= DEEPEST_NESTING {
+            return Err(MalformedRegularExpression::TooDeep);
+        }
+        self.nesting = self.nesting.saturating_add(1);
+        let content = read(self)?;
+        self.nesting = self.nesting.saturating_sub(1);
+        if self.next() != Some(b')') {
+            return Err(MalformedRegularExpression::UnmatchedOpeningParenthesis);
+        }
+        Ok(content)
+    }
+
     pub(crate) fn branches(
         &mut self,
         options: &mut Options,
-        depth: usize,
         numbers: &GroupNumbers,
     ) -> Result<Vec<Branch<'p>>, MalformedRegularExpression> {
-        if depth > DEEPEST_NESTING {
-            return Err(MalformedRegularExpression::TooDeep);
-        }
         let first = self.groups;
         let mut highest = first;
         let mut branches = Vec::new();
         loop {
-            branches.push(self.branch(options, depth)?);
+            branches.push(self.branch(options)?);
             if self.peek() != Some(b'|') {
                 break;
             }
@@ -215,11 +229,7 @@ impl<'p> Reader<'p> {
         Ok(branches)
     }
 
-    fn branch(
-        &mut self,
-        options: &mut Options,
-        depth: usize,
-    ) -> Result<Branch<'p>, MalformedRegularExpression> {
+    fn branch(&mut self, options: &mut Options) -> Result<Branch<'p>, MalformedRegularExpression> {
         let mut items = Vec::new();
         loop {
             self.skip_what_means_nothing(*options)?;
@@ -233,7 +243,7 @@ impl<'p> Reader<'p> {
             if matches!(byte, b'|' | b')') {
                 break;
             }
-            match self.atom(options, depth)? {
+            match self.atom(options)? {
                 Atom::Nothing => {}
                 Atom::Fixed(item) => items.push(item),
                 Atom::Repeatable(item) => items.push(self.quantified(item, *options)?),
@@ -288,11 +298,7 @@ impl<'p> Reader<'p> {
         })))
     }
 
-    fn atom(
-        &mut self,
-        options: &mut Options,
-        depth: usize,
-    ) -> Result<Atom<'p>, MalformedRegularExpression> {
+    fn atom(&mut self, options: &mut Options) -> Result<Atom<'p>, MalformedRegularExpression> {
         let Some(byte) = self.peek() else {
             return Ok(Atom::Nothing);
         };
@@ -302,7 +308,7 @@ impl<'p> Reader<'p> {
         self.advance(1);
         let not_the_newline = ByteClass::of([NEWLINE]).complement();
         Ok(match byte {
-            b'(' => self.group(options, depth)?,
+            b'(' => self.group(options)?,
             b'[' => self.class_or_word_edge(*options)?,
             b'.' if options.dot_all => {
                 Atom::Repeatable(Item::Byte(ByteClass::default().complement()))

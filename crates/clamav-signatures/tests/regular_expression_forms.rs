@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use debar_clamav_signatures::{
     DatabaseError, DatabaseFile, LineOutcome, MalformedLogicalLine, compile,
@@ -23,10 +27,10 @@ fn read(expression: &str) -> Read {
     let mut builder = ImageBuilder::new();
     match compile(&files, &mut builder) {
         Ok(account) => match account.files[0].lines[0] {
-            LineOutcome::Compiled => {
-                builder.finish().unwrap();
-                Read::Compiled
-            }
+            LineOutcome::Compiled => match builder.finish() {
+                Ok(_) => Read::Compiled,
+                Err(refusal) => Read::AnotherOutcome(refusal.to_string()),
+            },
             LineOutcome::NotYetCompiled => Read::LeftOut,
             outcome => Read::AnotherOutcome(format!("{outcome:?}")),
         },
@@ -63,6 +67,10 @@ fn forms_the_backtracking_or_the_linear_matcher_runs_compile() {
             "[[:<:]]a+[[:>:]]",
             r"(a|b\1)+",
             r"(?:a{65535}){0}b",
+            r"(?<=(a{256}|b{256}))c",
+            r"((?<=(a))\1b)",
+            r"(a(?<=(b)\2)b)",
+            r"(?<m>(?<n>a)(?<=\k<n>)b)",
         ],
     );
 }
@@ -95,6 +103,9 @@ fn forms_debar_does_not_support_are_left_out_when_the_signature_format_loads_the
             "(?(?=a)b|c)",
             "(?(DEFINE)(a))b",
             "(?(VERSION>=10)a|b)",
+            "(?(?#c)(?<=a)b)",
+            r"(?x)(?(?C1) \E(?#c)(*nla:a)b|c)",
+            "(?(?#c)(?!a)(?(?=b)c)|d)",
             r"a\Kb",
             r"\Ga",
             r"\R",
@@ -161,9 +172,60 @@ fn an_expression_the_signature_format_refuses_is_malformed() {
             "(?<=a+)b",
             r"(?<=a\1)(b)c(?|d)",
             "(?<=a{0,256})b",
+            "(?<=(a|b{256}))c",
+            r"(a(?<=\1)b)",
+            r"(?<n>a(?<=\k<n>)b)",
+            r"(a(?<=(b)\1)c)",
+            r"(\2)(a(?<=\1))",
+            r"(?<n>\g{+1})\1(a(?<!\1))",
+            r"(\2)(?=(?<=\1)a)(\1)",
+            "(?(?:a)b)",
+            "(?(?i)b)",
+            "(?(?#c)b)",
+            "(?(?#c)(1)b)",
+            "(?(?C1)b)",
+            "(?(?C1)(?C2)(?=a)b)",
+            "(?(*napla:a)b)",
+            "(?(*atomic:a)b)",
+            r"(?(?C1)\Q(?=a)\Eb)",
             r"\Ka*?+",
         ],
     );
+}
+
+fn image_of(expression: &str) -> Vec<u8> {
+    let line = format!("T;Target:0;0&1;414243;0/{expression}/\n");
+    let files = [DatabaseFile {
+        name: "local.ldb",
+        contents: line.as_bytes(),
+    }];
+    let mut builder = ImageBuilder::new();
+    let account = compile(&files, &mut builder).unwrap();
+    assert_eq!(account.files[0].lines[0], LineOutcome::Compiled);
+    builder.finish().unwrap()
+}
+
+#[test]
+fn an_option_or_a_set_says_the_same_as_the_expression_written_without_it() {
+    for (expression, written_out, told_apart_from) in [
+        ("a(?i)b", "a[Bb]", "ab"),
+        ("a(?i:b)c", "a[Bb]c", "abc"),
+        ("(?i)a(?-i)b", "[Aa]b", "ab"),
+        ("a(?m)^b", "a(?m:^)b", "a^b"),
+        ("a(?s).", r"a[\x00-\xff]", "a."),
+        ("a(?x) b", "ab", "a b"),
+        ("(?[ [a-e] - [^ac] ])", "[ac]", "[bde]"),
+        ("(?[ [^b-\\xff] & [`a] ])", "[`a]", "b"),
+    ] {
+        assert!(
+            image_of(expression) == image_of(written_out),
+            "{expression} is not read as {written_out}"
+        );
+        assert!(
+            image_of(expression) != image_of(told_apart_from),
+            "{expression} is read as {told_apart_from}"
+        );
+    }
 }
 
 #[test]

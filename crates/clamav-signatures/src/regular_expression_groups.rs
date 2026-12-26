@@ -6,6 +6,20 @@ use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedCo
 
 const LARGEST_CALLOUT: u32 = 255;
 const MOST_NAMES: usize = 10_000;
+const OPENINGS_OF_A_CONDITION_THAT_LOOKS_AROUND: [&[u8]; 12] = [
+    b"(?=",
+    b"(?!",
+    b"(?<=",
+    b"(?<!",
+    b"(*pla:",
+    b"(*nla:",
+    b"(*plb:",
+    b"(*nlb:",
+    b"(*positive_lookahead:",
+    b"(*negative_lookahead:",
+    b"(*positive_lookbehind:",
+    b"(*negative_lookbehind:",
+];
 const CALLOUT_DELIMITERS: [(u8, u8); 8] = [
     (b'`', b'`'),
     (b'\'', b'\''),
@@ -21,38 +35,36 @@ impl<'p> Reader<'p> {
     pub(crate) fn group(
         &mut self,
         options: &mut Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
-        let inner = depth.saturating_add(1);
         match self.peek() {
-            Some(b'*') => return self.worded_group(*options, inner),
+            Some(b'*') => return self.worded_group(*options),
             Some(b'?') => self.advance(1),
-            _ => return self.capture(None, *options, inner),
+            _ => return self.capture(None, *options),
         }
         let kind = self
             .next()
             .ok_or(MalformedRegularExpression::UnmatchedOpeningParenthesis)?;
         let next = self.peek();
         match kind {
-            b'>' => self.group_of(GroupKind::Atomic, *options, inner),
+            b'>' => self.group_of(GroupKind::Atomic, *options),
             b'=' | b'!' => {
                 let negated = kind == b'!';
-                self.group_of(GroupKind::Lookahead { negated }, *options, inner)
+                self.group_of(GroupKind::Lookahead { negated }, *options)
             }
-            b'*' => self.non_atomic_assertion(*options, inner),
+            b'*' => self.non_atomic_assertion(*options),
             b'<' if matches!(next, Some(b'=' | b'!')) => {
                 self.advance(1);
                 let negated = next == Some(b'!');
-                self.group_of(GroupKind::Lookbehind { negated }, *options, inner)
+                self.group_of(GroupKind::Lookbehind { negated }, *options)
             }
             b'<' if next == Some(b'*') => {
                 self.advance(1);
-                self.non_atomic_assertion(*options, inner)
+                self.non_atomic_assertion(*options)
             }
-            b'<' => self.named_capture(b'>', *options, inner),
-            b'\'' => self.named_capture(b'\'', *options, inner),
+            b'<' => self.named_capture(b'>', *options),
+            b'\'' => self.named_capture(b'\'', *options),
             b'P' => match self.next() {
-                Some(b'<') => self.named_capture(b'>', *options, inner),
+                Some(b'<') => self.named_capture(b'>', *options),
                 Some(b'=') => {
                     let name = self.name_ending_with(b')')?;
                     Ok(self.reference(ReferenceTarget::Name(name), *options))
@@ -74,25 +86,22 @@ impl<'p> Reader<'p> {
             b'0'..=b'9' | b'+' => self.numbered_call(),
             b'-' if next.is_some_and(|byte| byte.is_ascii_digit()) => self.numbered_call(),
             b'C' => self.callout(),
-            b'(' => self.conditional(*options, inner),
+            b'(' => self.conditional(*options),
             b'[' => {
                 let bytes = self.extended_class(*options)?;
                 Ok(Atom::Repeatable(Item::Byte(bytes)))
             }
             b'|' => {
                 self.groups_share_numbers = true;
-                let mut scoped = *options;
-                let branches =
-                    self.branches(&mut scoped, inner, &GroupNumbers::RestartInEachBranch)?;
-                self.closing_parenthesis()?;
-                Ok(Atom::Repeatable(Item::Group(Group {
-                    kind: GroupKind::Plain,
-                    branches,
-                })))
+                self.group_numbered(
+                    GroupKind::Plain,
+                    *options,
+                    &GroupNumbers::RestartInEachBranch,
+                )
             }
             _ => {
                 self.step_back();
-                self.option_setting(options, inner)
+                self.option_setting(options)
             }
         }
     }
@@ -109,11 +118,20 @@ impl<'p> Reader<'p> {
         &mut self,
         kind: GroupKind,
         options: Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
-        let mut scoped = options;
-        let branches = self.branches(&mut scoped, depth, &GroupNumbers::GoOn)?;
-        self.closing_parenthesis()?;
+        self.group_numbered(kind, options, &GroupNumbers::GoOn)
+    }
+
+    fn group_numbered(
+        &mut self,
+        kind: GroupKind,
+        options: Options,
+        numbers: &GroupNumbers,
+    ) -> Result<Atom<'p>, MalformedRegularExpression> {
+        let branches = self.within_parentheses(|reader| {
+            let mut scoped = options;
+            reader.branches(&mut scoped, numbers)
+        })?;
         Ok(Atom::Repeatable(Item::Group(Group { kind, branches })))
     }
 
@@ -121,7 +139,6 @@ impl<'p> Reader<'p> {
         &mut self,
         name: Option<&'p [u8]>,
         options: Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         self.groups = self.groups.saturating_add(1);
         if self.groups > LARGEST_GROUP_NUMBER {
@@ -132,7 +149,7 @@ impl<'p> Reader<'p> {
             self.name_the_group(name, group, options)?;
         }
         self.open_groups.push(group);
-        let atom = self.group_of(GroupKind::Capture(group), options, depth)?;
+        let atom = self.group_of(GroupKind::Capture(group), options)?;
         self.open_groups.pop();
         Ok(atom)
     }
@@ -164,10 +181,9 @@ impl<'p> Reader<'p> {
         &mut self,
         terminator: u8,
         options: Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         let name = self.name_ending_with(terminator)?;
-        self.capture(Some(name), options, depth)
+        self.capture(Some(name), options)
     }
 
     fn call(&mut self, target: ReferenceTarget<'p>) -> Atom<'p> {
@@ -188,31 +204,49 @@ impl<'p> Reader<'p> {
     fn non_atomic_assertion(
         &mut self,
         options: Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         self.note(UnsupportedConstruct::NonAtomicAssertion);
-        self.group_of(GroupKind::Lookahead { negated: false }, options, depth)
+        self.group_of(GroupKind::Lookahead { negated: false }, options)
     }
 
-    fn conditional(
-        &mut self,
-        options: Options,
-        depth: usize,
-    ) -> Result<Atom<'p>, MalformedRegularExpression> {
+    fn conditional(&mut self, options: Options) -> Result<Atom<'p>, MalformedRegularExpression> {
         self.note(UnsupportedConstruct::Conditional);
-        if matches!(self.peek(), Some(b'?' | b'*')) {
+        self.within_parentheses(|reader| {
+            reader.condition(options)?;
             let mut scoped = options;
-            self.group(&mut scoped, depth)?;
-        } else if !self.skip_past(b')') {
-            return Err(MalformedRegularExpression::UnmatchedOpeningParenthesis);
+            reader.branches(&mut scoped, &GroupNumbers::GoOn)
+        })?;
+        Ok(Atom::Repeatable(Item::Unsupported))
+    }
+
+    fn condition(&mut self, options: Options) -> Result<(), MalformedRegularExpression> {
+        if !matches!(self.peek(), Some(b'?' | b'*')) {
+            return if self.skip_past(b')') {
+                Ok(())
+            } else {
+                Err(MalformedRegularExpression::UnmatchedOpeningParenthesis)
+            };
         }
-        self.group_of(GroupKind::Plain, options, depth)
+        self.step_back();
+        self.skip_what_means_nothing(options)?;
+        if self.take(b"(?C") {
+            self.callout()?;
+            self.skip_what_means_nothing(options)?;
+        }
+        let looks_around = OPENINGS_OF_A_CONDITION_THAT_LOOKS_AROUND
+            .iter()
+            .any(|opening| self.rest().starts_with(opening));
+        if self.quoting || !looks_around {
+            return Err(MalformedRegularExpression::MalformedCondition);
+        }
+        self.advance(1);
+        let mut scoped = options;
+        self.group(&mut scoped).map(drop)
     }
 
     fn option_setting(
         &mut self,
         options: &mut Options,
-        depth: usize,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         let mut changed = *options;
         let mut turning_on = true;
@@ -266,7 +300,7 @@ impl<'p> Reader<'p> {
                     return Ok(Atom::Nothing);
                 }
                 b':' => {
-                    return self.group_of(GroupKind::Plain, changed.with(set, unset), depth);
+                    return self.group_of(GroupKind::Plain, changed.with(set, unset));
                 }
                 _ => return Err(MalformedRegularExpression::MalformedOption),
             }
@@ -304,11 +338,7 @@ impl<'p> Reader<'p> {
         Ok(Atom::Nothing)
     }
 
-    fn worded_group(
-        &mut self,
-        options: Options,
-        depth: usize,
-    ) -> Result<Atom<'p>, MalformedRegularExpression> {
+    fn worded_group(&mut self, options: Options) -> Result<Atom<'p>, MalformedRegularExpression> {
         self.note(UnsupportedConstruct::ControlVerb);
         self.advance(1);
         if self.peek().is_some_and(|byte| byte.is_ascii_lowercase()) {
@@ -316,7 +346,7 @@ impl<'p> Reader<'p> {
             if self.next() != Some(b':') {
                 return Err(MalformedRegularExpression::MalformedNamedGroup);
             }
-            self.group_of(GroupKind::Plain, options, depth)?;
+            self.group_of(GroupKind::Plain, options)?;
         } else if !self.skip_past(b')') {
             return Err(MalformedRegularExpression::UnmatchedOpeningParenthesis);
         }

@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::expression_tree::ExpressionTree;
@@ -52,10 +53,22 @@ impl MatchLengths {
 }
 
 #[derive(Default)]
+struct Open {
+    groups: Vec<u32>,
+    outside_the_last_lookaround: usize,
+}
+
+enum Step {
+    AskFor(u32),
+    Measure(u32),
+}
+
+#[derive(Default)]
 pub struct ExpressionSurvey<'t> {
     pub highest_group: u32,
     groups: BTreeMap<u32, &'t ExpressionTree>,
     referred_to_from_within: BTreeSet<u32>,
+    measured_with: BTreeMap<u32, BTreeSet<u32>>,
     lengths_of_groups: BTreeMap<u32, MatchLengths>,
 }
 
@@ -63,7 +76,7 @@ impl<'t> ExpressionSurvey<'t> {
     #[must_use]
     pub fn of(tree: &'t ExpressionTree) -> Self {
         let mut survey = Self::default();
-        survey.visit(tree, &mut Vec::new());
+        survey.visit(tree, &mut Open::default());
         survey
     }
 
@@ -72,14 +85,17 @@ impl<'t> ExpressionSurvey<'t> {
         self.referred_to_from_within.contains(&group)
     }
 
-    fn refer(&mut self, group: u32, open: &[u32]) {
+    fn refer(&mut self, group: u32, open: &Open) {
         self.highest_group = self.highest_group.max(group);
-        if open.contains(&group) {
+        if open.groups.contains(&group) {
             self.referred_to_from_within.insert(group);
+        }
+        for around in open.groups.iter().skip(open.outside_the_last_lookaround) {
+            self.measured_with.entry(*around).or_default().insert(group);
         }
     }
 
-    fn visit(&mut self, tree: &'t ExpressionTree, open: &mut Vec<u32>) {
+    fn visit(&mut self, tree: &'t ExpressionTree, open: &mut Open) {
         match tree {
             ExpressionTree::Empty | ExpressionTree::Byte(_) | ExpressionTree::Assertion(_) => {}
             ExpressionTree::Concat(items) | ExpressionTree::Alternation(items) => {
@@ -91,14 +107,18 @@ impl<'t> ExpressionSurvey<'t> {
             ExpressionTree::Capture { group, item } => {
                 self.highest_group = self.highest_group.max(*group);
                 self.groups.entry(*group).or_insert(item);
-                open.push(*group);
+                open.groups.push(*group);
                 self.visit(item, open);
-                open.pop();
+                open.groups.pop();
             }
             ExpressionTree::Backreference { group, .. } => self.refer(*group, open),
-            ExpressionTree::Lookaround { item, .. } | ExpressionTree::Atomic(item) => {
+            ExpressionTree::Lookaround { item, .. } => {
+                let around = open.outside_the_last_lookaround;
+                open.outside_the_last_lookaround = open.groups.len();
                 self.visit(item, open);
+                open.outside_the_last_lookaround = around;
             }
+            ExpressionTree::Atomic(item) => self.visit(item, open),
         }
     }
 
@@ -132,15 +152,35 @@ impl<'t> ExpressionSurvey<'t> {
     }
 
     fn lengths_of_group(&mut self, group: u32) -> MatchLengths {
-        if let Some(known) = self.lengths_of_groups.get(&group) {
-            return *known;
+        let mut steps = vec![Step::AskFor(group)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Measure(group) => {
+                    let lengths = match self.groups.get(&group).copied() {
+                        Some(tree) => self.lengths(tree),
+                        None => MatchLengths::NONE,
+                    };
+                    self.lengths_of_groups.insert(group, lengths);
+                }
+                Step::AskFor(group) => {
+                    if let Entry::Vacant(place) = self.lengths_of_groups.entry(group) {
+                        place.insert(MatchLengths::UNKNOWN);
+                        steps.push(Step::Measure(group));
+                        let measured_with = self.measured_with.get(&group);
+                        steps.extend(
+                            measured_with
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .map(Step::AskFor),
+                        );
+                    }
+                }
+            }
         }
-        let Some(tree) = self.groups.get(&group).copied() else {
-            return MatchLengths::NONE;
-        };
-        self.lengths_of_groups.insert(group, MatchLengths::UNKNOWN);
-        let lengths = self.lengths(tree);
-        self.lengths_of_groups.insert(group, lengths);
-        lengths
+        self.lengths_of_groups
+            .get(&group)
+            .copied()
+            .unwrap_or(MatchLengths::UNKNOWN)
     }
 }
