@@ -824,7 +824,8 @@ impl<'o> GenerousReader<'o> {
         let is_below_a_delimiter = is_right_below || after == After::AnUndeclaredDelimiter;
         let is_in_a_stated_section = is_below_a_delimiter
             && self.sections.how_many_are_open() > 0
-            && (!self.is_decoded_around() || self.is_below_the_dashes_of_a_boundary());
+            && (!self.a_decoding_around_answers_for_it()
+                || self.is_below_the_dashes_of_a_boundary());
         if after != After::Text
             && is_a_content_header(&line.text)
             && (is_in_a_stated_section || self.is_mail == IsMail::Shown)
@@ -1179,6 +1180,13 @@ impl<'o> GenerousReader<'o> {
             .map_or_default(|around| around.encodings_from_here_out)
     }
 
+    fn a_decoding_around_answers_for_it(&self) -> bool {
+        self.around
+            .iter()
+            .find(|around| around.content.encodings.quoted_printable)
+            .is_some_and(|around| self.written.shows_an_escape_from(around.content.from))
+    }
+
     fn is_decoded_around(&self) -> bool {
         self.encodings_around().quoted_printable
     }
@@ -1467,10 +1475,7 @@ impl<'o> GenerousReader<'o> {
             }
             is_encoded = true;
             self.is_mail = IsMail::Shown;
-            self.account_for(found, None, context)?;
-            if part.irregular.goes_on_after_padding() {
-                self.account_for_what_goes_on_after_padding(found, context)?;
-            }
+            self.hand_on_as_its_header_states(part, found, context)?;
         }
         let is_a_part = part.stands == Stands::BehindADelimiter;
         if is_encoded || is_a_part {
@@ -1483,7 +1488,7 @@ impl<'o> GenerousReader<'o> {
         }
         let as_written = read_as(Decoded::AsWritten);
         if is_a_part {
-            self.account_for(as_written, None, context)?;
+            self.hand_on_as_its_header_states(part, as_written, context)?;
         }
         let its_blocks_were_passed_over =
             part.encodings.quoted_printable && !part.encodings.as_written;
@@ -1493,6 +1498,25 @@ impl<'o> GenerousReader<'o> {
                 because: ReadBecause::ItsBlocksAreSought,
                 ..as_written
             }));
+        }
+        Ok(())
+    }
+
+    fn hand_on_as_its_header_states(
+        &mut self,
+        part: &Content,
+        found: ContentLeft,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let is_a_message =
+            part.holds == Holds::AMessage && !self.is_opened_as_mail(&found, context)?;
+        let found = ContentLeft {
+            is_a_message,
+            ..found
+        };
+        self.account_for(found, None, context)?;
+        if part.irregular.goes_on_after_padding() {
+            self.account_for_what_goes_on_after_padding(found, context)?;
         }
         Ok(())
     }

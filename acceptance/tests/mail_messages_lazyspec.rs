@@ -819,6 +819,43 @@ fn limits(object: &Value) -> Vec<String> {
 }
 
 #[test]
+fn what_a_header_states_to_be_an_attached_message_is_read_as_one_whatever_it_begins_with() {
+    const REQUIREMENT: &str =
+        "Outside Mail Only Encoded Content And Parts That Are Found Are Opened";
+    let (directory, compiled) = databases("mail-attached-behind-a-line-of-words");
+    for begins in ["", "words\n", "words\nmore words\n", "-- \n", "X Odd: 1\n"] {
+        let attached = format!("{begins}{PART_IN_BASE64}");
+        for (encoding, body) in [
+            ("base64", Base64::encode_string(attached.as_bytes()) + "\n"),
+            ("quoted-printable", attached.replace('=', "=3D")),
+            (
+                "quoted-printable",
+                attached.replace("boundary=b", "boundary=\"b\""),
+            ),
+        ] {
+            let part = format!(
+                "Content-Type: message/rfc822\nContent-Transfer-Encoding: {encoding}\n\n{body}"
+            );
+            for message in [
+                format!("X-Odd: 1\n{part}"),
+                format!(
+                    "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\n{part}\n--abcd--\n"
+                ),
+            ] {
+                let found = objects(&directory, &compiled.image, message.as_bytes());
+                assert!(
+                    found
+                        .iter()
+                        .any(|object| object["sha256"] == sha256(DECODED_PART)),
+                    "{REQUIREMENT}: {message:?}: {found:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
     let (directory, compiled) = databases("mail-in-extra-content");
     let inner = format!("X-Mailer: words\n{PART_IN_BASE64}");

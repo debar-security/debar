@@ -170,6 +170,7 @@ fn a_well_formed_message_holding_nothing_a_signature_matches_is_clean() {
 const FIRST_LINE_IN_BASE64: &str =
     "aGFybWxlc3Mgd29yZHMgb2YgdGhlIG1lc3NhZ2UsIGZpZnR5LXNldmVuIGJ5dGVzIG9mIGl0Li4u";
 const MARKER_IN_BASE64: &str = "bW9yZSB3b3JkcyBQTEFOVEVETUFSS0VSIHdvcmRzIGVuZA==";
+const MARKER_IN_BASE64_WITHOUT_PADDING: &str = "bW9yZSB3b3JkcyBQTEFOVEVETUFSS0VSIHdvcmRzIGVuZGVk";
 const MARKER_IN_QUOTED_PRINTABLE: &str = "=50=4C=41=4E=54=45=44=4D=41=52=4B=45=52";
 const MARKER_UUENCODED: &str = r"B;6]R92!W;W)D<R!03$%.5$5$34%22T52('=O<F1S(&5N9```";
 const ESCAPED_LETTER_IN_YENC: u8 = 0xba;
@@ -2737,6 +2738,11 @@ fn parts_that_may_stand_above() -> Vec<String> {
         format!("{attached}{in_quoted_printable}\nX-In: 1\n\nwo=72ds\n"),
         format!("{in_quoted_printable}\nwo=72ds\n"),
         "Content-Transfer-Encoding: base64\n\nd29yZHMgYW5kIG1vcmUgd29yZHM=\n".to_owned(),
+        format!("{in_quoted_printable}\nwords without an escape\n"),
+        format!(
+            "{in_quoted_printable}\nwords\n\nSubject: old\n\
+Content-Type: multipart/mixed; boundary=\"qq\"\n\nold words\n"
+        ),
     ]
     .map(|part| format!("{DASHES}{part}"))
     .to_vec()
@@ -2765,16 +2771,52 @@ fn clean_among(image: &Image<'_>, messages: impl Iterator<Item = String>) -> Vec
 fn an_encoded_part_is_never_passed_over_in_silence_whatever_stands_open_above_it() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
-    let encoded = format!("Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n");
+    let encoded =
+        format!("Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64_WITHOUT_PADDING}\n");
     let clean = clean_among(
         &image,
         every_order_of_up_to(3, &parts_that_may_stand_above())
             .iter()
             .flat_map(|above| {
-                [DASHES, "--qq\n"].map(|before| {
+                [
+                    format!("{DASHES}X-Id: 1\n"),
+                    "--qq\nX-Id: 1\n".to_owned(),
+                    DASHES.to_owned(),
+                ]
+                .map(|before| {
                     format!(
                         "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\n\
-{above}{before}X-Id: 1\n{encoded}"
+{above}{before}{encoded}"
+                    )
+                })
+            }),
+    );
+    assert!(
+        clean.is_empty(),
+        "{} clean: {:#?}",
+        clean.len(),
+        &clean[..clean.len().min(9)]
+    );
+}
+
+#[test]
+fn an_encoded_part_is_found_in_a_section_that_states_an_encoding_nothing_in_it_is_written_in() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let encoded =
+        format!("Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64_WITHOUT_PADDING}\n");
+    let clean = clean_among(
+        &image,
+        every_order_of_up_to(2, &parts_that_may_stand_above())
+            .iter()
+            .chain(&[
+                "------\nContent-Type: multipart/alternative; boundary=zz\n\n--zz--\n".to_owned(),
+            ])
+            .flat_map(|above| {
+                ["quoted-printable", "base64"].map(|stated| {
+                    format!(
+                        "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\
+Content-Transfer-Encoding: {stated}\n\n{above}{DASHES}{encoded}"
                     )
                 })
             }),
