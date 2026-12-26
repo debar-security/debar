@@ -232,10 +232,8 @@ impl<'o> DocumentStreams<'o> {
                 let (findings, by_the_reference) = left.findings();
                 self.report_encryption(findings, context);
                 self.report_facts(findings, by_the_reference, context);
-                if let Some(macros) = &mut self.macros
-                    && left.a_stream_is_out_of_reach()
-                {
-                    macros.note_a_stream_out_of_reach();
+                if let Some(macros) = &mut self.macros {
+                    macros.note_what_was_left_out(&left);
                 }
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {

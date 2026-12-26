@@ -4334,8 +4334,10 @@ fn assert_a_project_is_read_whatever_else_links_to_its_streams(requirement: &str
     assert_eq!(result["verdict"], "incomplete", "{requirement}: {result}");
     assert_eq!(
         limits_leaving_content_out(&result),
-        ["extra-not-scanned", "not-scanned"]
-            .map(|what| (what.to_owned(), "damaged-structure".to_owned())),
+        [(
+            "extra-not-scanned".to_owned(),
+            "damaged-structure".to_owned()
+        )],
         "{requirement}: a module's stream found nowhere"
     );
 }

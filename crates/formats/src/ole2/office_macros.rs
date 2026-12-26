@@ -18,6 +18,7 @@ use crate::ole2::performance_cache::{CacheEnd, PerformanceCache, modules_named_i
 use crate::ole2::sectors::Sectors;
 use crate::ole2::sources_read::SourcesRead;
 use crate::ole2::stream_bytes::StreamChain;
+use crate::ole2::streams_left_out::StreamsLeftOut;
 use crate::ole2::streams_read_again::{NotOpened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::ole2::word_basic_macros::WordBasicMacros;
@@ -36,6 +37,7 @@ pub struct OfficeMacros<'o> {
     being_read: Option<MacrosBeingRead<'o>>,
     read_in_part: BTreeSet<FolderId>,
     a_stream_is_out_of_reach: bool,
+    damage_is_named: bool,
     held: GrowingRoom,
 }
 
@@ -86,12 +88,14 @@ impl<'o> OfficeMacros<'o> {
             being_read: None,
             read_in_part: BTreeSet::new(),
             a_stream_is_out_of_reach: false,
+            damage_is_named: false,
             held: memory.growing_room(),
         }))
     }
 
-    pub const fn note_a_stream_out_of_reach(&mut self) {
-        self.a_stream_is_out_of_reach = true;
+    pub const fn note_what_was_left_out(&mut self, left: &StreamsLeftOut<'_>) {
+        self.a_stream_is_out_of_reach = left.a_stream_is_out_of_reach();
+        self.damage_is_named = left.names_damage();
     }
 
     pub fn next(
@@ -233,7 +237,7 @@ impl<'o> OfficeMacros<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         while let Some(folder) = self.read_in_part.pop_first() {
-            if self.given.are_named_unread(folder) {
+            if self.damage_is_named || self.given.are_named_unread(folder) {
                 continue;
             }
             let mut a_stream_may_hold_modules = false;

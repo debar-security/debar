@@ -326,6 +326,10 @@ impl<'o> StreamsLeftOut<'o> {
         (self.findings, self.by_the_reference.findings)
     }
 
+    pub const fn names_damage(&self) -> bool {
+        self.lost_something
+    }
+
     pub const fn a_stream_is_out_of_reach(&self) -> bool {
         self.a_stream_is_out_of_reach
     }
