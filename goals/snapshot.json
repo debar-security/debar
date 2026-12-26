@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T12:02:12Z",
+ "generatedAt": "2026-12-26T15:39:06Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1963,7 +1963,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 12,
     "closed14d": 20,
     "active": 7,
     "waiting": 0
@@ -2088,6 +2088,26 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1121,
+     "title": "The night's fuzzing found an input that fails the fuzz target iso_9660_images",
+     "url": "https://github.com/debar-security/debar/issues/1121",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1122,
+     "title": "The night's fuzzing found an input that fails the fuzz target ole2_streams",
+     "url": "https://github.com/debar-security/debar/issues/1122",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 672,
@@ -3397,7 +3417,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 146,
+    "open": 145,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
@@ -4575,16 +4595,6 @@
      "pr": null
     },
     {
-     "number": 1021,
-     "title": "The night's fuzzing of main did not finish",
-     "url": "https://github.com/debar-security/debar/issues/1021",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 1027,
      "title": "Some signatures do not see the unsigned part of a trusted program",
      "url": "https://github.com/debar-security/debar/issues/1027",
@@ -4926,12 +4936,23 @@
      "harness": "pending"
     }
    }
+  },
+  {
+   "number": 1021,
+   "title": "The night's fuzzing of main did not finish",
+   "url": "https://github.com/debar-security/debar/issues/1021",
+   "state": "open",
+   "closedAt": null,
+   "progress": "Open",
+   "claim": null,
+   "pr": null
   }
  ],
  "pullRequestsWithoutGoal": [],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1021 has more than one goal label",
   "#949 has more than one goal label",
   "#881 has more than one goal label"
  ]
