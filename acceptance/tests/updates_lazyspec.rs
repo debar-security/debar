@@ -83,18 +83,16 @@ impl Deployment {
         let programs = deployment.root.join("remembering-compile");
         fs::create_dir(&programs).unwrap();
         let debar = programs.join("debar");
-        fs::copy(&binaries.debar, &debar).unwrap();
+        copy_program(&binaries.debar, &debar);
         let compiler = programs.join("debar-compiler");
         let remembered = acceptance::target_directory()
             .join("acceptance")
             .join("remembered-compiles");
         fs::create_dir_all(&remembered).unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_remembers(&binaries.compiler, &remembered),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_remembers(&binaries.compiler, &remembered),
+        );
         deployment.debar = debar;
         deployment
     }
@@ -199,6 +197,19 @@ impl Deployment {
         }
         command.arg(&input).output().unwrap()
     }
+}
+
+fn copy_program(from: &Path, to: &Path) {
+    let copied_where_no_test_forks = Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(copied_where_no_test_forks.success());
+}
+
+fn write_program(program: &Path, script: &str) {
+    let written = program.with_extension("written");
+    fs::write(&written, script).unwrap();
+    fs::set_permissions(&written, Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_file(program);
+    copy_program(&written, program);
 }
 
 fn without_deployment_settings(command: &mut Command) -> &mut Command {
@@ -1066,10 +1077,9 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
     let programs = unconfinable.root.join("programs");
     fs::create_dir(&programs).unwrap();
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
-    fs::write(&compiler, compiler_that_cannot_confine(&binaries.compiler)).unwrap();
-    fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+    write_program(&compiler, &compiler_that_cannot_confine(&binaries.compiler));
     let refused = unconfinable.command_of(&debar, &[]).output().unwrap();
     assert_refused_and_unchanged(&unconfinable, &refused, None, REQUIREMENT);
     assert!(
@@ -1204,11 +1214,10 @@ fn update_at(deployment: &Deployment, moment: &str, settings: &[&str]) -> Output
         .unwrap()
         .join("update-at-a-stated-moment");
     if !program.exists() {
-        fs::copy(
+        copy_program(
             &release_binaries().unwrap().update_at_a_stated_moment,
             &program,
-        )
-        .unwrap();
+        );
     }
     Command::new(program)
         .env_clear()
@@ -1457,13 +1466,149 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
             );
         }
     }
-    fs::write(
-        deployment.source.join("bytecode-339.cvd.sign"),
-        pinned("bytecode-339.cvd.sign"),
-    )
-    .unwrap();
+    let signature = deployment.source.join("bytecode-339.cvd.sign");
+    fs::remove_file(&signature).unwrap();
+    fs::File::create(&signature)
+        .unwrap()
+        .set_len(LONGER_THAN_ANY_MACHINE_READS)
+        .unwrap();
+    let compiled = Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(&deployment.source)
+        .arg("--image")
+        .arg(deployment.root.join("compiled-image"))
+        .arg("--account")
+        .arg(deployment.root.join("compiled-account"))
+        .output()
+        .unwrap();
+    fs::remove_file(&signature).unwrap();
+    run(Command::new("mkfifo").arg(&signature)).unwrap();
+    let mut without_end = Command::new("cp")
+        .arg("/dev/zero")
+        .arg(&signature)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = deployment.update(&[]);
+    assert!(
+        !without_end.wait().unwrap().success(),
+        "{REQUIREMENT}: the pipe was read to an end it does not have"
+    );
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    for output in [compiled, refused] {
+        let message = text(&output.stderr);
+        assert!(
+            !output.status.success()
+                && message.contains("bytecode-339.cvd.sign")
+                && message.contains("is larger than the 65536 bytes it may hold"),
+            "{REQUIREMENT}: {message}"
+        );
+    }
+    fs::remove_file(&signature).unwrap();
+    fs::write(&signature, pinned("bytecode-339.cvd.sign")).unwrap();
     let next = deployment.update(&[]);
     assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+}
+
+const LONGER_THAN_ANY_MACHINE_READS: u64 = 1 << 40;
+
+fn in_the_generation_in_use(deployment: &Deployment, file: &str) -> PathBuf {
+    let generation = deployment.generation_of_the_published_image().unwrap();
+    let databases = generation.join("databases");
+    for folder in [&generation, &databases] {
+        fs::set_permissions(folder, Permissions::from_mode(0o755)).unwrap();
+    }
+    generation.join(file)
+}
+
+fn spoil_the_held_signature(deployment: &Deployment, longer_than_64_kib: bool) {
+    let held = in_the_generation_in_use(deployment, "databases/bytecode-339.cvd.sign");
+    fs::remove_file(&held).unwrap();
+    if longer_than_64_kib {
+        fs::File::create(&held)
+            .unwrap()
+            .set_len(LONGER_THAN_ANY_MACHINE_READS)
+            .unwrap();
+    } else {
+        fs::write(&held, detached_signature_carrying(17)).unwrap();
+    }
+}
+
+#[test]
+fn a_held_detached_signature_that_is_now_refused_is_replaced_by_the_publisher_s_and_never_by_an_older_database()
+ {
+    const REQUIREMENT: &str = "A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database";
+    let deployment = Deployment::new("held-signature-refused", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let empty = deployment.root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let mirror = mirror_serving(
+        SMALLEST_SIGNED_SET
+            .map(|file| (file, Served::File(pinned(file))))
+            .into(),
+    );
+    let from_the_folder = || deployment.update(&[]);
+    let from_the_mirror = || deployment.update_from_mirrors(&[&mirror.address], &[]);
+    let sources: [&dyn Fn() -> Output; 2] = [&from_the_folder, &from_the_mirror];
+
+    for update in sources {
+        for longer_than_64_kib in [false, true] {
+            spoil_the_held_signature(&deployment, longer_than_64_kib);
+            let before = deployment.published();
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(deployment.source.join(file), empty.join(file)).unwrap();
+            }
+            let not_offered = deployment.update(&[]);
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(empty.join(file), deployment.source.join(file)).unwrap();
+            }
+            assert_refused_and_unchanged(&deployment, &not_offered, before, REQUIREMENT);
+            assert!(
+                text(&not_offered.stderr).contains("bytecode"),
+                "{REQUIREMENT}: {not_offered:?}"
+            );
+
+            let replaced = update();
+            assert_eq!(
+                replaced.status.code(),
+                Some(0),
+                "{REQUIREMENT}: {replaced:?}"
+            );
+            assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+            let held = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+            assert_eq!(
+                fs::read(held).unwrap(),
+                pinned("bytecode-339.cvd.sign"),
+                "{REQUIREMENT}"
+            );
+            let after = deployment.published();
+            let again = update();
+            assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+            assert_eq!(deployment.published(), after, "{REQUIREMENT}");
+        }
+    }
+
+    spoil_the_held_signature(&deployment, false);
+    let record = in_the_generation_in_use(&deployment, "databases.list");
+    let of_a_newer_version =
+        fs::read_to_string(&record)
+            .unwrap()
+            .replacen("bytecode 339 ", "bytecode 340 ", 1);
+    fs::remove_file(&record).unwrap();
+    fs::write(&record, of_a_newer_version).unwrap();
+    let before = deployment.published();
+    for (update, named) in sources.into_iter().zip([
+        "bytecode version 339 is below its floor 340",
+        "offers version 339, below the version the current generation holds, 340",
+    ]) {
+        let older = update();
+        assert_refused_and_unchanged(&deployment, &older, before, REQUIREMENT);
+        assert!(
+            text(&older.stderr).contains(named),
+            "{REQUIREMENT}: {older:?}"
+        );
+    }
 }
 
 const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
@@ -1473,14 +1618,14 @@ const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
 fn instructions_and_heap_to_refuse(
     folder: &Path,
     container: &[u8],
-    signature: &[u8],
+    signature: &CostlySignature,
     requirement: &str,
 ) -> (u64, u64) {
     let databases = folder.join("databases");
     let _ = fs::remove_dir_all(&databases);
     fs::create_dir(&databases).unwrap();
     fs::write(databases.join("bytecode.cvd"), container).unwrap();
-    fs::write(databases.join("bytecode-339.cvd.sign"), signature).unwrap();
+    fs::write(databases.join("bytecode-339.cvd.sign"), &signature.file).unwrap();
     let refused_under = |mut counter: Command| {
         let refused = counter
             .arg(&release_binaries().unwrap().compiler)
@@ -1493,8 +1638,7 @@ fn instructions_and_heap_to_refuse(
             .output()
             .unwrap();
         assert!(
-            !refused.status.success()
-                && text(&refused.stderr).contains("the detached signature is invalid"),
+            !refused.status.success() && text(&refused.stderr).contains(signature.refused_for),
             "{requirement}: {refused:?}"
         );
     };
@@ -1526,13 +1670,14 @@ fn refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_
     const REQUIREMENT: &str = "Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory";
     let folder = scratch_directory("updates-signature-cost").unwrap();
     let container = pinned("bytecode.cvd")[..1_024].to_vec();
-    for CostlySignature { shape, file } in costly_detached_signatures(&container) {
+    for signature in costly_detached_signatures(&container) {
+        let CostlySignature { shape, file, .. } = &signature;
         assert!(
             file.len() <= LONGEST_DETACHED_SIGNATURE,
             "{REQUIREMENT}: {shape}"
         );
         let (instructions, heap) =
-            instructions_and_heap_to_refuse(&folder, &container, &file, REQUIREMENT);
+            instructions_and_heap_to_refuse(&folder, &container, &signature, REQUIREMENT);
         println!(
             "{shape}: {} bytes, {instructions} instructions, {heap} bytes",
             file.len()
@@ -2160,7 +2305,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         fs::create_dir(folder).unwrap();
     }
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
     for (round, milestone) in ["compiling", "compiled"].into_iter().enumerate() {
         fs::write(
@@ -2168,12 +2313,10 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
             format!("{round:032x}:3:Debar.Milestone.{round}\n"),
         )
         .unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_pauses(&binaries.compiler, &milestones, milestone),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_pauses(&binaries.compiler, &milestones, milestone),
+        );
         let baseline = deployment.published();
         let mut child = deployment
             .command_of(&debar, &[&own_setting])

@@ -69,15 +69,14 @@ impl DatabaseSet {
         minimum_versions: &MinimumVersions<'_>,
         settings: &UpdateSettings,
     ) -> Result<Self, UpdateError> {
-        let current_records = match current {
-            Some(current) => current.records(settings)?,
+        let held = match current {
+            Some(current) => current.held_databases(settings)?,
             None => Vec::new(),
         };
         let current_version = |name: &str| {
-            current_records
-                .iter()
-                .find(|record| record.name == name)
-                .map(|record| record.version)
+            held.iter()
+                .find(|held| held.record.name == name)
+                .map(|held| held.record.version)
         };
         let mut taken = Vec::new();
         for database in offered {
@@ -97,12 +96,18 @@ impl DatabaseSet {
                     ),
                 ],
             )?;
-            if current_version(&record.name) != Some(record.version) {
+            let already_held = held.iter().any(|held| {
+                held.record.name == record.name
+                    && held.record.version == record.version
+                    && !held.signature_is_refused
+            });
+            if !already_held {
                 taken.push(database);
             }
         }
-        let kept: Vec<DatabaseRecord> = current_records
+        let kept: Vec<DatabaseRecord> = held
             .into_iter()
+            .map(|held| held.record)
             .filter(|record| !taken.iter().any(|taken| taken.record.name == record.name))
             .collect();
         for record in &kept {

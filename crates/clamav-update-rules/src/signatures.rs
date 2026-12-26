@@ -10,7 +10,8 @@ use x509_cert::Certificate;
 
 use crate::certificate_dates::{DatabaseValidityMoment, OutOfDateCertificate};
 use crate::detached_signature_file::DetachedSignatureFile;
-use crate::members_of_sets::{SetsRefused, refuse_sets_of_more_than};
+use crate::header::level_of_signatures;
+use crate::most_to_decode::{BeyondTheMost, MostToDecode, refuse_more_than};
 
 const SIX_BIT_DIGITS: &[u8; 64] =
     b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
@@ -33,6 +34,7 @@ const DETACHED_FORMAT_VERSION: &str = "1.0";
 const DETACHED_SIGNATURE_FORMAT: &str = "pkcs7-pem";
 const DEEPEST_CHAIN: usize = 8;
 const MOST_MEMBERS_OF_A_SET: usize = 16;
+const MOST_VALUES: usize = 2_048;
 const TRUSTED_ROOT_FINGERPRINT: [u8; 32] = [
     0x6b, 0x3d, 0x4e, 0x1b, 0x5e, 0x26, 0x31, 0x8c, 0x0b, 0xb6, 0xa2, 0x2f, 0xb1, 0x20, 0x6d, 0x28,
     0x7f, 0xa3, 0xfb, 0x0c, 0x5f, 0xe3, 0x4e, 0xeb, 0xbf, 0x86, 0x13, 0x95, 0x4f, 0x8a, 0x64, 0xa7,
@@ -75,6 +77,9 @@ pub enum DetachedSignatureInvalid {
     ChainDoesNotReachTheTrustedRoot,
     SignatureOrCertificateDateUnreadable,
     MoreMembersOfASetThan {
+        most: usize,
+    },
+    MoreValuesThan {
         most: usize,
     },
     KeyBeyondTheLimits {
@@ -210,19 +215,40 @@ pub(crate) fn detached_signature_reaches(
     level: u32,
     moment: DatabaseValidityMoment,
 ) -> DetachedVerification {
+    let signed = match signed_data_for(level, sign_file) {
+        Ok(Some(signed)) => signed,
+        Ok(None) => return DetachedVerification::CannotVerify,
+        Err(invalid) => return DetachedVerification::Invalid(invalid),
+    };
+    match verify_signed_data(&signed, container, trusted_root, moment) {
+        Ok(None) => DetachedVerification::Verified,
+        Ok(Some(certificate)) => {
+            DetachedVerification::VerifiedByAnOutOfDateCertificate(certificate)
+        }
+        Err(invalid) => DetachedVerification::Invalid(invalid),
+    }
+}
+
+#[must_use]
+pub fn detached_signature_is_refused_unread(sign_file: DetachedSignatureFile<'_>) -> bool {
+    signed_data_for(level_of_signatures(), sign_file).is_err()
+}
+
+fn signed_data_for(
+    level: u32,
+    sign_file: DetachedSignatureFile<'_>,
+) -> Result<Option<SignedData>, DetachedSignatureInvalid> {
     let Ok(text) = std::str::from_utf8(sign_file.contents()) else {
-        return DetachedVerification::CannotVerify;
+        return Ok(None);
     };
     let mut lines = text.lines();
-    let Some(first) = lines.next() else {
-        return DetachedVerification::CannotVerify;
-    };
-    let version = first
-        .strip_prefix(DETACHED_FORMAT_LINE)
+    let version = lines
+        .next()
+        .and_then(|first| first.strip_prefix(DETACHED_FORMAT_LINE))
         .and_then(|rest| rest.split_once('-'))
         .map(|(_, version)| version);
     if version != Some(DETACHED_FORMAT_VERSION) {
-        return DetachedVerification::CannotVerify;
+        return Ok(None);
     }
     for line in lines.map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -232,49 +258,44 @@ pub(crate) fn detached_signature_reaches(
         let (Some(lowest), Some(highest), Some(format), Some(data)) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
-            return DetachedVerification::CannotVerify;
+            return Ok(None);
         };
         let Ok(lowest) = lowest.parse::<u32>() else {
-            return DetachedVerification::CannotVerify;
+            return Ok(None);
         };
         let highest = if highest.is_empty() {
             None
         } else {
             match highest.parse::<u32>() {
                 Ok(highest) => Some(highest),
-                Err(_) => return DetachedVerification::CannotVerify,
+                Err(_) => return Ok(None),
             }
         };
         if lowest < DETACHED_SIGNATURE_LEVEL || format != DETACHED_SIGNATURE_FORMAT {
-            return DetachedVerification::CannotVerify;
+            return Ok(None);
         }
         if level < lowest || highest.is_some_and(|highest| level > highest) {
             continue;
         }
-        let verified = signed_data(data)
-            .and_then(|signed| verify_signed_data(&signed, container, trusted_root, moment));
-        return match verified {
-            Ok(None) => DetachedVerification::Verified,
-            Ok(Some(certificate)) => {
-                DetachedVerification::VerifiedByAnOutOfDateCertificate(certificate)
-            }
-            Err(invalid) => DetachedVerification::Invalid(invalid),
-        };
+        return signed_data(data).map(Some);
     }
-    DetachedVerification::CannotVerify
+    Ok(None)
 }
 
 fn signed_data(base64: &str) -> Result<SignedData, DetachedSignatureInvalid> {
     let unreadable = DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable;
     let signature = Base64::decode_vec(base64).map_err(|_| unreadable)?;
-    refuse_sets_of_more_than(MOST_MEMBERS_OF_A_SET, &signature).map_err(
-        |refused| match refused {
-            SetsRefused::Unreadable => unreadable,
-            SetsRefused::MoreMembersThan { most } => {
-                DetachedSignatureInvalid::MoreMembersOfASetThan { most }
-            }
+    let most = MostToDecode {
+        members_of_a_set: MOST_MEMBERS_OF_A_SET,
+        values: MOST_VALUES,
+    };
+    refuse_more_than(most, &signature).map_err(|beyond| match beyond {
+        BeyondTheMost::Unreadable => unreadable,
+        BeyondTheMost::MembersOfASet => DetachedSignatureInvalid::MoreMembersOfASetThan {
+            most: MOST_MEMBERS_OF_A_SET,
         },
-    )?;
+        BeyondTheMost::Values => DetachedSignatureInvalid::MoreValuesThan { most: MOST_VALUES },
+    })?;
     let info = ContentInfo::from_der(&signature).map_err(|_| unreadable)?;
     if info.content_type != SIGNED_DATA {
         return Err(unreadable);

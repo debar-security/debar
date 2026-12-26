@@ -1,14 +1,21 @@
 use der::{Decode as _, Header, Reader as _, SliceReader, Tag};
 
-const SHORTEST_MEMBER: usize = 2;
+const SHORTEST_VALUE: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetsRefused {
+pub(crate) enum BeyondTheMost {
     Unreadable,
-    MoreMembersThan { most: usize },
+    MembersOfASet,
+    Values,
 }
 
-impl From<der::Error> for SetsRefused {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MostToDecode {
+    pub(crate) members_of_a_set: usize,
+    pub(crate) values: usize,
+}
+
+impl From<der::Error> for BeyondTheMost {
     fn from(_: der::Error) -> Self {
         Self::Unreadable
     }
@@ -19,8 +26,8 @@ struct Opened {
     members_left: Option<usize>,
 }
 
-pub(crate) fn refuse_sets_of_more_than(most: usize, encoded: &[u8]) -> Result<(), SetsRefused> {
-    let too_many = SetsRefused::MoreMembersThan { most };
+pub(crate) fn refuse_more_than(most: MostToDecode, encoded: &[u8]) -> Result<(), BeyondTheMost> {
+    let mut values_left = most.values;
     let mut reader = SliceReader::new(encoded)?;
     let mut opened: Vec<Opened> = Vec::new();
     while !reader.is_finished() {
@@ -31,32 +38,39 @@ pub(crate) fn refuse_sets_of_more_than(most: usize, encoded: &[u8]) -> Result<()
             opened.pop();
         }
         let header = Header::decode(&mut reader)?;
+        values_left = values_left.checked_sub(1).ok_or(BeyondTheMost::Values)?;
         let end = u32::from(reader.position())
             .checked_add(u32::from(header.length))
-            .ok_or(SetsRefused::Unreadable)?;
+            .ok_or(BeyondTheMost::Unreadable)?;
         if end
             > opened
                 .last()
                 .map_or(u32::from(reader.input_len()), |holder| holder.end)
         {
-            return Err(SetsRefused::Unreadable);
+            return Err(BeyondTheMost::Unreadable);
         }
         if let Some(left) = opened
             .last_mut()
             .and_then(|holder| holder.members_left.as_mut())
         {
-            *left = left.checked_sub(1).ok_or(too_many)?;
+            *left = left.checked_sub(1).ok_or(BeyondTheMost::MembersOfASet)?;
         }
         let may_be_a_set = header.tag == Tag::Set || header.tag.is_context_specific();
         if header.tag.is_constructed() {
             opened.push(Opened {
                 end,
-                members_left: may_be_a_set.then_some(most),
+                members_left: may_be_a_set.then_some(most.members_of_a_set),
             });
         } else {
             let value = reader.read_slice(header.length)?;
-            if may_be_a_set && value.len() / SHORTEST_MEMBER > most {
-                return Err(too_many);
+            if may_be_a_set {
+                let room_for = value.len() / SHORTEST_VALUE;
+                if room_for > most.members_of_a_set {
+                    return Err(BeyondTheMost::MembersOfASet);
+                }
+                values_left = values_left
+                    .checked_sub(room_for)
+                    .ok_or(BeyondTheMost::Values)?;
             }
         }
     }
@@ -70,8 +84,9 @@ mod tests {
     use super::*;
 
     const MOST: usize = 16;
+    const MOST_VALUES: usize = 2_048;
     const NULL: [u8; 2] = [0x05, 0x00];
-    const TOO_MANY: Result<(), SetsRefused> = Err(SetsRefused::MoreMembersThan { most: MOST });
+    const TOO_MANY: Result<(), BeyondTheMost> = Err(BeyondTheMost::MembersOfASet);
 
     fn value(tag: u8, contents: &[u8]) -> Vec<u8> {
         let length = u16::try_from(contents.len()).unwrap().to_be_bytes();
@@ -88,8 +103,12 @@ mod tests {
         encoded
     }
 
-    fn judged(encoded: &[u8]) -> Result<(), SetsRefused> {
-        refuse_sets_of_more_than(MOST, encoded)
+    fn judged(encoded: &[u8]) -> Result<(), BeyondTheMost> {
+        let most = MostToDecode {
+            members_of_a_set: MOST,
+            values: MOST_VALUES,
+        };
+        refuse_more_than(most, encoded)
     }
 
     #[test]
@@ -116,7 +135,21 @@ mod tests {
     }
 
     #[test]
-    fn a_sequence_and_a_value_of_bytes_may_be_of_any_length() {
+    fn the_values_are_counted_at_every_depth_and_where_a_field_may_hide_them() {
+        let within = value(0x30, &NULL.repeat(MOST_VALUES - 1));
+        let beyond = value(0x30, &NULL.repeat(MOST_VALUES));
+        assert_eq!(judged(&within), Ok(()));
+        assert_eq!(judged(&beyond), Err(BeyondTheMost::Values));
+        let sets = |members: usize| value(0x30, &value(0x31, &NULL.repeat(members)).repeat(200));
+        assert_eq!(judged(&sets(9)), Ok(()));
+        assert_eq!(judged(&sets(10)), Err(BeyondTheMost::Values));
+        let hidden = |members: usize| value(0x30, &value(0x80, &NULL.repeat(members)).repeat(200));
+        assert_eq!(judged(&hidden(9)), Ok(()));
+        assert_eq!(judged(&hidden(10)), Err(BeyondTheMost::Values));
+    }
+
+    #[test]
+    fn a_sequence_and_a_value_of_bytes_may_be_of_any_length_within_the_values_allowed() {
         assert_eq!(judged(&value(0x30, &NULL.repeat(1_000))), Ok(()));
         assert_eq!(judged(&value(0x04, &NULL.repeat(1_000))), Ok(()));
     }
@@ -125,14 +158,14 @@ mod tests {
     fn a_value_that_ends_past_the_one_that_holds_it_or_past_the_end_is_unreadable() {
         let past_its_holder = [&[0x30, 0x03][..], &[0x04, 0x02, 0x00, 0x00]].concat();
         for encoded in [&past_its_holder[..], &[0x30, 0x04, 0x05, 0x00], &[0x30]] {
-            assert_eq!(judged(encoded), Err(SetsRefused::Unreadable));
+            assert_eq!(judged(encoded), Err(BeyondTheMost::Unreadable));
         }
     }
 
     #[test]
-    fn values_held_in_one_another_thousands_deep_are_read_without_recursion() {
+    fn values_held_in_one_another_are_read_without_recursion() {
         let mut encoded = NULL.to_vec();
-        for _ in 0..10_000 {
+        for _ in 1..MOST_VALUES {
             encoded = value(0x30, &encoded);
         }
         assert_eq!(judged(&encoded), Ok(()));

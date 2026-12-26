@@ -15,7 +15,8 @@ use debar_platform::network::{
 };
 
 use crate::UpdateSettings;
-use crate::database_set::{DatabaseRecord, may_be_absent};
+use crate::database_set::may_be_absent;
+use crate::generations::HeldDatabase;
 use crate::retry_later::{MirrorWait, RetryLaterTimes};
 use crate::staging::Staging;
 use crate::update_error::{REFUSAL_REMEDY, UpdateError};
@@ -188,7 +189,7 @@ impl<'a> PreparedMirrors<'a> {
         &self,
         staging: &Staging,
         update: &UpdateSettings,
-        current: &[DatabaseRecord],
+        current: &[HeldDatabase],
         accept: impl Fn(&Staging) -> Result<T, UpdateError>,
     ) -> Result<MirrorIntake<T>, UpdateError> {
         let mut retry_later = RetryLaterTimes::read(&update.directory)?;
@@ -254,7 +255,7 @@ impl<'a> PreparedMirrors<'a> {
         mirror: &WebAddress,
         staging: &Staging,
         update: &UpdateSettings,
-        current: &[DatabaseRecord],
+        current: &[HeldDatabase],
     ) -> Result<MirrorEnd, UpdateError> {
         let mut answered = false;
         let mut budget = DownloadBudget::new(update.download_size, update.download_time);
@@ -264,10 +265,7 @@ impl<'a> PreparedMirrors<'a> {
                 Ok(address) => address,
                 Err(failure) => return Ok(MirrorEnd::Unusable(failure)),
             };
-            let held = current
-                .iter()
-                .find(|record| record.name == database)
-                .map(|record| record.version);
+            let held = current.iter().find(|held| held.record.name == database);
             let answer = match self.get(
                 &address,
                 Wanted::FirstBytes(VERSION_ANSWER_LENGTH),
@@ -295,12 +293,14 @@ impl<'a> PreparedMirrors<'a> {
                 }
             };
             match held {
-                Some(held) if offered == held => continue,
-                Some(held) if offered < held => {
+                Some(held) if offered == held.record.version && !held.signature_is_refused => {
+                    continue;
+                }
+                Some(held) if offered < held.record.version => {
                     return Ok(MirrorEnd::Unusable(MirrorFailure::OlderThanHeld {
                         address: address.to_string(),
                         offered,
-                        held,
+                        held: held.record.version,
                     }));
                 }
                 Some(_) | None => {}

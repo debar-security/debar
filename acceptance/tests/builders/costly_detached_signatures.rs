@@ -7,22 +7,42 @@ use super::{
     bit_string, clamsign, object_identifier, positive_integer, signed_by, tagged,
 };
 
+const NAMES_OF_AS_MANY_PARTS_AS_FIT: &str =
+    "as many certificates as are read, their names of as many parts as fit";
 const MOST_MEMBERS_READ: usize = 16;
+const PARTS_OF_A_NAME_AS_MOST_VALUES_ARE_READ: usize = 25;
+const PARTS_OF_A_NAME_AS_THE_FILE_HAS_ROOM_FOR: usize = 260;
+const BYTES_THAT_FILL_THE_FILE: usize = 2_550;
+const CERTIFICATES_AT_EACH_LEVEL_OF_A_CHAIN: [usize; 9] = [1, 1, 2, 2, 2, 2, 2, 2, 2];
 const PRIMITIVE_CERTIFICATES: u8 = 0x80;
 const CERTIFICATES: u8 = 0xa0;
 const SET: u8 = 0x31;
 const BASIC_CONSTRAINTS_ARCS: [u8; 3] = [0x55, 0x1d, 0x13];
+const COMMON_NAME_ARCS: [u8; 3] = [0x55, 0x04, 0x03];
 const LARGEST_KEY_BITS: usize = 8_192;
 const FROM_THE_NEXT_POWER_OF_TWO_DOWN_TO_A_PRIME: u32 = 2_439;
 
 pub struct CostlySignature {
     pub shape: &'static str,
+    pub refused_for: &'static str,
     pub file: Vec<u8>,
 }
 
 pub fn costly_detached_signatures(container: &[u8]) -> Vec<CostlySignature> {
     let long_set = last_first(0..4_000, another_form_of_certificate);
-    let largest_names = last_first(0..MOST_MEMBERS_READ, certificate_of_a_large_name);
+    let names_of = |parts: Vec<Vec<u8>>| {
+        let name = sequence(&parts);
+        last_first(0..MOST_MEMBERS_READ, |number| {
+            certificate_named(&name, number)
+        })
+    };
+    let large_names = names_of(large_name());
+    let names_of_many_parts = names_of(parts_of_one_attribute(
+        PARTS_OF_A_NAME_AS_MOST_VALUES_ARE_READ,
+    ));
+    let names_of_the_most_parts = names_of(vec![
+        tagged(SET, &attribute_of(&[])).repeat(PARTS_OF_A_NAME_AS_THE_FILE_HAS_ROOM_FOR),
+    ]);
     [
         ("no certificate", with_certificates(CERTIFICATES, &[])),
         ("a long set", with_certificates(CERTIFICATES, &long_set)),
@@ -31,19 +51,37 @@ pub fn costly_detached_signatures(container: &[u8]) -> Vec<CostlySignature> {
             with_certificates(PRIMITIVE_CERTIFICATES, &long_set),
         ),
         (
-            "as many certificates as are read, of large names",
-            with_certificates(CERTIFICATES, &largest_names),
+            NAMES_OF_AS_MANY_PARTS_AS_FIT,
+            with_certificates(CERTIFICATES, &names_of_the_most_parts),
         ),
         (
-            "as many signers as are read, of large names",
-            by_signers_of_large_names(),
+            "as many certificates and values as are read, a name's parts of one attribute",
+            with_certificates(CERTIFICATES, &names_of_many_parts),
         ),
         (
-            "as many certificates as are read, of the largest keys",
-            by_a_chain_of_the_largest_keys_to_no_trusted_root(container),
+            "as many certificates and values as are read, a name's parts of many attributes",
+            with_certificates(CERTIFICATES, &large_names),
+        ),
+        (
+            "as many signers and values as are read",
+            by_signers_named(&sequence(&parts_of_one_attribute(
+                PARTS_OF_A_NAME_AS_MOST_VALUES_ARE_READ,
+            ))),
+        ),
+        (
+            "as many certificates as are read, of the largest keys, two to a level of the chain",
+            by_two_certificates_a_level_to_no_trusted_root(container),
         ),
     ]
-    .map(|(shape, file)| CostlySignature { shape, file })
+    .map(|(shape, file)| CostlySignature {
+        shape,
+        refused_for: if shape == NAMES_OF_AS_MANY_PARTS_AS_FIT {
+            "MoreValuesThan { most: 2048 }"
+        } else {
+            "the detached signature is invalid"
+        },
+        file,
+    })
     .into()
 }
 
@@ -72,9 +110,23 @@ fn another_form_of_certificate(number: usize) -> Vec<u8> {
     tagged(0xa3, &identified_null(number))
 }
 
-fn large_name() -> Vec<u8> {
+fn attribute_of(value: &[u8]) -> Vec<u8> {
+    sequence(&[object_identifier(&COMMON_NAME_ARCS), tagged(0x04, value)])
+}
+
+fn filling_the_file(mut parts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let filling = attribute_of(&[0x61; BYTES_THAT_FILL_THE_FILE]);
+    parts.push(tagged(SET, &filling));
+    parts
+}
+
+fn parts_of_one_attribute(parts: usize) -> Vec<Vec<u8>> {
+    filling_the_file(vec![tagged(SET, &attribute_of(&[])); parts - 1])
+}
+
+fn large_name() -> Vec<Vec<u8>> {
     let part_of_the_name = tagged(SET, &last_first(0..MOST_MEMBERS_READ, identified_null));
-    sequence(&[part_of_the_name.repeat(18)])
+    filling_the_file(vec![part_of_the_name; 2])
 }
 
 fn unsigned_certificate(serial: &[u8], issuer: Vec<u8>, key: &[u8], extensions: &[u8]) -> Vec<u8> {
@@ -102,8 +154,8 @@ fn certificate(to_be_signed: Vec<u8>, signature: &[u8]) -> Vec<u8> {
     ])
 }
 
-fn certificate_of_a_large_name(number: usize) -> Vec<u8> {
-    let to_be_signed = unsigned_certificate(&[0x01], large_name(), &[], &[]);
+fn certificate_named(name: &[u8], number: usize) -> Vec<u8> {
+    let to_be_signed = unsigned_certificate(&[0x01], name.to_vec(), &[], &[]);
     certificate(to_be_signed, &numbered(number))
 }
 
@@ -120,11 +172,11 @@ fn with_certificates(tag: u8, certificates: &[u8]) -> Vec<u8> {
     )
 }
 
-fn by_signers_of_large_names() -> Vec<u8> {
+fn by_signers_named(name: &[u8]) -> Vec<u8> {
     let signer = |number: usize| {
         sequence(&[
             positive_integer(&[0x01]),
-            sequence(&[large_name(), positive_integer(&numbered(number))]),
+            sequence(&[name.to_vec(), positive_integer(&numbered(number))]),
             algorithm(&SHA256_ARCS),
             algorithm(&RSA_ENCRYPTION_ARCS),
             tagged(0x04, &[]),
@@ -141,22 +193,29 @@ fn by_signers_of_large_names() -> Vec<u8> {
     )
 }
 
-fn by_a_chain_of_the_largest_keys_to_no_trusted_root(container: &[u8]) -> Vec<u8> {
+fn by_two_certificates_a_level_to_no_trusted_root(container: &[u8]) -> Vec<u8> {
     let modulus = (BigUint::from(1u32) << LARGEST_KEY_BITS)
         - BigUint::from(FROM_THE_NEXT_POWER_OF_TWO_DOWN_TO_A_PRIME);
     let keys: Vec<LargestKey> = (0..=u32::MAX)
         .rev()
         .step_by(2)
         .filter_map(|exponent| LargestKey::of(&modulus, exponent))
-        .take(MOST_MEMBERS_READ + 1)
+        .take(CERTIFICATES_AT_EACH_LEVEL_OF_A_CHAIN.len() + 1)
         .collect();
-    let certificates: Vec<u8> = keys
-        .windows(2)
-        .zip(1u8..)
-        .flat_map(|(holder_and_issuer, serial)| {
-            holder_and_issuer[0].certified_by(&holder_and_issuer[1], serial)
-        })
-        .collect();
+    let mut serials = 1u8..;
+    let mut certificates = Vec::new();
+    let holders_and_issuers = keys.iter().zip(keys.iter().skip(1));
+    for ((holder, issuer), held) in holders_and_issuers.zip(CERTIFICATES_AT_EACH_LEVEL_OF_A_CHAIN) {
+        for (left, serial) in (0..held).rev().zip(&mut serials) {
+            let to_be_signed = holder.certificate_to_be_signed(serial);
+            let signature = if left == 0 {
+                issuer.signs(&to_be_signed)
+            } else {
+                vec![0x55; LARGEST_KEY_BITS / 8]
+            };
+            certificates.extend(certificate(to_be_signed, &signature));
+        }
+    }
     let signer = [sequence(&[]), positive_integer(&[0x01])].concat();
     signed_by(&signer, &certificates, container, |attributes| {
         keys[0].signs(attributes)
@@ -193,7 +252,7 @@ impl LargestKey {
         [vec![0x00; bytes - signature.len()], signature].concat()
     }
 
-    fn certified_by(&self, issuer: &Self, serial: u8) -> Vec<u8> {
+    fn certificate_to_be_signed(&self, serial: u8) -> Vec<u8> {
         let key = sequence(&[
             positive_integer(&self.modulus.to_bytes_be()),
             positive_integer(&self.exponent.to_be_bytes()),
@@ -203,8 +262,6 @@ impl LargestKey {
             tagged(0x04, &sequence(&[tagged(0x01, &[0xff])])),
         ]);
         let extensions = tagged(0xa3, &sequence(&[authority]));
-        let to_be_signed = unsigned_certificate(&[serial], sequence(&[]), &key, &extensions);
-        let signature = issuer.signs(&to_be_signed);
-        certificate(to_be_signed, &signature)
+        unsigned_certificate(&[serial], sequence(&[]), &key, &extensions)
     }
 }

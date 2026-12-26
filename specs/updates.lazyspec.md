@@ -38,7 +38,14 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - One longer than 64 KiB is refused before it is read further or decoded, naming the signature file and the bound.
 - One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
 - `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
+- A pipe without end that bears the signature's name is refused the same way.
 - The next update from the same folder, with the publisher's signature in place, is made.
+
+## A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database
+
+- A generation in use may hold a signature file that is longer than 64 KiB or cannot be read, as one an earlier release accepted. The next update from a folder or a mirror that offers the same version of that database takes it again and publishes a new generation.
+- An older version of the database is refused as before.
+- From a source without that database the update is refused, naming the database, and `image.path` is left as it was.
 
 ## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried
 
@@ -51,8 +58,10 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - `debar-compiler` refuses one within 10,000 million instructions and 1 MiB of memory for each of these, counted and not timed:
   - one that carries no certificate;
   - one whose set of certificates is as long as the file has room for;
-  - one with as many certificates, or as many signers, as are read, each of long names;
-  - one with as many certificates as are read, each of the largest key that is used, which form a chain to no trusted root.
+  - one whose certificates' names have as many parts as the file has room for;
+  - one with as many certificates, or as many signers, and as many values as are read;
+  - one with as many certificates as are read, each of the largest key that is used, two to a level of a chain to no trusted root.
+- One that holds more than 2,048 values, at whatever depth, is refused before any is decoded, naming the bound.
 
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
