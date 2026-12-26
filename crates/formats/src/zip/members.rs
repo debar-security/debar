@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
 
-use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies, everything_in};
 use crate::byte_store::released_unfinished;
 use crate::charged_list::ChargedItems;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
@@ -19,13 +19,12 @@ use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
 use crate::zip::headers::{
-    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, LocalParse, Record, SizesTold,
-    local_record_at,
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ItsStartHeld, LocalParse, Record,
+    STORED, SizesTold, local_record_at, no_program_reads,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
 
-const STORED: u16 = 0;
 const IMPLODED: u16 = 6;
 const LARGE_IMPLODE_WINDOW: u16 = 0x0002;
 const IMPLODED_LITERAL_CODE: u16 = 0x0004;
@@ -41,6 +40,7 @@ pub struct Members<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DamageOfItsMembers {
     IsNamed,
+    OfAFindIsNamed,
     IsNamedOfAFurtherReading(IfItFails),
 }
 
@@ -50,7 +50,7 @@ impl DamageOfItsMembers {
     }
 
     const fn is_named_where_data_ends_early(self) -> bool {
-        matches!(self, Self::IsNamed)
+        matches!(self, Self::IsNamed | Self::OfAFindIsNamed)
     }
 
     fn is_named_where_decoding_fails(self, method: Method) -> bool {
@@ -148,6 +148,17 @@ impl<'o> PartSource<'o> for Members<'o> {
                         }
                         LocalParse::Accepted { entry, record } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
+                            if told.is_none()
+                                && context.content_the_reference_passes_over_is_scanned()
+                            {
+                                self.damage = DamageOfItsMembers::OfAFindIsNamed;
+                                if self.no_program_reads_it(context)? {
+                                    if let Some(accounts) = context.accounts() {
+                                        accounts.scanned_window(everything_in(&self.object));
+                                    }
+                                    continue;
+                                }
+                            }
                             self.extract(record.read_as_told(told), context)?;
                         }
                     }
@@ -206,10 +217,17 @@ impl<'o> Members<'o> {
                 return Ok(1);
             }
             STORED => {
-                if self.decoded(Method::Deflate, &record, &data, owed, context)?
-                    && !self.damage.is_of_a_further_reading()
-                {
+                let decodes = self.decoded(Method::Deflate, &record, &data, owed, context)?;
+                if decodes && !self.damage.is_of_a_further_reading() {
                     self.stored(&record, None);
+                } else if self.is_read_as_it_is_stored(&record) {
+                    self.pending.push_back(ModuleOutput::Part(child(
+                        PartBytes::Window {
+                            offset: record.data_offset(),
+                            length: record.compressed_size,
+                        },
+                        FoundBy::DebarAlone,
+                    )));
                 }
                 return Ok(2);
             }
@@ -237,6 +255,21 @@ impl<'o> Members<'o> {
         Ok(u64::from(
             self.decoded(method, &record, &data, owed, context)?,
         ))
+    }
+
+    fn no_program_reads_it(&self, context: &ModuleContext) -> Result<bool, ModuleError> {
+        let object = self.object.clone();
+        let object = match context.work_beyond_the_reference() {
+            Some(work) => object.read_again_and_metered_by(work),
+            None => object,
+        };
+        Ok(no_program_reads(&ItsStartHeld::read_from(&object)?))
+    }
+
+    fn is_read_as_it_is_stored(&self, record: &Record) -> bool {
+        self.damage == DamageOfItsMembers::OfAFindIsNamed
+            && record.method == STORED
+            && !record.encrypted
     }
 
     fn stored(&mut self, record: &Record, owed: Option<ContentOwed>) {
@@ -279,7 +312,9 @@ impl<'o> Members<'o> {
                 if !record.encrypted
                     && let Some(owed) = owed
                 {
-                    if self.damage.is_named_where_decoding_fails(method) {
+                    if self.damage.is_named_where_decoding_fails(method)
+                        && !self.is_read_as_it_is_stored(record)
+                    {
                         context
                             .left_out_under(Limit::DamagedStructure)
                             .settles(owed);

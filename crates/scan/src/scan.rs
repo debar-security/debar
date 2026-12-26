@@ -1387,7 +1387,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let opened_at = self
             .current()
-            .objects_its_search_opened_as(FOUND_AS_ONE_MEMBER);
+            .members_its_search_opened_for_good(FOUND_AS_ONE_MEMBER);
         let left_out_by_name_at = self.current().members_left_out_by_name_at();
         let apart = self.accounts.read_apart(&self.current().bytes);
         let modules = self.modules;
@@ -4098,6 +4098,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 sought,
                 &mut OpenedStretches::default(),
                 &mut 0,
+                &mut BehindHeadersPassedOver::within(self.current().bytes.length()),
             )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
@@ -4252,6 +4253,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         let mut last_taken = 0u64;
         let mut last_checked_end = 0u64;
+        let mut passed_over = BehindHeadersPassedOver::within(self.current().bytes.length());
         for found in types_found {
             let description = self.description(found.kind)?;
             let Some(action) = description.offset_action else {
@@ -4262,7 +4264,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 match found.recording {
                     Recording::NotRecorded => continue,
                     Recording::PastTheCount => {
-                        if found.offset > last_taken
+                        if (found.offset > last_taken || passed_over.leave_unread(found.offset))
                             && self.would_act_on_a_find(action, &description, found.kind, passed_as)
                         {
                             self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
@@ -4283,10 +4285,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     });
                 }
                 if found.offset <= last_taken {
-                    if found.offset < last_checked_end
-                        && last_checked_end < found.offset.saturating_add(SHORTEST_MARK)
+                    let before = last_checked_end;
+                    self.name_a_find_cut_by_the_one_before(action, found, passed_as, before);
+                    if self.find_behind_a_header_passed_over(
+                        action,
+                        found,
+                        passed_as,
+                        opened,
+                        &mut passed_over,
+                    )? == Flow::Abort
                     {
-                        self.name_a_find_cut_by_the_one_before(action, found, passed_as);
+                        return Ok(Flow::Abort);
                     }
                     continue;
                 }
@@ -4330,6 +4339,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         sought,
                         opened,
                         &mut last_taken,
+                        &mut passed_over,
                     )?;
                     if checked == Flow::Abort {
                         return Ok(Flow::Abort);
@@ -4348,10 +4358,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         action: OffsetAction,
         found: &TypeFound,
         passed_as: ObjectKind,
+        one_before_ends_at: u64,
     ) {
+        let starts_in_it = found.offset < one_before_ends_at
+            && one_before_ends_at < found.offset.saturating_add(SHORTEST_MARK);
         let OffsetAction::Embedded(embedded) = action else {
             return;
         };
+        if !starts_in_it {
+            return;
+        }
         let find = EmbeddedFind {
             found_by: FoundBy::TheReference,
             found_kind: found.kind,
@@ -4369,6 +4385,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         sought: TypesSought,
         opened: &mut OpenedStretches,
         last_taken: &mut u64,
+        passed_over: &mut BehindHeadersPassedOver,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
         if find.starts_at <= starts_before_the_match
@@ -4426,6 +4443,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 checked_extent(from, length)
             }
+            Ok(HeaderCheck::HoldsWhatAProgramMayPassOver { length }) => {
+                if !beyond_the_reference {
+                    *last_taken = end_of_checked_header(find.starts_at, length);
+                }
+                if self
+                    .scanned_for
+                    .content_the_reference_passes_over_is_scanned()
+                {
+                    passed_over.one_spans(starts_at, length);
+                    self.current_mut().headers_passed_over_at.insert(starts_at);
+                    (checked_extent(from, length).0, ItsEnd::NotStated)
+                } else {
+                    checked_extent(from, length)
+                }
+            }
+            Ok(HeaderCheck::LeavesOutWhatAProgramReads {
+                read_as,
+                else_left_out,
+            }) => {
+                let find = EmbeddedFind { starts_at, ..find };
+                return self.read_as_a_program_reads_it(&find, read_as, else_left_out, passed_over);
+            }
         };
         if self.is_described_as_an_executable(find.scanned_as)?
             && self
@@ -4448,6 +4487,128 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | Child::FailedOnItsOwn => Flow::Continue,
             },
         )
+    }
+
+    fn find_behind_a_header_passed_over(
+        &mut self,
+        action: OffsetAction,
+        found: &TypeFound,
+        passed_as: ObjectKind,
+        opened: &mut OpenedStretches,
+        passed_over: &mut BehindHeadersPassedOver,
+    ) -> Result<Flow, ScanFailure> {
+        if !passed_over.leave_unread(found.offset)
+            || !self.would_act_on_a_find(
+                action,
+                &self.description(found.kind)?,
+                found.kind,
+                passed_as,
+            )
+        {
+            return Ok(Flow::Continue);
+        }
+        let OffsetAction::Embedded(embedded) = action else {
+            self.damage_named_where_it_matters();
+            return Ok(Flow::Continue);
+        };
+        let starts_at = found
+            .offset
+            .saturating_sub(u64::from(embedded.starts_before_the_match));
+        let find = EmbeddedFind {
+            found_by: FoundBy::DebarAlone,
+            found_kind: found.kind,
+            found_in: passed_as,
+            scanned_as: embedded.scanned_as,
+            starts_at,
+        };
+        let Some(from) = self.current().bytes.onward_from(starts_at) else {
+            return Ok(Flow::Continue);
+        };
+        if self.embedded_find_a_switch_leaves_unopened(find, &from)? {
+            return Ok(Flow::Continue);
+        }
+        let work = self.work_beyond_the_reference();
+        work.charge_setup(SetupWork::EmbeddedFindChecked);
+        let read_apart = from.clone().read_again_and_metered_by(work);
+        let check = self
+            .modules
+            .header_check(find.scanned_as, &read_apart, &mut |_| AfterTheEntry::GoOn);
+        let length = match check {
+            Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) => return Ok(Flow::Continue),
+            Ok(HeaderCheck::LeavesOut(left_out)) => {
+                return Ok(self.name_a_find_left_out(&find, left_out));
+            }
+            Ok(HeaderCheck::LeavesOutWhatAProgramReads {
+                read_as,
+                else_left_out,
+            }) => {
+                return self.read_as_a_program_reads_it(&find, read_as, else_left_out, passed_over);
+            }
+            Ok(HeaderCheck::Holds { length }) if find.scanned_as == FOUND_AS_ONE_MEMBER => {
+                passed_over.are_read_up_to(end_of_checked_header(starts_at, length));
+                length
+            }
+            Ok(HeaderCheck::HoldsWhatAProgramMayPassOver { length }) => {
+                passed_over.one_spans(starts_at, length);
+                self.current_mut().headers_passed_over_at.insert(starts_at);
+                length
+            }
+            Ok(HeaderCheck::Holds { .. } | HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd)
+            | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
+                return Ok(self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage));
+            }
+            Err(ModuleError::Input(error)) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                let parent = self.current().id;
+                self.left_out_of_the_queue(limit, parent);
+                return Ok(Flow::Continue);
+            }
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        };
+        if !passed_over.have_room_to_read(length) {
+            return Ok(self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage));
+        }
+        let (bytes, its_end) = checked_extent(from, length);
+        let child = FoundChild::embedded(
+            self.embedding_of(&find),
+            find.scanned_as,
+            opened.opened(starts_at, bytes, its_end),
+        );
+        Ok(flow_after_a_part(
+            self.found_child(FoundBy::DebarAlone, child)?,
+        ))
+    }
+
+    fn read_as_a_program_reads_it(
+        &mut self,
+        find: &EmbeddedFind,
+        read_as: ListedMember,
+        else_left_out: Option<LeftOutOfAFind>,
+        passed_over: &mut BehindHeadersPassedOver,
+    ) -> Result<Flow, ScanFailure> {
+        if !self
+            .scanned_for
+            .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(match else_left_out {
+                Some(left_out) => self.name_a_find_left_out(find, left_out),
+                None => Flow::Continue,
+            });
+        }
+        let is_read_apart = self.embedding_of(find) != Embedding::ObjectOfItsOwn;
+        if is_read_apart {
+            return Ok(Flow::Continue);
+        }
+        if !passed_over.have_room_to_read(read_as.length) {
+            let left_out = else_left_out.unwrap_or(LeftOutOfAFind::ForItsDamage);
+            return Ok(self.name_a_find_left_out(find, left_out));
+        }
+        self.listed_member_scanned(ListedMember {
+            starts_at: find.starts_at.saturating_add(read_as.starts_at),
+            ..read_as
+        })
     }
 
     fn is_opened_where_the_object_starts(
@@ -4793,7 +4954,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 HeaderCheck::NotNeeded
                 | HeaderCheck::HoldsToTheEnd
                 | HeaderCheck::Holds { .. }
-                | HeaderCheck::LeavesOut(_),
+                | HeaderCheck::HoldsWhatAProgramMayPassOver { .. }
+                | HeaderCheck::LeavesOut(_)
+                | HeaderCheck::LeavesOutWhatAProgramReads { .. },
             ) => modules.refined_kind(marked, &bytes, &mut each_entry),
         };
         if tested? == Flow::Abort {
@@ -5969,6 +6132,46 @@ fn left_unopened_by_its_own_marks(
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
 }
 
+struct BehindHeadersPassedOver {
+    ends_at: u64,
+    read_up_to: Option<u64>,
+    left_to_read: u64,
+}
+
+impl BehindHeadersPassedOver {
+    const fn within(length: u64) -> Self {
+        Self {
+            ends_at: 0,
+            read_up_to: None,
+            left_to_read: length
+                .saturating_mul(BYTES_READ_BEHIND_HEADERS_FOR_EACH_BYTE)
+                .saturating_add(READ_BEHIND_HEADERS_HOWEVER_SHORT_THE_OBJECT),
+        }
+    }
+
+    fn one_spans(&mut self, starts_at: u64, length: u64) {
+        self.ends_at = self.ends_at.max(starts_at.saturating_add(length));
+    }
+
+    fn are_read_up_to(&mut self, last: u64) {
+        self.read_up_to = self.read_up_to.max(Some(last));
+    }
+
+    fn leave_unread(&self, offset: u64) -> bool {
+        offset < self.ends_at && self.read_up_to.is_none_or(|last| last < offset)
+    }
+
+    const fn have_room_to_read(&mut self, bytes: u64) -> bool {
+        match self.left_to_read.checked_sub(bytes) {
+            Some(left) => {
+                self.left_to_read = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {
     match length.checked_sub(1) {
         Some(after_the_first_byte) => offset.saturating_add(after_the_first_byte),
@@ -6084,6 +6287,8 @@ const KINDS_WHOSE_END_IS_READ_FOR_A_SPARE_HEADER: [ObjectKind; 21] = [
     ObjectKind::XmlHangul,
     ObjectKind::OneNote,
 ];
+const BYTES_READ_BEHIND_HEADERS_FOR_EACH_BYTE: u64 = 4;
+const READ_BEHIND_HEADERS_HOWEVER_SHORT_THE_OBJECT: u64 = 64 * 1024;
 const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
 
 #[derive(Clone, Copy)]

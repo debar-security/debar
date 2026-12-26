@@ -4,4 +4,4 @@
 - **The reference scanner reports**: nothing found, and no word that content was left out.
 - **Settings that matter**: native mode only. The comparison report does not change.
 - **Proved by**: `specs/zip-archives.lazyspec.md`, "An Archive Found Inside Another File And Not Opened Is Named".
-- **Never a false positive because**: no detection is added. A mark is named only where most of the header behind it is as its format has it.
+- **Never a false positive because**: no detection is added. A mark is named only where most of the header behind it is as its format has it, or where more is found behind such marks than a scan reads.

@@ -183,6 +183,22 @@ pub fn each_way_a_local_header_tells(
     Ok(told)
 }
 
+pub fn sizes_however_its_zip64_field_is_read(
+    object: &dyn ObjectBytes,
+    header_at: u64,
+    header: &Fields<'_>,
+) -> Result<Option<DeclaredSizes>, InputError> {
+    let told =
+        each_way_a_local_header_tells(object, header_at, header, SizesLeftUntold::default())?;
+    Ok(match told.ways.as_slice() {
+        [one] if !told.left_untold.either() => Some(DeclaredSizes {
+            compressed: one.compressed,
+            real: one.real,
+        }),
+        _ => None,
+    })
+}
+
 pub fn a_local_header_asks(header: &Fields<'_>, left_untold_before: SizesLeftUntold) -> bool {
     let own = [header.u32_at(18), header.u32_at(22)].map(is_told_in_eight_bytes);
     (own.contains(&true) || left_untold_before.either())

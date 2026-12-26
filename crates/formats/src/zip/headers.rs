@@ -3,8 +3,8 @@ use std::ops::RangeInclusive;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
-use crate::module::ContainerEntry;
-use crate::zip::listed_sizes::told_by_a_central_record;
+use crate::module::{ContainerEntry, IfItFails, ListedMember, ReadAs, ToldByItsListing};
+use crate::zip::listed_sizes::{sizes_however_its_zip64_field_is_read, told_by_a_central_record};
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
 const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
@@ -22,9 +22,11 @@ const VERSIONS_NEEDED: [u16; 14] = [10, 11, 20, 21, 25, 27, 45, 46, 50, 51, 52, 
 const METHODS_DEFINED: [(u16, u16); 2] = [(0, 20), (93, 99)];
 const METHOD_ENDS_AT: usize = 10;
 const PATH_LENGTHS: RangeInclusive<usize> = 1..=4096;
+const METHODS_READ_WITHOUT_A_DIRECTORY: [u16; 12] = [0, 1, 6, 8, 9, 12, 14, 20, 93, 95, 98, 99];
 const FIELDS_THAT_TELL_A_HEADER: usize = 2;
 const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
 const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
+pub const STORED: u16 = 0;
 pub const DEFLATED: u16 = 8;
 pub const DEFLATED_64: u16 = 9;
 pub const BZIP2: u16 = 12;
@@ -68,6 +70,7 @@ const NOTHING_COMPRESSED: [NothingCompressed; 7] = [
     },
 ];
 const ENCRYPTION_HEADER_LENGTH: u64 = 12;
+const OVERLAP_ALLOWANCE: u64 = 2;
 const DATA_DESCRIPTOR_LENGTH: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,56 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn read_apart(&self) -> Option<ListedMember> {
+        let read_as = if self.real_size == 0 {
+            ReadAs::DataAlone {
+                flags: self.flags,
+                if_it_fails: IfItFails::TheFileIsNamed,
+            }
+        } else {
+            ReadAs::AMemberBehindItsHeader
+        };
+        let (starts_at, length) = match read_as {
+            ReadAs::DataAlone { .. } => (self.data_offset(), self.compressed_size),
+            ReadAs::AMemberBehindItsHeader => (self.offset, self.end().saturating_sub(self.offset)),
+        };
+        (self.compressed_size > 0).then_some(ListedMember {
+            starts_at,
+            length,
+            told: ToldByItsListing {
+                compressed_size: self.compressed_size,
+                real_size: self.real_size,
+                method: self.method,
+                read_as,
+            },
+        })
+    }
+
+    pub fn stored_data_read_as_it_lies(&self) -> Option<ListedMember> {
+        let as_it_lies = Self {
+            real_size: 0,
+            ..*self
+        };
+        as_it_lies
+            .read_apart()
+            .filter(|_| self.method == STORED && self.compressed_size < self.real_size)
+    }
+
+    const fn sizes(&self) -> DeclaredSizes {
+        DeclaredSizes {
+            compressed: self.compressed_size,
+            real: self.real_size,
+        }
+    }
+
+    pub const fn is_of_a_header(&self) -> bool {
+        self.header_length > 0
+    }
+
+    pub const fn overlaps(&self, after: &Self) -> bool {
+        after.offset.saturating_add(OVERLAP_ALLOWANCE) < self.end()
+    }
+
     pub const fn leaves_out_what_is_past_it(
         &self,
         listed: Option<DeclaredSizes>,
@@ -133,6 +186,11 @@ pub enum SizesTold {
 }
 
 impl DeclaredSizes {
+    pub const NOTHING: Self = Self {
+        compressed: 0,
+        real: 0,
+    };
+
     pub const fn either_is_nothing(self) -> bool {
         self.compressed == 0 || self.real == 0
     }
@@ -144,6 +202,41 @@ pub enum Rejection {
     SizesInZip64Fields,
     SizesNowhereGiven,
     CutShort,
+}
+
+pub fn extra_length_at(object: &dyn ObjectBytes, header_at: u64) -> Result<u64, InputError> {
+    let fixed = read_within(object, header_at, LOCAL_HEADER_LENGTH)?;
+    Ok(fixed.map_or(0, |fixed| u64::from(Fields::of(&fixed).u16_at(28))))
+}
+
+pub fn record_told_by_its_zip64_field(
+    object: &dyn ObjectBytes,
+    offset: u64,
+) -> Result<Option<Record>, InputError> {
+    let Some(fixed) = read_within(object, offset, LOCAL_HEADER_LENGTH)? else {
+        return Ok(None);
+    };
+    let fields = Fields::of(&fixed);
+    let Some(sizes) = sizes_however_its_zip64_field_is_read(object, offset, &fields)? else {
+        return Ok(None);
+    };
+    let told = SizesTold::ByTheListingItIsReadBy(sizes);
+    Ok(match local_record_at(object, offset, told, 0)? {
+        LocalParse::Accepted { record, .. } if is_read_in_one_way(&record, object)? => Some(record),
+        LocalParse::Accepted { .. }
+        | LocalParse::NoHeader
+        | LocalParse::HeaderCutShort
+        | LocalParse::Rejected { .. } => None,
+    })
+}
+
+fn is_read_in_one_way(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    let sizes = record.sizes();
+    Ok(if sizes.either_is_nothing() {
+        sizes == DeclaredSizes::NOTHING && holds_nothing(record, object)?
+    } else {
+        record.method != STORED || sizes.compressed == sizes.real
+    })
 }
 
 pub enum LocalParse {
@@ -310,6 +403,48 @@ pub fn reads_as_a_local_header(object: &ItsStartHeld<'_>) -> bool {
         && telling(Telling::AgainstOne) <= FIELDS_THAT_MAY_BE_DAMAGED
 }
 
+pub fn no_program_reads(object: &ItsStartHeld<'_>) -> bool {
+    !reads_as_a_local_header(object) && !is_of_a_method_read_without_a_directory(object)
+}
+
+fn is_of_a_method_read_without_a_directory(object: &ItsStartHeld<'_>) -> bool {
+    object.start.len() >= METHOD_ENDS_AT
+        && METHODS_READ_WITHOUT_A_DIRECTORY.contains(&Fields::of(&object.start).u16_at(8))
+}
+
+pub fn read_by_a_program_that_checks_few_fields(object: &ItsStartHeld<'_>) -> Option<ListedMember> {
+    let fixed_length = usize::try_from(LOCAL_HEADER_LENGTH).unwrap_or(usize::MAX);
+    let fixed = object.start.get(..fixed_length)?;
+    if !is_of_a_method_read_without_a_directory(object) {
+        return None;
+    }
+    let fields = Fields::of(fixed);
+    let (method, flags) = (fields.u16_at(8), fields.u16_at(6));
+    let data_at = LOCAL_HEADER_LENGTH
+        .saturating_add(u64::from(fields.u16_at(26)))
+        .saturating_add(u64::from(fields.u16_at(28)));
+    let left = object.length().checked_sub(data_at)?;
+    let (told, real) = (u64::from(fields.u32_at(18)), u64::from(fields.u32_at(22)));
+    let packed = if flags & SIZES_IN_A_DATA_DESCRIPTOR != 0 {
+        left
+    } else {
+        told.min(left)
+    };
+    (packed > 0).then_some(ListedMember {
+        starts_at: data_at,
+        length: packed,
+        told: ToldByItsListing {
+            compressed_size: packed,
+            real_size: if method == STORED { packed } else { real },
+            method,
+            read_as: ReadAs::DataAlone {
+                flags,
+                if_it_fails: IfItFails::NothingIsNamed,
+            },
+        },
+    })
+}
+
 fn what_its_name_tells(header: &[u8], length: usize) -> Telling {
     let fixed_length = usize::try_from(LOCAL_HEADER_LENGTH).unwrap_or(usize::MAX);
     let Some((_, after)) = header.split_at_checked(fixed_length) else {
@@ -335,14 +470,10 @@ fn what_stored_sizes_tell(fields: &Fields<'_>, method: u16) -> Telling {
 }
 
 pub fn holds_nothing(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    let sizes = DeclaredSizes {
-        compressed: record.compressed_size,
-        real: record.real_size,
-    };
     holds_nothing_as_told(
         object,
         record.data_offset(),
-        sizes,
+        record.sizes(),
         record.method,
         record.flags,
     )
@@ -489,8 +620,6 @@ mod tests {
     use flate2::write::DeflateEncoder;
 
     use super::*;
-
-    const STORED: u16 = 0;
 
     fn said_to_hold_nothing(method: u16, encrypted: bool, data: &[u8]) -> bool {
         let record = Record {

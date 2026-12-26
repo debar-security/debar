@@ -2064,8 +2064,8 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
     Ok(vec![
         left(
-            "zip-member-whose-sizes-are-zip64-fields",
-            zip_member_with_zip64_sizes(&clean_contents())?,
+            "zip-member-whose-zip64-fields-give-two-sizes",
+            zip_member_whose_zip64_fields_give_two_sizes(&clean_contents())?,
             "zip64-member-sizes",
             "not-built",
         ),
@@ -4908,24 +4908,28 @@ fn zip_member_of_all_its_bytes_and_no_final_block() -> Checked<Vec<u8>> {
     )]))
 }
 
-fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
-    let size = u64::try_from(contents.len())?.to_le_bytes();
-    let field = [
-        [0x01, 0x00].as_slice(),
-        &16u16.to_le_bytes(),
-        size.as_slice(),
-        size.as_slice(),
-    ]
-    .concat();
+fn zip_member_whose_zip64_fields_give_two_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
+    let size = u64::try_from(contents.len())?;
+    let giving = |size: u64| {
+        let size = size.to_le_bytes();
+        [
+            [0x01, 0x00].as_slice(),
+            &16u16.to_le_bytes(),
+            size.as_slice(),
+            size.as_slice(),
+        ]
+        .concat()
+    };
+    let fields = [giving(size), giving(size.saturating_sub(1))].concat();
     let mut member = Member::stored("m", contents).local_record();
     put(&mut member, ZIP_COMPRESSED_SIZE_AT, &[0xff; 8])?;
     put(
         &mut member,
         ZIP_EXTRA_LENGTH_AT,
-        &u16::try_from(field.len())?.to_le_bytes(),
+        &u16::try_from(fields.len())?.to_le_bytes(),
     )?;
     let data = member.split_off(ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len()));
-    Ok([member, field, data].concat())
+    Ok([member, fields, data].concat())
 }
 
 fn zip_member_sized_by_a_zip64_field_of_the_directory() -> Checked<Vec<u8>> {

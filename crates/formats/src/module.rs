@@ -133,10 +133,21 @@ pub enum AfterTheEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderCheck {
     NotNeeded,
-    Holds { length: u64 },
+    Holds {
+        length: u64,
+    },
+    HoldsWhatAProgramMayPassOver {
+        length: u64,
+    },
     HoldsToTheEnd,
-    HoldsNothingOfItsFormat { because: &'static str },
+    HoldsNothingOfItsFormat {
+        because: &'static str,
+    },
     LeavesOut(LeftOutOfAFind),
+    LeavesOutWhatAProgramReads {
+        read_as: ListedMember,
+        else_left_out: Option<LeftOutOfAFind>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

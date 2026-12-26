@@ -113,9 +113,27 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - These readings take up to four times the bytes of the file and 64 KiB of directory records, and as many bytes of members' data. Where more is told of, the archive names `damaged-structure` and is not wholly scanned.
 - `debar comparison-report` makes none of these readings, unless it is given `--unproved-extra-content`.
 
+## A ZIP Member Whose Local Header Tells Its Sizes In A ZIP64 Field Is Scanned In Native Mode
+
+- Many tools write a member's sizes in the ZIP64 field of its local header however small they are, `.conda` packages among them. The reference scanner reads no such member. `debar scan` reads each as extra content (`specs/extra-content.lazyspec.md`), in an archive of its own and in one inside another file, whether a directory lists it or not, and names nothing for it.
+- That holds where every program takes the same two sizes from the header. Where the field is missing, too short or told twice with other sizes, the archive names `zip64-member-sizes`.
+- Where such a member leaves the reference scanner no place to search from, so that it scans no member at all, each member is read as extra content too, those told as usual and those no directory lists. Where members told as usual overlap, the archive names `damaged-structure`.
+- A header inside the data of a member read so is read with that member, not beside it. Bytes behind the end of a member's stream name `bytes-in-use`.
+- One archive's members take up to four times its bytes and 64 KiB more. What is told of beyond that is named.
+- `debar comparison-report` reads none of it, unless it is given `--unproved-extra-content`.
+
+## What A Program Reads At A ZIP Mark Inside Another File Is Scanned In Native Mode
+
+- A program may hold a ZIP mark as data of its own, with code or other data behind it. What stands there is read as the programs that open such a file read it. 7-Zip opens a member behind the bytes of a program whatever version and flags its header states.
+- A header that states a method some program reads there is scanned as that member, as extra content, whatever its version, flags, name and sizes say. Data that does not decode names nothing where the header does not read as one.
+- A header that states another method, and whose version, flags, sizes and name do not read as those of a header, holds no member and names nothing.
+- The reference scanner goes past every find in the bytes it takes such a mark to span. `debar scan` looks at each: a ZIP member there is scanned as extra content, and a cabinet, a program or another archive there names `damaged-structure`. So does a find past the count of finds acted on, as `object-found-past-the-recorded-count`.
+- What is read at such marks in one file takes up to four times its bytes and 64 KiB more. What is found beyond that is named.
+- The comparison report does not change.
+
 ## An Archive Found Inside Another File And Not Opened Is Named
 
-- Where a ZIP local header, a cabinet or a Windows program is found in a file's own bytes and is not opened, the file is `incomplete` where nothing is detected. It names `damaged-structure`, `encrypted-archive-member` for a masked header and `zip64-member-sizes` for sizes kept in ZIP64 fields.
+- Where a ZIP local header, a cabinet or a Windows program is found in a file's own bytes and is not opened, the file is `incomplete` where nothing is detected. It names `damaged-structure`, `encrypted-archive-member` for a masked header and `zip64-member-sizes` for sizes kept in ZIP64 fields that programs may read in more than one way.
 - This holds for a member whose sizes follow its data and that no directory of a settled archive lists, one said to hold no data and not to be empty, one whose data reaches past the end of the file, such as the last member in a volume of a split archive, a header cut short, a cabinet whose header does not read whole or that declares less than its header takes, and a program whose headers are damaged.
 - So does a file of any kind holding a ZIP that is not settled, however long the comment and whatever lies behind it; one ending in an end record that lists members and leads to no directory; and the last volume of a split archive that starts inside a member.
 - In the workbook stream of an old spreadsheet, where an archive's directory is not where it is said to be, a member may lie before the place its directory tells of by the header of each record the archive is continued in, four bytes or sixteen, for one record in every 8,208 bytes and one more, if no header lies at that place. In any other file, and for any other distance, the archive is not settled.

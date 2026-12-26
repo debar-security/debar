@@ -17,14 +17,14 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
-use crate::zip_of_any_fields::{AnyMember, archive_of, end_of, zip64_ends};
+use crate::zip_of_any_fields::{AnyMember, TOLD_ELSEWHERE, archive_of, end_of, zip64_ends};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
 };
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::xz_files::{Check, xz_file};
-use acceptance::zip_archive::{Member, end_record, zip_archive, zip_archive_listing};
+use acceptance::zip_archive::{Member, deflate, end_record, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -1903,5 +1903,219 @@ fn an_archive_found_inside_another_file_and_not_opened_is_named() {
         objects(&directory, &compiled.image, &first_volume, &[])[0]["limits"],
         serde_json::json!([]),
         "{REQUIREMENT}: the comparison report"
+    );
+}
+
+fn sizes_in_a_zip64_field(real: usize, compressed: usize) -> Vec<u8> {
+    let wide = |size: usize| u64::try_from(size).unwrap().to_le_bytes();
+    [&[1, 0, 16, 0][..], &wide(real), &wide(compressed)].concat()
+}
+
+fn told_by_a_zip64_field(member: AnyMember) -> AnyMember {
+    member.whose(|member| {
+        let header = &mut member.local;
+        let sizes = [header.real, header.compressed].map(|size| usize::try_from(size).unwrap());
+        header.version = 45;
+        header.extra = sizes_in_a_zip64_field(sizes[0], sizes[1]);
+        (header.compressed, header.real) = (TOLD_ELSEWHERE, TOLD_ELSEWHERE);
+    })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str = "A ZIP Member Whose Local Header Tells Its Sizes In A ZIP64 Field Is Scanned In Native Mode";
+    let (directory, compiled) = databases_typing_archives_inside_other_files();
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+    let clean = ("clean".to_owned(), Vec::new());
+    let contents = text_holding(MEMBER_BODY, "a member told in eight bytes").repeat(4);
+    let plain = text_holding(b"nothing", "a plain member").repeat(4);
+    let first = AnyMember::stored("metadata.json", &plain);
+    let holding = told_by_a_zip64_field(AnyMember::deflated("held.txt", &contents));
+    let innocent = told_by_a_zip64_field(AnyMember::deflated("plain.txt", &plain));
+    let innocent_stored = told_by_a_zip64_field(AnyMember::stored("stored.txt", &plain));
+
+    for (which, archive) in [
+        (
+            "every member told so",
+            archive_of(&[innocent.clone(), innocent_stored.clone()]),
+        ),
+        (
+            "behind a member told as usual",
+            archive_of(&[first.clone(), innocent.clone(), innocent_stored]),
+        ),
+        (
+            "behind bytes of another file",
+            [HOST, &innocent.local_record(), HOST].concat(),
+        ),
+    ] {
+        assert_eq!(named(&archive), clean, "{REQUIREMENT}: {which}");
+    }
+
+    for (which, archive) in [
+        ("alone", archive_of(std::slice::from_ref(&holding))),
+        (
+            "behind a member told as usual",
+            archive_of(&[first.clone(), holding.clone()]),
+        ),
+        (
+            "not listed",
+            archive_of(&[first.clone(), holding.clone().unlisted()]),
+        ),
+        ("without a directory", holding.local_record()),
+        (
+            "listed as empty",
+            archive_of(&[
+                first.clone(),
+                holding.clone().whose(|member| {
+                    (member.listed.compressed, member.listed.real) = (0, 0);
+                }),
+            ]),
+        ),
+        (
+            "behind bytes of another file",
+            [HOST, &holding.local_record(), HOST].concat(),
+        ),
+    ] {
+        assert_eq!(named(&archive).0, "detected", "{REQUIREMENT}: {which}");
+        let in_a_report = |options: &[&str]| {
+            objects(&directory, &compiled.image, &archive, options)
+                .iter()
+                .any(|object| object["sha256"] == sha256(&contents))
+        };
+        assert!(!in_a_report(&[]), "{REQUIREMENT}: {which}");
+        assert!(
+            in_a_report(&["--unproved-extra-content"]),
+            "{REQUIREMENT}: {which}"
+        );
+    }
+
+    let hidden_beside_them = archive_of(&[
+        first.clone(),
+        innocent.clone(),
+        AnyMember::deflated("held.txt", &contents).unlisted(),
+    ]);
+    assert_eq!(
+        named(&hidden_beside_them).0,
+        "detected",
+        "{REQUIREMENT}: a member told as usual that is not listed beside one told so"
+    );
+
+    let another_size = |real: usize| sizes_in_a_zip64_field(real, innocent.data.len());
+    for (which, field) in [
+        ("no field", Vec::new()),
+        (
+            "two fields that disagree",
+            [another_size(plain.len()), another_size(plain.len() + 1)].concat(),
+        ),
+        (
+            "a field cut short",
+            another_size(plain.len())[..12].to_vec(),
+        ),
+    ] {
+        let member = innocent.clone().whose(|member| member.local.extra = field);
+        let (verdict, found) = named(&archive_of(&[first.clone(), member]));
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {which}");
+        assert!(
+            found.contains(&"zip64-member-sizes".to_owned()),
+            "{REQUIREMENT}: {which}: {found:?}"
+        );
+    }
+
+    let behind_its_stream = innocent.whose(|member| {
+        member.data.extend_from_slice(&deflate(&contents));
+        let compressed = member.data.len();
+        member.local.extra = sizes_in_a_zip64_field(plain.len(), compressed);
+        member.listed.compressed = u32::try_from(compressed).unwrap();
+    });
+    assert_eq!(
+        named(&archive_of(&[first, behind_its_stream])).0,
+        "incomplete",
+        "{REQUIREMENT}: data behind the end of a member's stream"
+    );
+}
+
+#[test]
+fn what_a_program_reads_at_a_zip_mark_inside_another_file_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str =
+        "What A Program Reads At A ZIP Mark Inside Another File Is Scanned In Native Mode";
+    const HEADER_IN_ITS_FIRST_BYTES: usize = 4;
+    let (directory, compiled) = databases_typing_archives_inside_other_files();
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+    let clean = ("clean".to_owned(), Vec::new());
+    let contents = text_holding(MEMBER_BODY, "what stands at a mark").repeat(4);
+    let held = |change: fn(&mut AnyMember)| {
+        AnyMember::deflated("held.txt", &contents)
+            .whose(change)
+            .local_record()
+    };
+
+    for (which, record) in [
+        (
+            "a version and flags no format has",
+            held(|member| (member.local.version, member.local.flags) = (0x212e, 0xd780)),
+        ),
+        (
+            "sizes said to follow its data, in a version no format has",
+            held(|member| {
+                (member.local.version, member.local.flags) = (1, 0xd788);
+                (member.local.compressed, member.local.real) = (0, 0);
+                member.local.name = Vec::new();
+            }),
+        ),
+        (
+            "a masked header in a version no format has",
+            held(|member| {
+                (member.local.version, member.local.flags) = (1, 0x2000);
+                member.local.name = Vec::new();
+            }),
+        ),
+    ] {
+        assert_eq!(
+            named(&[HOST, &record, HOST].concat()).0,
+            "detected",
+            "{REQUIREMENT}: {which}"
+        );
+    }
+
+    let constants_of_a_program = |method: u16| {
+        let mut code: Vec<u8> = (0..400u16)
+            .flat_map(|at| at.wrapping_mul(40_503).to_le_bytes())
+            .collect();
+        code[..HEADER_IN_ITS_FIRST_BYTES].copy_from_slice(b"PK\x03\x04");
+        for (at, value) in [(4, 0x2a18), (6, 0x0580), (8, method), (26, 9), (28, 0)] {
+            code[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
+        }
+        for (at, value) in [(18, 500u32), (22, 700)] {
+            code[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        code
+    };
+    assert_eq!(
+        named(&[HOST, &constants_of_a_program(0x018d), HOST].concat()),
+        clean,
+        "{REQUIREMENT}: a mark a program holds, with no method behind it"
+    );
+
+    let behind_constants = |hidden: &[u8]| {
+        let mut code = constants_of_a_program(0x018d);
+        code.splice(100..100, hidden.iter().copied());
+        [HOST, &code, HOST].concat()
+    };
+    assert_eq!(
+        named(&behind_constants(&held(|_| ()))).0,
+        "detected",
+        "{REQUIREMENT}: a member in the bytes a mark that is none spans"
+    );
+    let mut cabinet =
+        b"MSCF\0\0\0\0\x40\0\0\0\0\0\0\0\x2c\0\0\0\0\0\0\0\x03\x01\x01\0\x01\0".to_vec();
+    cabinet.extend_from_slice(&[0; 40]);
+    assert_eq!(
+        named(&behind_constants(&cabinet)),
+        (
+            "incomplete".to_owned(),
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: a cabinet in the bytes a mark that is none spans"
     );
 }
