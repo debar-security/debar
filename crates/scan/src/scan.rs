@@ -4086,19 +4086,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         code: &'i ProgramCode<'m>,
         trigger: &ProgramTrigger,
     ) -> Result<Flow, ScanFailure> {
-        if self.programs_are_out_of_time() {
+        if self.ledger.program_work().has_none_left_for(program.id) {
             return self.left_out_for_the_program_time(program);
         }
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
-        let run = self.program_run(code, facts.facts(), executable.as_deref())?;
+        let run = self.program_run(program, code, facts.facts(), executable.as_deref())?;
         self.program_run_ended(program, run).map(|ended| ended.flow)
-    }
-
-    fn programs_are_out_of_time(&self) -> bool {
-        let program_work = self.ledger.program_work();
-        program_work.ran_out() && program_work.stopped_for().is_none()
     }
 
     fn left_out_for_the_program_time(
@@ -4154,13 +4149,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut stopped_by = None;
         for (program, code) in programs {
-            if self.programs_are_out_of_time() {
+            if self.ledger.program_work().has_none_left_for(program.id) {
                 if self.left_out_for_the_program_time(program)? == Flow::Abort {
                     return Ok(HookPassed::ScanEnded);
                 }
                 continue;
             }
-            let run = self.program_run(code, NO_TRIGGER, Some(executable))?;
+            let run = self.program_run(program, code, NO_TRIGGER, Some(executable))?;
             let ended = self.program_run_ended(program, run)?;
             if ended.flow == Flow::Abort {
                 return Ok(HookPassed::ScanEnded);
@@ -4178,14 +4173,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn program_run(
         &mut self,
+        program: &IndexedProgram<'_>,
         code: &'i ProgramCode<'m>,
         facts: TriggerFacts<'_>,
         executable: Option<&ExecutableFacts>,
     ) -> Result<EndOfARun, ScanFailure> {
         let rules = self.program_rules()?;
         let program_work = self.ledger.program_work();
-        let mut allowance =
-            run_allowance(self.settings.limits.most_program_work, program_work.left());
+        let mut allowance = run_allowance(
+            self.settings.limits.most_program_work,
+            program_work.most_for_a_run_of(program.id),
+        );
         let object = self.current().bytes.clone();
         let scan_work = self.ledger.shared_work();
         let state_held_by_others = self.state_held_by_waiting_programs;
@@ -4211,7 +4209,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             state_held_by_others,
             ended: None,
         };
-        let run = scan_work.charging_instead_while(&program_work, || {
+        let run_it = || {
             run_program_charged(
                 rules,
                 code,
@@ -4219,7 +4217,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 facts,
                 bounds,
                 ScanTimeCharge {
-                    meter: &program_work,
+                    meter: program_work.meter(),
                     units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
                 },
                 ProgramHost {
@@ -4228,11 +4226,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     content: &mut content,
                 },
             )
+        };
+        let run = program_work.within_the_bound_of(program.id, || {
+            scan_work.charging_instead_while(program_work.meter(), run_it)
         });
         let end = match run {
             Ok(run) => Ok(run.end),
             Err(RunFailure::Input(InputError::WorkSpent))
-                if program_work.stopped_for().is_none() =>
+                if program_work.meter().stopped_for().is_none() =>
             {
                 allowance.ends_with = Limit::ProgramTime;
                 Ok(RunEnd::LimitReached(ProgramLimit::Work))
@@ -4240,7 +4241,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(RunFailure::Input(error)) => Err(ScanFailure::Input(error)),
             Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
         };
-        scan_work.stopped_as(&program_work);
+        scan_work.stopped_as(program_work.meter());
         let scan_ended = content.scanned_what_is_left(&end);
         Ok(EndOfARun {
             end: end?,
@@ -4300,7 +4301,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             RunEnd::LimitReached(ProgramLimit::Work) => {
                 if run.allowance.ends_with == Limit::ProgramTime {
-                    self.ledger.program_work().refuse_further_work();
                     self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
                 }
                 self.limit_reached(run.allowance.ends_with)?
