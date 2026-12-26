@@ -3994,6 +3994,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         }
         let length = self.current().bytes.length();
+        let past_the_count = stretches.kinds_past_the_count();
         for (find, unopened) in stretches.left_unopened(length) {
             let Some((stands_unopened_in, unopened_kind)) =
                 stands_unopened(find.kind).zip(kind_left_unopened(find.kind))
@@ -4010,7 +4011,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 match stands_unopened_in(&read_apart, stretch) {
                     Ok(false) => {}
                     Ok(true) => {
-                        self.record_left_unscanned(unopened_kind.left_unscanned(find.cause));
+                        self.record_left_unscanned(if past_the_count.contains(&find.kind) {
+                            OBJECT_FOUND_PAST_THE_RECORDED_COUNT
+                        } else {
+                            unopened_kind.left_unscanned(find.cause)
+                        });
                         break;
                     }
                     Err(failure) => {
@@ -4856,8 +4861,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             if !beyond_the_reference {
+                let is_looked_for_to_the_end = stands_unopened(found.kind).is_some();
+                if found.offset > 0
+                    && is_looked_for_to_the_end
+                    && self.would_act_on_a_find(action, &description, found.kind, passed_as)
+                {
+                    opened.found(FirstFind {
+                        kind: found.kind,
+                        starts_at: found.offset,
+                        cause: self.why_nothing_opened_it(action, found.kind)?,
+                    });
+                }
                 match found.recording {
                     Recording::NotRecorded => continue,
+                    Recording::PastTheCount if is_looked_for_to_the_end => {
+                        opened.one_is_past_the_count(found.kind);
+                        continue;
+                    }
                     Recording::PastTheCount => {
                         if found.offset > last_taken
                             && self.would_act_on_a_find(action, &description, found.kind, passed_as)
@@ -4868,16 +4888,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         continue;
                     }
                     Recording::WithinTheCount => {}
-                }
-                if found.offset > 0
-                    && stands_unopened(found.kind).is_some()
-                    && self.would_act_on_a_find(action, &description, found.kind, passed_as)
-                {
-                    opened.found(FirstFind {
-                        kind: found.kind,
-                        starts_at: found.offset,
-                        cause: self.why_nothing_opened_it(action, found.kind)?,
-                    });
                 }
                 if found.offset <= last_taken {
                     if found.offset < last_checked_end

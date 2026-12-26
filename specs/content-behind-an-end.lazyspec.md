@@ -27,5 +27,5 @@ What a scan makes of a file that goes on where the format at its start has ended
 ## An Archive Behind A File Typed As Never Scanned Is Looked For As Behind A Picture
 
 - An archive or disk image that stands anywhere behind the start of a file the database types as never scanned, such as an MP3 or Ogg recording or an SQLite database, is opened or named as the same one behind a picture is, on its own and inside an archive.
-- A format whose mark counts only at a file's start, or only in text and other data, is not looked for behind either, such as a BinHex or InstallShield file, a Symbian 9 package or a compiled AutoIt script (`docs/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end.md`).
+- A format whose mark counts only at a file's start, or only in text and other data, is not looked for behind either, such as a tar, cpio or gzip file, an OLE2 document, a BinHex or InstallShield file, a Symbian package or a compiled AutoIt script (`docs/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end.md`).
 - The file keeps its type, and what is found there is extra content.
