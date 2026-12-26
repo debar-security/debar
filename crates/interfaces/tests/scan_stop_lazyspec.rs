@@ -201,21 +201,27 @@ fn a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work() {
         whole.report.work_spent
     );
     for reason in REASONS {
-        let stopped = scanning.stopped_at(
-            &file,
-            &PROGRAM_WORK_OF_A_LONG_RUN,
-            &ScanStop::new(),
-            (whole.reads, reason),
-        );
-        let after = stopped.work_after_the_request.unwrap();
+        let stopped = (1..=whole.reads)
+            .rev()
+            .map(|at_read| {
+                let stopped = scanning.stopped_at(
+                    &file,
+                    &PROGRAM_WORK_OF_A_LONG_RUN,
+                    &ScanStop::new(),
+                    (at_read, reason),
+                );
+                let after = stopped.work_after_the_request.unwrap();
+                assert!(
+                    after <= WORK_AFTER_A_STOP,
+                    "{REQUIREMENT}: stopped at read {at_read} beside a program's run, {after} units after the request"
+                );
+                stopped
+            })
+            .find(|stopped| stopped_for(stopped) == Some(reason))
+            .unwrap();
         assert!(
-            after <= WORK_AFTER_A_STOP,
-            "{REQUIREMENT}: stopped while a program runs, {after} units after the request"
-        );
-        assert_eq!(
-            stopped_for(&stopped),
-            Some(reason),
-            "{REQUIREMENT}: {}",
+            whole.report.work_spent - stopped.report.work_spent > 100 * WORK_AFTER_A_STOP,
+            "{REQUIREMENT}: the last stop heeded comes before the program's run: {}",
             stopped.summary()
         );
         assert!(stopped.names().is_empty(), "{REQUIREMENT}");

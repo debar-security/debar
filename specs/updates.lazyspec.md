@@ -19,6 +19,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An `image.path` whose file name starts `.debar-publishing`, the updater's own names beside the image, is refused.
 - An `image.path` in a folder whose path leaves no room for the updater's partial link within 4095 bytes is refused before anything is written, and the next update proceeds.
 
+## An Update Whose Report Cannot Be Written Exits 5, And Its Work Stands
+
+- When standard output cannot be written, such as a pipe its reader has closed, an update that publishes, finds nothing new or waits for its mirrors exits 5, and `image.path` and `update.directory` are as that update leaves them.
+- A warning that cannot be written to standard error changes neither.
+
 ## A Folder With Patches, Signatures And A Text File Beside Its Databases Is Published From Its Databases Alone
 
 - The folder, laid out as the publisher's mirroring tool lays it out, holds `.cvd` databases, `.cdiff` patches, detached `.sign` files and `dns.txt`.
@@ -158,7 +163,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For
 
 - The refusal names `--replace-unaccounted-image`, and `image.path` is left as it was.
-- With `--replace-unaccounted-image`, the update publishes over it.
+- With `--replace-unaccounted-image`, the update publishes over it, but never over anything that is not a regular file, such as a FIFO or a symbolic link, whatever the link leads to: the update is refused before anything is written, and it is left as it was.
 
 ## An update.directory Serves One image.path
 

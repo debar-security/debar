@@ -5551,7 +5551,7 @@ fn a_rar4_archive_ending_a_zip_or_a_tar_is_scanned(file: &[u8]) {
         a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
             &directory,
             &compiled.image,
-            &carrier,
+            (&carrier, carrier_type == "CL_TYPE_ZIP"),
             &appended,
             file,
         );
@@ -5745,7 +5745,7 @@ fn rar4_end_block_holding_a_whole_end_block() -> Vec<u8> {
 fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
     directory: &Path,
     image: &Path,
-    carrier: &[u8],
+    (carrier, tells_its_end): (&[u8], bool),
     appended: &[u8],
     file: &[u8],
 ) {
@@ -5780,14 +5780,16 @@ fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
     ] {
         for options in [&[][..], &["--unproved-extra-content"]] {
             let found = objects(directory, image, &unfound, options);
-            assert!(
-                limits(&found[0]).is_empty(),
+            let is_found = found
+                .iter()
+                .any(|object| object["sha256"] == sha256(file).as_str());
+            assert_eq!(
+                is_found,
+                tells_its_end && !options.is_empty(),
                 "{REQUIREMENT} {what} {options:?}"
             );
             assert!(
-                found
-                    .iter()
-                    .all(|object| object["sha256"] != sha256(file).as_str()),
+                is_found || limits(&found[0]).is_empty(),
                 "{REQUIREMENT} {what} {options:?}"
             );
         }
@@ -5889,6 +5891,35 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
     with_a_damaged_main_header[zip_length + RAR5_MARKER_LENGTH] ^= 1;
     let mut with_a_damaged_file_header = appended.to_vec();
     with_a_damaged_file_header[zip_length + rar5_first_file_header_at(rar5)] ^= 1;
+    for (carrier, named, what) in [
+        (&followed, &[][..], "followed"),
+        (
+            &with_a_damaged_main_header,
+            &["damaged-structure"],
+            "an end block after a damaged main header",
+        ),
+        (
+            &with_a_damaged_file_header,
+            &["damaged-structure"],
+            "an end block after a file header failing its checksum",
+        ),
+    ] {
+        for (options, held, named) in [
+            (&[][..], 0, &[][..]),
+            (&["--unproved-extra-content"], 1, named),
+        ] {
+            let found = objects(directory, image, carrier, options);
+            assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {what} {options:?}");
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|object| object["sha256"] == sha256(file).as_str())
+                    .count(),
+                held,
+                "{REQUIREMENT} {what} {options:?}"
+            );
+        }
+    }
     let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar5)]);
     let held_too_many = zip_archive(&[
         Member::stored("first.rar", rar5),
@@ -5901,18 +5932,7 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
         TarEntry::file("third.rar", rar5),
     ]);
     for (carrier, held, what) in [
-        (&followed, 0, "followed"),
         (&without_a_marker, 0, "an end block without a marker"),
-        (
-            &with_a_damaged_main_header,
-            0,
-            "an end block after a damaged main header",
-        ),
-        (
-            &with_a_damaged_file_header,
-            0,
-            "an end block after a file header failing its checksum",
-        ),
         (&held_in_a_zip, 1, "held"),
         (&held_too_many, 3, "held past extra-files"),
         (&held_in_a_tar, 3, "held in a tar"),
@@ -6292,7 +6312,7 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
     let retyped = rar4_file_retyped_as_a_disc_holding(&rar5);
     for (container, build) in SEVEN_ZIP_AND_CAB {
         named.push((
-            format!("{container} with the archive in a file retyped after its search"),
+            format!("{container} {RETYPED_AFTER_ITS_SEARCH}"),
             build(&[("retyped.bin", retyped.as_slice())]),
         ));
     }
@@ -6313,10 +6333,16 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         let found = objects(directory, image, &carrier, &[]);
         assert_eq!(files_scanned(&found, file), 0, "{REQUIREMENT} {what}");
         let unproved = objects(directory, image, &carrier, &["--unproved-extra-content"]);
-        assert_eq!(files_scanned(&unproved, file), 1, "{REQUIREMENT} {what}");
+        let stands_behind_the_end_of_a_file_too = what.ends_with(RETYPED_AFTER_ITS_SEARCH);
+        assert_eq!(
+            files_scanned(&unproved, file),
+            1 + usize::from(stands_behind_the_end_of_a_file_too),
+            "{REQUIREMENT} {what}"
+        );
     }
 }
 
+const RETYPED_AFTER_ITS_SEARCH: &str = "with the archive in a file retyped after its search";
 const BYTES_IN_USE: &str = "bytes-in-use not-accounted-for";
 const NOT_HANDED_ON: &str = "content-found-and-not-handed-on not-accounted-for";
 
