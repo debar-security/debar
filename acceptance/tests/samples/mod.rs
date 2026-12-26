@@ -2,18 +2,21 @@ pub mod alz;
 pub mod apple_disk_image;
 pub mod arj;
 pub mod autoit;
+pub mod binhex;
 pub mod cabinet;
 pub mod cpio;
 pub mod egg;
 pub mod hangul;
 pub mod hangul3_documents;
 pub mod help_file;
+pub mod install_shield;
 pub mod iso_9660;
 pub mod lha;
 pub mod ole2;
 pub mod onenote;
 pub mod rar;
 pub mod seven_zip;
+pub mod symbian;
 pub mod szdd;
 pub mod tar;
 pub mod tnef;
@@ -26,20 +29,22 @@ use std::ops::Range;
 
 pub type Marks = [&'static [u8]; 5];
 
-pub const BEHIND_THE_END_OF_ANOTHER: &str =
-    "docs/not-scanned/not-yet/files-of-most-formats-behind-the-end-of-another.md";
+pub const BEHIND_OTHER_BYTES_AFTER_AN_END: &str =
+    "docs/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end.md";
 
 pub const FORMATS: &[&Format] = &[
     &alz::FORMAT,
     &apple_disk_image::FORMAT,
     &arj::FORMAT,
     &autoit::FORMAT,
+    &binhex::FORMAT,
     &cabinet::FORMAT,
     &cpio::FORMAT,
     &egg::FORMAT,
     &hangul::FORMAT,
     &hangul3_documents::FORMAT,
     &help_file::FORMAT,
+    &install_shield::FORMAT,
     &iso_9660::FORMAT,
     &lha::FORMAT,
     &ole2::FORMAT,
@@ -47,6 +52,7 @@ pub const FORMATS: &[&Format] = &[
     &rar::FORMAT,
     &rar::RAR14,
     &seven_zip::FORMAT,
+    &symbian::FORMAT,
     &szdd::FORMAT,
     &tar::FORMAT,
     &tnef::FORMAT,

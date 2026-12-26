@@ -12,6 +12,7 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 const PROGRAM_WORK: u64 = 1_200_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
@@ -19,8 +20,8 @@ const PROGRAM_STATE: u64 = 1 << 20;
 fn main() -> ExitCode {
     let given: Vec<PathBuf> = arguments().into_iter().map(PathBuf::from).collect();
     let [image, inputs] = given.as_slice() else {
-        eprintln!(
-            "usage: program_runs IMAGE INPUTS\n  Runs each runnable signature program in IMAGE on every run recorded in INPUTS\n  (PROGRAM.N.runs: the object and trigger facts of each run) and compares each\n  outcome with the one PROGRAM.N.expected records."
+        say_if_anyone_listens(
+            "usage: program_runs IMAGE INPUTS\n  Runs each runnable signature program in IMAGE on every run recorded in INPUTS\n  (PROGRAM.N.runs: the object and trigger facts of each run) and compares each\n  outcome with the one PROGRAM.N.expected records.",
         );
         return ExitCode::from(2);
     };
@@ -28,7 +29,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
-            eprintln!("program_runs: {reason}");
+            say_if_anyone_listens(&format!("program_runs: {reason}"));
             ExitCode::FAILURE
         }
     }
@@ -72,7 +73,7 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
         let program = stem.split_once('.').map_or(stem, |(program, _)| program);
         let identifier = format!("{program}.cbc");
         let Some(body) = bodies.get(identifier.as_str()) else {
-            println!("{stem}\tnot runnable in this image");
+            standard_output().write(&format!("{stem}\tnot runnable in this image\n"))?;
             continue;
         };
         let expected = String::from_utf8(read_file(&path.with_extension("expected"))?)?;
@@ -124,14 +125,12 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
                 got == wanted
             };
             every_agrees &= agrees;
-            println!(
-                "{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} work units\t{} state bytes",
+            standard_output().write(&format!("{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} work units\t{} state bytes\n",
                 index.saturating_add(1),
                 if agrees { "same" } else { "DIFFERENT" },
                 result.end,
                 result.work,
-                result.most_state_held
-            );
+                result.most_state_held))?;
             let entry = largest
                 .entry(identifier.clone())
                 .or_insert(Largest { work: 0, state: 0 });
@@ -139,15 +138,15 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             entry.state = entry.state.max(result.most_state_held);
         }
     }
-    println!("\nprogram\tlargest work units\tlargest state bytes");
+    standard_output().write("\nprogram\tlargest work units\tlargest state bytes\n")?;
     for (program, most) in &largest {
-        println!("{program}\t{}\t{}", most.work, most.state);
+        standard_output().write(&format!("{program}\t{}\t{}\n", most.work, most.state))?;
     }
-    println!(
-        "\n{} programs run, {} runnable in the image",
+    standard_output().write(&format!(
+        "\n{} programs run, {} runnable in the image\n",
         largest.len(),
         bodies.len()
-    );
+    ))?;
     Ok(every_agrees)
 }
 

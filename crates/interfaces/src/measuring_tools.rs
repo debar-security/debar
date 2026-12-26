@@ -12,6 +12,7 @@ use debar_scan::{
     UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
+use crate::command_output::{ended_with_results, say};
 use crate::comparison_report::write_comparison_report;
 use crate::effective_settings::{
     EffectiveSettings, GivenSettings, refusal_of_a_setting_no_longer_taken,
@@ -187,7 +188,7 @@ enum Request {
 
 pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
     let Some(request) = request_from(arguments) else {
-        eprintln!("{USAGE}");
+        say(USAGE);
         return ExitCode::from(2);
     };
     let outcome = match request {
@@ -218,6 +219,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                 scan_limits.unproved_extra_content,
                 &effective.command_settings().mapping_rules(),
             )
+            .map(|()| String::new())
             .map_err(|error| error.to_string())
         }),
         Request::MeasureScan {
@@ -233,7 +235,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                 &inputs,
                 &effective.command_settings().mapping_rules(),
             )
-            .map(|measurement| println!("{measurement}"))
+            .map(|measurement| format!("{measurement}\n"))
             .map_err(|error| error.to_string())
         }),
         Request::MatchedContent {
@@ -249,14 +251,13 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                     &effective.scan_settings().limits,
                     &effective.command_settings().mapping_rules(),
                 )
-                .map(|lines| print!("{lines}"))
                 .map_err(|error| error.to_string())
             }),
     };
     match outcome {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(results) => ended_with_results(&results, ExitCode::SUCCESS),
         Err(error) => {
-            eprintln!("debar: {}", terminal_safe(&error));
+            say(&format!("debar: {}", terminal_safe(&error)));
             ExitCode::FAILURE
         }
     }
@@ -396,6 +397,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Path(_)
                 | Value::Absent
                 | Value::Versions(_)
+                | Value::DatabaseNames(_)
                 | Value::SpillSpace(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)

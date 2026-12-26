@@ -692,6 +692,7 @@ mod tests {
             directory: "/nowhere".into(),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: Vec::new(),
             max_age: None,
             compile_memory: 0,
             compile_time: Duration::ZERO,

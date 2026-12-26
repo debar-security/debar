@@ -204,11 +204,15 @@ fn left_out() -> Name {
 }
 
 const fn not_scanned() -> Name {
-    Name::NotScanned(ContentNotScanned {
+    Name::NotScanned(left_unscanned())
+}
+
+const fn left_unscanned() -> ContentNotScanned {
+    ContentNotScanned {
         first: LayerId(0),
         what: WhatWasNotScanned::Content("uuencoded-file"),
         cause: NotScannedCause::NotBuilt,
-    })
+    }
 }
 
 #[test]
@@ -558,5 +562,46 @@ fn damage_of_a_reading_of_other_parts_is_answered_once_each_part_is_scanned() {
             held.names.readings.scanned_by_itself(place);
         }
         assert_eq!(held.named(), usize::from(!scanned));
+    }
+}
+
+#[test]
+fn a_binhex_file_opened_answers_for_the_lines_it_was_read_from() {
+    let whole_part = (100, 500);
+    for (place, decoded, opened, named) in [
+        (150, Decoded::AsWritten, true, 0),
+        (150, Decoded::Base64, true, 0),
+        (150, Decoded::AsWritten, false, 1),
+        (99, Decoded::AsWritten, true, 1),
+        (500, Decoded::AsWritten, true, 1),
+    ] {
+        let mut held = Held::of_a_message();
+        let part = held.scanned(held.message, whole_part, decoded);
+        if opened {
+            held.names
+                .texts
+                .was_opened_as_a_binhex_file(part, &held.accounts);
+        }
+        let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
+        assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
+        assert_eq!(held.named(), named, "{place} {decoded:?} {opened}");
+    }
+}
+
+#[test]
+fn a_binhex_file_opened_in_a_part_answers_for_the_message_around_it() {
+    for (place, named) in [(140, 0), (125, 1), (190, 1)] {
+        let mut held = Held::of_a_message();
+        let forwarded = held.as_written(held.message, (100, 200));
+        let shorter = held.as_written(forwarded, (30, 40));
+        let longer = held.as_written(forwarded, (30, 60));
+        for part in [shorter, longer] {
+            held.names
+                .texts
+                .was_opened_as_a_binhex_file(part, &held.accounts);
+        }
+        let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
+        assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
+        assert_eq!(held.named(), named, "{place}");
     }
 }

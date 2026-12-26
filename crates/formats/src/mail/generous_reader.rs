@@ -57,6 +57,7 @@ pub struct GenerousReader<'o> {
     sections: OpenSections,
     at: At,
     blocks: BlockSearch,
+    binhex_file_follows: bool,
     left: VecDeque<Unaccounted<ContentLeft>>,
     facts: Facts,
     read_up_to: u64,
@@ -75,7 +76,7 @@ pub struct GenerousReader<'o> {
     written: WrittenEncodings,
     around: Option<ContentAround>,
     is_mail: IsMail,
-    may_be_read_otherwise: bool,
+    ways_to_read_it: WaysToReadIt,
     undeclared: Option<UndeclaredDelimiter>,
 }
 
@@ -205,6 +206,12 @@ enum IsMail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaysToReadIt {
+    One,
+    Several,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stands {
     BehindADelimiter,
     InTheTextOfTheObject,
@@ -254,6 +261,7 @@ impl<'o> GenerousReader<'o> {
             sections: OpenSections::default(),
             at: At::Start,
             blocks: BlockSearch::default(),
+            binhex_file_follows: false,
             left: VecDeque::new(),
             facts: Facts::default(),
             read_up_to: 0,
@@ -275,7 +283,7 @@ impl<'o> GenerousReader<'o> {
                 Manner::EveryMailMessage => IsMail::Shown,
                 Manner::OnlyWhatIsFound => IsMail::NotShownYet,
             },
-            may_be_read_otherwise: false,
+            ways_to_read_it: WaysToReadIt::One,
             undeclared: None,
         }
     }
@@ -289,8 +297,8 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
-            if self.may_be_read_otherwise && self.is_mail == IsMail::Shown {
-                self.may_be_read_otherwise = false;
+            if self.ways_to_read_it == WaysToReadIt::Several && self.is_mail == IsMail::Shown {
+                self.ways_to_read_it = WaysToReadIt::One;
                 context.reached_silently(Limit::DamagedStructure);
             }
             if self.accounts.any_was_forgotten() {
@@ -474,7 +482,12 @@ impl<'o> GenerousReader<'o> {
     fn goes_on(&mut self, line: &RawLine) {
         self.blocks.goes_on(line);
         match &mut self.at {
-            At::Headers(headers) => headers.read.goes_on(&line.text),
+            At::Headers(headers) => {
+                headers.read.goes_on(&line.text);
+                if line.leaves_bytes_out() {
+                    headers.read.leaves_out_bytes_of_its_last_line();
+                }
+            }
             At::Content(content)
             | At::OutsideEveryPart {
                 encoded: Some(content),
@@ -913,9 +926,6 @@ impl<'o> GenerousReader<'o> {
             }
             return Ok(());
         }
-        if line.leaves_bytes_out() {
-            self.may_be_read_in_another_way();
-        }
         let is_folded = matches!(text.first(), Some(b' ' | b'\t'));
         let may_be_encoded = headers.within.is_encoded() || headers.read.stated_an_encoding_above();
         let continues = is_folded || !may_be_encoded && headers.read.goes_on_with_a_parameter(text);
@@ -923,6 +933,9 @@ impl<'o> GenerousReader<'o> {
         let may_be_a_delimiter =
             continues && headers.read.any_line() && text.trim_ascii_start().starts_with(b"--");
         if may_be_a_delimiter {
+            if line.leaves_bytes_out() {
+                self.may_be_read_in_another_way();
+            }
             headers.read.finish_the_header();
         }
         let goes_on = continues
@@ -955,6 +968,9 @@ impl<'o> GenerousReader<'o> {
             }
             return Ok(());
         }
+        if line.leaves_bytes_out() {
+            headers.read.leaves_out_bytes_of_its_last_line();
+        }
         self.at = At::Headers(headers);
         Ok(())
     }
@@ -985,6 +1001,8 @@ impl<'o> GenerousReader<'o> {
                 self.facts.note(*fact);
             }
         }
+        self.binhex_file_follows |=
+            self.manner == Manner::EveryMailMessage && stated.is_a_binhex_file;
         for limit in &stated.limits {
             if *limit == Limit::DamagedStructure {
                 self.may_be_read_in_another_way();
@@ -1143,7 +1161,7 @@ impl<'o> GenerousReader<'o> {
     }
 
     const fn may_be_read_in_another_way(&mut self) {
-        self.may_be_read_otherwise = true;
+        self.ways_to_read_it = WaysToReadIt::Several;
     }
 
     fn name_the_sections_never_read(&mut self, closed: &[Closed]) {
@@ -1242,6 +1260,7 @@ impl<'o> GenerousReader<'o> {
             self.content_around_ended(content_ends, context)?;
         }
         let cut_in_two_ways = self.sections.is_cut_in_another_way_by(delimiter);
+        self.binhex_file_follows &= !every_reader_ends_it_here;
         let closed = self.sections.reached(delimiter);
         self.name_the_sections_never_read(&closed);
         if every_reader_ends_it_here && delimiter.kind == DelimiterKind::StartsAPart {
@@ -1482,6 +1501,10 @@ impl<'o> GenerousReader<'o> {
         if line.text.is_empty() && self.blocks.a_blank_line_changes_nothing() {
             return Ok(());
         }
+        if self.binhex_file_follows && !line.text.trim_ascii().is_empty() {
+            self.binhex_file_follows = false;
+            self.binhex_file_starts_at(line.start, context);
+        }
         let unquoted = without_marks_of_a_quoted_line(&line.text);
         let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;
         self.blocks
@@ -1557,13 +1580,19 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
+    fn binhex_file_starts_at(&mut self, place: u64, context: &mut ModuleContext) {
+        if !context.a_binhex_file_starts_at(place) {
+            self.facts.note(BINHEX_FILE);
+        }
+    }
+
     fn block_ended(
         &mut self,
         ended: BlockEnded,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         match ended {
-            BlockEnded::BinhexFile => self.facts.note(BINHEX_FILE),
+            BlockEnded::BinhexFile { starts_at } => self.binhex_file_starts_at(starts_at, context),
             BlockEnded::EncryptedText => self.facts.note(ENCRYPTED_PART),
             BlockEnded::QuotedTextNotDecoded => self
                 .facts

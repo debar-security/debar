@@ -2026,38 +2026,63 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
     left_by_the_refusal.sort();
     assert_eq!(left_by_the_refusal, ["databases", "image"], "{REQUIREMENT}");
 
-    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
-        .arg("--databases")
-        .arg(&databases)
-        .arg("--image")
-        .arg(&image)
-        .arg("--account")
-        .arg(in_the_way.join("account.json"))
+    a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(REQUIREMENT);
+}
+
+fn a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(requirement: &str) {
+    let malformed = scratch_directory("malformed-database").unwrap();
+    let databases = malformed.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("one.hdb"),
+        b"not a hash:68:Debar.Test.Malformed\n",
+    )
+    .unwrap();
+    let compile_of_the_malformed = || {
+        let mut command = std::process::Command::new(&release_binaries().unwrap().compiler);
+        command
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(malformed.join("image"))
+            .arg("--account")
+            .arg(malformed.join("account.json"));
+        command
+    };
+    let refused = compile_of_the_malformed().output().unwrap();
+    assert!(!refused.status.success(), "{requirement}: {refused:?}");
+    let left: Vec<_> = std::fs::read_dir(&malformed)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["databases"], "{requirement}");
+
+    let refused = compile_of_the_malformed()
         .arg("--confine")
         .output()
         .unwrap();
     assert!(
         refused.status.code().is_some_and(|code| code != 0),
-        "{REQUIREMENT}: ends, not killed: {refused:?}"
+        "{requirement}: ends, not killed: {refused:?}"
     );
     let message = String::from_utf8_lossy(&refused.stderr).into_owned();
-    let unfinished: Vec<String> = std::fs::read_dir(&in_the_way)
+    let unfinished: Vec<String> = std::fs::read_dir(&malformed)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".partial"))
         .collect();
     if message.contains("unconfined, missing") && message.contains("a system call filter") {
-        assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}: {message}");
+        assert_eq!(unfinished, Vec::<String>::new(), "{requirement}: {message}");
     } else {
         assert!(
             message.contains("left for whoever ran it to remove"),
-            "{REQUIREMENT}: {message}"
+            "{requirement}: {message}"
         );
-        assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
+        assert_eq!(unfinished.len(), 2, "{requirement}: {unfinished:?}");
         for name in unfinished {
             assert!(
                 message.contains(&name),
-                "{REQUIREMENT}: {name} named in {message}"
+                "{requirement}: {name} named in {message}"
             );
         }
     }

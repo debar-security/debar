@@ -2,6 +2,7 @@
 
 mod admission;
 mod auto_from_the_environment;
+mod command_output;
 mod comparison_report;
 pub mod confinement;
 mod database_versions;
@@ -52,8 +53,8 @@ pub use effective_settings::{
 };
 pub use file_results::{
     Content, FileErrorKind, FileLeftOut, FileResult, FileVerdict, LeftOutBecause, NotScanned,
-    NotScannedCause, ObjectInTheScan, Outcome, PathsScanError, Provenance, SignaturesLeftOut,
-    WhatWasNotScanned, json_line, terminal_safe, text_line,
+    NotScannedCause, ObjectInTheScan, Outcome, PathsScanError, PathsScanned, Provenance,
+    SignaturesLeftOut, WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
 pub use following::{Followed, Taken, TakenFromIt};
 pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
@@ -75,6 +76,9 @@ pub use walking::{Continue, SkipReason, ThreadsError};
 
 #[doc(hidden)]
 pub mod for_the_debar_program {
+    pub use crate::command_output::{
+        RESULTS_UNWRITABLE, StandardOutput, ended_with_results, say, say_the_results_are_unwritable,
+    };
     pub use crate::measuring_tools::run_measuring_tool;
 }
 

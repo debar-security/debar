@@ -210,6 +210,11 @@ fn page_where_unread_behind(
     second: &Format,
     stands: SecondStands,
 ) -> Option<&'static str> {
+    let is_read_where_it_starts =
+        first.beside_others.what_follows == WhatFollows::ReadWhereItStarts;
+    if stands == SecondStands::DirectlyBehind && is_read_where_it_starts {
+        return None;
+    }
     stated_pair(first, second).map_or_else(
         || unread_behind_by_the_rule(first, second, stands),
         |pair| pair.unread,

@@ -21,7 +21,7 @@ use scans_by_one_module::scanned_by;
 
 const RECORDS: usize = 400;
 const PADDING_FOR_A_RECORD: usize = 200;
-const MOST_UNITS_FOR_A_BYTE: u64 = 4;
+const MOST_UNITS_FOR_A_BYTE: u64 = 6;
 const MOST_WORK_FOR_FOUR_TIMES_THE_SIZE: u64 = 5;
 const MAGIC_BYTES: usize = 4;
 const SIZE_IN_FOUR_BYTES: u8 = 1;

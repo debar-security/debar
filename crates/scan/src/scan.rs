@@ -1,21 +1,23 @@
 use debar_formats::{
-    Accounts, AccountsForItself, Admitted, AfterTheEntry, AlreadyRead, AuxiliaryContentKept,
-    BoundedMemory, ByteStore, CharacterReferences, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded, DecoderHistoryHeld,
-    EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact, FileSystemVolume,
-    FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember, LeftByASwitch, LeftOutOfAFind,
-    Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside, MessagesOpened,
-    ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow, OpenedAs,
-    PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened,
-    PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
+    AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedRoom,
+    ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
+    FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
+    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
+    ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
+    ModuleOutput, NormalisedText, Object, ObjectWindow, OpenedAs, PageScripts, Part, PartBytes,
+    PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -34,7 +36,7 @@ use debar_matching::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
@@ -44,12 +46,14 @@ use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
 use crate::account_of_an_object::{
-    AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
+    AccountOfAnObject, Gap, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
+    what_is_in,
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
 };
+use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
     ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
@@ -67,10 +71,11 @@ use crate::layers::{
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
 use crate::not_scanned::{
-    ACCOUNT_NOT_CHECKED, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    format_left_unopened, kind_left_unopened, left_by_a_switch, left_unscanned_by,
-    opened_only_with, volume_left_unopened, xml_document_left_unopened,
+    ACCOUNT_NOT_CHECKED, BINHEX_FILE_NOT_OPENED, BYTES_IN_USE, ContentNotScanned,
+    LONGEST_START_TESTED, LeftUnscanned, NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
+    Structure, SwitchedOff, WhatWasNotScanned, format_left_unopened, kind_left_unopened,
+    left_by_a_switch, left_unscanned_by, opened_only_with, volume_left_unopened,
+    xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
@@ -215,6 +220,26 @@ pub fn scan_for_a_comparison_report(
     )
 }
 
+fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<ObjectKind>)> {
+    match role {
+        PartRole::Child {
+            kind,
+            found_by: FoundBy::DebarAlone,
+        } => Some((Arrival::Part, kind)),
+        PartRole::OwnBytesOnlyBeyondTheReference => {
+            Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
+        }
+        PartRole::Child {
+            found_by: FoundBy::TheReference,
+            ..
+        }
+        | PartRole::ChildAnotherPartOpensAs { .. }
+        | PartRole::ReadingOfOtherParts { .. }
+        | PartRole::NormalisedChild
+        | PartRole::View { .. } => None,
+    }
+}
+
 fn accounts_kept_apart(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> Accounts {
     Accounts::kept_apart(
         BoundedMemory::bounded_by(Some(ROOM_FOR_THE_ACCOUNTS)),
@@ -298,6 +323,7 @@ fn scan_stopped_by(
         alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass::default(),
         detections_made: 0,
         limits: Vec::new(),
+        limits_told: BTreeSet::new(),
         limit_alerted: false,
         facts: Vec::new(),
         not_scanned: Vec::new(),
@@ -481,6 +507,12 @@ struct EmbeddedFind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MayBeOpened {
+    AsABinHexFileAt(u64),
+    AsABlockAt(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TypesSought {
     Every,
     BeyondTheReferenceEndingTheObject,
@@ -490,7 +522,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded(_)) => Self::NotAny,
+            (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -729,6 +761,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass,
     detections_made: usize,
     limits: Vec<LimitEvent>,
+    limits_told: BTreeSet<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
@@ -1002,8 +1035,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if already_read.is_empty() {
             return;
         }
+        let mut binhex_files_start_at = Vec::new();
         let mut message = self.the_message_open();
         for read in already_read {
+            if let AlreadyRead::ABinHexFileStartsAt(at) = read {
+                binhex_files_start_at.push(at);
+                continue;
+            }
             let Some(container) = self.text_of_the_current() else {
                 if let AlreadyRead::TheSameMessage { before } = read {
                     self.names_held_back
@@ -1013,6 +1051,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 continue;
             };
             match read {
+                AlreadyRead::ABinHexFileStartsAt(_) => {}
                 AlreadyRead::LinesScannedInAPart(lines) => {
                     if let Some(text) = self.names_held_back.texts.lines_of(
                         container,
@@ -1046,12 +1085,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         self.current_mut().places_once_decoded = message.places;
+        for at in binhex_files_start_at {
+            self.record_not_scanned(
+                WhatWasNotScanned::Content(BINHEX_FILE_NOT_OPENED.what),
+                BINHEX_FILE_NOT_OPENED.cause,
+                Some(MayBeOpened::AsABinHexFileAt(at)),
+            );
+        }
     }
 
     fn named(&mut self, name: Name) {
         match name {
             Name::LeftOut(reached) => self.limit_event_pushed(reached),
-            Name::NotScanned(left) => {
+            Name::NotScanned(left) | Name::ABinHexFileNotOpened(left) => {
                 let is_named = self
                     .not_scanned
                     .iter()
@@ -1240,8 +1286,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             LastPopped::NotScanned
         };
         self.last_part_scanned = popped.and_then(|popped| {
-            let search = (popped.arrival == Arrival::Part
-                && popped.own_bytes_pass == OwnBytesPass::Finished)
+            let search = (matches!(
+                popped.arrival,
+                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+            ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
             Some(LastPart {
@@ -1552,9 +1600,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Abort);
         }
+        if self.the_formats_its_first_bytes_hide_handed_on()? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
-        if self.current().trusted_by_its_signature {
-            return Ok(Flow::Continue);
+        if flow == Flow::Abort || self.current().trusted_by_its_signature {
+            return Ok(flow);
         }
         match self.current().found_by_its_beginning {
             FoundByItsBeginning::AsNothingElse => Ok(Flow::Continue),
@@ -1628,6 +1680,64 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn asks_for_what_the_reference_passes_over(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
+            && !self.ledger.charges_signature_trust()
+            && !self.current().trusted_by_its_signature
+    }
+
+    fn the_formats_its_first_bytes_hide_handed_on(&mut self) -> Result<Flow, ScanFailure> {
+        if !self.asks_for_what_the_reference_passes_over()
+            || self.current().arrival == Arrival::Embedded(Embedding::TheObjectAsAnotherFormat)
+        {
+            return Ok(Flow::Continue);
+        }
+        for (kinds, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+            let current = self.current();
+            let was_opened = current
+                .hooks_reached_as
+                .iter()
+                .chain(&current.kind)
+                .chain(&current.opened_at_a_mark_as)
+                .any(|opened| kinds.contains(opened));
+            if was_opened {
+                continue;
+            }
+            let parent = current.id;
+            let bytes = current.bytes.clone();
+            let kind = match kind_shown_in(&bytes) {
+                Ok(Some(kind)) => kind,
+                Ok(None) => continue,
+                Err(failure) => {
+                    let limit = extra_content_left_out_by(failure.into())?;
+                    self.left_out_of_the_queue(limit, parent);
+                    continue;
+                }
+            };
+            let whole = FoundChild {
+                kind: Some(kind),
+                ..handed_on_by_debar_alone(bytes, Embedding::TheObjectAsAnotherFormat)
+            };
+            if self.handed_on_by_debar_alone(whole)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn handed_on_by_debar_alone(&mut self, child: FoundChild<'o>) -> Result<Flow, ScanFailure> {
+        Ok(match self.found_child(FoundBy::DebarAlone, child)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::LeftOutOfTheQueue
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
+    }
+
     fn named_if_it_would_be_opened_as(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
         if !self.content_left_unscanned_matters() {
             return Ok(Flow::Continue);
@@ -1662,6 +1772,53 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
+    fn what_stands_behind_its_end_handed_on(
+        &mut self,
+        opened: &OpenedStretches,
+    ) -> Result<Flow, ScanFailure> {
+        if !self.asks_for_what_the_reference_passes_over() {
+            return Ok(Flow::Continue);
+        }
+        let kind = self.current_kind();
+        let Some(ends_of_the_first) = ends_told_by_the_format_of(kind) else {
+            return Ok(Flow::Continue);
+        };
+        if !self.modules.claim(kind) || self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(Flow::Continue);
+        }
+        let parent = self.current().id;
+        let work = self.work_beyond_the_reference();
+        let bytes = self.current().bytes.clone();
+        let memory = BoundedMemory::sharing(
+            &self.held_beyond_the_reference,
+            self.settings.limits.extra_content.most_bytes_held,
+        );
+        let recognised = Recognised {
+            image: self.image,
+            modules: self.modules,
+            matching: &self.settings.limits.matching,
+            memory: &memory,
+            work: &work,
+        };
+        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
+            Ok(windows) => windows,
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                return Ok(Flow::Continue);
+            }
+        };
+        for window in windows {
+            let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
+                continue;
+            };
+            let behind = handed_on_by_debar_alone(bytes, Embedding::WhatStandsBehindAnEnd);
+            if self.handed_on_by_debar_alone(behind)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {
         let unread_is_scanned = self
             .scanned_for
@@ -1686,6 +1843,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let most_files = usize::try_from(self.settings.limits.extra_content.most_files)
             .unwrap_or(usize::MAX)
             .max(1);
+        let memory = BoundedMemory::sharing(
+            &self.held_beyond_the_reference,
+            self.settings.limits.extra_content.most_bytes_held,
+        );
+        let in_no_member = Cell::new(Ok(None));
         let mut more_were_not_read = false;
         let scan = RefCell::new(&mut *self);
         let mut not_read = Vec::new();
@@ -1694,11 +1856,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &MembersReadInside {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
-                scanned_apart_around: &|at| {
+                scanned_apart_around: &|record| {
                     scan.borrow_mut()
-                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, at)
+                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, record)
                 },
-                part_waiting_around: &|at| scan.borrow().current().the_part_waiting_around(at),
+                part_waiting_around: &|record| {
+                    scan.borrow().current().the_part_waiting_around(record)
+                },
+                bytes_in_no_member: JudgedBytesInNoMember {
+                    memory: &memory,
+                    each: &|window| match what_is_in(&apart, window) {
+                        Ok(Gap::Padding) => AfterTheWindow::GoOn,
+                        Ok(Gap::Content) => {
+                            in_no_member.set(Ok(Some(BYTES_IN_USE)));
+                            AfterTheWindow::Stop
+                        }
+                        Err(failure) => {
+                            in_no_member.set(Err(failure));
+                            AfterTheWindow::Stop
+                        }
+                    },
+                    not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
+                },
             },
             told_in_several_ways,
             &mut |member| {
@@ -1709,6 +1888,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             },
         );
+        if named {
+            self.name_what_the_account_shows(in_no_member.into_inner())?;
+        }
         let is_settled = matches!(
             settled,
             Ok(Settled::EveryListedMemberIsAccountedFor
@@ -1720,6 +1902,36 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             not_read.clear();
             more_were_not_read = false;
         }
+        self.name_what_settling_shows(settled, named)?;
+        if !unread_is_scanned {
+            if !not_read.iter().all(ListedMember::holds_nothing) {
+                self.damage_named_where_it_matters();
+            }
+            return Ok(());
+        }
+        if more_were_not_read {
+            let parent = self.current().id;
+            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
+        }
+        self.listed_members_scanned(not_read)
+    }
+
+    fn listed_members_scanned(&mut self, members: Vec<ListedMember>) -> Result<(), ScanFailure> {
+        let handed_on: BTreeSet<u64> = members.iter().map(|member| member.starts_at).collect();
+        self.current_mut()
+            .members_left_out
+            .retain(|(starts_at, _)| !handed_on.contains(starts_at));
+        for member in members {
+            self.listed_member_scanned(member)?;
+        }
+        Ok(())
+    }
+
+    fn name_what_settling_shows(
+        &mut self,
+        settled: Result<Settled, ModuleError>,
+        named: bool,
+    ) -> Result<(), ScanFailure> {
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
             Ok(
@@ -1740,23 +1952,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));
             }
-        }
-        if !unread_is_scanned {
-            if !not_read.iter().all(ListedMember::holds_nothing) {
-                self.damage_named_where_it_matters();
-            }
-            return Ok(());
-        }
-        if more_were_not_read {
-            let parent = self.current().id;
-            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
-        }
-        let handed_on: BTreeSet<u64> = not_read.iter().map(|member| member.starts_at).collect();
-        self.current_mut()
-            .members_left_out
-            .retain(|(starts_at, _)| !handed_on.contains(starts_at));
-        for member in not_read {
-            self.listed_member_scanned(member)?;
         }
         Ok(())
     }
@@ -2024,7 +2219,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
             };
         match opened {
-            Ok(parts) => Ok(Stepped::On(parts)),
+            Ok(parts) => {
+                if self.current_kind() == ObjectKind::BinHex
+                    && let Some(text) = self.current().within.the_text()
+                {
+                    self.names_held_back
+                        .texts
+                        .was_opened_as_a_binhex_file(text, &self.accounts);
+                }
+                Ok(Stepped::On(parts))
+            }
             Err(error) => Ok(Stepped::Ended(self.module_stopped(error)?)),
         }
     }
@@ -2141,6 +2345,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = if matches!(
             part.role,
             PartRole::Child { .. }
+                | PartRole::OwnBytesOnlyBeyondTheReference
+                | PartRole::ChildAnotherPartOpensAs { .. }
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
@@ -2205,7 +2411,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child {
                     found_by: FoundBy::DebarAlone,
                     ..
-                }
+                } | PartRole::OwnBytesOnlyBeyondTheReference
             )
     }
 
@@ -2523,7 +2729,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.detected_in_the_current() {
             return Ok(());
         }
-        self.scanned.unchanged_since_opened()?;
+        self.scanned.as_stated_when_opened()?;
         self.layers.trust_the_current_by_its_signature();
         Ok(())
     }
@@ -2546,6 +2752,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && matches!(
                 part.role,
                 PartRole::Child { .. }
+                    | PartRole::OwnBytesOnlyBeyondTheReference
+                    | PartRole::ChildAnotherPartOpensAs { .. }
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
             )
@@ -2620,7 +2828,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
-                found_inside_another: matches!(self.current().arrival, Arrival::Embedded(_)),
+                found_inside_another: matches!(
+                    self.current().arrival,
+                    Arrival::Embedded(embedding) if embedding.was_found_by_marks_inside_another()
+                ),
                 facts_wanted: self.settings.facts == Facts::Gathered
                     || self.examining_a_certificate_table,
                 records_wanted: self.content_left_unscanned_matters(),
@@ -2863,10 +3074,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
-            PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
-                its_own_windows.as_slice()
-            }
-            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+            PartRole::Child { .. }
+            | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => &[],
         };
         let mut places = self.places_of(&part, &its_own_windows);
         places.begins.text = self.text_read_in(&part);
@@ -2930,7 +3143,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } => {
+            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -2942,7 +3155,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     &self.accounts,
                 );
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => {}
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => {}
         }
         places
     }
@@ -3063,7 +3278,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if fragments.contains(&find.starts_at) {
             Embedding::FragmentOfAMemberAPartScanned
         } else if self
-            .the_part_searched_around(find.scanned_as, find.starts_at)
+            .the_part_searched_around(
+                find.scanned_as,
+                &(find.starts_at..find.starts_at.saturating_add(1)),
+            )
             .is_some()
         {
             Embedding::InBytesAPartWasScannedFrom
@@ -3118,30 +3336,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         places.begins.tables_read = self.tables_read_of_a_part(&part.bytes);
-        if let PartRole::Child {
-            kind,
-            found_by: FoundBy::DebarAlone,
-        } = part.role
+        if let Some((arrival, kind)) = arrival_beyond_the_reference(part.role)
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
-            self.current_mut().windows_of_parts_waiting.extend(
-                windows
-                    .iter()
-                    .map(|window| (window.offset, window.offset.saturating_add(window.length))),
-            );
+            self.current_mut().a_part_waits_in(&windows);
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(
-                Arrival::Part,
-                kind,
-                bytes,
-                None,
-                places.begins,
-                places.read_from,
-            );
+            return self.left_waiting(arrival, kind, bytes, None, places.begins, places.read_from);
         }
         if let Some(refused) =
             self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
@@ -3174,6 +3378,32 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     begins: places.begins,
                 },
             ),
+            PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
+                FoundBy::DebarAlone,
+                FoundChild {
+                    arrival: Arrival::OwnBytesOnly,
+                    kind: Some(ObjectKind::BinaryData),
+                    bytes,
+                    held,
+                    begins: Begins {
+                        tables_read: places.begins.tables_read,
+                        ..Begins::default()
+                    },
+                },
+            ),
+            PartRole::ChildAnotherPartOpensAs { format } => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::PartAnotherOpensAs(format),
+                    kind: None,
+                    bytes,
+                    held,
+                    begins: Begins {
+                        tables_read: places.begins.tables_read,
+                        ..Begins::default()
+                    },
+                },
+            ),
             PartRole::NormalisedChild => self.found_child(
                 FoundBy::TheReference,
                 FoundChild {
@@ -3203,6 +3433,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Option<Child>, ScanFailure> {
         match role {
             PartRole::Child { .. }
+            | PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
@@ -3725,7 +3957,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 None => self.first_bytes()?,
             };
             let bytes = &self.current().bytes;
-            if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
+            if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)?
+                && !self.its_archive_is_opened_for_its_marks(&first_bytes)?
+            {
                 self.record_left_unscanned(left);
                 if kind != ObjectKind::AutoIt {
                     return Ok(());
@@ -3739,6 +3973,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
+    }
+
+    fn its_archive_is_opened_for_its_marks(&self, first_bytes: &[u8]) -> Result<bool, ScanFailure> {
+        if unopened_format(first_bytes) != Some(UnopenedFormat::Lha)
+            || !self.asks_for_what_the_reference_passes_over()
+        {
+            return Ok(false);
+        }
+        for (kinds, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+            if kinds.contains(&ObjectKind::Lha) && kind_shown_in(&self.current().bytes)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn note_the_disk_its_bytes_lay_out(
@@ -3903,7 +4151,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_uuencoded_data(&mut self, left: LeftUnscanned, at: Option<u64>) {
-        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause, at);
+        self.record_not_scanned(
+            WhatWasNotScanned::Content(left.what),
+            left.cause,
+            at.map(MayBeOpened::AsABlockAt),
+        );
     }
 
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
@@ -4257,7 +4509,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         what: WhatWasNotScanned,
         cause: NotScannedCause,
-        may_be_decoded_at: Option<u64>,
+        may_be_opened: Option<MayBeOpened>,
     ) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
@@ -4274,18 +4526,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return;
         }
-        let left = Name::NotScanned(ContentNotScanned {
+        let left = ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what,
             cause,
-        });
+        };
+        let (left, place) = match may_be_opened {
+            Some(MayBeOpened::AsABinHexFileAt(at)) => (Name::ABinHexFileNotOpened(left), Some(at)),
+            Some(MayBeOpened::AsABlockAt(at)) => (Name::NotScanned(left), Some(at)),
+            None => (Name::NotScanned(left), None),
+        };
         let within = self.current().within;
-        let met_in = if may_be_decoded_at.is_some() {
+        let met_in = if place.is_some() {
             within.the_text()
         } else {
             within.nearest()
         }
-        .map(|text| self.name_met_in(text, may_be_decoded_at));
+        .map(|text| self.name_met_in(text, place));
         self.named_unless_held_back(met_in, left);
     }
 
@@ -4316,6 +4573,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = self.description(kind)?.own_bytes
         else {
             self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
+            if self.found_where_an_object_no_types_are_sought_in_starts(kind)? == Flow::Abort {
+                return Ok(OwnBytesPassed::Aborted);
+            }
             return Ok(OwnBytesPassed::Finished {
                 matched_groups: MatchedGroups::default(),
                 waiting: FindsWaitingForTheParts {
@@ -4374,6 +4634,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 waiting,
             });
         }
+        if self.current().arrival == Arrival::Embedded(Embedding::WhatStandsBehindAnEnd)
+            && self.found_where_an_object_no_types_are_sought_in_starts(kind)? == Flow::Abort
+        {
+            return Ok(OwnBytesPassed::Aborted);
+        }
         let taken_from = self.layers.kind_the_current_was_taken_from();
         let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
         if found_kind != kind
@@ -4386,6 +4651,64 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             waiting,
         })
+    }
+
+    fn found_where_an_object_no_types_are_sought_in_starts(
+        &mut self,
+        found_in: ObjectKind,
+    ) -> Result<Flow, ScanFailure> {
+        let is_another_reading_of_bytes_searched_already = matches!(
+            self.current().arrival,
+            Arrival::Embedded(embedding) if embedding != Embedding::WhatStandsBehindAnEnd
+        );
+        if is_another_reading_of_bytes_searched_already
+            || !self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(Flow::Continue);
+        }
+        for found_kind in ObjectKind::all_that_may_start_the_object_they_are_found_in() {
+            let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+            let Some(description) = kinds.describe(found_kind).map_err(TypingError::Kinds)? else {
+                continue;
+            };
+            let Some(OffsetAction::Embedded(embedded)) = description.offset_action else {
+                continue;
+            };
+            let scanned_as = embedded.scanned_as;
+            if !description.acts_in(found_in) || !self.starts_as(scanned_as)? {
+                continue;
+            }
+            let find = EmbeddedFind {
+                found_by: FoundBy::DebarAlone,
+                found_kind,
+                found_in,
+                scanned_as,
+                starts_at: 0,
+            };
+            let sought = TypesSought::BeyondTheReferenceEndingTheObject;
+            if self.embedded_find_checked(
+                find,
+                0,
+                sought,
+                &mut OpenedStretches::default(),
+                &mut 0,
+            )? == Flow::Abort
+            {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn starts_as(&mut self, scanned_as: ObjectKind) -> Result<bool, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        self.modules.starts_as(scanned_as, &read_apart)
     }
 
     fn finds_waiting_for_the_parts(
@@ -4633,7 +4956,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         last_taken: &mut u64,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
-        if find.starts_at <= starts_before_the_match {
+        if find.starts_at <= starts_before_the_match
+            && !self.is_opened_where_the_object_starts(&find, starts_before_the_match)
+        {
             return Ok(Flow::Continue);
         }
         let starts_at = find.starts_at.saturating_sub(starts_before_the_match);
@@ -4710,11 +5035,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )
     }
 
+    fn is_opened_where_the_object_starts(
+        &self,
+        find: &EmbeddedFind,
+        starts_before_the_match: u64,
+    ) -> bool {
+        find.found_by == FoundBy::DebarAlone
+            && find.starts_at == starts_before_the_match
+            && find.found_kind.may_start_the_object_it_is_found_in()
+            && self.current_kind() != find.scanned_as
+            && self.current().arrival != Arrival::PartAnotherOpensAs(find.scanned_as)
+            && self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+    }
+
     fn name_a_find_left_out(&mut self, find: &EmbeddedFind, left_out: LeftOutOfAFind) -> Flow {
         if !self.content_left_unscanned_matters()
             || self.embedding_of(find) == Embedding::FragmentOfAMemberAPartScanned
             || self
-                .the_part_searched_around(find.scanned_as, find.starts_at)
+                .the_part_searched_around(
+                    find.scanned_as,
+                    &(find.starts_at..find.starts_at.saturating_add(1)),
+                )
                 .is_some()
         {
             return Flow::Continue;
@@ -4740,11 +5083,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn the_part_searched_around(&mut self, kind: ObjectKind, at: u64) -> Option<Range<u64>> {
+    fn the_part_searched_around(
+        &mut self,
+        kind: ObjectKind,
+        sought: &Range<u64>,
+    ) -> Option<Range<u64>> {
         let carrying = self
             .current_mut()
             .bytes_its_parts_carry
-            .holding_whole(at, at.saturating_add(1));
+            .holding_whole(sought.start, sought.end);
         let was_searched = |carrying: &CarriedStretch| {
             carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
                 || self
@@ -4757,7 +5104,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .map(|carrying| carrying.start..carrying.end)
             .or_else(|| {
                 let account = self.current().account.as_ref()?;
-                account.what_its_parts_scanned_around(at)
+                account.what_its_parts_scanned_around(sought)
             })
     }
 
@@ -5721,7 +6068,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             levels_up = levels_up.saturating_add(1);
         }
         if let Some(highest) = trusted_from {
-            self.scanned.unchanged_since_opened()?;
+            self.scanned.as_stated_when_opened()?;
             self.remember_the_hash_trust_granted_at(levels_up);
             self.layers.trust_each_from_the_current_up_to(highest);
         }
@@ -5776,7 +6123,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         let checked = self
             .the_hash_trust_granted_still_holds()
-            .and_then(|()| self.scanned.unchanged_since_opened());
+            .and_then(|()| self.scanned.as_stated_when_opened());
         match (ended, checked) {
             (ended, Ok(())) => ended,
             (Err(failure), Err(_))
@@ -5924,7 +6271,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_event_pushed(&mut self, reached: LimitEvent) {
-        if !self.limits.contains(&reached) {
+        if self.limits_told.insert(reached) {
             self.limits.push(reached);
         }
     }
@@ -6224,7 +6571,7 @@ fn structure_shown(structure: Structure, from: &Object<'_>) -> Result<bool, Scan
     })
 }
 
-fn left_unopened_by_its_own_marks(
+pub(crate) fn left_unopened_by_its_own_marks(
     kind: ObjectKind,
     first_bytes: &[u8],
     object: &Object<'_>,
@@ -6238,6 +6585,16 @@ fn left_unopened_by_its_own_marks(
         return Ok(None);
     }
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
+}
+
+fn handed_on_by_debar_alone(bytes: Object<'_>, embedding: Embedding) -> FoundChild<'_> {
+    FoundChild {
+        arrival: Arrival::Embedded(embedding),
+        kind: None,
+        bytes,
+        held: None,
+        begins: Begins::default(),
+    }
 }
 
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {
@@ -6435,6 +6792,8 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::InstallShieldCabinet
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText

@@ -131,7 +131,7 @@ fn a_file_left_as_it_was_opened_is_unchanged() {
     let mut read = [0u8; 10];
     file.read_at(0, &mut read).unwrap();
 
-    assert!(file.unchanged_since_opened().is_ok());
+    assert!(file.as_stated_when_opened().is_ok());
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn a_file_rewritten_in_place_keeping_its_length_is_changed_while_scanned() {
     rewritten_in_place_keeping_its_length(&path, b"9876543210");
 
     assert!(matches!(
-        file.unchanged_since_opened(),
+        file.as_stated_when_opened(),
         Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
             PartOfTheFileState::ModificationTime
         )))
@@ -162,7 +162,7 @@ fn a_file_grown_after_it_was_opened_is_changed_while_scanned() {
         .unwrap();
 
     assert!(matches!(
-        file.unchanged_since_opened(),
+        file.as_stated_when_opened(),
         Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
             PartOfTheFileState::Size
         )))
@@ -173,7 +173,7 @@ fn a_file_grown_after_it_was_opened_is_changed_while_scanned() {
 fn a_stream_held_whole_is_never_changed() {
     let file = ScannedFile::from_stream(&mut &b"0123456789"[..], u64::MAX, None).unwrap();
 
-    assert!(file.unchanged_since_opened().is_ok());
+    assert!(file.as_stated_when_opened().is_ok());
 }
 
 #[test]
@@ -184,4 +184,19 @@ fn a_directory_is_not_scanned_as_a_file() {
     let refused = ScannedFile::open(&directory, u64::MAX);
 
     assert!(matches!(refused, Err(InputError::Directory { .. })));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot open what the system serves under /proc")]
+fn an_error_of_the_read_at_the_stated_end_is_said_as_one_and_never_taken_for_the_end() {
+    let file = ScannedFile::open(std::path::Path::new("/proc/self/mem"), u64::MAX).unwrap();
+    assert_eq!(file.length(), 0);
+
+    for _ in 0..2 {
+        assert!(matches!(
+            file.as_stated_when_opened(),
+            Err(InputError::StateUnreadable { .. })
+        ));
+    }
 }

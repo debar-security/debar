@@ -82,7 +82,7 @@ pub fn lzma_body<'o>(
             .min(most_decoded_before_a_limit_refuses),
         history: DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES),
     };
-    let Ok(decoder) = LzmaDecoder::new(properties, bounds) else {
+    let Ok(decoder) = LzmaDecoder::new(properties, bounds, file.work()) else {
         return Ok(LzmaOpening::HistoryRefused);
     };
     Ok(LzmaOpening::Body(Box::new(LzmaBody {

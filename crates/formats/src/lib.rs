@@ -21,6 +21,7 @@ mod byte_stream;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
+mod charged_instructions;
 mod charged_list;
 pub use charged_list::ChargedItems;
 mod compressed_bits;
@@ -48,6 +49,7 @@ mod flash;
 mod folder_kept;
 mod formats;
 mod fsg_packed_executables;
+mod gaps;
 mod gzip;
 mod hangul3_documents;
 mod held_bytes;
@@ -55,6 +57,7 @@ mod help_file;
 mod hfs_plus;
 mod html;
 mod in_place_sort;
+mod inflated_bytes;
 mod inflater;
 mod install_shield;
 mod installer_payloads;
@@ -93,12 +96,16 @@ mod petite_packed_executables;
 mod picture_fingerprint;
 mod places_handed_on;
 mod plain_text;
+mod ppmd_coding;
+mod ppmd_model;
+mod ppmd_units;
 mod prefix_codes;
 mod program_buffers;
 mod program_content;
 mod pulled;
 mod rar;
 mod raw_deflate_stream;
+mod read_ahead;
 mod repeated_byte;
 mod resource_fork;
 mod rtf;
@@ -127,6 +134,7 @@ mod utf_16_pages;
 mod uuencoded_files;
 mod walk_state;
 mod want_of_work;
+mod where_it_ends;
 mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -146,6 +154,7 @@ pub use accounts::{
     Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
     everything_in,
 };
+pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
@@ -187,9 +196,10 @@ pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput, ObjectWindow,
-    OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAgainAs, Settled, Stage,
-    ToldByItsListing, ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
+    JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource,
+    ReadAgainAs, Settled, Stage, ToldByItsListing, ToldInSeveralWays, TrustJudged, TrustJudgement,
+    nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -203,19 +213,25 @@ pub use udf::{UDF_IMAGES, UdfImages};
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
-pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
+pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts, starts_a_compiled_autoit_script};
 pub use auxiliary_content::AuxiliaryContentKept;
+pub use binhex::{BINHEX_FILES, BinHexFiles};
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
-pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
+pub use formats::{
+    BUILT_IN_MODULES, FORMATS, Format, KindShownByItsMarks, formats_marked_away_from_the_first_byte,
+};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
+pub use install_shield::{
+    INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
+};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use lha::{LHA_ARCHIVES, LhaArchives};
@@ -249,12 +265,16 @@ pub use signature_program::{
     TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
+pub use symbian::{SYMBIAN_PACKAGES, SymbianPackages};
 pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
+pub use where_it_ends::{
+    EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
+};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,

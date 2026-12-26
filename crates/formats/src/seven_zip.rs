@@ -25,6 +25,7 @@ use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::seven_zip::entries::Entries;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct SevenZipArchives;
 
@@ -35,6 +36,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::SevenZipSelfExtracting],
     opened_by: &[&SEVEN_ZIP_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::SevenZip];

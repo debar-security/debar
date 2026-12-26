@@ -38,8 +38,6 @@ pub struct OutputKept<'p, K: OutputSoFar + ?Sized> {
 }
 
 impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
-    type Error = InputError;
-
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
         let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
         let from = self.output_starts_at.saturating_add(position);

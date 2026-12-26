@@ -53,6 +53,7 @@ use crate::object::Object;
 use crate::partition_kind::partition_kind;
 use crate::resource_fork::{NextResource, ResourceFork};
 use crate::want_of_work::left_out_for_want_of_work;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct AppleDiskImages;
 
@@ -63,6 +64,10 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&APPLE_DISK_IMAGES],
+    ends: WhereItEnds::NotTold {
+        because: "its trailer is the last 512 bytes of the object",
+    },
+    marked_away_from_its_first_byte: Some(kind_of_a_disk_image),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
@@ -129,6 +134,10 @@ impl StatesBytesInUse for AppleDiskImages {
         });
         Ok(BytesInUse::Stated)
     }
+}
+
+fn kind_of_a_disk_image(object: &Object<'_>) -> Result<Option<ObjectKind>, InputError> {
+    Ok(is_an_apple_disk_image(object)?.then_some(ObjectKind::AppleDiskImage))
 }
 
 pub fn is_an_apple_disk_image(object: &Object<'_>) -> Result<bool, InputError> {

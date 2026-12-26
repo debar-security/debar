@@ -36,6 +36,7 @@ pub struct OpenedMessage {
 pub enum AlreadyRead {
     LinesScannedInAPart(LinesRead),
     ContentStartsAt(u64),
+    ABinHexFileStartsAt(u64),
     APartEndsAtItsDelimiter { from: u64, to: u64 },
     TheSameMessage { before: OpenedMessage },
 }
