@@ -88,6 +88,7 @@ impl Stream<'_> {
     }
 
     fn decode_on(&mut self, checks: Option<&mut Checks>) -> Result<(), InputError> {
+        self.characters.a_block_is_begun()?;
         let already = self.decode_until(DECODED_AT_ONCE)?;
         if let Some(checks) = checks {
             let decoded = self.block.get(already..).unwrap_or_default();

@@ -9,6 +9,7 @@ const REPEATS_THE_LAST_BYTE: u8 = 0x90;
 const HELD_AT_ONCE: u64 = 4096;
 const CHARACTERS_DECODED_FOR_A_UNIT: u64 = 2;
 const BYTES_LOOKED_AT_FOR_A_UNIT: u64 = 3;
+const UNITS_FOR_A_BLOCK_DECODED: u64 = 4;
 const BYTES_CHECKED_FOR_A_UNIT: usize = 4;
 const UNITS_FOR_A_PIECE: u64 = 4;
 
@@ -145,6 +146,13 @@ impl<'o> Characters<'o> {
 
     pub const fn first_colon(&self) -> Option<Colon> {
         self.first_colon
+    }
+
+    pub fn a_block_is_begun(&self) -> Result<(), InputError> {
+        self.text
+            .object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_BLOCK_DECODED)
     }
 
     pub fn checked(&self, bytes: &[u8]) -> Result<(), InputError> {
