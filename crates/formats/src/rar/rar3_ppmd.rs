@@ -1,14 +1,11 @@
-use debar_matching::DecodingWork;
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderHistory, DecoderMemory};
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::ppmd_model::{
-    BINARY_SCALE, Choice, PpmdModel, StateRecord, SymbolCoding, UnmaskedStates,
-};
-use crate::rar::ppmd_units::{Steps, Stop};
+use crate::ppmd_coding::{Charging, CoderStop, Decoding, RangeCoding};
+use crate::ppmd_model::{BINARY_SCALE, PpmdModel};
 use crate::rar::rar_bits::PackedBits;
 
 const TOP: u32 = 1 << 24;
@@ -24,8 +21,6 @@ const ORDER_THAT_FAILS: u32 = 1;
 const MEGABYTE_SHIFT: u32 = 20;
 const ORDER_AFTER_AN_ERROR: u32 = 2;
 const MEMORY_AFTER_AN_ERROR: u32 = 1 << MEGABYTE_SHIFT;
-const STEPS_FOR_A_RUN_STARTED: u32 = 40;
-const STEPS_CHARGED_TOGETHER: u32 = 4096;
 pub const ESCAPE_AT_THE_START: u8 = 2;
 
 pub enum PpmdModelHeld {
@@ -128,7 +123,13 @@ impl PpmdModelHeld {
                 end: RunEnd::Failed,
             });
         };
-        let mut decoding = Decoding::new(*coder, bits, packed);
+        let mut decoding = Decoding::new(
+            CoderOverBits {
+                coder: *coder,
+                bits,
+            },
+            packed,
+        );
         let mut decoded = 0usize;
         let mut end = RunEnd::Paused;
         for slot in into {
@@ -142,11 +143,11 @@ impl PpmdModelHeld {
             }
             *slot = symbol;
             decoded = decoded.wrapping_add(1);
-            if decoding.bits.beyond_the_data() {
+            if decoding.coder.bits.beyond_the_data() {
                 break;
             }
         }
-        *coder = decoding.coder;
+        *coder = decoding.coder.coder;
         decoding.charged_for(decoded)?;
         Ok(Run { decoded, end })
     }
@@ -232,152 +233,49 @@ impl PpmdCoder {
             code,
         })
     }
+}
 
+struct CoderOverBits<'c, 'b> {
+    coder: PpmdCoder,
+    bits: &'c mut PackedBits<'b>,
+}
+
+impl RangeCoding for CoderOverBits<'_, '_> {
     #[inline]
-    fn normalised(&mut self, bits: &mut PackedBits<'_>) -> Result<(), CoderStop> {
-        loop {
-            if self.low ^ self.low.wrapping_add(self.range) >= TOP {
-                if self.range >= BOTTOM {
-                    return Ok(());
-                }
-                self.range = self.low.wrapping_neg() & (BOTTOM - 1);
-                if self.range == 0 {
-                    return Err(CoderStop::Broken);
-                }
-            }
-            self.code = self.code.wrapping_shl(BYTE_BITS) | u32::from(byte(bits)?);
-            self.range = self.range.wrapping_shl(BYTE_BITS);
-            self.low = self.low.wrapping_shl(BYTE_BITS);
-        }
+    fn code_and_range(&mut self) -> (u32, &mut u32) {
+        (self.coder.code, &mut self.coder.range)
     }
 
     #[inline]
     fn narrowed(&mut self, start: u32, size: u32) {
-        let skipped = start.wrapping_mul(self.range);
-        self.low = self.low.wrapping_add(skipped);
-        self.code = self.code.wrapping_sub(skipped);
-        self.range = self.range.wrapping_mul(size);
-    }
-}
-
-enum CoderStop {
-    Broken,
-    Input(InputError),
-}
-
-impl From<InputError> for CoderStop {
-    fn from(error: InputError) -> Self {
-        Self::Input(error)
-    }
-}
-
-struct Charging<'c, 'o> {
-    packed: &'c Object<'o>,
-    uncharged: u32,
-    refused: Option<InputError>,
-}
-
-impl<'c, 'o> Charging<'c, 'o> {
-    const fn new(packed: &'c Object<'o>) -> Self {
-        Self {
-            packed,
-            uncharged: STEPS_FOR_A_RUN_STARTED,
-            refused: None,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn charged(&mut self) -> Result<(), Stop> {
-        let steps = u64::from(std::mem::take(&mut self.uncharged));
-        self.packed
-            .charge_decoding(DecodingWork::RarPpmd { symbols: 0, steps })
-            .map_err(|error| self.refused_with(error))
-    }
-
-    fn refused_with(&mut self, error: InputError) -> Stop {
-        self.refused = Some(error);
-        Stop::Refused
-    }
-
-    fn finished(self, symbols: usize) -> Result<(), InputError> {
-        if let Some(error) = self.refused {
-            return Err(error);
-        }
-        self.packed.charge_decoding(DecodingWork::RarPpmd {
-            symbols: u64::try_from(symbols).unwrap_or(u64::MAX),
-            steps: u64::from(self.uncharged),
-        })
-    }
-}
-
-impl Steps for Charging<'_, '_> {
-    #[inline]
-    fn take(&mut self, steps: u32) -> Result<(), Stop> {
-        self.uncharged = self.uncharged.wrapping_add(steps);
-        if self.uncharged >= STEPS_CHARGED_TOGETHER {
-            return self.charged();
-        }
-        Ok(())
-    }
-}
-
-struct Decoding<'c, 'b, 'o> {
-    coder: PpmdCoder,
-    bits: &'c mut PackedBits<'b>,
-    charging: Charging<'c, 'o>,
-}
-
-impl<'c, 'b, 'o> Decoding<'c, 'b, 'o> {
-    const fn new(coder: PpmdCoder, bits: &'c mut PackedBits<'b>, packed: &'c Object<'o>) -> Self {
-        Self {
-            coder,
-            bits,
-            charging: Charging::new(packed),
-        }
-    }
-
-    fn charged_for(self, decoded: usize) -> Result<(), InputError> {
-        self.charging.finished(decoded.saturating_add(1))
-    }
-
-    #[inline]
-    fn normalised(&mut self) -> Result<(), Stop> {
-        self.coder.normalised(self.bits).map_err(|stop| match stop {
-            CoderStop::Broken => Stop::Broken,
-            CoderStop::Input(error) => self.charging.refused_with(error),
-        })
-    }
-
-    #[inline]
-    fn threshold(&mut self, total: u32) -> Result<u32, Stop> {
         let coder = &mut self.coder;
-        coder.range = coder.range.checked_div(total).ok_or(Stop::Broken)?;
-        let threshold = coder.code.checked_div(coder.range).ok_or(Stop::Broken)?;
-        if threshold >= total {
-            return Err(Stop::Broken);
+        let skipped = start.wrapping_mul(coder.range);
+        coder.low = coder.low.wrapping_add(skipped);
+        coder.code = coder.code.wrapping_sub(skipped);
+        coder.range = coder.range.wrapping_mul(size);
+    }
+
+    #[inline]
+    fn normalised(&mut self) -> Result<(), CoderStop> {
+        let coder = &mut self.coder;
+        loop {
+            if coder.low ^ coder.low.wrapping_add(coder.range) >= TOP {
+                if coder.range >= BOTTOM {
+                    return Ok(());
+                }
+                coder.range = coder.low.wrapping_neg() & (BOTTOM - 1);
+                if coder.range == 0 {
+                    return Err(CoderStop::Broken);
+                }
+            }
+            coder.code = coder.code.wrapping_shl(BYTE_BITS) | u32::from(byte(self.bits)?);
+            coder.range = coder.range.wrapping_shl(BYTE_BITS);
+            coder.low = coder.low.wrapping_shl(BYTE_BITS);
         }
-        Ok(threshold)
     }
 
     #[inline]
-    fn found(&mut self, index: usize, below: u32, frequency: u32) -> Result<Choice, Stop> {
-        self.coder.narrowed(below, frequency);
-        self.normalised()?;
-        Ok(Choice::Found(index))
-    }
-}
-
-impl Steps for Decoding<'_, '_, '_> {
-    #[inline]
-    fn take(&mut self, steps: u32) -> Result<(), Stop> {
-        self.charging.take(steps)
-    }
-}
-
-impl SymbolCoding for Decoding<'_, '_, '_> {
-    #[inline]
-    fn one_of_two(&mut self, _symbol: u8, probability: u32) -> Result<bool, Stop> {
+    fn below_the_bound(&mut self, probability: u32) -> Result<bool, CoderStop> {
         let coder = &mut self.coder;
         let bound = (coder.range >> 14).wrapping_mul(probability);
         if coder.code < bound {
@@ -389,47 +287,6 @@ impl SymbolCoding for Decoding<'_, '_, '_> {
         coder.code = coder.code.wrapping_sub(bound);
         coder.range = (coder.range & !(BINARY_SCALE - 1)).wrapping_sub(bound);
         Ok(false)
-    }
-
-    #[inline]
-    fn among_all(&mut self, states: &[StateRecord], total: u32) -> Result<Choice, Stop> {
-        let threshold = self.threshold(total)?;
-        let mut left = threshold;
-        for (index, state) in states.iter().enumerate() {
-            let frequency = u32::from(state[1]);
-            if left < frequency {
-                return self.found(index, threshold.wrapping_sub(left), frequency);
-            }
-            left = left.wrapping_sub(frequency);
-        }
-        let below = threshold.wrapping_sub(left);
-        self.coder.narrowed(below, total.wrapping_sub(below));
-        Ok(Choice::Escaped)
-    }
-
-    #[inline]
-    fn among_the_unmasked(&mut self, unmasked: &UnmaskedStates<'_>) -> Result<Choice, Stop> {
-        let threshold = self.threshold(unmasked.total)?;
-        if threshold >= unmasked.frequencies {
-            self.coder.narrowed(
-                unmasked.frequencies,
-                unmasked.total.wrapping_sub(unmasked.frequencies),
-            );
-            return Ok(Choice::Escaped);
-        }
-        let mut left = threshold;
-        for (index, (_, frequency)) in unmasked.each().enumerate() {
-            if left < frequency {
-                return self.found(index, threshold.wrapping_sub(left), frequency);
-            }
-            left = left.wrapping_sub(frequency);
-        }
-        Err(Stop::Broken)
-    }
-
-    #[inline]
-    fn after_an_escape(&mut self) -> Result<(), Stop> {
-        self.normalised()
     }
 }
 
@@ -472,7 +329,13 @@ mod tests {
         let Ok(coder) = PpmdCoder::started(&mut bits) else {
             panic!("the coder starts");
         };
-        let mut decoding = Decoding::new(coder, &mut bits, &packed);
+        let mut decoding = Decoding::new(
+            CoderOverBits {
+                coder,
+                bits: &mut bits,
+            },
+            &packed,
+        );
         let mut decoded = Vec::new();
         while decoded.len() < count {
             match model.coded(heap, &mut decoding) {

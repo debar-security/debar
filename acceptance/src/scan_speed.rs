@@ -305,7 +305,7 @@ pub fn best_measured(kind: &str) -> Outcome<u64> {
     best_recorded(BEST_MEASURED_RECORD, kind)
 }
 
-pub(crate) fn best_recorded(record: &str, kind: &str) -> Outcome<u64> {
+pub fn best_recorded(record: &str, kind: &str) -> Outcome<u64> {
     let path = workspace_root().join(record);
     let record: Value = serde_json::from_slice(&fs::read(&path)?)?;
     record

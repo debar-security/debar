@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/ppmd_model.rs"
+name = "LARGEST_FREQUENCY"
+format = "PPMd variant H rescales a context once a symbol's frequency passes 124"
+
+[[bound]]
+path = "crates/formats/src/ppmd_model.rs"
+name = "LONGEST_SUFFIX_CHAIN"
+format = "PPMd variant H models orders up to 64, so a context has at most 64 suffixes above the root"

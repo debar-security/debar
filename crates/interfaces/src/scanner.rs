@@ -14,7 +14,7 @@ use crate::auto_from_the_environment::{ThisProcess, WhenUnreadable};
 use crate::confinement::{ConfinementInForce, PrivateSpillDirectory, SpillSetupError};
 use crate::effective_settings::{EffectiveSettings, PeakMemory, PerScanRefusal, SettingsError};
 use crate::file_results::{
-    FileResult, PathsScanError, PathsWalk, Provenance, scan_one, scan_paths,
+    FileResult, PathsScanError, PathsScanned, PathsWalk, Provenance, scan_one, scan_paths,
     stopped_before_its_scan,
 };
 use crate::held_image::HeldImage;
@@ -151,7 +151,7 @@ impl PerScanSettings<'_> {
         paths: Vec<PathBuf>,
         mut finished: impl FnMut(&FileResult, &Provenance) -> Continue,
         mut finished_after_the_stop: impl FnMut(&FileResult, &Provenance),
-    ) -> Result<(), PathsScanError> {
+    ) -> Result<PathsScanned, PathsScanError> {
         let process = self.scanner.settings.command_settings();
         let paths_walk = PathsWalk {
             walk_rules: process.walk_rules.clone(),

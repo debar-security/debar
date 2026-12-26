@@ -63,7 +63,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 | Switches turned off | What a scan does | What the result says |
 | --- | --- | --- |
-| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `archive-autoit`, `archive-lha`, `archive-arj`, `archive-egg`, `archive-alz`, `archive-dmg`, `document-pdf`, `document-hwp`, `document-rtf`, `document-swf`, `mail-mbox`, `mail-tnef`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
+| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `archive-autoit`, `archive-lha`, `archive-binhex`, `archive-sis`, `archive-arj`, `archive-egg`, `archive-alz`, `archive-dmg`, `archive-installshield` (its packages, setup streams and cabinets; files kept behind a program without a mark are still read, as the scanner the format was written for reads them), `document-pdf`, `document-hwp`, `document-rtf`, `document-swf`, `mail-mbox`, `mail-tnef`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
 | `document-html` | matches a page as its own bytes, and makes none of its views; the scanner the format was written for matches nothing of it | names `web-page` |
 | `document-script`, `document-javascript-normalisation` | does not match normalised text, or a page's normalised scripts | names `normalised-text` or `web-page-scripts` |
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
@@ -92,13 +92,36 @@ An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the has
 
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits), or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, an archive entry signature with an encryption flag above 2, or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 
 Give a folder that holds the database files themselves, and nothing else but other files. A symbolic link, a subfolder or a socket is refused by name, by `debar-compiler` and `debar update` alike: a link's target lies outside the folder whose owner and permissions are checked, and signatures in a subfolder would be left out without a word. A container platform that mounts configuration as links, as Kubernetes does for a ConfigMap, needs the files copied into a plain folder first.
 
 A database is read by the extension its name ends with. A name that holds one of those extensions elsewhere, such as `own.ndb.txt`, `own.ndb.gz`, `own.ndb.bak` or `own.ndb` followed by a space, is refused by name: it is almost surely a database that would go unread, and its signatures would never detect. To put a database out of use, move it out of the folder. Any other file, such as a `README.txt` or one with no extension, is left unread, and both `debar-compiler` and the `debar update` that publishes name it.
+
+## A source that lacks one of the publisher's databases
+
+`debar update` publishes an image only from every database the publisher makes: `main`, `daily` and `bytecode`. When the folder `--from` names, or the mirror, does not hold one and the generation in use does not either, the update is refused, naming each missing database, and exits 1; the image in use, if there is one, stays. The files only that database detects would otherwise scan clean. Look first at whether the publisher's mirroring tool finished filling the folder. Among several mirrors, one that lacks a database is passed over for the next, with a warning.
+
+To do without a database on purpose, leave it out of the folder or mirror and name it:
+
+```toml
+[update]
+optional-databases = "bytecode"
+```
+
+Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the generation in use holds is kept, whether the source is a folder or a mirror. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
+
+**Doing without `daily` needs `update.max-age` too.** The publisher signs `daily` every day or so and leaves `main` and `bytecode` as they are for months, so without `daily` every signed time in the set is older than the 3 days `update.max-age` allows, and the update is refused as too old. Set it to an age you accept, in minutes, such as `129600min` for 90 days, or to `unbounded`.
+
+**To be rid of a database the generation in use holds,** name it, take it out of the source, and start from an empty `update.directory`:
+
+1. Empty `update.directory`, but for the `proxy-credentials` file if you have one there, or name a new folder. Without its generations Debar no longer accounts for the image at `image.path`, so the next `debar update` refuses to publish over it.
+2. Run `debar update --replace-unaccounted-image` once. It publishes the smaller image over that one. The versions held before are gone with the old folder, so only this release's own floors and `update.minimum-versions` keep the source from offering an older database this once.
+3. Restart every running scanner. One that holds the larger image refuses the smaller one, naming the missing database, and goes on scanning with the image it has until it is restarted.
+
+`debar update` always takes at least one of the publisher's databases. A file the publisher signed does not count as one of them when it lies in `update.own-databases`: put it in the folder or on the mirror the update takes from. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
 
 ## A folder with no signature
 

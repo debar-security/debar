@@ -1,24 +1,31 @@
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use std::cmp::Ordering;
 
-use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 const END_OF_DATA: u8 = 128;
 const REPEATS_FROM: u16 = 257;
 
 pub struct RunLength {
     produced: u64,
+    runs_uncharged: usize,
     capacity: Capacity,
+    past_the_mark: Option<PastTheMark>,
     finished: Option<StageOutcome>,
+    work: WorkMeter,
 }
 
 impl RunLength {
-    pub const fn new(limit: Option<u64>) -> Self {
+    pub fn new(limit: Option<u64>, work: &WorkMeter) -> Self {
         Self {
             produced: 0,
+            runs_uncharged: 0,
             capacity: Capacity::new(limit),
+            past_the_mark: None,
             finished: None,
+            work: work.clone(),
         }
     }
 
@@ -26,10 +33,22 @@ impl RunLength {
         self.finished = Some(StageOutcome::Failed);
         input.len()
     }
+
+    fn after_the_mark(&mut self, input: &[u8], from: usize, last: bool) -> usize {
+        let past_the_mark = self
+            .past_the_mark
+            .get_or_insert(PastTheMark::of_data_that_was(StageOutcome::Decoded));
+        past_the_mark.reads(input.get(from..).unwrap_or_default(), last);
+        self.finished = past_the_mark.finished();
+        input.len()
+    }
 }
 
 impl RunLength {
     fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+        if self.past_the_mark.is_some() {
+            return self.after_the_mark(input, 0, last);
+        }
         let mut at = 0usize;
         loop {
             if step_full(output) {
@@ -41,6 +60,7 @@ impl RunLength {
                 }
                 return at;
             };
+            self.runs_uncharged = self.runs_uncharged.saturating_add(1);
             let body = at.saturating_add(1);
             match run.cmp(&END_OF_DATA) {
                 Ordering::Less => {
@@ -81,10 +101,7 @@ impl RunLength {
                     self.produced = self.produced.saturating_add(u64::from(count));
                     at = body.saturating_add(1);
                 }
-                Ordering::Equal => {
-                    self.finished = Some(StageOutcome::Decoded);
-                    return input.len();
-                }
+                Ordering::Equal => return self.after_the_mark(input, body, last),
             }
         }
     }
@@ -97,11 +114,21 @@ impl Decoder for RunLength {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
-        Ok(self.decoded_within(input, last, output))
+        let consumed = self.decoded_within(input, last, output);
+        self.work
+            .charge_setup_within_the_budget(SetupWork::RunsRepeated {
+                runs: std::mem::take(&mut self.runs_uncharged),
+            })?;
+        Ok(consumed)
     }
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        self.past_the_mark
+            .map_or(EndOfTheData::WhereTheInputEnds, PastTheMark::ends)
     }
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {

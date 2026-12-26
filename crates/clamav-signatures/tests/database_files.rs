@@ -824,3 +824,38 @@ fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
         );
     }
 }
+
+#[test]
+fn an_sdb_file_of_signatures_that_never_report_or_are_not_yet_compiled_has_pages_matched_as_written()
+ {
+    for (lines, outcome, changes_pages) in [
+        (
+            &b"Own.\xff:0:*:41424344\n"[..],
+            LineOutcome::NeverReports,
+            true,
+        ),
+        (
+            b"Own.Macro:0:$1:41424344\n",
+            LineOutcome::NeverReports,
+            true,
+        ),
+        (
+            b"Own.Boundary:0:*:41424344(B){1-3}45464748\n",
+            LineOutcome::NotYetCompiled,
+            true,
+        ),
+        (b"# a comment\n", LineOutcome::Comment, false),
+    ] {
+        let compiled = compile_files(&[("own.sdb", lines)]).unwrap();
+        assert_eq!(compiled.account.files[0].lines, [outcome], "{lines:?}");
+        let pages_as_written = Image::open(&compiled.image)
+            .unwrap()
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .text_normalisation()
+            .unwrap()
+            .of_texts_found_to_be_pages;
+        assert_eq!(pages_as_written, changes_pages, "{lines:?}");
+    }
+}
