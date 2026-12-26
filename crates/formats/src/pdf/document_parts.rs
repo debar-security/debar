@@ -127,6 +127,7 @@ fn open<'o>(
     let walk_memory = &context.regenerated_reading().clone();
     let mut document = DocumentBytes::new(from_the_header);
     document.keep_its_pages_in(room_for_pages);
+    document.keep_an_inflater_within(walk_memory);
     if encryption_wanted {
         document.watch_for_an_encrypt_key();
     }

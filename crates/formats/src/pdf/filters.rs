@@ -26,7 +26,7 @@ use crate::pulled::{Pull, Reading};
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 pub const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
 const STEPS_HELD_PER_STAGE: usize = 4;
-const INFLATER_HELD_BYTES: usize = 48 * 1024;
+pub const INFLATER_HELD_BYTES: usize = 48 * 1024;
 const HELD_BY_EACH_STAGE: usize = STEPS_HELD_PER_STAGE * MOST_OUTPUT_PER_STEP + INFLATER_HELD_BYTES;
 
 pub const fn held_by_a_chain_of(filters: usize) -> usize {

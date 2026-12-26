@@ -23,7 +23,6 @@ use crate::pdf::syntax::{
 };
 
 const BYTES_HELD_FOR_A_NUMBER: u64 = 128;
-const BYTES_HELD_FOR_A_HOLDER: u64 = 1024;
 const BYTES_COUNTED_FOR_A_ROW: u64 = 16;
 
 pub struct Surroundings<'s> {
@@ -97,7 +96,7 @@ pub struct ListedObject {
 }
 
 enum Holding {
-    Members { first_at: Vec<u64> },
+    Members,
     Rows(RowsOfAStream),
 }
 
@@ -108,12 +107,11 @@ struct Holder<'o> {
 }
 
 pub struct ObjectMembers<'o> {
-    holders: Vec<Holder<'o>>,
+    holders: ChargedList<Holder<'o>>,
     members: ChargedList<Member>,
     counts: ChargedList<CountOfAMember>,
     given_by_heads: NumbersMet,
     listed: ChargedList<ListedObject>,
-    room: GrowingRoom,
     sought_from: u64,
     is_sought_in_order: bool,
     sought: Sought,
@@ -173,12 +171,11 @@ pub struct DocumentSearched<'d, 'o> {
 impl<'o> ObjectMembers<'o> {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
-            holders: Vec::new(),
+            holders: ChargedList::within(memory),
             members: ChargedList::within(memory),
             counts: ChargedList::within(memory),
             given_by_heads: NumbersMet::within(memory),
             listed: ChargedList::within(memory),
-            room: memory.growing_room(),
             sought_from: 0,
             is_sought_in_order: true,
             sought: Sought::default(),
@@ -195,6 +192,13 @@ impl<'o> ObjectMembers<'o> {
 
     pub fn failure_taken(&mut self) -> Result<(), ModuleError> {
         self.failure.take().map_or(Ok(()), Err)
+    }
+
+    pub fn let_go_of_the_pages_read(&self) {
+        if let Some((_, reading)) = &self.last_read {
+            let (text, _) = reading.read_with_its_doubt();
+            text.let_go_of_its_pages();
+        }
     }
 
     const fn were_all_found(&self) -> WereAllFound {
@@ -235,31 +239,27 @@ impl<'o> ObjectMembers<'o> {
             if !holds_members_or_rows(read) {
                 continue;
             }
+            let beside_it = dictionary.bytes_held_beside_it();
             let window =
                 StreamWindow::new(searched.document.object().clone(), read.start, read.length)
                     .inflated_with(searched.document.kept_inflater());
             let held = if dictionary.gives_the_first_member {
-                window_deciphered(window, surroundings.decryption, dictionary, id).map(|window| {
-                    let first_at = dictionary.first_members_at.clone();
-                    (window, Holding::Members { first_at })
-                })
+                window_deciphered(window, surroundings.decryption, dictionary, id)
+                    .map(|window| (window, Holding::Members))
             } else {
                 {
                     let text = RationedText::new(searched.document, searched.ration);
                     rows_laid_out_by(&text, start).map(|rows| (window, Holding::Rows(rows)))
                 }
             };
-            if let Some((window, holding)) = held
-                && self.room.grown_by(BYTES_HELD_FOR_A_HOLDER)
-            {
-                self.holders.push(Holder {
-                    window,
-                    read: read.clone(),
-                    holding,
-                });
-            } else {
-                self.one_is_unknown = true;
-            }
+            self.one_is_unknown |= !held.is_some_and(|(window, holding)| {
+                self.holders.holds_beside_its_items(beside_it)
+                    && self.holders.pushed(Holder {
+                        window,
+                        read: read.clone(),
+                        holding,
+                    })
+            });
         }
     }
 
@@ -371,8 +371,13 @@ impl<'o> ObjectMembers<'o> {
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
     ) -> Result<(), ModuleError> {
-        let holds_members = |holder: &Holder<'_>| matches!(holder.holding, Holding::Members { .. });
-        if !self.holders.get(holder).is_some_and(holds_members) {
+        let holds_members = |holder: &Holder<'_>| matches!(holder.holding, Holding::Members);
+        if !self
+            .holders
+            .as_slice()
+            .get(holder)
+            .is_some_and(holds_members)
+        {
             return Ok(());
         }
         self.is_read(holder, searched, surroundings);
@@ -393,14 +398,15 @@ impl<'o> ObjectMembers<'o> {
     ) -> Result<(), ModuleError> {
         self.is_read(holder, searched, surroundings);
         let (Some(held), Some(text)) = (
-            self.holders.get(holder),
+            self.holders.as_slice().get(holder),
             text_of(self.last_read.as_ref(), &mut self.one_is_unknown),
         ) else {
             return Ok(());
         };
         searched.ration.grown_by_a_text_of(Searchable::length(text));
         let had_room = match &held.holding {
-            Holding::Members { first_at } => {
+            Holding::Members => {
+                let first_at = &held.read.dictionary.first_members_at;
                 let text = RationedText::new(text, searched.ration);
                 !first_at.is_empty()
                     && first_at.iter().all(|first| {
@@ -446,7 +452,7 @@ impl<'o> ObjectMembers<'o> {
         }
         self.last_read = None;
         let (Some(held), Some(work)) = (
-            self.holders.get(holder),
+            self.holders.as_slice().get(holder),
             surroundings.context.work_beyond_the_reference(),
         ) else {
             return;
