@@ -192,10 +192,14 @@ impl ImportsRead<'_, '_> {
         if length == 0 {
             return Ok(None);
         }
-        Ok(self
-            .names
-            .bytes(at, length)?
-            .map(|name| up_to_a_zero(name).to_vec()))
+        let Some(name) = self.names.bytes(at, length)?.map(up_to_a_zero) else {
+            return Ok(None);
+        };
+        self.work
+            .charge_setup_within_the_budget(SetupWork::ExecutableImports(
+                ImportWork::LibraryName { bytes: name.len() },
+            ))?;
+        Ok(Some(name.to_vec()))
     }
 
     fn functions_at(&self, library: &Library) -> Option<u32> {

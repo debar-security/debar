@@ -115,6 +115,16 @@ fn name_address(offset: usize) -> u32 {
     address(names_at() + offset)
 }
 
+fn libraries_without_functions(name_length: usize) -> Vec<u8> {
+    Table {
+        library: vec![b'L'; name_length],
+        libraries: 1024,
+        functions: Vec::new(),
+        names: Vec::new(),
+    }
+    .program()
+}
+
 fn compressed_in_an_archive(program: &[u8]) -> Vec<u8> {
     zip_archive(&[Member::deflated("a.exe", program)])
 }
@@ -177,13 +187,24 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
             .program(),
         ),
         (
-            "libraries without functions",
-            Table {
-                libraries: 1024,
-                functions: Vec::new(),
-                ..Table::of(b"a.dll", |_| 0, Vec::new())
-            }
-            .program(),
+            "libraries with names of 5 bytes without functions",
+            libraries_without_functions(5),
+        ),
+        (
+            "libraries with names of 12 bytes without functions",
+            libraries_without_functions(12),
+        ),
+        (
+            "libraries with names of 40 bytes without functions",
+            libraries_without_functions(40),
+        ),
+        (
+            "libraries with names of 100 bytes without functions",
+            libraries_without_functions(100),
+        ),
+        (
+            "libraries with names of 256 bytes without functions",
+            libraries_without_functions(256),
         ),
     ]
 }

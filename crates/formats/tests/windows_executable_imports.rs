@@ -296,6 +296,19 @@ fn a_name_is_read_to_its_zero_or_for_256_bytes() {
 }
 
 #[test]
+fn names_about_as_far_apart_as_is_read_at_once_are_all_read() {
+    let read_at_once = 4096;
+    let longest_name = 256;
+    for apart in read_at_once - longest_name - 2..=read_at_once + 2 {
+        let mut first = vec![0; apart - 3];
+        first[0] = b'f';
+        let program = Program::importing(&[(b"a.dll", &[Named(&first), Named(b"g")])]);
+
+        assert_eq!(program.found(), digested("a.f,a.g"), "{apart}");
+    }
+}
+
+#[test]
 fn a_function_named_too_near_the_end_of_the_file_is_left_out() {
     let mut program = Program::importing(&[(
         b"a.dll",
@@ -354,6 +367,24 @@ fn a_table_that_cannot_be_read_whole_gives_no_digest() {
         Program::importing(&[(b"a.dll", &[Named(b"f"), Named(b"?g@@YAXXZ")])]).found(),
         ExecutableImports::NoReadableTable
     );
+}
+
+#[test]
+fn an_import_table_the_header_does_not_count_among_its_directories_gives_no_digest() {
+    let mut program = Program::importing(&[(b"a.dll", &[Named(b"f")])]);
+    for (directories, found) in [
+        (0, ExecutableImports::NoReadableTable),
+        (1, ExecutableImports::NoReadableTable),
+        (2, digested("a.f")),
+        (16, digested("a.f")),
+    ] {
+        put(
+            &mut program.bytes,
+            OPTIONAL_HEADER_AT + 92,
+            &u32::to_le_bytes(directories),
+        );
+        assert_eq!(program.found(), found, "{directories}");
+    }
 }
 
 #[test]
