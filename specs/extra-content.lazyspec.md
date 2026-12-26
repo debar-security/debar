@@ -33,7 +33,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 ## limits.certificate-trust-work Says A Scan With Extra Content Can Do The Work Of It, limits.scan-work, limits.all-programs-work And limits.extra-content-work Together
 
-- What `debar settings --describe` says of the sizing of `limits.certificate-trust-work` is that a scan's processor work is at most the sum of it, `limits.scan-work` and `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content.
+- What `debar settings --describe` says of the sizing of `limits.certificate-trust-work` is that a scan's processor work is at most the sum of it, `limits.scan-work` and nine eighths of `limits.all-programs-work`, whose reserve is one eighth more, and of `limits.extra-content-work` as well when the scan has extra content.
 
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 

@@ -1365,48 +1365,58 @@ fn limits_all_programs_work_bounds_all_the_signature_programs_of_a_scan_together
     let requirement = "limits.all-programs-work Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File";
     let image = running_image();
     let image = Image::open(&image).unwrap();
-    assert_eq!(
-        Limits::default().longest_program_time,
-        Some(ScanTime::from_milliseconds(160_000)),
-        "{requirement}: its default"
-    );
-    let units_of_a_whole_run =
-        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
-    assert!(
-        2 * units_of_a_whole_run <= 160_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
-        "{requirement}: two runs that reach limits.program-work stay within the default"
-    );
-
+    two_whole_runs_fit_in_the_default(requirement);
     let a_millisecond = Limits {
         longest_program_time: Some(ScanTime::from_milliseconds(1)),
         ..Limits::default()
     };
+    let no_time = Limits {
+        longest_program_time: Some(ScanTime::from_milliseconds(0)),
+        ..Limits::default()
+    };
     let file = file_holding(&[ENDLESS_MARK, SILENT_MARK, STRONG_MARK, ORDINARY_MARK]);
+    for (limits, reported, left_out) in [
+        (
+            no_time,
+            json!([ORDINARY_NAME]),
+            &["endless.cbc", "silent.cbc", "strong.cbc"][..],
+        ),
+        (
+            a_millisecond,
+            json!([ORDINARY_NAME, STRONG_NAME]),
+            &["endless.cbc"][..],
+        ),
+    ] {
+        let settings = ScanSettings {
+            limits,
+            ..every_match()
+        };
+        assert_eq!(
+            limits_of(&report_under(&image, &file, &settings)),
+            [Limit::ProgramTime],
+            "{requirement}"
+        );
+        let scanned = Scanned::under(&image, &file, &settings);
+        let line = scanned.native_line();
+        assert_eq!(
+            names_reported(&scanned),
+            reported,
+            "{requirement}: the rest of the file is scanned, and the programs there is work left for run: {line}"
+        );
+        let named: Vec<Value> = line["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["what"] == "signature-program")
+            .cloned()
+            .collect();
+        let expected: Vec<Value> = left_out.iter().copied().map(left_out_for_a_limit).collect();
+        assert_eq!(named, expected, "{requirement}: {line}");
+    }
     let spent = ScanSettings {
         limits: a_millisecond,
         ..every_match()
     };
-    assert_eq!(
-        limits_of(&report_under(&image, &file, &spent)),
-        [Limit::ProgramTime],
-        "{requirement}"
-    );
-    let scanned = Scanned::under(&image, &file, &spent);
-    let line = scanned.native_line();
-    assert_eq!(
-        names_reported(&scanned),
-        json!([ORDINARY_NAME]),
-        "{requirement}: the rest of the file is scanned: {line}"
-    );
-    for program in ["endless.cbc", "silent.cbc", "strong.cbc"] {
-        assert!(
-            line["findings"]
-                .as_array()
-                .unwrap()
-                .contains(&left_out_for_a_limit(program)),
-            "{requirement}: {program} is named: {line}"
-        );
-    }
     let nothing_else = Scanned::under(&image, &file_holding(&[ENDLESS_MARK]), &spent);
     assert_eq!(
         nothing_else.native_line()["verdict"],
@@ -1442,8 +1452,79 @@ fn limits_all_programs_work_bounds_all_the_signature_programs_of_a_scan_together
         [Limit::ProgramWork],
         "{requirement}: runs take nothing of limits.scan-work"
     );
+    programs_that_do_all_the_work_they_may_leave_room_for_the_next(requirement);
     programs_past_the_time_are_named_at_a_hook_point(requirement);
     what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement);
+}
+
+fn two_whole_runs_fit_in_the_default(requirement: &str) {
+    assert_eq!(
+        Limits::default().longest_program_time,
+        Some(ScanTime::from_milliseconds(160_000)),
+        "{requirement}: its default"
+    );
+    let units_of_a_whole_run =
+        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
+    assert!(
+        2 * units_of_a_whole_run <= 160_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
+        "{requirement}: two runs that reach limits.program-work stay within the default"
+    );
+}
+
+fn programs_that_do_all_the_work_they_may_leave_room_for_the_next(requirement: &str) {
+    const PROGRAMS_WITHOUT_AN_END: [(&str, &[u8]); 8] = [
+        ("first-endless.cbc", b"FIRST-ENDLESS-MARK"),
+        ("second-endless.cbc", b"SECOND-ENDLESS-MARK"),
+        ("third-endless.cbc", b"THIRD-ENDLESS-MARK"),
+        ("fourth-endless.cbc", b"FOURTH-ENDLESS-MARK"),
+        ("fifth-endless.cbc", b"FIFTH-ENDLESS-MARK"),
+        ("sixth-endless.cbc", b"SIXTH-ENDLESS-MARK"),
+        ("seventh-endless.cbc", b"SEVENTH-ENDLESS-MARK"),
+        ("eighth-endless.cbc", b"EIGHTH-ENDLESS-MARK"),
+    ];
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let mut marks = Vec::new();
+    for (identifier, body, mark) in PROGRAMS_WITHOUT_AN_END
+        .map(|(identifier, mark)| (identifier, endless(), mark))
+        .into_iter()
+        .chain([("strong.cbc", naming(STRONG_NAME), STRONG_MARK)])
+    {
+        let id = builder
+            .add_signature_program(hook_program(identifier, ProgramKind::Logical, body))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), mark);
+        marks.push(mark);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let scanned = Scanned::under(
+        &image,
+        &file_holding(&marks),
+        &ScanSettings {
+            limits: Limits {
+                longest_program_time: Some(ScanTime::from_milliseconds(10)),
+                ..Limits::default()
+            },
+            ..every_match()
+        },
+    );
+    let line = scanned.native_line();
+    assert_eq!(
+        names_reported(&scanned),
+        json!([STRONG_NAME]),
+        "{requirement}: {line}"
+    );
+    for (program, _) in PROGRAMS_WITHOUT_AN_END {
+        assert!(
+            line["findings"]
+                .as_array()
+                .unwrap()
+                .contains(&left_out_for_a_limit(program)),
+            "{requirement}: {program} is named: {line}"
+        );
+    }
 }
 
 fn what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement: &str) {
