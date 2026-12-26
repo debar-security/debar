@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T15:39:06Z",
+ "generatedAt": "2026-12-26T20:01:35Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -134,9 +134,9 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 4,
     "closed14d": 6,
-    "active": 5,
+    "active": 4,
     "waiting": 0
    },
    "measurement": null,
@@ -175,7 +175,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -196,7 +196,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -267,18 +267,6 @@
    ],
    "pullRequests": [
     {
-     "number": 1077,
-     "title": "List a workbook that holds bytes behind its last sheet",
-     "url": "https://github.com/debar-security/debar/pull/1077",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
      "number": 1115,
      "title": "Test macro text as content the document holds",
      "url": "https://github.com/debar-security/debar/pull/1115",
@@ -307,10 +295,10 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 4,
-    "closed14d": 2,
-    "active": 2,
-    "waiting": 1
+    "open": 2,
+    "closed14d": 3,
+    "active": 1,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -337,31 +325,10 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1070,
-     "title": "Encrypted PDFs saved for fast web view are not decrypted",
-     "url": "https://github.com/debar-security/debar/issues/1070",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
        "harness": "pending"
       }
      }
@@ -385,22 +352,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1070,
+     "title": "Encrypted PDFs saved for fast web view are not decrypted",
+     "url": "https://github.com/debar-security/debar/issues/1070",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:11Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1075,
-     "title": "Decrypt encrypted PDFs saved for fast web view",
-     "url": "https://github.com/debar-security/debar/pull/1075",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-archives",
@@ -805,7 +769,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -917,10 +881,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 15,
-    "closed14d": 12,
-    "active": 10,
-    "waiting": 1
+    "open": 13,
+    "closed14d": 13,
+    "active": 9,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -937,7 +901,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -974,27 +938,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1080,
-     "title": "An address rule's regular expression can miss a match",
-     "url": "https://github.com/debar-security/debar/issues/1080",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1101,
@@ -1146,6 +1089,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1080,
+     "title": "An address rule's regular expression can miss a match",
+     "url": "https://github.com/debar-security/debar/issues/1080",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1153,18 +1106,6 @@
      "number": 1081,
      "title": "Load .db, .sdb, .zmd and .rmd signature files",
      "url": "https://github.com/debar-security/debar/pull/1081",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1082,
-     "title": "Find what the expression library's slowest engine finds",
-     "url": "https://github.com/debar-security/debar/pull/1082",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -1264,10 +1205,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 24,
-    "closed14d": 36,
-    "active": 8,
-    "waiting": 4
+    "open": 18,
+    "closed14d": 40,
+    "active": 6,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1282,27 +1223,6 @@
      "pr": null
     },
     {
-     "number": 766,
-     "title": "Every part of a mail message is scanned or reported as not scanned",
-     "url": "https://github.com/debar-security/debar/issues/766",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 796,
      "title": "Some mail messages are not recognised as mail, and their encoded parts are not scanned",
      "url": "https://github.com/debar-security/debar/issues/796",
@@ -1315,7 +1235,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1397,48 +1317,6 @@
      "pr": null
     },
     {
-     "number": 993,
-     "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
-     "url": "https://github.com/debar-security/debar/issues/993",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1001,
-     "title": "What stands behind the end of an archive or document is scanned, or named",
-     "url": "https://github.com/debar-security/debar/issues/1001",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1020,
      "title": "A mailbox is not read as one message, and nothing says so",
      "url": "https://github.com/debar-security/debar/issues/1020",
@@ -1457,27 +1335,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1089,
-     "title": "Name PDFs whose damaged cross-reference lets other programs open them with another encryption",
-     "url": "https://github.com/debar-security/debar/issues/1089",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1091,
@@ -1545,6 +1402,16 @@
      "url": "https://github.com/debar-security/debar/issues/762",
      "state": "closed",
      "closedAt": "2026-12-22T08:10:21Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 766,
+     "title": "Every part of a mail message is scanned or reported as not scanned",
+     "url": "https://github.com/debar-security/debar/issues/766",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:11Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1840,6 +1707,26 @@
      "pr": null
     },
     {
+     "number": 993,
+     "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
+     "url": "https://github.com/debar-security/debar/issues/993",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:11Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1001,
+     "title": "What stands behind the end of an archive or document is scanned, or named",
+     "url": "https://github.com/debar-security/debar/issues/1001",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1003,
      "title": "No test puts one format beside another",
      "url": "https://github.com/debar-security/debar/issues/1003",
@@ -1858,33 +1745,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1089,
+     "title": "Name PDFs whose damaged cross-reference lets other programs open them with another encryption",
+     "url": "https://github.com/debar-security/debar/issues/1089",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:13Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 776,
-     "title": "Scan every part of a mail message, or report it as not wholly scanned",
-     "url": "https://github.com/debar-security/debar/pull/776",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1050,
-     "title": "Scan what stands behind the end of an archive or document, or under another start",
-     "url": "https://github.com/debar-security/debar/pull/1050",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1057,
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
@@ -2481,7 +2354,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2633,10 +2506,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "d7b880254b1fd662a0c9766d95816c5240f37c1d",
-     "committedAt": "2026-12-25T22:19:43Z",
-     "commitsBehindMain": 0,
-     "mainHead": "d7b880254b1fd662a0c9766d95816c5240f37c1d"
+     "sha": "206cc3f98fd72d935ea652fa08c19d2c646b0943",
+     "committedAt": "2026-12-26T02:58:16Z",
+     "commitsBehindMain": 1,
+     "mainHead": "7f75f51d95b901a7797da1a9f24c949617b841e6"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2691,7 +2564,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2957,10 +2830,10 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 9,
-    "closed14d": 5,
-    "active": 4,
-    "waiting": 1
+    "open": 7,
+    "closed14d": 6,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -2993,27 +2866,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1026,
-     "title": "A file that holds more than its stated size is reported clean, and a message that cannot be written changes the exit code",
-     "url": "https://github.com/debar-security/debar/issues/1026",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1114,
-      "title": "Scan mail whole and what stands behind the end of a file, and decrypt every encrypted PDF",
-      "url": "https://github.com/debar-security/debar/pull/1114",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1031,
@@ -3066,6 +2918,16 @@
      "pr": null
     },
     {
+     "number": 1026,
+     "title": "A file that holds more than its stated size is reported clean, and a message that cannot be written changes the exit code",
+     "url": "https://github.com/debar-security/debar/issues/1026",
+     "state": "closed",
+     "closedAt": "2026-12-26T20:01:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1032,
      "title": "A first update publishes an image from part of the publisher's databases and says nothing",
      "url": "https://github.com/debar-security/debar/issues/1032",
@@ -3077,18 +2939,6 @@
     }
    ],
    "pullRequests": [
-    {
-     "number": 1060,
-     "title": "Fail a file longer than it stated, and keep results when a stream or output path refuses",
-     "url": "https://github.com/debar-security/debar/pull/1060",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
     {
      "number": 1074,
      "title": "Use an image shown as Debar's own only when the kernel confirms its owner",
