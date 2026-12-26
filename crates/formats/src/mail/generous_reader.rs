@@ -451,6 +451,7 @@ impl<'o> GenerousReader<'o> {
         if ends_what_a_return_began {
             self.previous_ended_by = b"\r\n";
             self.read_up_to = self.lines.position();
+            self.a_line_goes_on_below_the_dashes(&line);
             if let At::Content(content) = &mut self.at {
                 content.irregular.the_line_end_goes_on();
             }
@@ -614,26 +615,27 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn note_an_undeclared_delimiter_on(&mut self, line: &RawLine) -> Result<(), InputError> {
-        if line.text.starts_with(b"--") {
+        let goes_on_below_the_dashes = self.a_line_goes_on_below_the_dashes(line);
+        if line.text.starts_with(b"--") && !(goes_on_below_the_dashes && is_a_header(&line.text)) {
             self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends);
             if let Some(delimiter) = &mut self.undeclared {
                 delimiter.may_be_cut_from_a_boundary = self
                     .sections
                     .may_be_cut_to_the_dashes_of(&delimiter.boundary, &self.object)?;
             }
-        } else {
-            self.a_line_goes_on_below_the_dashes(line);
         }
         Ok(())
     }
 
-    fn a_line_goes_on_below_the_dashes(&mut self, line: &RawLine) {
-        if let Some(delimiter) = &mut self.undeclared
-            && delimiter.may_be_cut_from_a_boundary
-            && delimiter.ends == line.start
-        {
+    fn a_line_goes_on_below_the_dashes(&mut self, line: &RawLine) -> bool {
+        let below = self.undeclared.as_mut().filter(|delimiter| {
+            delimiter.may_be_cut_from_a_boundary && delimiter.ends == line.start
+        });
+        let goes_on = below.is_some();
+        if let Some(delimiter) = below {
             delimiter.ends = line.after();
         }
+        goes_on
     }
 
     fn is_right_below_an_undeclared_delimiter(&self, line: &RawLine) -> bool {

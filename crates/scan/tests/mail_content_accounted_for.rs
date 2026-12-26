@@ -2450,10 +2450,11 @@ fn a_part_is_found_behind_the_dashes_an_unquoted_boundary_begins_with() {
         "------=_Part_1\nContent-Transfer-Encoding: base64\n\nd29yZHM=\n",
         "------\nContent-Type: text/plain\n\nwords\n",
     ] {
-        for fields in HEADERS_ABOVE_AN_ENCODING
-            .into_iter()
-            .chain([a_line_read_in_pieces.as_str()])
-        {
+        for fields in HEADERS_ABOVE_AN_ENCODING.into_iter().chain([
+            a_line_read_in_pieces.as_str(),
+            "--x: 1\n",
+            "X-Id: 1\r\r\n",
+        ]) {
             for first in [
                 "X-Odd: 1\n",
                 "From: a@b.test\n",
