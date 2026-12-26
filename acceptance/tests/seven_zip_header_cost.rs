@@ -30,6 +30,8 @@ const UNPACK_STREAM_COUNTS: u8 = 0x0d;
 const EMPTY_STREAM: u8 = 0x0e;
 const EMPTY_FILE: u8 = 0x0f;
 const NAME: u8 = 0x11;
+const TIMES_OF_CREATION: u8 = 0x12;
+const ATTRIBUTES: u8 = 0x15;
 const PADDING: u8 = 0x19;
 const EVERY_ONE: u8 = 1;
 const ONLY_THOSE_FLAGGED: u8 = 0;
@@ -37,6 +39,7 @@ const COPYING_FOLDER: [u8; 3] = [1, 1, 0];
 const ROOM_FOR_A_FOLDER_IN_MEMORY: usize = 40;
 const ROOM_FOR_A_STREAM_IN_MEMORY: usize = 4;
 const FOLDERS_WALKED_AGAIN: usize = 2_000;
+const FILES_FLAGGED_AGAIN: usize = 1 << 14;
 const MOST_CODERS: usize = 32;
 const MOST_STREAMS_OF_A_CODER: usize = 32;
 
@@ -252,6 +255,62 @@ fn shapes_whose_walks_over_the_same_folders_dominate() -> Vec<Shape> {
     ]
 }
 
+fn streams_of_no_folder(streams: &[u8]) -> Vec<u8> {
+    joined(&[&[MAIN_STREAMS_INFO], streams, &[END], &files(0, &[])])
+}
+
+fn shapes_whose_walks_over_no_folder_dominate() -> Vec<Shape> {
+    vec![
+        of_a_packed_header("streams of no folder given again", 1 << 16, |times| {
+            streams_of_no_folder(&[SUBSTREAMS_INFO, END].repeat(times))
+        }),
+        of_a_packed_header(
+            "streams of no folder counted and given again",
+            1 << 16,
+            |times| {
+                let counted = [SUBSTREAMS_INFO, UNPACK_STREAM_COUNTS, END];
+                streams_of_no_folder(&counted.repeat(times))
+            },
+        ),
+        of_a_packed_header(
+            "streams of no folder checked and given again",
+            1 << 16,
+            |times| {
+                let checked = [SUBSTREAMS_INFO, CHECK, EVERY_ONE, END];
+                streams_of_no_folder(&checked.repeat(times))
+            },
+        ),
+        of_a_packed_header(
+            "checks of the streams of no folder given again",
+            1 << 16,
+            |times| {
+                let checks = [CHECK, EVERY_ONE].repeat(times);
+                streams_of_no_folder(&joined(&[&[SUBSTREAMS_INFO], &checks, &[END]]))
+            },
+        ),
+    ]
+}
+
+fn values_that_no_file_has(name: u8, times: usize) -> Vec<u8> {
+    let flagged_none = vec![0; FILES_FLAGGED_AGAIN.div_ceil(8)];
+    let of_no_file = joined(&[&[ONLY_THOSE_FLAGGED], &flagged_none, &[0]]);
+    let given_again = property(name, &of_no_file).repeat(times);
+    files_without_content(FILES_FLAGGED_AGAIN, &given_again)
+}
+
+fn shapes_whose_flags_dominate() -> Vec<Shape> {
+    vec![
+        of_a_packed_header(
+            "attributes that no file has given again",
+            1 << 10,
+            |times| values_that_no_file_has(ATTRIBUTES, times),
+        ),
+        of_a_packed_header("times that no file has given again", 1 << 10, |times| {
+            values_that_no_file_has(TIMES_OF_CREATION, times)
+        }),
+    ]
+}
+
 fn shapes_whose_fields_dominate() -> Vec<Shape> {
     vec![
         of_a_packed_header("properties that hold nothing", 1 << 18, |count| {
@@ -285,6 +344,8 @@ fn no_header_of_a_seven_zip_archive_costs_more_than_twice_what_it_is_charged() {
         .chain(shapes_whose_names_dominate())
         .chain(shapes_whose_folders_dominate())
         .chain(shapes_whose_walks_over_the_same_folders_dominate())
+        .chain(shapes_whose_walks_over_no_folder_dominate())
+        .chain(shapes_whose_flags_dominate())
         .chain(shapes_whose_fields_dominate())
         .collect();
     each_costs_what_it_is_charged("seven-zip-header-cost", FILE_TYPES, &shapes);

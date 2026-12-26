@@ -593,7 +593,7 @@ fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Unread> {
                     return Err(Unread::Damaged);
                 }
                 let flags = reader.flags(files.count)?;
-                empty_stream_count = flags.set_count();
+                empty_stream_count = flags.set_count(reader.meter())?;
                 files.empty_streams = Some(flags);
             }
             EMPTY_FILE => {
@@ -665,13 +665,44 @@ fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Name
 
 #[cfg(test)]
 mod tests {
-    use super::{CODERS_UNPACK_SIZE, END, FOLDER, unpack_info};
+    use super::{CODERS_UNPACK_SIZE, END, FOLDER, streams_info, unpack_info};
     use debar_matching::WorkMeter;
 
     use crate::seven_zip::header_meter::HeaderMeter;
     use crate::seven_zip::header_reader::{HeaderReader, Unread};
 
     const HELD_PER_HEADER_BYTE: u64 = 16;
+
+    #[test]
+    fn checks_of_streams_follow_the_check_of_a_folder_that_holds_one() -> Result<(), Unread> {
+        const UNPACK_INFO: [u8; 3] = [0x07, 0x0b, 2];
+        const TWO_COPYING_FOLDERS: [u8; 7] = [0, 1, 1, 0, 1, 1, 0];
+        const SIZES_OF_THE_FOLDERS: [u8; 3] = [0x0c, 1, 2];
+        const CHECK_OF_THE_FIRST_FOLDER: [u8; 8] = [0x0a, 0, 0b1000_0000, 11, 0, 0, 0, 0];
+        const ONE_STREAM_AND_TWO: [u8; 4] = [0x08, 0x0d, 1, 2];
+        const SIZE_OF_THE_SECOND_STREAM: [u8; 2] = [0x09, 1];
+        const CHECKS_OF_THE_LAST_TWO: [u8; 12] = [0x0a, 1, 22, 0, 0, 0, 33, 0, 0, 0, 0, 0];
+        let header = [
+            &UNPACK_INFO[..],
+            &TWO_COPYING_FOLDERS,
+            &SIZES_OF_THE_FOLDERS,
+            &CHECK_OF_THE_FIRST_FOLDER,
+            &ONE_STREAM_AND_TWO,
+            &SIZE_OF_THE_SECOND_STREAM,
+            &CHECKS_OF_THE_LAST_TWO,
+        ]
+        .concat();
+
+        let (streams, _) = streams_info(&mut HeaderReader::new(
+            &header,
+            u64::MAX,
+            HeaderMeter::charging(WorkMeter::unlimited()),
+        ))?;
+
+        let checks = streams.unpack_streams.map(|streams| streams.checks.defined);
+        assert_eq!(checks, Some(vec![(0, 11), (1, 22), (2, 33)]));
+        Ok(())
+    }
 
     #[test]
     fn a_header_of_many_one_byte_folders_is_held_within_its_allowance() {

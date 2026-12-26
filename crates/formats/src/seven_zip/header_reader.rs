@@ -245,7 +245,7 @@ impl<'h> HeaderReader<'h> {
     pub fn values_of_each_file(&mut self, files: u32, value_bytes: u64) -> Result<(), Unread> {
         let defined = if self.byte()? == 0 {
             let flags = self.bytes(u64::from(files).div_ceil(8))?;
-            set_among(flags, files)
+            set_among(flags, files, &self.meter)?
         } else {
             files
         };
@@ -255,17 +255,18 @@ impl<'h> HeaderReader<'h> {
     }
 }
 
-fn set_among(flags: &[u8], count: u32) -> u32 {
+fn set_among(flags: &[u8], count: u32, meter: &HeaderMeter) -> Result<u32, Unread> {
+    meter.pay(SevenZipHeaderWork::FlagsCounted { bytes: flags.len() })?;
     let beyond_the_count = (count.next_multiple_of(8)).wrapping_sub(count);
     let within_the_last = u8::MAX.checked_shl(beyond_the_count).unwrap_or(0);
     let Some((last, whole)) = flags.split_last() else {
-        return 0;
+        return Ok(0);
     };
-    whole
+    Ok(whole
         .iter()
         .chain(&[last & within_the_last])
         .map(|flags| flags.count_ones())
-        .fold(0u32, u32::saturating_add)
+        .fold(0u32, u32::saturating_add))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -283,8 +284,8 @@ impl Bits {
         Some(byte.wrapping_shl(index % 8) & 0x80 != 0)
     }
 
-    pub fn set_count(&self) -> u32 {
-        set_among(&self.packed, self.count)
+    pub fn set_count(&self, meter: &HeaderMeter) -> Result<u32, Unread> {
+        set_among(&self.packed, self.count, meter)
     }
 }
 
@@ -362,6 +363,23 @@ mod tests {
         let mut header = reader(&[0, 0b0100_0000, 9, 0, 0, 0], 64);
         let checks = header.checks(2)?;
         assert_eq!(checks_of_both(&checks), (None, Some(9)));
+        Ok(())
+    }
+
+    #[test]
+    fn flags_beyond_the_last_file_are_not_counted() -> Result<(), Unread> {
+        const FILES: u32 = 3;
+        const TWO_OF_THREE_FILES_AND_THE_REST_OF_THE_BYTE: u8 = 0b1011_1111;
+        const A_VALUE_FOR_EACH_OF_TWO_FILES: [u8; 2] = [7, 8];
+        let flags = [TWO_OF_THREE_FILES_AND_THE_REST_OF_THE_BYTE];
+        let mut header = reader(&flags, 1);
+        let counted = header.flags(FILES)?.set_count(header.meter())?;
+        assert_eq!(counted, 2);
+
+        let values = [&[0], &flags[..], &[0], &A_VALUE_FOR_EACH_OF_TWO_FILES].concat();
+        let mut header = reader(&values, 0);
+        header.values_of_each_file(FILES, 1)?;
+        assert_eq!(header.left(), 0);
         Ok(())
     }
 

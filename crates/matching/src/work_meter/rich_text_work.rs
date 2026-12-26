@@ -31,3 +31,25 @@ impl RichTextWork {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RichTextWork;
+
+    #[test]
+    fn a_letter_a_brace_and_any_other_step_are_each_charged() {
+        let read = |letters, braces, other_steps| {
+            RichTextWork::Read {
+                letters,
+                braces,
+                other_steps,
+            }
+            .instructions()
+        };
+        assert_eq!(read(0, 0, 0), 0);
+        assert!(read(1, 0, 0) > 0);
+        assert!(read(0, 1, 0) > 0);
+        assert!(read(0, 0, 1) > 0);
+        assert!(RichTextWork::GroupKeptOpen.instructions() > 0);
+    }
+}

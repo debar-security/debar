@@ -347,3 +347,16 @@ fn instructions_to_inflate(from_bytes: u64, bytes: u64) -> u64 {
         .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_INFLATED)
         .saturating_add(symbols)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DecodingWork;
+
+    #[test]
+    fn lzw_codes_and_the_bytes_they_make_are_each_charged() {
+        let decoded = |codes, bytes| DecodingWork::Lzw { codes, bytes }.parts();
+        assert_eq!(decoded(0, 0), 0);
+        assert!(decoded(1_000, 0) > 0);
+        assert!(decoded(0, 1_000) > 0);
+    }
+}
