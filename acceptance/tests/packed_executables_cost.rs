@@ -57,6 +57,13 @@ use work_cost::Shape;
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const STEPS: usize = 24_000;
 const ROOM_NO_STREAM_FILLS: u32 = 0x10_0000;
+const FSG_LIST_AT: usize = 0x200;
+const FIRST_ADDRESS_IN_THE_LIST_OF_133: usize = 12;
+const SECTION_DATA_AT: usize = 0x400;
+const SECTION_COUNT_AT: usize = 0x86;
+const FIRST_SECTION_ENTRY_AT: usize = 0x178;
+const SECTION_ENTRY_BYTES: usize = 40;
+const FILE_OFFSET_IN_A_SECTION_ENTRY: usize = 20;
 
 fn noise(count: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;
@@ -78,6 +85,40 @@ fn fsg(tokens: &[fsg_packed::Token]) -> Vec<u8> {
     let mut packed = Fsg20::of(fsg_packed::encoded(0x41, tokens));
     packed.first_memory = ROOM_NO_STREAM_FILLS;
     packed.bytes()
+}
+
+fn fsg_list_of_many_addresses(count: usize) -> Vec<u8> {
+    let address = (fsg_packed::IMAGE_BASE + 0x2000 + 1).to_le_bytes();
+    with_an_fsg_list_of(
+        fsg_packed::Fsg133::of(&fsg_packed::parts(2)).bytes(),
+        FSG_LIST_AT + FIRST_ADDRESS_IN_THE_LIST_OF_133,
+        &address.repeat(count),
+    )
+}
+
+fn fsg_list_of_many_words(count: usize) -> Vec<u8> {
+    let page = u16::try_from(((fsg_packed::IMAGE_BASE + 0x2000) >> 12) + 2).unwrap();
+    with_an_fsg_list_of(
+        fsg_packed::Fsg131::of(&fsg_packed::parts(2)).bytes(),
+        FSG_LIST_AT,
+        &page.to_le_bytes().repeat(count),
+    )
+}
+
+fn with_an_fsg_list_of(mut file: Vec<u8>, at: usize, entries: &[u8]) -> Vec<u8> {
+    let room = entries.len().next_multiple_of(0x200);
+    file.splice(SECTION_DATA_AT..SECTION_DATA_AT, vec![0; room]);
+    file[at..at + entries.len()].copy_from_slice(entries);
+    for section in 0..usize::from(file[SECTION_COUNT_AT]) {
+        let field =
+            FIRST_SECTION_ENTRY_AT + SECTION_ENTRY_BYTES * section + FILE_OFFSET_IN_A_SECTION_ENTRY;
+        let offset = u32::from_le_bytes(file[field..field + 4].try_into().unwrap());
+        if offset != 0 {
+            file[field..field + 4]
+                .copy_from_slice(&(offset + u32::try_from(room).unwrap()).to_le_bytes());
+        }
+    }
+    file
 }
 
 fn mew(tokens: &[fsg_packed::Token]) -> Vec<u8> {
@@ -227,6 +268,8 @@ fn a_program_a_packer_wrote_is_unpacked_for_what_it_costs() {
                 count
             ])
         }),
+        Shape::new("fsg addresses listed", 1 << 18, fsg_list_of_many_addresses),
+        Shape::new("fsg pages listed", 1 << 18, fsg_list_of_many_words),
         Shape::new("mew copies of one byte", STEPS, |count| {
             mew(&vec![TagToken::Near(1); count])
         }),
