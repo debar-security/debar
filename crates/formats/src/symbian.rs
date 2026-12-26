@@ -21,6 +21,7 @@ use crate::object::Object;
 use crate::symbian::old_package_as_the_reference_reads::OldPackageAsTheReferenceReads;
 use crate::symbian::old_packages::OldPackage;
 use crate::symbian::packages_of_fields::PackageOfFields;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct SymbianPackages;
 
@@ -31,6 +32,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&SYMBIAN_PACKAGES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [

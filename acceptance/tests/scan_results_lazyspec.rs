@@ -1862,6 +1862,7 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
 ];
 
 const CONTAINER_TYPES: &str = "\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
@@ -2213,6 +2214,42 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     ])
 }
 
+fn mail_messages_left_unopened() -> [LeftUnopened; 4] {
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    [
+        left(
+            "binhex-file-in-a-mail-message",
+            mail(
+                "Content-Type: text/plain\n\nwords\n\
+(This file must be converted with BinHex 4.0)\n\n:#(0PF'0[FQP`Eh*TE#!:\n",
+            ),
+            "binhex-file",
+            "not-built",
+        ),
+        left(
+            "encrypted-part-of-a-mail-message",
+            mail(
+                "Content-Type: multipart/encrypted; boundary=b\n\n\
+--b\n\nwords\n--b\n\nwords\n--b--\n",
+            ),
+            "encrypted-mail-part",
+            "encrypted",
+        ),
+        left(
+            "s-mime-message",
+            mail("Content-Type: application/pkcs7-mime; name=smime.p7m\n\nwords\n"),
+            "s-mime-message",
+            "not-built",
+        ),
+        left(
+            "mail-message-fragment",
+            mail("Content-Type: message/partial; id=a; number=1; total=2\n\nwords\n"),
+            "mail-message-fragment",
+            "not-built",
+        ),
+    ]
+}
+
 fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>> {
     let text = text_that_compresses_to_several_sectors();
     let in_no_directory_entry = {
@@ -2262,6 +2299,7 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         };
         files.push(left(what, contents, what, "not-built"));
     }
+    files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
         Member::stored("inner", &tagged_as("CL_TYPE_CRYPTFF")?),
@@ -3067,10 +3105,7 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
     let record = record_for(&records, &both)?;
     assert_eq!(
         content_findings(record)?,
-        [
-            ("lha-archive".to_owned(), "not-built".to_owned()),
-            ("autoit-script".to_owned(), "database-switch".to_owned()),
-        ],
+        [("autoit-script".to_owned(), "database-switch".to_owned())],
         "{requirement}: {record}"
     );
     Ok(())
@@ -3715,7 +3750,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
-    let behind_the_autoit_mark: [Marked<'_>; 5] = [
+    let behind_the_autoit_mark: [Marked<'_>; 4] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
         ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
         (
@@ -3726,7 +3761,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             )],
         ),
         ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
-        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
     ];
     let seven_zip = seven_zip_archive(&Archive::new(
         &[Folder::of(SevenZipMethod::Copy)],
@@ -4845,19 +4879,19 @@ fn with_an_end_record_comment(mut archive: Vec<u8>, comment: &[u8]) -> Checked<V
     Ok(archive)
 }
 
+fn zip_archive_whose_comment_reads_as_a_member_cut_short() -> Checked<Vec<u8>> {
+    let archive = zip_archive(&[Member::stored("a.txt", &clean_contents())]);
+    with_an_end_record_comment(archive, &[b"PK\x03\x04".as_slice(), &[b'a'; 60]].concat())
+}
+
 fn zip_archives_whose_names_and_comments_hold_a_members_mark() -> Checked<Vec<(String, Vec<u8>)>> {
     let mark = b"PK\x03\x04";
-    let as_a_whole_header = [mark.as_slice(), &[b'a'; 60]].concat();
     let archive = || zip_archive(&[Member::stored("a.txt", &clean_contents())]);
     let named_by_it = zip_archive(&[Member::stored("PK\u{3}\u{4}.txt", &clean_contents())]);
     Ok(vec![
         (
             "zip-whose-comment-is-a-members-mark".to_owned(),
             with_an_end_record_comment(archive(), mark)?,
-        ),
-        (
-            "zip-whose-comment-reads-as-a-members-header".to_owned(),
-            with_an_end_record_comment(archive(), &as_a_whole_header)?,
         ),
         (
             "zip-whose-member-is-named-by-a-members-mark".to_owned(),
@@ -5238,6 +5272,33 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn damaged_and_whole_mail_messages() -> [DamagedAndWhole; 3] {
+    const UUENCODED: &str = "Content-Type: text/plain\n\nbegin 644 a.bin\n#86)C\n#86)C\n`\nend\n";
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    let multipart = |stated: &str| {
+        mail(&format!(
+            "Content-Type: multipart/mixed{stated}\n\n--b\n\nwords\n--b--\n"
+        ))
+    };
+    [
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-is-not-stated",
+            damaged: multipart(""),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-never-appears",
+            damaged: multipart("; boundary=another"),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-with-a-damaged-uuencoded-block",
+            damaged: mail(&UUENCODED.replacen("#86)C", "zz", 1)),
+            whole: mail(UUENCODED),
+        },
+    ]
+}
+
 fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let files = scratch_directory("scan-results-encrypted-pdf")?;
@@ -5320,6 +5381,13 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             )?)),
         },
     ])
+}
+
+fn damaged_and_whole_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut documents = damaged_and_whole_pdfs()?;
+    documents.extend(damaged_and_whole_ole2_documents()?);
+    documents.extend(damaged_and_whole_mail_messages());
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -5454,6 +5522,35 @@ fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2]
     ]
 }
 
+fn text_naming_a_next_header_past_the_decoder_history() -> Checked<(String, Vec<u8>)> {
+    Ok((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    ))
+}
+
+fn a_member_cut_short_in_a_comment_is_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-whose-comment-reads-as-a-members-header");
+    write_file(
+        &path,
+        &zip_archive_whose_comment_reads_as_a_member_cut_short()?,
+    )?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&path))?;
+    assert_eq!(
+        record_for(&records, &path)?["findings"],
+        serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
+        "{requirement}: a member cut short in a comment"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure()
 -> Checked<()> {
@@ -5465,10 +5562,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
-        .chain(damaged_and_whole_pdfs()?)
+        .chain(damaged_and_whole_documents()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
-        .chain(damaged_and_whole_ole2_documents()?)
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
@@ -5491,13 +5587,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
         ),
     ));
-    let past_the_decoder_history = (
-        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
-        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
-            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
-            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
-        ),
-    );
+    let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
     for (name, contents) in damaged
         .iter()
@@ -5542,6 +5632,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             "{REQUIREMENT}: {name}: {reference}"
         );
     }
+    a_member_cut_short_in_a_comment_is_named(REQUIREMENT, &official.image, &files)?;
     let (name, _) = &past_the_decoder_history;
     let record = record_for(&records, &files.join(name))?;
     assert_eq!(
