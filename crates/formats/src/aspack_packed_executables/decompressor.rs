@@ -56,6 +56,7 @@ pub fn decoded_block(
     let mut written = 0u32;
     while written < block.length {
         let at = found(block.at.checked_add(found(usize::try_from(written).ok())?))?;
+        found(decoder.bits.charged_to(image))?;
         let symbol = found(decoder.bits.symbol(&codes.tokens)?)?;
         if symbol < LITERALS {
             found(image.put(at, found(u8::try_from(symbol).ok())?))?;

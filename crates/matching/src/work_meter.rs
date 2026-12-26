@@ -15,6 +15,7 @@ mod page_work;
 mod picture_work;
 mod resource_work;
 mod setup_work;
+mod unpacking_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
 pub use certificate_work::CertificateWork;
@@ -25,6 +26,7 @@ pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
 pub use resource_work::ResourceWork;
 pub use setup_work::SetupWork;
+pub use unpacking_work::{UnpackingStep, UnpackingSteps};
 
 pub(crate) use instructions::PARTS_OF_A_UNIT;
 pub(crate) use matching_work::{

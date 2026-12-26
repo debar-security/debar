@@ -1,4 +1,5 @@
 use super::instructions::{all_of, parts_for_instructions};
+use super::unpacking_work::UnpackingSteps;
 
 const INSTRUCTIONS_FOR_A_BYTE_KEPT: u64 = 4;
 const INSTRUCTIONS_FOR_A_BYTE_INFLATED: u64 = 3;
@@ -246,6 +247,7 @@ pub enum DecodingWork {
     KeptStretchesRead { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
     JoinedFromFourStreams(FourStreamsJoined),
+    Unpacked(UnpackingSteps),
     FiltersUndone { filters: u64, bytes: u64 },
     BranchesConvertedAgain { bytes: u64, steps: u64 },
     CheckedByCrc64 { bytes: u64 },
@@ -259,6 +261,7 @@ pub enum DecodingWork {
 impl DecodingWork {
     pub(super) fn parts(self) -> u64 {
         parts_for_instructions(match self {
+            Self::Unpacked(steps) => steps.instructions(),
             Self::Kept { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_KEPT),
             Self::Inflated { from_bytes, bytes } => instructions_to_inflate(from_bytes, bytes),
             Self::MadeByDeflateSymbols { bytes } => {

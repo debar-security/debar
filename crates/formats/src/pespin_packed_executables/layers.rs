@@ -1,9 +1,9 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 
 const PROGRAM_LENGTH: usize = 0x24;
 const PROGRAM_END: u8 = 0xaa;
-const PROGRAM_STEP_WORK: u64 = 16;
-const CHECKSUMMED_BYTE_WORK: u64 = 32;
 const CHECKSUM_START: u32 = u32::MAX;
 const CHECKSUM_ROUNDS: usize = 4;
 const CHECKSUM_ADDEND: u32 = 0x7801_a108;
@@ -120,7 +120,7 @@ fn run(
         value = changed;
         index = index.checked_add(operands)?;
     }
-    image.charge(steps.saturating_mul(PROGRAM_STEP_WORK))?;
+    image.taken(UnpackingStep::ProgramStepRun, steps)?;
     (index == PROGRAM_LENGTH && operand(image, PROGRAM_LENGTH)? == PROGRAM_END).then_some(value)
 }
 
@@ -158,10 +158,9 @@ impl Checksum {
                 std::mem::swap(&mut self.low, &mut self.high);
             }
         }
-        image.charge(
-            u64::try_from(bytes.len())
-                .ok()?
-                .saturating_mul(CHECKSUMMED_BYTE_WORK),
+        image.taken(
+            UnpackingStep::ByteChecksummed,
+            u64::try_from(bytes.len()).ok()?,
         )?;
         Some(self)
     }

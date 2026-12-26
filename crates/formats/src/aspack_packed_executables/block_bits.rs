@@ -1,5 +1,7 @@
+use debar_matching::UnpackingStep;
 use debar_platform::input::InputError;
 
+use crate::packed_executables::working_image::WorkingImage;
 use crate::prefix_codes::{Decoded, PrefixCode};
 
 const WINDOW_BITS: u32 = 24;
@@ -11,11 +13,25 @@ const SMALL_VALUE_MASK: u32 = 0xff;
 pub struct BlockBits<'c> {
     copy: &'c [u8],
     read: u64,
+    fields_uncharged: u64,
+    code_bits_uncharged: u64,
 }
 
 impl<'c> BlockBits<'c> {
     pub const fn over(copy: &'c [u8]) -> Self {
-        Self { copy, read: 0 }
+        Self {
+            copy,
+            read: 0,
+            fields_uncharged: 0,
+            code_bits_uncharged: 0,
+        }
+    }
+
+    pub fn charged_to(&mut self, image: &mut WorkingImage<'_, '_>) -> Option<()> {
+        let fields = std::mem::take(&mut self.fields_uncharged);
+        let code_bits = std::mem::take(&mut self.code_bits_uncharged);
+        image.taken(UnpackingStep::BitFieldRead, fields)?;
+        image.taken(UnpackingStep::CodeBitWalked, code_bits)
     }
 
     pub fn window(&self) -> Option<u32> {
@@ -28,6 +44,7 @@ impl<'c> BlockBits<'c> {
     }
 
     pub fn consume(&mut self, count: u32) -> Option<()> {
+        self.fields_uncharged = self.fields_uncharged.saturating_add(1);
         self.read = self.read.checked_add(u64::from(count))?;
         Some(())
     }
@@ -54,6 +71,7 @@ impl<'c> BlockBits<'c> {
             used = used.saturating_add(1);
             Ok(Some(window.wrapping_shr(shift) & 1 == 1))
         })?;
+        self.code_bits_uncharged = self.code_bits_uncharged.saturating_add(u64::from(used));
         Ok(match decoded {
             Decoded::Symbol(symbol) => self.consume(used).map(|()| symbol),
             Decoded::NoSuchCode | Decoded::InputEnded => None,

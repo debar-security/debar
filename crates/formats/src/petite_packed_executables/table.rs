@@ -167,14 +167,14 @@ impl Walk<'_> {
 
     fn code_cut(
         &mut self,
-        image: &WorkingImage<'_, '_>,
+        image: &mut WorkingImage<'_, '_>,
         record: &mut Record,
         end: usize,
     ) -> Option<()> {
         let end = ImagePosition::at(end)?;
         let length = self.version.code_length();
         let skew = self.version.relocations_skew();
-        let magic_before = |back: u32| {
+        let mut magic_before = |back: u32| {
             let magic = end.before(back).after(CODE_MAGIC_AT);
             word_at(image, magic) == Some(CODE_MAGIC_FIRST)
                 && word_at(image, magic.after(WORD_BYTES)) == Some(CODE_MAGIC_SECOND)

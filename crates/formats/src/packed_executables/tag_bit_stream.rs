@@ -1,3 +1,5 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 
 const FIRST_TAGS: u8 = 0x80;
@@ -64,7 +66,7 @@ impl<'i> Stream<'i> {
         let loaded = self.input.byte(image, self.at)?;
         self.tags = loaded.wrapping_mul(2).wrapping_add(1);
         self.at = self.at.checked_add(1)?;
-        image.charge(1)?;
+        image.taken(UnpackingStep::TagByteRead, 1)?;
         Some(u32::from(loaded >> 7))
     }
 
