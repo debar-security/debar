@@ -1,3 +1,5 @@
+use debar_matching::{DecodingWork, WorkMeter};
+
 use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn, RanOut};
 use crate::pdf::filters::step_full;
 
@@ -10,13 +12,13 @@ const LONGEST_CODE: u32 = 12;
 
 pub type Lzw = FirstAttempt<LzwInflater>;
 
-pub fn lzw(limit: Option<u64>) -> Lzw {
-    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::AtAnUnknownCode);
+pub fn lzw(limit: Option<u64>, work: &WorkMeter) -> Lzw {
+    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::AtAnUnknownCode, work);
     FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit).leaving_what_follows_the_mark()
 }
 
-pub fn lzw_of_the_format(limit: Option<u64>) -> Lzw {
-    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::Damaged);
+pub fn lzw_of_the_format(limit: Option<u64>, work: &WorkMeter) -> Lzw {
+    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::Damaged, work);
     FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit)
         .decoding_a_first_return()
         .taking_empty_data()
@@ -49,10 +51,12 @@ pub struct LzwInflater {
     step: Step,
     string: Vec<u8>,
     at_an_unknown_code: Inflation,
+    codes_unpaid: u64,
+    work: WorkMeter,
 }
 
 impl LzwInflater {
-    fn ending_at_an_unknown_code_with(at_an_unknown_code: Inflation) -> Self {
+    fn ending_at_an_unknown_code_with(at_an_unknown_code: Inflation, work: &WorkMeter) -> Self {
         let mut inflater = Self {
             table: vec![Entry::default(); usize::from(TABLE_ENTRIES)],
             free: FIRST_FREE,
@@ -64,6 +68,8 @@ impl LzwInflater {
             step: Step::Clearing,
             string: Vec::new(),
             at_an_unknown_code,
+            codes_unpaid: 0,
+            work: work.clone(),
         };
         inflater.restart();
         inflater
@@ -81,6 +87,7 @@ impl LzwInflater {
         let shift = self.bits_held.saturating_sub(self.code_bits);
         let code = self.bits.checked_shr(shift).unwrap_or(0) & u64::from(code_mask(self.code_bits));
         self.bits_held = shift;
+        self.codes_unpaid = self.codes_unpaid.saturating_add(1);
         u16::try_from(code).ok()
     }
 
@@ -161,6 +168,44 @@ impl LzwInflater {
             .unwrap_or_default()
     }
 
+    fn inflated_unpaid(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation) {
+        let mut at = 0usize;
+        loop {
+            if self.step == Step::Stopped {
+                return (at, Inflation::Ended);
+            }
+            if step_full(output) {
+                return (at, Inflation::Producing);
+            }
+            let Some(code) = self.next_code(input, &mut at) else {
+                let inflation = if at > 0 {
+                    Inflation::Producing
+                } else {
+                    Inflation::WantsInput
+                };
+                return (at, inflation);
+            };
+            let stopped = match self.step {
+                Step::Clearing if code == CLEAR => None,
+                Step::Clearing => self.after_clearing(code, output),
+                Step::Codes if code == END_OF_INFORMATION => {
+                    self.step = Step::Stopped;
+                    Some(Inflation::Ended)
+                }
+                Step::Codes if code == CLEAR => {
+                    self.clear();
+                    self.step = Step::Clearing;
+                    None
+                }
+                Step::Codes => self.code(code, output),
+                Step::Stopped => Some(Inflation::Ended),
+            };
+            if let Some(inflation) = stopped {
+                return (at, inflation);
+            }
+        }
+    }
+
     fn write_string(&mut self, code: u16, output: &mut Vec<u8>) {
         self.string.clear();
         let mut at = Some(code);
@@ -207,40 +252,18 @@ impl Inflater for LzwInflater {
     }
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation) {
-        let mut at = 0usize;
-        loop {
-            if self.step == Step::Stopped {
-                return (at, Inflation::Ended);
-            }
-            if step_full(output) {
-                return (at, Inflation::Producing);
-            }
-            let Some(code) = self.next_code(input, &mut at) else {
-                let inflation = if at > 0 {
-                    Inflation::Producing
-                } else {
-                    Inflation::WantsInput
-                };
-                return (at, inflation);
-            };
-            let stopped = match self.step {
-                Step::Clearing if code == CLEAR => None,
-                Step::Clearing => self.after_clearing(code, output),
-                Step::Codes if code == END_OF_INFORMATION => {
-                    self.step = Step::Stopped;
-                    Some(Inflation::Ended)
-                }
-                Step::Codes if code == CLEAR => {
-                    self.clear();
-                    self.step = Step::Clearing;
-                    None
-                }
-                Step::Codes => self.code(code, output),
-                Step::Stopped => Some(Inflation::Ended),
-            };
-            if let Some(inflation) = stopped {
-                return (at, inflation);
-            }
+        let made_before = output.len();
+        let (consumed, inflation) = self.inflated_unpaid(input, output);
+        let made = output.len().saturating_sub(made_before);
+        let paid = self
+            .work
+            .charge_decoding_within_the_budget(DecodingWork::Lzw {
+                codes: std::mem::take(&mut self.codes_unpaid),
+                bytes: u64::try_from(made).unwrap_or(u64::MAX),
+            });
+        match paid {
+            Ok(()) => (consumed, inflation),
+            Err(_) => (consumed, Inflation::WorkSpent),
         }
     }
 

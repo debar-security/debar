@@ -162,8 +162,8 @@ pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
     NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
-    WorkBeyondTheReference,
+    SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -196,9 +196,9 @@ pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
-    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled,
-    Stage, ToldByItsListing, ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
+    IfItFails, JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAs,
+    Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{

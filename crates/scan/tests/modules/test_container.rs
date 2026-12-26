@@ -313,6 +313,7 @@ impl<'o> Records<'o> {
             real_size: 0,
             encrypted: false,
             position: self.entries,
+            stated_check: None,
         }))
     }
 
@@ -482,7 +483,10 @@ trait IntoPart<'o> {
 impl<'o> IntoPart<'o> for PartBytes<'o> {
     fn into_part(self, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         let role = match viewed_as {
-            Some(matched_as) => PartRole::View { matched_as },
+            Some(matched_as) => PartRole::View {
+                matched_as,
+                of: debar_formats::ViewOf::TheObject,
+            },
             None => PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,
@@ -628,6 +632,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         }))
     }
 
@@ -655,6 +660,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         })
     }
 

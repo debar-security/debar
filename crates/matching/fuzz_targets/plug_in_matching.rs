@@ -89,6 +89,7 @@ fn fuzzed(data: &[u8]) {
         real_size: u64::from(choice >> 2),
         encrypted: choice & 4 == 0,
         position: u64::from(choice & 3),
+        stated_check: None,
     };
     matched_entry(&image, &entry, choice & 8 == 0);
 }

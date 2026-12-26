@@ -16,6 +16,7 @@ use serde_json::Value;
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
+const EIGHT_CLEAR_CODES_OF_LZW: [u8; 9] = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00];
 const BYTES_PASSED_ON: usize = 4 << 20;
 
 fn zlib(contents: &[u8]) -> Vec<u8> {
@@ -259,6 +260,7 @@ fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
     let rows = zlib(&vec![0; 1 << 20]);
     let outgrowing = zlib(&vec![b' '; 2 * BYTES_PASSED_ON]);
     let runs = zlib(&b"\x81a".repeat(1 << 18));
+    let clear_codes = zlib(&EIGHT_CLEAR_CODES_OF_LZW.repeat(1 << 16));
     vec![
         (
             "small streams",
@@ -303,6 +305,12 @@ fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
             "repeated runs",
             repeated(1, |number| {
                 attached(number, "/Filter [/FlateDecode /RunLengthDecode]", &runs)
+            }),
+        ),
+        (
+            "clear codes of LZW",
+            repeated(1, |number| {
+                attached(number, "/Filter [/FlateDecode /LZWDecode]", &clear_codes)
             }),
         ),
     ]

@@ -1,8 +1,10 @@
 use std::fmt;
+use std::num::NonZeroU32;
 
 use debar_image::{Indicator, KindCondition, SizeCondition};
 use regex_syntax::hir::Hir;
 
+use crate::extended_lines::without_trailer;
 use crate::ignore_list::IgnoreList;
 use crate::name_classes::indicator_named;
 use crate::numbers::{outside_the_functionality_level, scanned_range, whole_number};
@@ -58,6 +60,7 @@ pub struct ContainerLine<'a> {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +68,7 @@ pub enum ReadContainerLine<'a> {
     Comment,
     OutsideFunctionalityLevel,
     Ignored,
-    NameNotText,
+    NeverReports,
     Signature(ContainerLine<'a>),
 }
 
@@ -94,13 +97,11 @@ pub fn read_line<'a>(
         return Ok(ReadContainerLine::OutsideFunctionalityLevel);
     }
     let field = |index: usize| fields.get(index).copied().unwrap_or_default();
-    if ignored.ignores(field(0), line) {
+    let name = loaded_name(field(0)).ok_or(MalformedContainerLine::EmptyName)?;
+    if ignored.ignores(name, name) {
         return Ok(ReadContainerLine::Ignored);
     }
-    if field(0).is_empty() {
-        return Err(MalformedContainerLine::EmptyName);
-    }
-    let name = std::str::from_utf8(field(0)).ok();
+    let name = std::str::from_utf8(name).ok();
     let container = if field(1) == ANY {
         KindCondition::AnyKind
     } else {
@@ -127,7 +128,7 @@ pub fn read_line<'a>(
     let real_size = size_condition(field(5))?;
     let position = size_condition(field(7))?;
     let Some(name) = name else {
-        return Ok(ReadContainerLine::NameNotText);
+        return Ok(ReadContainerLine::NeverReports);
     };
     Ok(ReadContainerLine::Signature(ContainerLine {
         name,
@@ -139,7 +140,12 @@ pub fn read_line<'a>(
         real_size,
         encrypted,
         position,
+        stated_check: None,
     }))
+}
+
+pub fn loaded_name(field: &[u8]) -> Option<&[u8]> {
+    Some(without_trailer(field)).filter(|name| !name.is_empty())
 }
 
 fn size_condition(text: &[u8]) -> Result<SizeCondition, MalformedContainerLine> {

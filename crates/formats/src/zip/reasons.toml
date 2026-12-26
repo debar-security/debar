@@ -3,6 +3,10 @@ path = "crates/formats/src/zip/members.rs"
 never-of-its-format = "a ZIP entry said to hold no data"
 
 [[reason]]
+path = "crates/formats/src/zip/members.rs"
+never-of-its-format = "data read as another listing tells of it"
+
+[[reason]]
 path = "crates/formats/src/zip.rs"
 found-by-its-mark-and-holding-nothing = "a header whose entry ended the scan"
 

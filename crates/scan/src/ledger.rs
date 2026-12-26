@@ -4,6 +4,7 @@ use std::rc::Rc;
 use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, Limit, Room, ScanRoom};
 use debar_matching::{ScanStop, StopReason, WorkMeter, WorkSetAside};
 
+use crate::program_runs::ProgramWork;
 use crate::scan_time::{ScanTime, work_meter_for};
 use crate::settings::Limits;
 
@@ -11,7 +12,7 @@ pub(crate) struct Ledger {
     limits: Limits,
     counts: Rc<Counts>,
     work: WorkMeter,
-    program_work: WorkMeter,
+    program_work: ProgramWork,
     stop: Option<ScanStop>,
     charged: ChargedWork,
 }
@@ -77,7 +78,10 @@ impl Ledger {
             limits: *limits,
             counts: Rc::new(Counts::default()),
             work: work_meter_for(limits.longest_scan, stop),
-            program_work: work_meter_for(limits.longest_program_time, stop),
+            program_work: ProgramWork::with_a_reserve_behind(
+                limits.longest_program_time.map(ScanTime::work_allowed),
+                stop,
+            ),
             stop: stop.cloned(),
             charged: ChargedWork::TheScans,
         }
@@ -151,7 +155,7 @@ impl Ledger {
             charged: self.charged,
         };
         self.counts = Rc::new(self.counts.copied());
-        self.program_work = trust_work.clone();
+        self.program_work = ProgramWork::on(trust_work.clone());
         self.work = trust_work;
         self.charged = ChargedWork::SignatureTrusts { ended: false };
         the_scans
@@ -175,7 +179,7 @@ impl Ledger {
         self.work.ran_out()
     }
 
-    pub(crate) fn program_work(&self) -> WorkMeter {
+    pub(crate) fn program_work(&self) -> ProgramWork {
         self.program_work.clone()
     }
 
@@ -184,7 +188,7 @@ impl Ledger {
     }
 
     pub(crate) fn program_work_spent(&self) -> u64 {
-        self.program_work.spent()
+        self.program_work.meter().spent()
     }
 
     pub(crate) const fn most_files(&self) -> Option<u64> {
@@ -298,5 +302,30 @@ fn room_from(limits: &Limits, admitted: Admitted, counts: &Counts, work: &WorkMe
         files_left: limits
             .most_files
             .map(|most| most.saturating_sub(admitted.files)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_image::SignatureProgramId;
+    use debar_matching::WorkMeter;
+
+    use super::Ledger;
+    use crate::settings::Limits;
+
+    #[test]
+    fn programs_run_for_a_signature_trust_have_its_work_alone_and_no_reserve() {
+        let mut ledger = Ledger::new(&Limits::default(), None);
+        let trust_work = WorkMeter::allowing(1000);
+        let the_scans = ledger.charging_trust_instead(trust_work.clone());
+
+        let program_work = ledger.program_work();
+        assert_eq!(
+            program_work.most_for_a_run_of(SignatureProgramId(0)),
+            Some(1000)
+        );
+        program_work.meter().charge(100);
+        assert_eq!(trust_work.spent(), 100);
+        assert_eq!(the_scans.program_work_spent(), 0);
     }
 }

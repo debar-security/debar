@@ -134,6 +134,7 @@ impl HandsOn {
             Self::View => owed.handed_on_as(Part {
                 role: PartRole::View {
                     matched_as: ObjectKind::BinaryData,
+                    of: debar_formats::ViewOf::TheObject,
                 },
                 ..window
             }),

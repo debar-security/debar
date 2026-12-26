@@ -94,6 +94,7 @@ fn image() -> Vec<u8> {
             real_size: SizeCondition::Any,
             encrypted: None,
             position: SizeCondition::Any,
+            stated_check: None,
         })
         .unwrap();
     builder.finish().unwrap()

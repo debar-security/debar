@@ -2286,17 +2286,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let layout = self.layout_state();
         let mut each_group = Vec::with_capacity(self.groups.len());
         for group in &self.groups {
-            let mut findings = LogicalFindings::default();
-            if let Some(logical) = &group.logical {
-                logical.evaluate(
+            let findings = match &group.logical {
+                Some(logical) => logical.evaluate(
                     self.image,
                     &self.settings,
                     &self.context,
                     self.object_length,
                     layout,
-                    &mut findings,
-                )?;
-            }
+                    &self.work,
+                )?,
+                None => LogicalFindings::default(),
+            };
             each_group.push(findings);
         }
         Ok(each_group)
@@ -3974,7 +3974,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(state) = group.logical.as_mut() else {
             return Ok(());
         };
-        if state.count(logical, index, matches, pass)?.saturated {
+        if state
+            .count(logical, index, matches, pass, &self.work)?
+            .saturated
+        {
             group.close_once_detected(signature);
         }
         Ok(())
