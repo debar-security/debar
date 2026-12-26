@@ -903,7 +903,7 @@ impl PageNormaliser {
         }
         if self.tag.value == DATA_URI_START || self.tag.value == QUOTED_DATA_URI_START {
             self.without_comments.take_back_last_byte();
-            if self.tag.quote.is_some() && !self.tag.quoting_ended {
+            if self.tag.quote.is_some() {
                 self.without_comments.write(b'"');
             }
             self.media_type.clear();

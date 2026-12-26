@@ -1579,6 +1579,91 @@ mod tests {
     }
 
     #[test]
+    fn a_full_stop_of_two_bytes_in_text_takes_its_lead_with_it() {
+        assert_views(&[
+            (
+                b"<html>a\xa1Cb c\xa1Dd",
+                b"<html>a.\x00b c.\x00d",
+                b" a.\x00b c.\x00d",
+                b"",
+            ),
+            (
+                b"<html>a\xa1CCb\xa1D d",
+                b"<html>a.\x00cb.\x00 d",
+                b" a.\x00cb.\x00 d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_after_a_tag_opening_in_a_script_or_a_style_is_lowercased() {
+        assert_views(&[
+            (
+                b"<html><script>a<Bc</script>d",
+                b"<html><script>a<bc</script>d",
+                b" d",
+                b"<script>a<bc</script>",
+            ),
+            (
+                b"<html><style>a<Bc</style>d",
+                b"<html><style>a<bc</style>d",
+                b" d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_argument_named_apart_from_its_data_uri_joins_its_name_to_the_next() {
+        assert_views(&[(
+            b"<html><img a =data:,b src=b>x",
+            b"<html><img a=datasrc=b>x",
+            b" x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn a_line_end_beside_an_escape_or_in_a_reference_of_a_data_uri_is_data() {
+        for (page, data) in [
+            (
+                b"<html><a href=\"data:,A%41\rB\">x".as_slice(),
+                b"AA\rB".as_slice(),
+            ),
+            (b"<html><a href=\"data:,A%41\r\nB\">x", b"AA\r\nB"),
+            (b"<html><a href=\"data:,A&#6\r5;B\">x", b"A\r5;B"),
+            (b"<html><a href=\"data:,A&#65\rB\">x", b"A\rB"),
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [[b"From html-normalise\nContent-type: \n\n", data].concat()],
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_behind_a_broken_escape_is_data_wherever_the_escape_lies_in_a_long_page() {
+        let opening = b"<html><a href=\"data:,";
+        for escape_at in 8184..8196 {
+            let letters = vec![b'a'; escape_at - opening.len()];
+            let page = [opening.as_slice(), &letters, b"%\\\"b\">x"].concat();
+            assert_eq!(
+                data_uri_files_of(&page),
+                [[
+                    b"From html-normalise\nContent-type: \n\n".as_slice(),
+                    &letters,
+                    b"%0\"b"
+                ]
+                .concat()],
+                "an escape at byte {escape_at}"
+            );
+        }
+    }
+
+    #[test]
     fn data_uris_are_written_as_the_supported_format_writes_them() {
         let page = b"<html><img src=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
 <a href=data:,Hello%20World%4%zz&amp;x>l</a><img src='data:;base64,QUJD'>\
