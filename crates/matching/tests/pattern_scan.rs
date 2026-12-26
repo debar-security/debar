@@ -1586,6 +1586,76 @@ fn a_byte_beside_a_part_is_no_part_of_the_distance_to_another_part_or_of_an_offs
     assert_found_alike_read_again(&model, b"..XYZZ(..ab..", &[]);
 }
 
+fn one_signature_anywhere(elements: Vec<PatternElement>) -> Model {
+    Model {
+        names: vec!["Test.Chain".to_owned()],
+        patterns: vec![Pattern {
+            before: None,
+            elements,
+            after: None,
+        }],
+        placements: vec![Placement::Anywhere],
+    }
+}
+
+#[test]
+fn a_byte_beside_a_part_is_found_up_to_both_edges_of_the_object_and_of_its_distance() {
+    let beside = |side| {
+        PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte: MaskedByte::exactly(b'('),
+            nearest: 0,
+            farthest: 32,
+        })
+    };
+    let mut before = vec![beside(Side::Before)];
+    before.extend(exact_bytes(b"XYZZ"));
+    let before = one_signature_anywhere(before);
+    let mut after: Vec<PatternElement> = exact_bytes(b"XYZZ").collect();
+    after.push(beside(Side::After));
+    let after = one_signature_anywhere(after);
+    for (between, expected) in [
+        (0, &["Test.Chain"][..]),
+        (5, &["Test.Chain"][..]),
+        (32, &["Test.Chain"][..]),
+        (33, &[][..]),
+    ] {
+        let dots = ".".repeat(between);
+        for around in ["", "........................................"] {
+            let object = format!("{around}({dots}XYZZ{around}");
+            assert_found_alike_read_again(&before, object.as_bytes(), expected);
+            let object = format!("{around}XYZZ{dots}({around}");
+            assert_found_alike_read_again(&after, object.as_bytes(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_part_without_an_anchor_is_looked_for_after_the_last_place_of_a_first_part_over_a_range() {
+    let high_nibble = |value: u8| PatternElement::Byte(MaskedByte { value, mask: 0xf0 });
+    let mut elements: Vec<PatternElement> = exact_bytes(b"KK").collect();
+    elements.push(PatternElement::PartBreak {
+        minimum: 2,
+        maximum: Some(4),
+    });
+    elements.extend([high_nibble(0xa0), high_nibble(0xb0)]);
+    let mut model = one_signature_anywhere(elements);
+    model.placements = vec![Placement::FromStart {
+        distance: 0,
+        shift: 20,
+    }];
+    for (between, expected) in [
+        (1, &["Test.Chain"][..]),
+        (4, &["Test.Chain"][..]),
+        (5, &[][..]),
+    ] {
+        let mut object = b"KKKKKKKKKKKK".to_vec();
+        object.resize(object.len() + between, b'.');
+        object.extend([0xa5, 0xb5, b'.', b'.']);
+        assert_found_alike_read_again(&model, &object, expected);
+    }
+}
+
 #[test]
 fn a_candidate_waiting_far_ahead_is_verified_from_its_bytes_read_again() {
     const REACH: u32 = 1 << 20;

@@ -133,3 +133,28 @@ fn held_by_one_pass(programs_at_one_position: u64, positional_programs: u64) -> 
 fn widened(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SLOTS_WHILE_A_FULL_QUEUE_GROWS: u64 = 3;
+
+    #[test]
+    fn each_range_of_part_ends_an_image_counts_adds_the_memory_it_can_take() {
+        let counting = |part_ends_in_reach| {
+            matching_state_of(MatchingCounts {
+                part_ends_in_reach,
+                ..MatchingCounts::default()
+            })
+        };
+        let of_a_range = widened(size_of::<std::ops::Range<u64>>());
+
+        assert!(
+            counting(1_000).saturating_sub(counting(0))
+                >= of_a_range
+                    .saturating_mul(SLOTS_WHILE_A_FULL_QUEUE_GROWS)
+                    .saturating_mul(1_000)
+        );
+    }
+}
