@@ -40,12 +40,15 @@ SOFTWARE.
 ==========================================================================
 
 src/jpeg_segments.rs, src/jpeg_huffman_tables.rs, src/jpeg_entropy.rs,
-src/jpeg_inverse_transform.rs and src/jpeg_baseline_rows.rs reproduce the
-baseline decoding of zune-jpeg 0.5.8: its header and segment checks, its
-Huffman lookup tables, its bit reader's handling of markers and of data
-that ends early, its integer inverse transform and its constants, its
-upsampling and its colour conversion, so that a picture's fingerprint is
-the one zune-jpeg 0.5.8 gives. That work is offered under MIT OR
+src/jpeg_entropy/progressive_coefficients.rs, src/jpeg_inverse_transform.rs,
+src/jpeg_frames.rs, src/jpeg_frames/coded_units.rs,
+src/jpeg_frames/progressive_scans.rs and src/luma_as_grey.rs reproduce the
+decoding of zune-jpeg 0.5.8: its header and
+segment checks, its Huffman lookup tables, its bit reader's handling of
+markers and of data that ends early, its reading of progressive scans, its
+integer inverse transform and its constants, its upsampling and its colour
+conversion, so that a picture's fingerprint is the one zune-jpeg 0.5.8 gives.
+That work is offered under MIT OR
 Apache-2.0 OR Zlib; it is used here under the MIT licence, whose notice
 follows.
 
@@ -75,3 +78,76 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+==========================================================================
+
+src/cosine_transform.rs reproduces the cosine transform of 32 values of
+rustdct 0.7.1 (type2and3_splitradix.rs and type2and3_butterflies.rs): its
+split into transforms of 16 and 8 values, their steps, their twiddle factors
+and the order of the operations, so that a picture's fingerprint has the
+expected bits. That work is offered under MIT OR Apache-2.0; it is used here
+under the MIT licence, whose notice follows.
+
+--------------------------------------------------------------------------
+
+rustdct
+https://github.com/ejmahler/rust_dct
+
+Copyright (c) 2015 The RustFFT Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==========================================================================
+
+src/shrinking.rs reproduces how image 0.25.9 resizes a picture with its
+Lanczos3 filter (imageops/sample.rs): the pixels each output is made of, their
+weights and the order in which they are added, so that a picture's fingerprint
+has the expected bits. That work is offered under MIT OR Apache-2.0; it is used
+here under the MIT licence, whose notice follows.
+
+--------------------------------------------------------------------------
+
+image
+https://github.com/image-rs/image
+
+MIT License
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

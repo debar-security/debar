@@ -4,7 +4,7 @@ A function scans one object per invocation by running `debar scan` in a process 
 
 ## What the function's container image holds
 
-- The `debar` program.
+- The `debar` program, and beside it `COPYING`, `THIRD-PARTY-NOTICES` and `RUST-STANDARD-LIBRARY-NOTICES.html` from the same release: whoever you pass the container image on to must get them.
 - The compiled image, built by your own pipeline with `debar update` and copied in at a read-only path such as `/var/task/debar.image`. Every cold start maps it; nothing loads or parses it.
 - A settings file, such as `/var/task/debar.toml`, holding the settings below. Only its owner may write it, and that is root or the user Debar runs as; Debar refuses any other, and says what to change. The same holds for a settings file mounted into any container: mount it owned by root, or by the user Debar runs as, with no write permission for its group or others (`chmod go-w`). A file of an ordinary user of the host keeps that owner inside, so a container that runs Debar as root refuses it.
 

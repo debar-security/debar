@@ -138,6 +138,8 @@ Debar is designed against this model, not secured after it is built: every piece
 
 A requirement that quotes a heading in `specs/` is proved by its test on every change. One that names a piece or an issue instead is written into `specs/` by that work, before it is done. One that cites only the Constitution binds as the Constitution does.
 
+Where something here does not hold yet and is kept for after the first release, [docs/known-limits.md](./docs/known-limits.md) says what that means for a user and what to do.
+
 **What an attacker wants**, by these names:
 
 - **Evasion**: their file reported clean, or left partly unscanned without saying so.
@@ -292,7 +294,7 @@ Pull requests, issues, comments and review text, and the dependencies, toolchain
 
 The programs and packages a release publishes. **Who:** the release workflow builds them; anyone downloads them. **Wants:** tampering (a changed program), code execution wherever Debar is installed.
 
-- **Nothing borrowed, nothing known open.** A release is cut only once `cargo xtask release-check` passes (§13), and waits for #99, no open `security` issue and a full audit, but for the C and assembly of `ring` 0.17.14, which the owner accepts unread for the first release (`architecture-overview/dependency-audits.md`).
+- **Nothing borrowed, nothing open that was meant for it.** A release is cut only once `cargo xtask release-check` passes (§13), and waits for #99, no open `security` issue labelled for the release and a full audit, but for the C and assembly of `ring` 0.17.14, which the owner accepts unread for the first release (`architecture-overview/dependency-audits.md`). A `security` issue kept for a later release is listed with its limit in `docs/known-limits.md`.
 - **Verifiable.** Every published program and package is signed, with its digest and build provenance published beside it, and is built reproducibly, so a user can tell a changed program from the one released (`docs/checking-a-release.md`).
 
 ## Where Debar differs on purpose

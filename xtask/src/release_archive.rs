@@ -8,16 +8,26 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+use crate::linked_notices::{NoticeError, TEXTS_THEIR_CRATES_LACK, notices_of_what_is_linked};
 use crate::unsafe_reviews::registry_packages;
 use crate::workspace::MetadataError;
 
 pub const RELEASE_ARCHIVE_DIRECTORY: &str = "target/release-archive";
 pub const JOBS_OPTION: &str = "--jobs";
 const PROGRAMS: [&str; 2] = ["debar", "debar-compiler"];
-const PACKAGE_NAMING_THE_VERSION: &str = "debar-command-line";
+const PACKAGES: [&str; 2] = ["debar-command-line", "debar-compiler"];
 const LICENCE: &str = "COPYING";
+const NOTICES: &str = "THIRD-PARTY-NOTICES";
+const STANDARD_LIBRARY_NOTICES: &str = "RUST-STANDARD-LIBRARY-NOTICES.html";
+const STANDARD_LIBRARY_NOTICES_IN_THE_TOOLCHAIN: &str = "share/doc/rust/COPYRIGHT-library.html";
+const SYSTEMS_IT_RUNS_ON: &str = "docs/checking-a-release.md";
+const BEFORE_THE_DOCUMENTED_GLIBC: &str = "glibc ";
+const BEFORE_A_NEEDED_GLIBC: &str = "Name: GLIBC_";
 const CHECKOUT_IN_THE_PROGRAMS: &str = "/debar";
 const DEPENDENCIES_IN_THE_PROGRAMS: &str = "/dependencies";
+const UNUSED_SYMBOLS_NEWER_THAN_THE_DOCUMENTED_GLIBC: [&str; 2] = ["pidfd_spawnp", "pidfd_getpid"];
+const LINKER_THAT_LEAVES_THEM_MISSING: &str = "LLD";
+const BEFORE_THE_LINKER_S_NAME: &str = "Linker: ";
 const BETWEEN_ENCODED_FLAGS: &str = "\u{1f}";
 const ENVIRONMENT_THAT_FINDS_THE_TOOLCHAIN: [&str; 4] =
     ["PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME"];
@@ -30,15 +40,73 @@ const FOR_EVERYBODY_TO_READ: u32 = 0o644;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArchiveError {
-    CannotRun { program: String, reason: String },
-    CommandFailed { command: String, reason: String },
-    Folder { path: PathBuf, reason: String },
+    CannotRun {
+        program: String,
+        reason: String,
+    },
+    CommandFailed {
+        command: String,
+        reason: String,
+    },
+    Folder {
+        path: PathBuf,
+        reason: String,
+    },
     ConfiguredOutsideTheCommit(PathBuf),
-    NamesItsFolder { program: String, folder: String },
+    NamesItsFolder {
+        program: String,
+        folder: String,
+    },
     NotCommitted(String),
     NoReleaseFor(String),
-    NoVersion,
+    NoVersion(&'static str),
+    VersionsDiffer,
+    NoGlibcDocumented,
+    NoGlibcRead(String),
+    GlibcNotUnderstood {
+        program: String,
+        name: String,
+    },
+    AnotherLinker(String),
+    NewerGlibc {
+        program: String,
+        needed: GlibcVersion,
+        documented: GlibcVersion,
+    },
+    Notices(NoticeError),
     Metadata(MetadataError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GlibcVersion {
+    major: u32,
+    minor: u32,
+}
+
+impl GlibcVersion {
+    fn named(name: &str) -> Option<Self> {
+        name.bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            .then(|| Self::at_the_start_of(name))
+            .flatten()
+    }
+
+    fn at_the_start_of(text: &str) -> Option<Self> {
+        let end = text
+            .find(|character: char| !character.is_ascii_digit() && character != '.')
+            .unwrap_or(text.len());
+        let mut numbers = text.get(..end)?.split('.');
+        Some(Self {
+            major: numbers.next()?.parse().ok()?,
+            minor: numbers.next()?.parse().ok()?,
+        })
+    }
+}
+
+impl fmt::Display for GlibcVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}.{}", self.major, self.minor)
+    }
 }
 
 impl fmt::Display for ArchiveError {
@@ -67,12 +135,48 @@ impl fmt::Display for ArchiveError {
             Self::NoReleaseFor(architecture) => {
                 write!(formatter, "Debar has no release for {architecture}")
             }
-            Self::NoVersion => write!(
+            Self::NoVersion(package) => write!(
                 formatter,
-                "the workspace has no package {PACKAGE_NAMING_THE_VERSION} to name the version"
+                "the workspace has no package {package} to name the version"
             ),
+            Self::VersionsDiffer => write!(
+                formatter,
+                "the packages {} have different versions, so the programs of one release would name two",
+                PACKAGES.join(" and ")
+            ),
+            Self::NoGlibcDocumented => write!(
+                formatter,
+                "{SYSTEMS_IT_RUNS_ON} does not say which glibc a release needs, as in \"glibc 2.34\""
+            ),
+            Self::NoGlibcRead(program) => {
+                write!(formatter, "readelf names no glibc that {program} needs")
+            }
+            Self::GlibcNotUnderstood { program, name } => write!(
+                formatter,
+                "{program} names GLIBC_{name}, which is no version by its number: find out which glibc first has it, and whether {SYSTEMS_IT_RUNS_ON} still says the truth"
+            ),
+            Self::AnotherLinker(program) => write!(
+                formatter,
+                "{program} was not linked by {LINKER_THAT_LEAVES_THEM_MISSING}: another linker can make {} read as present where they are given 0, and the standard library may then call them; try both architectures on the oldest system {SYSTEMS_IT_RUNS_ON} names before naming another linker here",
+                UNUSED_SYMBOLS_NEWER_THAN_THE_DOCUMENTED_GLIBC.join(" and ")
+            ),
+            Self::NewerGlibc {
+                program,
+                needed,
+                documented,
+            } => write!(
+                formatter,
+                "{program} names glibc {needed}, and {SYSTEMS_IT_RUNS_ON} says that glibc {documented} is enough: an older system refuses to start it, or prints a warning at each start"
+            ),
+            Self::Notices(error) => error.fmt(formatter),
             Self::Metadata(error) => error.fmt(formatter),
         }
+    }
+}
+
+impl From<NoticeError> for ArchiveError {
+    fn from(error: NoticeError) -> Self {
+        Self::Notices(error)
     }
 }
 
@@ -98,6 +202,8 @@ pub fn build_release_archive(
     let metadata =
         output_of(cargo(&source).args(["metadata", "--format-version", "1", "--locked"]))?;
     let name = archive_name(&released_version(&metadata)?, std::env::consts::ARCH)?;
+    let documented = documented_glibc(&source)?;
+    let notices = linked_notices(&source, &metadata)?;
     let folders = folders_named_when_building(&metadata)?;
     let built = source.join("target");
     build_programs(&source, &built, jobs, &remappings(&folders))?;
@@ -107,6 +213,8 @@ pub fn build_release_archive(
     for program in PROGRAMS {
         let from = built.join("release").join(program);
         refuse_a_folder_of_this_machine(program, &from, &folders)?;
+        refuse_another_linker(program, &from)?;
+        refuse_a_newer_glibc(program, &from, documented)?;
         copy(&from, &contents.join(program), FOR_EVERYBODY_TO_RUN)?;
     }
     copy(
@@ -114,6 +222,14 @@ pub fn build_release_archive(
         &contents.join(LICENCE),
         FOR_EVERYBODY_TO_READ,
     )?;
+    copy(
+        &standard_library_notices(&source)?,
+        &contents.join(STANDARD_LIBRARY_NOTICES),
+        FOR_EVERYBODY_TO_READ,
+    )?;
+    let written = contents.join(NOTICES);
+    std::fs::write(&written, notices).map_err(|error| folder_error(&written, &error))?;
+    permit(&written, FOR_EVERYBODY_TO_READ)?;
     let archive = format!("{name}.tar.gz");
     pack(&directory, &name, &archive, &commit_time)?;
     digests(&directory, &name, &archive)
@@ -181,16 +297,108 @@ fn released_version(metadata: &str) -> Result<String, ArchiveError> {
         .get("packages")
         .and_then(Value::as_array)
         .ok_or(MetadataError::MissingField("packages"))?;
-    packages
-        .iter()
-        .find(|package| {
-            package.get("name").and_then(Value::as_str) == Some(PACKAGE_NAMING_THE_VERSION)
-                && package.get("source").is_none_or(Value::is_null)
+    let [program, compiler] = PACKAGES.map(|name| {
+        packages
+            .iter()
+            .find(|package| {
+                package.get("name").and_then(Value::as_str) == Some(name)
+                    && package.get("source").is_none_or(Value::is_null)
+            })
+            .and_then(|package| package.get("version"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or(ArchiveError::NoVersion(name))
+    });
+    let version = program?;
+    if version == compiler? {
+        Ok(version)
+    } else {
+        Err(ArchiveError::VersionsDiffer)
+    }
+}
+
+pub fn linked_notices(source: &Path, metadata: &str) -> Result<String, ArchiveError> {
+    let mut tree = cargo(source);
+    tree.args([
+        "tree",
+        "--locked",
+        "--offline",
+        "--edges=normal,no-proc-macro",
+        "--prefix=none",
+        "--no-dedupe",
+        "--format={p}",
+    ]);
+    for package in PACKAGES {
+        tree.args(["--package", package]);
+    }
+    let list = source.join(TEXTS_THEIR_CRATES_LACK);
+    let list = std::fs::read_to_string(&list).map_err(|error| folder_error(&list, &error))?;
+    Ok(notices_of_what_is_linked(
+        &output_of(&mut tree)?,
+        metadata,
+        &list,
+    )?)
+}
+
+fn standard_library_notices(source: &Path) -> Result<PathBuf, ArchiveError> {
+    let mut rustc = Command::new("rustc");
+    only_what_finds_the_toolchain(&mut rustc);
+    let toolchain = output_of(rustc.args(["--print", "sysroot"]).current_dir(source))?;
+    Ok(Path::new(toolchain.trim_end()).join(STANDARD_LIBRARY_NOTICES_IN_THE_TOOLCHAIN))
+}
+
+fn documented_glibc(source: &Path) -> Result<GlibcVersion, ArchiveError> {
+    let page = source.join(SYSTEMS_IT_RUNS_ON);
+    let page = std::fs::read_to_string(&page).map_err(|error| folder_error(&page, &error))?;
+    page.split(BEFORE_THE_DOCUMENTED_GLIBC)
+        .skip(1)
+        .find_map(GlibcVersion::at_the_start_of)
+        .ok_or(ArchiveError::NoGlibcDocumented)
+}
+
+fn refuse_a_newer_glibc(
+    program: &str,
+    path: &Path,
+    documented: GlibcVersion,
+) -> Result<(), ArchiveError> {
+    let versions = readelf("--version-info", path)?;
+    let needed = versions
+        .split(BEFORE_A_NEEDED_GLIBC)
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(|name| {
+            GlibcVersion::named(name).ok_or_else(|| ArchiveError::GlibcNotUnderstood {
+                program: program.to_owned(),
+                name: name.to_owned(),
+            })
         })
-        .and_then(|package| package.get("version"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or(ArchiveError::NoVersion)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .max()
+        .ok_or_else(|| ArchiveError::NoGlibcRead(program.to_owned()))?;
+    if needed > documented {
+        return Err(ArchiveError::NewerGlibc {
+            program: program.to_owned(),
+            needed,
+            documented,
+        });
+    }
+    Ok(())
+}
+
+fn refuse_another_linker(program: &str, path: &Path) -> Result<(), ArchiveError> {
+    readelf("--string-dump=.comment", path)?
+        .split(BEFORE_THE_LINKER_S_NAME)
+        .skip(1)
+        .any(|name| name.starts_with(LINKER_THAT_LEAVES_THEM_MISSING))
+        .then_some(())
+        .ok_or_else(|| ArchiveError::AnotherLinker(program.to_owned()))
+}
+
+fn readelf(shown: &str, path: &Path) -> Result<String, ArchiveError> {
+    let mut readelf = Command::new("readelf");
+    only_what_finds_the_toolchain(&mut readelf);
+    output_of(readelf.env("LC_ALL", "C").args([shown, "--wide"]).arg(path))
 }
 
 fn refuse_uncommitted_work(root: &Path) -> Result<(), ArchiveError> {
@@ -332,13 +540,15 @@ fn build_programs(
     jobs: Option<NonZeroUsize>,
     remappings: &[String],
 ) -> Result<(), ArchiveError> {
+    let mut flags = remappings.to_vec();
+    flags.extend(
+        UNUSED_SYMBOLS_NEWER_THAN_THE_DOCUMENTED_GLIBC
+            .map(|symbol| format!("-Clink-arg=-Wl,--defsym={symbol}=0")),
+    );
     let mut build = cargo(root);
     only_what_finds_the_toolchain(&mut build);
     build
-        .env(
-            "CARGO_ENCODED_RUSTFLAGS",
-            remappings.join(BETWEEN_ENCODED_FLAGS),
-        )
+        .env("CARGO_ENCODED_RUSTFLAGS", flags.join(BETWEEN_ENCODED_FLAGS))
         .args([
             "build",
             "--release",
