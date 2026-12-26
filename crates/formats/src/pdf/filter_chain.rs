@@ -169,6 +169,14 @@ impl<'o> StreamWindow<'o> {
         self.decoded_by(&as_the_reference_does(filters), reading)
     }
 
+    pub fn decoding_as_the_format_defines(
+        &self,
+        filters: &[FilterRead],
+    ) -> Option<Box<dyn Pull + 'o>> {
+        let are_all_decodable = decodable(filters.iter().map(|read| read.filter)) == filters.len();
+        are_all_decodable.then(|| self.decoded_by(&decoding_of(filters), Reading::First))
+    }
+
     fn decoded_by(&self, decodings: &[Decoding], reading: Reading) -> Box<dyn Pull + 'o> {
         pipeline(
             self.source(),

@@ -30,6 +30,7 @@ use crate::udf::files_of_an_image::FilesOfAUdfImage;
 use crate::udf::recognition::{FIRST_MARK_AT, MarksOfTheStandard};
 use crate::udf::volume_descriptors::AnchorStanding;
 use crate::udf::volume_listing::UdfListing;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct UdfImages;
 
@@ -40,6 +41,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&UDF_IMAGES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Udf];

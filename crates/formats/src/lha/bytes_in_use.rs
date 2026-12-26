@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::accounts::{AfterTheWindow, BytesInUse};
+use crate::held_bytes::BoundedMemory;
 use crate::lha::after_the_walk::{SearchedArchive, after_the_walk};
 use crate::lha::headers::{Header, Read, header_the_reference_reads_at};
 use crate::lha::texts_beside_a_member::{beside_the_base_name, unread_in};
@@ -10,10 +11,18 @@ use crate::object::Object;
 type Each<'e> = &'e mut dyn FnMut(ObjectWindow) -> AfterTheWindow;
 
 pub fn bytes_in_use(archive: &Object<'_>, each: Each<'_>) -> Result<BytesInUse, InputError> {
+    told_to(archive, each).map(|_| BytesInUse::Stated)
+}
+
+pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    told_to(archive, &mut |_| AfterTheWindow::GoOn).map(|end| end.into_iter().collect())
+}
+
+fn told_to(archive: &Object<'_>, each: Each<'_>) -> Result<Option<u64>, InputError> {
     let mut at = 0u64;
     while let Read::Header(header) = header_the_reference_reads_at(archive, at)? {
         if in_use_by(archive, &header, each)? == AfterTheWindow::Stop {
-            return Ok(BytesInUse::Stated);
+            return Ok(None);
         }
         at = header.ends_at();
     }
@@ -23,17 +32,16 @@ pub fn bytes_in_use(archive: &Object<'_>, each: Each<'_>) -> Result<BytesInUse, 
         if let Some(unread) = after.unread
             && each(unread) == AfterTheWindow::Stop
         {
-            break;
+            return Ok(None);
         }
         let Some(header) = after.next else {
-            break;
+            return Ok(after.unread.is_none().then_some(at));
         };
         if in_use_by(archive, &header, each)? == AfterTheWindow::Stop {
-            break;
+            return Ok(None);
         }
         at = header.ends_at();
     }
-    Ok(BytesInUse::Stated)
 }
 
 fn in_use_by(

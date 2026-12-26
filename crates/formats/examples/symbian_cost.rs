@@ -11,6 +11,7 @@ use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::read_file;
+use debar_platform::standard_streams::standard_output;
 use opened_by_a_module::opened_by;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -34,6 +35,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
     )
     .map_err(|error| format!("{error:?}"))?;
-    println!("{} units for {parts} parts", work.spent());
+    standard_output().write(&format!("{} units for {parts} parts\n", work.spent()))?;
     Ok(())
 }

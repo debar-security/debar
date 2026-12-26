@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, FilesystemError, identity_of, publish_read_only_file,
-    read_file_of_at_most, real_path_of, remove_file, rename, sync_folder,
+    read_file_of_at_most, real_path_of, remove_file, replace_file, sync_folder,
 };
 
 use crate::UpdateSettings;
@@ -110,7 +110,7 @@ impl ImagePathBinding {
     }
 
     fn promote_the_pending_record(&self) -> Result<(), FilesystemError> {
-        rename(
+        replace_file(
             &self.directory.join(PENDING_RECORD),
             &self.directory.join(RECORD),
         )?;
