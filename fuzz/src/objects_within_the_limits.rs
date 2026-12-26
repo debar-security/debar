@@ -21,6 +21,11 @@ impl ObjectsWithinTheLimits {
             extra: Count::allowing(limits.extra_content.most_files),
         }
     }
+
+    #[must_use]
+    pub const fn required_finished(&self) -> u64 {
+        self.required.finished
+    }
 }
 
 impl Count {

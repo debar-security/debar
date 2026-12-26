@@ -84,10 +84,10 @@ impl<'o> EncodedDataInAText<'o> {
             uncharged: 0,
         };
         let shown = match encoded {
-            EncodedText::BinHex => reading.binhex_data_starts(),
-            EncodedText::Script => reading.an_encoded_script_starts(),
-            EncodedText::Uuencoded => reading.uuencoded_lines_start(),
-        }?;
+            EncodedText::BinHex => reading.binhex_data_starts()?,
+            EncodedText::Script => reading.an_encoded_script_starts()?,
+            EncodedText::Uuencoded => reading.uuencoded_lines_start()?,
+        };
         reading.charge()?;
         Ok(shown)
     }

@@ -5,15 +5,15 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
     ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
+    ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -170,30 +170,6 @@ fn opened_as_rtf(contents: &[u8]) -> Vec<u8> {
     [RTF_MAGIC, contents].concat()
 }
 
-struct Bounds {
-    deepest_level: u32,
-    most_files: u64,
-    finished: u64,
-}
-
-impl ObjectObserver for Bounds {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        assert!(
-            object.depth <= self.deepest_level,
-            "an object at depth {} is beyond the deepest level {}",
-            object.depth,
-            self.deepest_level
-        );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
-    }
-}
-
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -223,35 +199,36 @@ fn fuzzed(input: &[u8]) {
     } else {
         opened_as_rtf(interruption)
     };
-    let (most_files, limits) = if amplified {
-        (
-            AMPLIFIED_MOST_FILES,
-            Limits {
-                longest_scan: Some(ScanTime::from_milliseconds(
-                    AMPLIFIED_SCAN_TIME_MILLISECONDS,
-                )),
-                largest_file: Some(AMPLIFIED_ROOM),
-                largest_scan: Some(AMPLIFIED_ROOM),
-                most_files: Some(AMPLIFIED_MOST_FILES),
-                deepest_level: deepest_level(AMPLIFIED_DEEPEST_LEVEL),
-                ..Limits::default()
+    let limits = if amplified {
+        Limits {
+            longest_scan: Some(ScanTime::from_milliseconds(
+                AMPLIFIED_SCAN_TIME_MILLISECONDS,
+            )),
+            largest_file: Some(AMPLIFIED_ROOM),
+            largest_scan: Some(AMPLIFIED_ROOM),
+            most_files: Some(AMPLIFIED_MOST_FILES),
+            extra_content: ExtraContentLimits {
+                most_files: AMPLIFIED_MOST_FILES,
+                ..ExtraContentLimits::default()
             },
-        )
+            deepest_level: deepest_level(AMPLIFIED_DEEPEST_LEVEL),
+            ..Limits::default()
+        }
     } else {
-        let most_files = u64::from(files % 64).saturating_add(1);
-        (
-            most_files,
-            Limits {
-                longest_scan: Some(ScanTime::from_milliseconds(
-                    u64::from(files).saturating_add(1),
-                )),
-                largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
-                largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
-                most_files: Some(most_files),
-                deepest_level: deepest_level(u32::from(flags >> 3) % 8),
-                ..Limits::default()
+        Limits {
+            longest_scan: Some(ScanTime::from_milliseconds(
+                u64::from(files).saturating_add(1),
+            )),
+            largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
+            largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
+            most_files: Some(u64::from(files % 64).saturating_add(1)),
+            extra_content: ExtraContentLimits {
+                most_files: u64::from(files % 64).saturating_add(1),
+                ..ExtraContentLimits::default()
             },
-        )
+            deepest_level: deepest_level(u32::from(flags >> 3) % 8),
+            ..Limits::default()
+        }
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {
@@ -265,11 +242,7 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
-    let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
-    };
+    let mut bounds = ObjectsWithinTheLimits::of(&limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
@@ -285,9 +258,9 @@ fn fuzzed(input: &[u8]) {
             .any(|byte| matches!(byte, b'{' | b'}' | b'\\'))
     {
         assert!(
-            bounds.finished >= ROOT_AND_ITS_EMBEDDED_OBJECT,
+            bounds.required_finished() >= ROOT_AND_ITS_EMBEDDED_OBJECT,
             "amplified object data reached the RTF parser yet only {} objects finished",
-            bounds.finished
+            bounds.required_finished()
         );
     }
     seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {

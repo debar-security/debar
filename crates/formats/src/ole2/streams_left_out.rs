@@ -33,7 +33,7 @@ use crate::ole2::stream_bytes::{
 };
 use crate::ole2::stream_decoding::{
     AsciiInTheText, BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, Compressed, CompressedAs,
-    InflatedUpTo, NotWhole, carries_the_compressed_stream_mark, child, child_owed,
+    InflatedUpTo, ListedFor, NotWhole, carries_the_compressed_stream_mark, child, child_owed,
     file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
@@ -60,6 +60,7 @@ pub struct ReadByTheReference {
     pub findings: Findings,
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
+    pub workbooks_left: Option<WorkbooksLeft>,
     pub raw_streams: Option<RawStreamsInflated>,
     pub deciphered: Option<StreamsDeciphered>,
     pub keys: KeysOfTheDefaultPassword,
@@ -73,6 +74,7 @@ impl ReadByTheReference {
             findings,
             streams,
             storages: None,
+            workbooks_left: None,
             raw_streams: None,
             deciphered: None,
             keys: KeysOfTheDefaultPassword::default(),
@@ -99,6 +101,31 @@ impl RawStreamsInflated {
         let has_room = self.held.grown_by(HANDED_OVER_HELD_BYTES);
         if has_room {
             self.up_to.insert(chain, up_to);
+        }
+        has_room
+    }
+}
+
+pub struct WorkbooksLeft {
+    chains: BTreeSet<StreamChain>,
+    not_listed_yet: BTreeSet<StreamChain>,
+    held: GrowingRoom,
+}
+
+impl WorkbooksLeft {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            chains: BTreeSet::new(),
+            not_listed_yet: BTreeSet::new(),
+            held: memory.growing_room(),
+        }
+    }
+
+    pub fn noted(&mut self, chain: StreamChain) -> bool {
+        let has_room = self.held.grown_by(HANDED_OVER_HELD_BYTES);
+        if has_room {
+            self.chains.insert(chain);
+            self.not_listed_yet.insert(chain);
         }
         has_room
     }
@@ -328,7 +355,9 @@ impl<'o> StreamsLeftOut<'o> {
                 context.reached_silently(Limit::RegeneratedReadingMemory);
             }
         }
-        if matches!(stepped, Ok(LeftOutStep::Ended)) && self.lost_something {
+        if matches!(stepped, Ok(LeftOutStep::Ended))
+            && (self.lost_something || self.a_workbook_left_was_not_listed())
+        {
             context.reached_silently(Limit::DamagedStructure);
         }
         stepped
@@ -667,6 +696,11 @@ impl<'o> StreamsLeftOut<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
+        let name = if self.is_a_workbook_left(entry.chain) {
+            entry.name.as_deref()
+        } else {
+            name
+        };
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
         if let Some(name) = name {
             self.findings.note_a_streams_name(name);
@@ -865,6 +899,30 @@ impl<'o> StreamsLeftOut<'o> {
             .is_some_and(|deciphered| deciphered.hold(chain))
     }
 
+    fn a_workbook_left_was_not_listed(&self) -> bool {
+        self.by_the_reference
+            .workbooks_left
+            .as_ref()
+            .is_some_and(|left| !left.not_listed_yet.is_empty())
+    }
+
+    fn note_a_workbook_listed(&mut self, chain: StreamChain) {
+        let lies_alike = self
+            .handed_over
+            .get(&chain)
+            .is_some_and(|handed_over| self.lies_alike(*handed_over));
+        if lies_alike && let Some(left) = &mut self.by_the_reference.workbooks_left {
+            left.not_listed_yet.remove(&chain);
+        }
+    }
+
+    fn is_a_workbook_left(&self, chain: StreamChain) -> bool {
+        self.by_the_reference
+            .workbooks_left
+            .as_ref()
+            .is_some_and(|left| left.chains.contains(&chain))
+    }
+
     fn left_to_hand_over(
         &self,
         entry: &DirectoryEntry,
@@ -872,7 +930,7 @@ impl<'o> StreamsLeftOut<'o> {
         named_alike: bool,
         is_compressed: bool,
     ) -> LeftToHandOver {
-        let decoded = !(read_alike && named_alike);
+        let decoded = !(read_alike && named_alike) || self.is_a_workbook_left(entry.chain);
         if self.the_reference_deciphered(entry.chain) {
             return LeftToHandOver {
                 as_stored: true,
@@ -929,7 +987,10 @@ impl<'o> StreamsLeftOut<'o> {
             .inflated
             .and_then(|where_not_whole| Some((where_not_whole, stream.read_apart()?)));
         let workbook = decoded_as
-            .filter(|name| *name == LISTED_WORKBOOK_NAME && findings.lists_a_workbook())
+            .filter(|name| {
+                *name == LISTED_WORKBOOK_NAME
+                    && (findings.lists_a_workbook() || self.is_a_workbook_left(chain))
+            })
             .and_then(|_| stream.read_apart());
         let package = decoded_as
             .filter(|name| *name == PACKAGE_STREAM)
@@ -951,7 +1012,8 @@ impl<'o> StreamsLeftOut<'o> {
             ));
         }
         if let Some(workbook) = workbook {
-            listing_and_pictures_of(&workbook, context, pending)?;
+            self.note_a_workbook_listed(chain);
+            listing_and_pictures_of(&workbook, ListedFor::DebarAlone, context, pending)?;
         }
         if let Some(package) = package {
             file_of_the_package(package, context, pending)?;
