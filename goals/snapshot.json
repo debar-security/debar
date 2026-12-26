@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T03:01:21Z",
+ "generatedAt": "2026-12-26T03:05:08Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -444,7 +444,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 8,
     "closed14d": 15,
     "active": 1,
     "waiting": 0
@@ -526,6 +526,16 @@
      "number": 1039,
      "title": "ZIP members are not opened with the passwords an operator lists",
      "url": "https://github.com/debar-security/debar/issues/1039",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1120,
+     "title": "7z archives packed with PPMd at 7-Zip's highest levels are not unpacked at the default memory.decoder",
+     "url": "https://github.com/debar-security/debar/issues/1120",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
