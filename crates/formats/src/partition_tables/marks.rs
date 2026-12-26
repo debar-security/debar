@@ -25,23 +25,35 @@ fn is_marked_where_tables_start(
     disk: &Object<'_>,
     is_a_mark: impl Fn(&[u8]) -> bool,
 ) -> Result<bool, InputError> {
-    let length = disk.length();
-    for sector_size in SECTOR_SIZES {
-        if is_marked_at(disk, sector_size, &is_a_mark)? {
-            return Ok(true);
-        }
-        if length <= sector_size.saturating_mul(2) {
-            break;
-        }
-        let behind_the_last_sector = length.checked_rem(sector_size).unwrap_or(0);
-        let last_sector = length
-            .saturating_sub(behind_the_last_sector)
-            .saturating_sub(sector_size);
-        if is_marked_at(disk, last_sector, &is_a_mark)? {
+    for place in from_the_start_to_the_end(places_where_tables_start(disk.length())) {
+        if is_marked_at(disk, place, &is_a_mark)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn places_where_tables_start(length: u64) -> Vec<u64> {
+    let mut places = Vec::new();
+    for sector_size in SECTOR_SIZES {
+        places.push(sector_size);
+        if length <= sector_size.saturating_mul(2) {
+            break;
+        }
+        let behind_the_last_sector = length.checked_rem(sector_size).unwrap_or(0);
+        places.push(
+            length
+                .saturating_sub(behind_the_last_sector)
+                .saturating_sub(sector_size),
+        );
+    }
+    places
+}
+
+pub fn from_the_start_to_the_end(mut places: Vec<u64>) -> Vec<u64> {
+    places.sort_unstable();
+    places.dedup();
+    places
 }
 
 fn is_marked_at(

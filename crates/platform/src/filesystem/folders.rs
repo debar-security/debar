@@ -15,7 +15,7 @@ use super::{BoundedReadError, FilesystemError, Operation, failed};
 use crate::effective_user::EffectiveUser;
 use crate::threads::{ThreadsError, start_thread};
 
-const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
+pub(super) const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
 const ONLY_THIS_USER: u32 = 0o700;
 const LOCK_FILE_PERMISSIONS: u32 = 0o600;

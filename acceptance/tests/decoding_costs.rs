@@ -9,9 +9,12 @@ use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
 };
 use acceptance::bzip2_files::bzip2_file;
+use acceptance::xz_files::{Check, lzma2_block, xz_stream};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     compile, instructions_to_measure_scan, release_binaries, run, scratch_directory, write_file,
 };
+use lzma_rust2::{Lzma2Options, Lzma2Writer};
 use serde_json::Value;
 
 const MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 70;
@@ -33,6 +36,14 @@ const LENGTH_2: &str = "10";
 const CODE_OF_THE_LITERAL: &str = "10";
 const CODE_OF_THE_END: &str = "11";
 const COPY_FROM_ONE_BYTE_BACK: &str = "00";
+const XZ_PRESET: u32 = 6;
+const XZ_DICTIONARY: u32 = 1 << 20;
+const XZ_DICTIONARY_PROPERTY: u8 = 16;
+const X86_FILTER: u8 = 0x04;
+const IA64_FILTER: u8 = 0x06;
+const NO_SUCH_LZMA2_CHUNK: u8 = 0x03;
+const DECODED_BEFORE_THE_CUT: usize = 60 << 10;
+const FILES_CUT_SHORT: usize = 128;
 
 struct DeflatedBits {
     bytes: Vec<u8>,
@@ -126,6 +137,28 @@ fn zlib(bytes: usize) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn xz_cut_short_after_decoding(filter: u8, check: Check) -> Vec<u8> {
+    let decoded = vec![0; DECODED_BEFORE_THE_CUT];
+    let mut options = Lzma2Options::with_preset(XZ_PRESET);
+    options.lzma_options.dict_size = XZ_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(&decoded).unwrap();
+    let mut data = writer.finish().unwrap();
+    *data.last_mut().unwrap() = NO_SUCH_LZMA2_CHUNK;
+    let block = lzma2_block(data, &decoded, check, XZ_DICTIONARY_PROPERTY, &[filter]);
+    xz_stream(&[block], check)
+}
+
+fn zip_of_xz_files_cut_short(filter: u8, check: Check) -> Vec<u8> {
+    let file = xz_cut_short_after_decoding(filter, check);
+    let names: Vec<String> = (0..FILES_CUT_SHORT).map(|at| format!("{at}.xz")).collect();
+    let members: Vec<Member> = names
+        .iter()
+        .map(|name| Member::stored(name, &file))
+        .collect();
+    zip_archive(&members)
+}
+
 fn shapes() -> Vec<(&'static str, Vec<u8>)> {
     let adc_of_shortest_copies = [vec![0x80, b'A'], [0, 0].repeat(KEPT / 3)].concat();
     let adc_of_longest_copies = [
@@ -162,6 +195,18 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
         (
             "disk image of random bytes in bzip2",
             image_of(Holding::Bzip2, KEPT / SECTOR, bzip2_file(&random(KEPT))),
+        ),
+        (
+            "xz blocks cut short behind the ia64 filter",
+            zip_of_xz_files_cut_short(IA64_FILTER, Check::None),
+        ),
+        (
+            "xz blocks cut short behind the x86 filter",
+            zip_of_xz_files_cut_short(X86_FILTER, Check::None),
+        ),
+        (
+            "xz blocks cut short behind the x86 filter with a SHA-256 check",
+            zip_of_xz_files_cut_short(X86_FILTER, Check::Sha256),
         ),
     ]
 }

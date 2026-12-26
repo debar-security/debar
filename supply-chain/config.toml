@@ -24,7 +24,7 @@ notes = "Named in Cargo.lock by an optional feature of a dependency that nothing
 [[exemptions.ring]]
 version = "0.17.14"
 criteria = "safe-to-deploy"
-notes = "Its C and assembly wait for an audit of their own, by the plan in architecture-overview/dependency-audits.md. No byte of a scanned file reaches it: it serves the TLS connection of `debar update`."
+notes = "The owner accepts this version, 0.17.14 and no other, for the first release with its C, its headers, its assembly and the scripts that write it, and the edge between its C and its Rust, unread by us (2026-12-26). Another version needs a decision of its own. The review of this one is issue #1030; what was shown without reading, and what is left, is in architecture-overview/dependency-audits.md. No byte of a scanned file reaches it: it serves the TLS connection of `debar update`."
 
 [[exemptions.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"

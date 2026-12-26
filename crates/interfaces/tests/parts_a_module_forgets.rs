@@ -15,6 +15,9 @@ mod arj_archive;
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/src/binhex.rs"]
+#[allow(dead_code)]
+mod binhex;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
@@ -33,6 +36,12 @@ mod hangul3_document;
 #[path = "../../../acceptance/src/hangul_document.rs"]
 #[allow(dead_code)]
 mod hangul_document;
+#[path = "../../../acceptance/src/install_shield.rs"]
+#[allow(dead_code)]
+mod install_shield;
+#[path = "../../../acceptance/src/install_shield_cabinets.rs"]
+#[allow(dead_code)]
+mod install_shield_cabinets;
 #[path = "../../../acceptance/tests/builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
@@ -81,6 +90,9 @@ mod scans_by_one_module;
 #[path = "../../../acceptance/src/seven_zip_archive.rs"]
 #[allow(dead_code)]
 mod seven_zip_archive;
+#[path = "../../../acceptance/src/symbian.rs"]
+#[allow(dead_code)]
+mod symbian;
 #[path = "../../../acceptance/src/szdd_file.rs"]
 #[allow(dead_code)]
 mod szdd_file;
@@ -106,14 +118,16 @@ mod zip_archive;
 use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
+use binhex::BinHexFile;
 use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, CABINET_ARCHIVES, CPIO_ARCHIVES,
-    EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, LHA_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
+    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
+    HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
     ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES,
-    WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
+    TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -122,6 +136,8 @@ use hangul3_document::{
     Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK,
     background_picture, block, body, checksum_and_length, drawing, links, paragraph, picture,
 };
+use install_shield::{EncodedFile, encoded_package};
+use install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use lha_archive::{Entry as LhaEntry, lha_archive};
 use lzx_compression::LzxBlocks;
 use ole2_document::{
@@ -133,6 +149,7 @@ use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
+use symbian::{OldSymbianPackage, SymbianPackageOfFields};
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
@@ -169,6 +186,14 @@ impl FormatModule for Forgetting {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         self.by.accounts_for_itself()
+    }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        self.by.header_check(from, entry)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
@@ -273,6 +298,85 @@ fn forgotten_silently(by: &'static dyn FormatModule, file: &[u8], parts: usize) 
 fn a_stream_a_module_forgets_is_named_whichever_it_is() {
     for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
         each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
+    }
+}
+
+#[test]
+fn a_fork_of_a_binhex_file_a_module_forgets_is_named_whichever_it_is() {
+    for (data, resource) in [(70, 300), (20_000, 9_000)] {
+        let file = BinHexFile::holding(&text(0, data), &text(1, resource));
+        each_part_forgotten_is_named(&BINHEX_FILES, &file.bytes(), 2);
+    }
+}
+
+#[test]
+fn a_file_of_a_symbian_package_a_module_forgets_is_named_whichever_it_is() {
+    let files: Vec<Vec<u8>> = (0u32..)
+        .zip([70, 6_000, 512])
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    for (file, parts) in [
+        (OldSymbianPackage::holding(&files).bytes(), files.len()),
+        (
+            SymbianPackageOfFields::holding(b"the controller", &files).bytes(),
+            files.len() + 1,
+        ),
+    ] {
+        let scanned = |the_part| {
+            let by = &SYMBIAN_PACKAGES;
+            scanned_by(&Forgetting { by, the_part }, &file, None).verdict
+        };
+        assert_eq!(scanned(None), Verdict::NothingFound);
+        for the_part in 0..parts {
+            assert_eq!(
+                scanned(Some(the_part)),
+                Verdict::NotWhollyScanned,
+                "{the_part}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_of_an_installshield_package_a_module_forgets_is_named_whichever_it_is() {
+    let files: Vec<EncodedFile> = (0u32..)
+        .zip([70, 6_000, 512])
+        .map(|(name, length)| EncodedFile::holding(&format!("{name}.exe"), &text(name, length)))
+        .collect();
+    let package = encoded_package(&files);
+    let by = &INSTALL_SHIELD_PACKAGES;
+    for the_part in [None, Some(0), Some(1), Some(2)] {
+        let report = scanned_by(&Forgetting { by, the_part }, &package, None);
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part:?}");
+        assert!(!report.not_scanned.is_empty(), "{the_part:?}");
+    }
+}
+
+#[test]
+fn a_file_of_an_installshield_cabinet_a_module_forgets_is_named_whichever_it_is() {
+    for edition in [Edition::FilesPointedAt, Edition::FilesInRecords] {
+        for packed in [Packed::InChunks, Packed::AsOneStream, Packed::NotAtAll] {
+            let files: Vec<CabinetFile> = (0u32..)
+                .zip([70, 30_000, 512])
+                .map(|(name, length)| {
+                    CabinetFile::holding(&format!("{name}.exe"), &text(name, length), packed)
+                })
+                .collect();
+            let cabinet = CabinetSet::in_one_cabinet(edition, &files);
+            let scanned = |the_part| {
+                let by = &INSTALL_SHIELD_PACKAGES;
+                scanned_by(&Forgetting { by, the_part }, &cabinet, None).verdict
+            };
+            assert_eq!(scanned(None), Verdict::NothingFound);
+            for the_part in 0..files.len() {
+                assert_eq!(
+                    scanned(Some(the_part)),
+                    Verdict::NotWhollyScanned,
+                    "{edition:?}, {packed:?}: {the_part}"
+                );
+            }
+        }
     }
 }
 

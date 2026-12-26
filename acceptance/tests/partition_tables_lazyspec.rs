@@ -334,6 +334,12 @@ fn a_partition_table_the_reference_scanner_refuses_shows_no_partition_in_a_compa
     assert_eq!(first_fifty[0].detections, [FOUND_FIRST], "{REQUIREMENT}");
 }
 
+fn guid_disk_known_by_its_last_sector_alone() -> Vec<u8> {
+    let mut disk = ordinary_guid_disk(512);
+    write_at(&mut disk, 0, &[0; 2 * SECTOR]);
+    disk
+}
+
 fn guid_disk_of_long_entries() -> Vec<u8> {
     let mut disk = GuidDisk::of(512, 160, &[(70, 71), (74, 76)]);
     disk.entry_size = 256;
@@ -419,6 +425,7 @@ fn what_the_reference_scanner_passes_over_on_a_disk_image_is_scanned_too() {
         partition_listed_fourth_in_a_chained_record(),
         guid_disk_of_long_entries(),
         ordinary_guid_disk(8192),
+        guid_disk_known_by_its_last_sector_alone(),
         disk_listing(plain_partition, &[(2, PLAIN), (1, FIRST)]),
         disk_listing(plain_partition, &[(2, PLAIN), (6, FIRST)]),
         disk_listing(plain_partition, &[(2, &zip)]),

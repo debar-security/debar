@@ -139,7 +139,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A line matches when every condition it states holds; `*` stands for any.
 - For a RAR 5 file that states a BLAKE2sp digest, the first four bytes of the digest stand for the CRC-32; one that states neither is compared by the value the latest file before it stated.
 - The compression method and the depth a line gives are checked for their form and decide nothing.
-- A line with a size or an encryption no entry can have never detects, does not fail the compile, and is counted in the account as never reporting.
+- A line with a size above 2147483647 or an encryption flag above 2 never detects, does not fail the compile, and is counted in the account as never reporting.
 
 ## A Malformed Basic Or Archive Entry Signature Line Fails The Compile
 

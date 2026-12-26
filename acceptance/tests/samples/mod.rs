@@ -2,18 +2,21 @@ pub mod alz;
 pub mod apple_disk_image;
 pub mod arj;
 pub mod autoit;
+pub mod binhex;
 pub mod cabinet;
 pub mod cpio;
 pub mod egg;
 pub mod hangul;
 pub mod hangul3_documents;
 pub mod help_file;
+pub mod install_shield;
 pub mod iso_9660;
 pub mod lha;
 pub mod ole2;
 pub mod onenote;
 pub mod rar;
 pub mod seven_zip;
+pub mod symbian;
 pub mod szdd;
 pub mod tar;
 pub mod tnef;
@@ -34,12 +37,14 @@ pub const FORMATS: &[&Format] = &[
     &apple_disk_image::FORMAT,
     &arj::FORMAT,
     &autoit::FORMAT,
+    &binhex::FORMAT,
     &cabinet::FORMAT,
     &cpio::FORMAT,
     &egg::FORMAT,
     &hangul::FORMAT,
     &hangul3_documents::FORMAT,
     &help_file::FORMAT,
+    &install_shield::FORMAT,
     &iso_9660::FORMAT,
     &lha::FORMAT,
     &ole2::FORMAT,
@@ -47,6 +52,7 @@ pub const FORMATS: &[&Format] = &[
     &rar::FORMAT,
     &rar::RAR14,
     &seven_zip::FORMAT,
+    &symbian::FORMAT,
     &szdd::FORMAT,
     &tar::FORMAT,
     &tnef::FORMAT,

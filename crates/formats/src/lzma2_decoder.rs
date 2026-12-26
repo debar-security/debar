@@ -1,3 +1,6 @@
+use debar_matching::{SetupWork, WorkMeter};
+use debar_platform::input::InputError;
+
 use crate::decoder_history::DecoderMemory;
 use crate::lzma_decoder::{
     EarlierOutput, HistoryNotAllocated, LONGEST_SYMBOL_INPUT, LzmaBounds, LzmaDecoder,
@@ -39,7 +42,6 @@ pub enum Lzma2Stop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lzma2Decoded {
     pub consumed: usize,
-    pub chunks_begun: u64,
     pub stop: Lzma2Stop,
 }
 
@@ -83,18 +85,17 @@ struct Owed {
 }
 
 pub struct Lzma2Decoder {
+    work: WorkMeter,
     lzma: LzmaDecoder,
     expecting: Expecting,
     owed: Owed,
     held: Vec<u8>,
     window: Vec<u8>,
-    plain_bytes: u64,
 }
 
 struct Call<'i> {
     input: &'i [u8],
     taken: usize,
-    chunks_begun: u64,
     limit: usize,
 }
 
@@ -104,13 +105,18 @@ enum Next {
 }
 
 impl Lzma2Decoder {
-    pub fn new(dictionary: u32, history: DecoderMemory) -> Result<Self, HistoryNotAllocated> {
+    pub fn new(
+        dictionary: u32,
+        history: DecoderMemory,
+        work: WorkMeter,
+    ) -> Result<Self, HistoryNotAllocated> {
         let bounds = LzmaBounds {
             most_output: u64::MAX,
             history,
         };
         Ok(Self {
-            lzma: LzmaDecoder::for_chunks(dictionary, bounds)?,
+            lzma: LzmaDecoder::for_chunks(dictionary, bounds, work.clone())?,
+            work,
             expecting: Expecting::Control,
             owed: Owed {
                 dictionary_reset: true,
@@ -119,19 +125,16 @@ impl Lzma2Decoder {
             },
             held: Vec::new(),
             window: Vec::new(),
-            plain_bytes: 0,
         })
     }
 
-    pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> Lzma2Decoded {
-        match self.decode_reading_back(input, output, room, &mut NoEarlierOutput) {
-            Ok(decoded) => decoded,
-            Err(never) => match never {},
-        }
-    }
-
-    pub(crate) const fn plain_bytes(&self) -> u64 {
-        self.plain_bytes
+    pub fn decode(
+        &mut self,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        room: usize,
+    ) -> Result<Lzma2Decoded, InputError> {
+        self.decode_reading_back(input, output, room, &mut NoEarlierOutput)
     }
 
     pub fn decode_reading_back<E: EarlierOutput>(
@@ -140,17 +143,16 @@ impl Lzma2Decoder {
         output: &mut Vec<u8>,
         room: usize,
         earlier: &mut E,
-    ) -> Result<Lzma2Decoded, E::Error> {
+    ) -> Result<Lzma2Decoded, InputError> {
         let mut call = Call {
             input,
             taken: 0,
-            chunks_begun: 0,
             limit: output.len().saturating_add(room),
         };
         let stop = loop {
             let next = match self.expecting {
                 Expecting::Stopped(stop) => Next::Stop(stop),
-                Expecting::Control => self.control(&mut call),
+                Expecting::Control => self.control(&mut call)?,
                 Expecting::Header { chunk, bytes, read } => {
                     self.header(&mut call, chunk, bytes, read)
                 }
@@ -166,7 +168,6 @@ impl Lzma2Decoder {
         };
         Ok(Lzma2Decoded {
             consumed: call.taken,
-            chunks_begun: call.chunks_begun,
             stop,
         })
     }
@@ -176,12 +177,12 @@ impl Lzma2Decoder {
         Next::Stop(stop)
     }
 
-    fn control(&mut self, call: &mut Call<'_>) -> Next {
+    fn control(&mut self, call: &mut Call<'_>) -> Result<Next, InputError> {
         let Some(control) = call.next_byte() else {
-            return Next::Stop(Lzma2Stop::InputShort);
+            return Ok(Next::Stop(Lzma2Stop::InputShort));
         };
         let chunk = match control {
-            END_OF_CHUNKS => return self.stopped(Lzma2Stop::Ended),
+            END_OF_CHUNKS => return Ok(self.stopped(Lzma2Stop::Ended)),
             UNCOMPRESSED_RESETTING_THE_DICTIONARY => Chunk::Uncompressed {
                 resets_the_dictionary: true,
             },
@@ -197,15 +198,16 @@ impl Lzma2Decoder {
                 },
                 unpacked_high: control & UNPACKED_HIGH_BITS,
             },
-            _ => return self.stopped(Lzma2Stop::Corrupt),
+            _ => return Ok(self.stopped(Lzma2Stop::Corrupt)),
         };
-        call.chunks_begun = call.chunks_begun.saturating_add(1);
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
         self.expecting = Expecting::Header {
             chunk,
             bytes: [0; LZMA_HEADER_WITH_PROPERTIES_BYTES],
             read: 0,
         };
-        Next::Going
+        Ok(Next::Going)
     }
 
     fn header(
@@ -322,7 +324,6 @@ impl Lzma2Decoder {
             return self.stopped(lzma2_stop(stop));
         }
         let taken = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        self.plain_bytes = self.plain_bytes.saturating_add(u64::from(taken));
         self.expecting = Expecting::Uncompressed {
             left: left.saturating_sub(taken),
         };
@@ -336,7 +337,7 @@ impl Lzma2Decoder {
         unpacked_left: u32,
         packed_left: u32,
         earlier: &mut E,
-    ) -> Result<Next, E::Error> {
+    ) -> Result<Next, InputError> {
         if unpacked_left == 0 {
             return Ok(self.chunk_ended(packed_left));
         }
@@ -483,6 +484,7 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
 
+    use debar_matching::WorkMeter;
     use std::io::Write as _;
 
     use lzma_rust2::{LzmaOptions, LzmaWriter};
@@ -540,13 +542,19 @@ mod tests {
     }
 
     fn decoded(stream: &[u8], dictionary: u32, piece: usize, room: usize) -> (Vec<u8>, Lzma2Stop) {
-        let mut decoder =
-            Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(LARGEST_HISTORY)).unwrap();
+        let mut decoder = Lzma2Decoder::new(
+            dictionary,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+            WorkMeter::unlimited(),
+        )
+        .unwrap();
         let mut output = Vec::new();
         let mut fed = 0;
         loop {
             let end = (fed + piece).min(stream.len());
-            let step = decoder.decode(&stream[fed..end], &mut output, room);
+            let step = decoder
+                .decode(&stream[fed..end], &mut output, room)
+                .unwrap();
             fed += step.consumed;
             match step.stop {
                 Lzma2Stop::OutputFull => {}
@@ -597,15 +605,18 @@ mod tests {
 
     #[test]
     fn the_end_byte_is_the_last_byte_taken() {
-        let mut decoder =
-            Lzma2Decoder::new(DICTIONARY, DecoderMemory::of_its_own(LARGEST_HISTORY)).unwrap();
+        let mut decoder = Lzma2Decoder::new(
+            DICTIONARY,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+            WorkMeter::unlimited(),
+        )
+        .unwrap();
         let mut stream = uncompressed_chunk(0x01, b"abc");
         stream.extend_from_slice(&[0x00, 0x42]);
         let mut output = Vec::new();
-        let step = decoder.decode(&stream, &mut output, usize::MAX);
+        let step = decoder.decode(&stream, &mut output, usize::MAX).unwrap();
         assert_eq!(step.stop, Lzma2Stop::Ended);
         assert_eq!(step.consumed, stream.len() - 1);
-        assert_eq!(step.chunks_begun, 1);
         assert_eq!(output, b"abc");
     }
 

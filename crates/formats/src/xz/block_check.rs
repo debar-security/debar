@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use std::sync::LazyLock;
 
 use flate2::Crc;
@@ -62,6 +63,14 @@ impl BlockCheck {
             CheckKind::Crc64 => Self::Crc64(u64::MAX),
             CheckKind::Sha256 => Self::Sha256(Sha256::new()),
             CheckKind::Unsupported { .. } => Self::Unsupported,
+        }
+    }
+
+    pub const fn work_to_check(&self, bytes: u64) -> Option<DecodingWork> {
+        match self {
+            Self::None | Self::Unsupported | Self::Crc32(_) => None,
+            Self::Crc64(_) => Some(DecodingWork::CheckedByCrc64 { bytes }),
+            Self::Sha256(_) => Some(DecodingWork::CheckedBySha256 { bytes }),
         }
     }
 

@@ -275,6 +275,28 @@ fn a_rar_1_4_entry_is_tested_with_its_name_sizes_and_encryption() {
 }
 
 #[test]
+fn a_rar_1_4_entry_states_its_16_bit_checksum_as_its_check() {
+    let entries = walked(
+        Archive14::new(&[
+            Entry14::stored("a.txt", b"abcd"),
+            Entry14::stored("b.txt", b"other").with_checksum(0xfffe),
+        ])
+        .bytes(),
+    )
+    .entries;
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.stated_check)
+            .collect::<Vec<_>>(),
+        [
+            Some(u32::from(rar14_archive::checksum(b"abcd"))),
+            Some(0xfffe)
+        ]
+    );
+}
+
+#[test]
 fn a_rar_1_4_file_failing_its_checksum_is_scanned_all_the_same() {
     let stored = b"a file whose checksum is wrong".to_vec();
     let walked =

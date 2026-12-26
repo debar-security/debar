@@ -5,6 +5,7 @@ use toml::{Table, Value};
 pub const AUDIT_FOLDER: &str = "supply-chain";
 pub const AUDITS: &str = "supply-chain/audits.toml";
 pub const AUDIT_CONFIGURATION: &str = "supply-chain/config.toml";
+pub const LOCK_FILE: &str = "Cargo.lock";
 pub const IMPORTED_AUDITS: &str = "supply-chain/imports.lock";
 const TABLE_OF_AUDITS: [&str; 1] = ["audits"];
 const TABLES_OF_THE_CONFIGURATION: [&str; 3] = ["cargo-vet", "exemptions", "imports"];
@@ -31,6 +32,7 @@ const TRUSTED_ORGANISATIONS: [(&str, &str); 4] = [
 pub enum AuditFinding {
     AuditSaysNothing { name: String, audited: String },
     ExemptionWithoutReason { name: String, version: String },
+    ExemptedAtAnotherVersion { name: String, locked: String },
     NotAllowed { file: &'static str, table: String },
     OrganisationNotTrusted { name: String },
 }
@@ -45,6 +47,10 @@ impl fmt::Display for AuditFinding {
             Self::ExemptionWithoutReason { name, version } => write!(
                 formatter,
                 "the exemption of {name} {version} in {AUDIT_CONFIGURATION} must say in `notes` why nobody has audited it yet"
+            ),
+            Self::ExemptedAtAnotherVersion { name, locked } => write!(
+                formatter,
+                "{LOCK_FILE} has {name} {locked}, and {AUDIT_CONFIGURATION} exempts another version of it; an exemption is for the version it names, whatever audits of the changes since then say, so decide on {locked} anew or audit it whole and remove the exemption"
             ),
             Self::NotAllowed { file, table } => write!(
                 formatter,
@@ -74,10 +80,12 @@ pub fn audit_findings(
     audits: &str,
     configuration: &str,
     imported: &str,
+    lock_file: &str,
 ) -> Result<Vec<AuditFinding>, AuditFileNotToml> {
     let audits = parsed(AUDITS, audits)?;
     let configuration = parsed(AUDIT_CONFIGURATION, configuration)?;
     let imported = parsed(IMPORTED_AUDITS, imported)?;
+    let lock_file = parsed(LOCK_FILE, lock_file)?;
     let silent_audits = entries(&audits, "audits")
         .filter(|(_, audit)| !says_something(audit))
         .map(|(name, audit)| AuditFinding::AuditSaysNothing {
@@ -102,10 +110,34 @@ pub fn audit_findings(
         .chain(beyond(IMPORTED_AUDITS, &imported, &TABLE_OF_AUDITS));
     Ok(silent_audits
         .chain(silent_exemptions)
+        .chain(exempted_at_another_version(&configuration, &lock_file))
         .chain(not_allowed)
         .chain(organisations_not_trusted(&configuration))
         .chain(imported_beyond_the_trusted_audits(&imported))
         .collect())
+}
+
+fn exempted_at_another_version(
+    configuration: &Table,
+    lock_file: &Table,
+) -> impl Iterator<Item = AuditFinding> {
+    lock_file
+        .get("package")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|package| Some((text(package, "name")?, text(package, "version")?)))
+        .filter(|(name, locked)| {
+            let mut exempted = entries(configuration, "exemptions")
+                .filter(|(exempted, _)| exempted == name)
+                .map(|(_, exemption)| text(exemption, "version"))
+                .peekable();
+            exempted.peek().is_some() && !exempted.any(|version| version == Some(*locked))
+        })
+        .map(|(name, locked)| AuditFinding::ExemptedAtAnotherVersion {
+            name: name.to_owned(),
+            locked: locked.to_owned(),
+        })
 }
 
 fn beyond(

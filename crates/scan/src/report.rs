@@ -31,7 +31,7 @@ pub struct Reported {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MadeOrder(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
@@ -39,7 +39,7 @@ pub struct LimitEvent {
     pub omitted: OmittedContent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OmittedContent {
     Required,
     Extra,

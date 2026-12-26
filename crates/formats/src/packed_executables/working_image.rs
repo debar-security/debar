@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -5,6 +7,7 @@ use crate::object::Object;
 
 const CHARGED_EVERY: u64 = 64 * 1024;
 const COPIED_BETWEEN_CHARGES: usize = 64 * 1024;
+const COPIED_ONE_BY_ONE: usize = 8;
 
 pub enum Searched<T> {
     Found(T),
@@ -57,11 +60,38 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         while copied < length {
             let piece = length.saturating_sub(copied).min(COPIED_BETWEEN_CHARGES);
             self.charge(u64::try_from(piece).ok()?)?;
-            for step in copied..copied.checked_add(piece)? {
-                let byte = *self.bytes.get(from.checked_add(step)?)?;
-                *self.bytes.get_mut(to.checked_add(step)?)? = byte;
+            let end = copied.checked_add(piece)?;
+            if piece <= COPIED_ONE_BY_ONE
+                || from.max(to).checked_add(end)? > self.bytes.len()
+                || self.copied_in_runs(from, to, copied..end).is_none()
+            {
+                self.copied_one_by_one(from, to, copied..end)?;
             }
-            copied = copied.checked_add(piece)?;
+            copied = end;
+        }
+        Some(())
+    }
+
+    fn copied_in_runs(&mut self, from: usize, to: usize, steps: Range<usize>) -> Option<()> {
+        let source = from.checked_add(steps.start)?;
+        let mut at = to.checked_add(steps.start)?;
+        let mut left = steps.len();
+        while left > 0 {
+            let run = match at.checked_sub(source) {
+                None | Some(0) => left,
+                Some(distance) => left.min(distance),
+            };
+            self.bytes.copy_within(source..source.checked_add(run)?, at);
+            at = at.checked_add(run)?;
+            left = left.checked_sub(run)?;
+        }
+        Some(())
+    }
+
+    fn copied_one_by_one(&mut self, from: usize, to: usize, steps: Range<usize>) -> Option<()> {
+        for step in steps {
+            let byte = *self.bytes.get(from.checked_add(step)?)?;
+            *self.bytes.get_mut(to.checked_add(step)?)? = byte;
         }
         Some(())
     }
@@ -297,12 +327,32 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
 
     pub fn lent<T>(
         &mut self,
-        borrower: impl FnOnce(Vec<u8>, &mut dyn FnMut(u64) -> Option<()>) -> (Vec<u8>, T),
-    ) -> T {
+        borrower: impl FnOnce(Vec<u8>, WorkMeter) -> (Vec<u8>, Result<T, InputError>),
+    ) -> Option<T> {
         let bytes = std::mem::take(&mut self.bytes);
-        let (bytes, result) = borrower(bytes, &mut |work| self.charge(work));
+        let (bytes, result) = borrower(bytes, self.meter.work());
         self.bytes = bytes;
-        result
+        match result {
+            Ok(made) => Some(made),
+            Err(error) => self.stopped(error),
+        }
+    }
+
+    fn stopped<T>(&mut self, by: InputError) -> Option<T> {
+        self.stopped_by = Some(by);
+        self.stopped_beyond_the_reference = self.charging_beyond_the_reference;
+        None
+    }
+
+    pub fn work(&self) -> WorkMeter {
+        self.meter.work()
+    }
+
+    pub fn while_within_the_budget(&mut self, charged: Result<(), InputError>) -> Option<()> {
+        match charged {
+            Ok(()) => Some(()),
+            Err(error) => self.stopped(error),
+        }
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -317,11 +367,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         let due = usize::try_from(std::mem::take(&mut self.uncharged)).unwrap_or(usize::MAX);
         match self.meter.charge_decoded(due) {
             Ok(()) => Some(()),
-            Err(error) => {
-                self.stopped_by = Some(error);
-                self.stopped_beyond_the_reference = self.charging_beyond_the_reference;
-                None
-            }
+            Err(error) => self.stopped(error),
         }
     }
 }
@@ -380,6 +426,38 @@ mod tests {
         image.bytes_mut().get_mut(..1).unwrap().fill(LOADED);
         assert!(image.copy_forward(0, 1, IMAGE_BYTES).is_none());
         assert!(untouched_at_the_end(&image));
+    }
+
+    #[test]
+    fn copying_forward_repeats_what_it_has_just_copied() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let filled_with: Vec<u8> = (0..=u8::MAX).collect();
+        for from in [0usize, 5, 60, 100] {
+            for to in [0usize, 4, 5, 6, 61, 70, 90, 101, 180] {
+                for length in [0usize, 1, 8, 9, 40, 76, 77, 200] {
+                    let mut image = WorkingImage::zeroed(filled_with.len(), &object);
+                    image.bytes_mut().copy_from_slice(&filled_with);
+                    let mut expected = filled_with.clone();
+                    let mut fits = Some(());
+                    for step in 0..length {
+                        let (Some(byte), true) = (
+                            expected.get(from + step).copied(),
+                            to + step < expected.len(),
+                        ) else {
+                            fits = None;
+                            break;
+                        };
+                        expected[to + step] = byte;
+                    }
+                    assert_eq!(
+                        image.copy_forward(from, to, length),
+                        fits,
+                        "{from} to {to}, {length} bytes"
+                    );
+                    assert_eq!(image.bytes(), expected, "{from} to {to}, {length} bytes");
+                }
+            }
+        }
     }
 
     const LARGE_OBJECT_BYTES: usize = 8 << 20;

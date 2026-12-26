@@ -93,6 +93,8 @@ crate::listed_enum! {
         Rar5SelfExtracting,
         Rar14SelfExtracting,
         Rar4FoundByDebarAlone,
+        SymbianPackageFoundByDebarAlone,
+        InstallShieldCabinet,
         UuencodedDataInAText,
         BinHexDataInAText,
         EncodedScriptInAText,
@@ -105,6 +107,20 @@ impl ObjectKind {
     pub fn code(self) -> u16 {
         let position = Self::ALL.binary_search(&self).unwrap_or(0);
         u16::try_from(position).map_or(u16::MAX, |position| position.saturating_add(1))
+    }
+
+    #[must_use]
+    pub const fn may_start_the_object_it_is_found_in(self) -> bool {
+        matches!(
+            self,
+            Self::SymbianPackageFoundByDebarAlone | Self::InstallShieldCabinet
+        )
+    }
+
+    pub fn all_that_may_start_the_object_they_are_found_in() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|kind| kind.may_start_the_object_it_is_found_in())
     }
 
     #[must_use]

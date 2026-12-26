@@ -44,6 +44,10 @@ impl FormatModule for AutoItScripts {
         AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        true
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,

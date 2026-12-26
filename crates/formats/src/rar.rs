@@ -11,8 +11,6 @@ mod extraction_proof;
 mod headers;
 mod marker;
 mod names;
-mod ppmd_model;
-mod ppmd_units;
 mod present;
 mod rar14_headers;
 mod rar15_decoder;
