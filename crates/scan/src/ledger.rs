@@ -78,7 +78,10 @@ impl Ledger {
             limits: *limits,
             counts: Rc::new(Counts::default()),
             work: work_meter_for(limits.longest_scan, stop),
-            program_work: ProgramWork::on(work_meter_for(limits.longest_program_time, stop)),
+            program_work: ProgramWork::with_a_reserve_behind(
+                limits.longest_program_time.map(ScanTime::work_allowed),
+                stop,
+            ),
             stop: stop.cloned(),
             charged: ChargedWork::TheScans,
         }

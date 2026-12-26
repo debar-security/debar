@@ -1365,18 +1365,7 @@ fn limits_all_programs_work_bounds_all_the_signature_programs_of_a_scan_together
     let requirement = "limits.all-programs-work Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File";
     let image = running_image();
     let image = Image::open(&image).unwrap();
-    assert_eq!(
-        Limits::default().longest_program_time,
-        Some(ScanTime::from_milliseconds(160_000)),
-        "{requirement}: its default"
-    );
-    let units_of_a_whole_run =
-        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
-    assert!(
-        2 * units_of_a_whole_run <= 160_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
-        "{requirement}: two runs that reach limits.program-work stay within the default"
-    );
-
+    two_whole_runs_fit_in_the_default(requirement);
     let a_millisecond = Limits {
         longest_program_time: Some(ScanTime::from_milliseconds(1)),
         ..Limits::default()
@@ -1466,6 +1455,20 @@ fn limits_all_programs_work_bounds_all_the_signature_programs_of_a_scan_together
     programs_that_do_all_the_work_they_may_leave_room_for_the_next(requirement);
     programs_past_the_time_are_named_at_a_hook_point(requirement);
     what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement);
+}
+
+fn two_whole_runs_fit_in_the_default(requirement: &str) {
+    assert_eq!(
+        Limits::default().longest_program_time,
+        Some(ScanTime::from_milliseconds(160_000)),
+        "{requirement}: its default"
+    );
+    let units_of_a_whole_run =
+        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
+    assert!(
+        2 * units_of_a_whole_run <= 160_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
+        "{requirement}: two runs that reach limits.program-work stay within the default"
+    );
 }
 
 fn programs_that_do_all_the_work_they_may_leave_room_for_the_next(requirement: &str) {

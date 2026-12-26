@@ -3767,7 +3767,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let program_work = self.ledger.program_work();
         let mut allowance = run_allowance(
             self.settings.limits.most_program_work,
-            program_work.share_of_a_run_of(program.id),
+            program_work.most_for_a_run_of(program.id),
         );
         let object = self.current().bytes.clone();
         let scan_work = self.ledger.shared_work();
@@ -3812,7 +3812,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
             )
         };
-        let run = program_work.within_the_share_of(program.id, || {
+        let run = program_work.within_the_bound_of(program.id, || {
             scan_work.charging_instead_while(program_work.meter(), run_it)
         });
         let end = match run {

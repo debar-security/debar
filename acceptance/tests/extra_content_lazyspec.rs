@@ -732,7 +732,7 @@ fn what_the_setting_does(described: &str, name: &str) -> String {
 fn limits_certificate_trust_work_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_work_limits_all_programs_work_and_limits_extra_content_work_together()
  {
     const REQUIREMENT: &str = "limits.certificate-trust-work Says A Scan With Extra Content Can Do The Work Of It, limits.scan-work, limits.all-programs-work And limits.extra-content-work Together";
-    const SUM: &str = "a scan's processor work is at most the sum of this, `limits.scan-work` and `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content";
+    const SUM: &str = "a scan's processor work is at most the sum of this, `limits.scan-work` and nine eighths of `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content";
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", "--describe"])
