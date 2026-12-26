@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
@@ -125,15 +125,20 @@ struct OpenScript {
 #[derive(Clone)]
 pub struct PageReading {
     pub references: CharacterReferences,
+    pub content: ContentBeingScanned,
     pub scripts: ScriptsOfThePage,
     pub script_tags: ScriptTagMemory,
 }
 
 impl PageReading {
-    pub fn passing_over_scripts(references: CharacterReferences) -> Self {
+    pub fn passing_over_scripts(
+        references: CharacterReferences,
+        content: ContentBeingScanned,
+    ) -> Self {
         Self {
             script_tags: ScriptTagMemory::NONE,
             references,
+            content,
             scripts: ScriptsOfThePage::PassedOver,
         }
     }
@@ -156,7 +161,12 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(reading.references, &reading.script_tags, &work),
+            normaliser: PageNormaliser::new(
+                reading.references,
+                reading.content,
+                &reading.script_tags,
+                &work,
+            ),
             open_script: None,
             scripts: Output::new(work.clone()),
             being_written: VecDeque::new(),
@@ -189,7 +199,8 @@ impl<'o> PageInChunks<'o> {
         };
         let Some((scripts, unpacking)) = scripts else {
             let work = ViewWork::charged_to(page.work());
-            let without_scripts = PageReading::passing_over_scripts(reading.references);
+            let without_scripts =
+                PageReading::passing_over_scripts(reading.references, reading.content);
             return Self {
                 next_chunk_at: place.next_chunk_at,
                 normaliser: place.normaliser.charged_to(&work),
@@ -286,10 +297,16 @@ impl<'o> PageInChunks<'o> {
         self.data_uri_files().let_go();
     }
 
-    pub fn for_its_links(page: Object<'o>, references: CharacterReferences) -> Self {
-        let mut chunks = Self::new(page, &PageReading::passing_over_scripts(references));
-        chunks.normaliser = PageNormaliser::new(references, &ScriptTagMemory::NONE, &chunks.work)
-            .noting_its_links();
+    pub fn for_its_links(
+        page: Object<'o>,
+        references: CharacterReferences,
+        content: ContentBeingScanned,
+    ) -> Self {
+        let reading = PageReading::passing_over_scripts(references, content);
+        let mut chunks = Self::new(page, &reading);
+        chunks.normaliser =
+            PageNormaliser::new(references, content, &ScriptTagMemory::NONE, &chunks.work)
+                .noting_its_links();
         chunks
     }
 

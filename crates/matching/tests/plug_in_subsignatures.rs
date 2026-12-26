@@ -473,6 +473,19 @@ fn every_match_counts_matches_that_do_not_overlap() {
 }
 
 #[test]
+fn a_match_ends_where_the_first_of_choices_that_start_alike_ends() {
+    let expression = RegularExpressionSubsignature {
+        matches: ExpressionMatches::EveryOneNotOverlapping,
+        ..regular("ab*b|ab*cab")
+    };
+
+    assert!(detected(
+        with_expression(counted(1, CountComparison::MoreThan(1)), expression),
+        b"MARKabbcab"
+    ));
+}
+
+#[test]
 fn a_later_regular_expression_sees_an_earlier_ones_matches_in_its_trigger() {
     let signature = Signature {
         name: "Test.Chained",

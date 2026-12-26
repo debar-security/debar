@@ -4,7 +4,7 @@ use debar_matching::{Link, LinkFoundIn, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::held_bytes::{BoundedMemory, GrowingRoom, bytes_held_by};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread};
@@ -71,6 +71,7 @@ pub enum OpenedElement {
 pub fn links_in(
     text: Vec<u8>,
     references: CharacterReferences,
+    content: ContentBeingScanned,
     work: &WorkMeter,
     memory: &BoundedMemory,
 ) -> Result<LinksInAText, InputError> {
@@ -83,7 +84,7 @@ pub fn links_in(
         return Ok(collected.finished());
     };
     let page = Object::held(text, work.clone());
-    let mut chunks = PageInChunks::for_its_links(page.clone(), references);
+    let mut chunks = PageInChunks::for_its_links(page.clone(), references, content);
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
@@ -356,6 +357,7 @@ mod tests {
         links_in(
             text.to_vec(),
             CharacterReferences::NamedAndNumeric,
+            ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &BoundedMemory::bounded_by(None),
         )

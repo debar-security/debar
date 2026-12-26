@@ -253,7 +253,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
-    use crate::context::CharacterReferences;
+    use crate::context::{CharacterReferences, ContentBeingScanned};
     use crate::html::output::Ready;
     use crate::html::page_chunks::ScriptsOfThePage;
     use crate::html::script_normaliser::ScriptBounds;
@@ -337,6 +337,7 @@ mod tests {
     fn reading_scripts_within(bounds: ScriptBounds, unpacking: UnpackingBound) -> PageReading {
         PageReading {
             references: CharacterReferences::NamedAndNumeric,
+            content: ContentBeingScanned::Required,
             scripts: ScriptsOfThePage::Normalised { bounds, unpacking },
             script_tags: ScriptTagMemory::the_same_each_time_within(&unbounded()),
         }

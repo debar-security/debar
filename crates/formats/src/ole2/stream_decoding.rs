@@ -494,15 +494,29 @@ fn records_of_a_project(
     }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListedFor {
+    TheReference,
+    DebarAlone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkbookListed {
+    AsFarAsItCanBe,
+    LeftToDebarAlone,
+}
+
 pub fn listing_and_pictures_of<'o>(
     workbook: &ChainedStream<'o>,
+    listed_for: ListedFor,
     context: &mut ModuleContext,
     pending: &mut PendingOutputs<'o>,
-) -> Result<(), ModuleError> {
-    match listing(workbook, context)? {
+) -> Result<WorkbookListed, ModuleError> {
+    match listing(workbook, listed_for, context)? {
+        Listing::LeftToDebarAlone => return Ok(WorkbookListed::LeftToDebarAlone),
         Listing::Damaged => {
             context.reached_silently(Limit::DamagedStructure);
-            return Ok(());
+            return Ok(WorkbookListed::AsFarAsItCanBe);
         }
         Listing::PastALimit => {}
         Listing::Whole(listing) => {
@@ -512,17 +526,19 @@ pub fn listing_and_pictures_of<'o>(
     if let Some(pictures) = drawing_group_pictures(workbook, context)? {
         pending.push_back_pictures(pictures);
     }
-    Ok(())
+    Ok(WorkbookListed::AsFarAsItCanBe)
 }
 
 enum Listing {
     Whole(Rc<dyn ObjectBytes>),
     PastALimit,
+    LeftToDebarAlone,
     Damaged,
 }
 
 fn listing(
     workbook: &ChainedStream<'_>,
+    listed_for: ListedFor,
     context: &mut ModuleContext,
 ) -> Result<Listing, ModuleError> {
     let mut lines = MacroSheetListing::new(workbook, context.work());
@@ -534,8 +550,17 @@ fn listing(
     )?;
     let listing = match pulled.ending {
         ListingEnd::Damaged => Listing::Damaged,
-        ListingEnd::Whole if context.admit_a_view(pulled.length).is_err() => Listing::PastALimit,
-        ListingEnd::Whole => return Ok(Listing::Whole(production.finished())),
+        ListingEnd::DamagedBehindTheLastSheet if listed_for == ListedFor::TheReference => {
+            Listing::LeftToDebarAlone
+        }
+        ListingEnd::Whole | ListingEnd::DamagedBehindTheLastSheet
+            if context.admit_a_view(pulled.length).is_err() =>
+        {
+            Listing::PastALimit
+        }
+        ListingEnd::Whole | ListingEnd::DamagedBehindTheLastSheet => {
+            return Ok(Listing::Whole(production.finished()));
+        }
     };
     released_unfinished(production);
     Ok(listing)

@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use debar_clamav_signatures::{DatabaseFile, compile};
-use debar_formats::{BoundedMemory, CharacterReferences, links_in};
+use debar_formats::{BoundedMemory, CharacterReferences, ContentBeingScanned, links_in};
 use debar_image::{Image, ImageBuilder};
 use debar_matching::{LinkRules, WorkMeter};
 
@@ -38,6 +38,7 @@ fn check_the_links_in(text: &[u8]) -> u64 {
     let links = links_in(
         text.to_vec(),
         CharacterReferences::NamedAndNumeric,
+        ContentBeingScanned::Extra,
         &work,
         &BoundedMemory::bounded_by(None),
     )

@@ -7,7 +7,8 @@ use crate::object::Object;
 const MOST_BYTES_A_LINE_READ_TAKES: usize = 999;
 const BYTES_OF_A_CHUNK_AT_FIRST: usize = 1024;
 const BYTES_OF_A_CHUNK_IN_A_LONG_READ: usize = 64 * 1024;
-const WORK_OF_A_LINE_IN_BYTES: usize = 16;
+const WORK_OF_A_LINE_IN_BYTES: usize = 11;
+const WORK_OF_HOLDING_A_LINE_FEED_IN_BYTES: usize = 6;
 const WORK_OF_TAKING_A_LINE_IN_BYTES: usize = 32;
 
 pub fn charge_work_on(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {
@@ -26,7 +27,26 @@ pub enum Reading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawLine {
     pub start: u64,
+    pub ends: u64,
+    pub cut: bool,
+    pub ended_by: &'static [u8],
     pub text: Vec<u8>,
+}
+
+impl RawLine {
+    pub fn after(&self) -> u64 {
+        self.ends
+            .saturating_add(u64::try_from(self.ended_by.len()).unwrap_or(u64::MAX))
+    }
+
+    pub fn leaves_bytes_out(&self) -> bool {
+        let written = self.ends.saturating_sub(self.start);
+        u64::try_from(self.text.len()).unwrap_or(u64::MAX) != written
+    }
+
+    pub fn is_not_kept_as_written(&self) -> bool {
+        self.ended_by == b"\r" || self.leaves_bytes_out()
+    }
 }
 
 pub struct LineReader<'o> {
@@ -36,6 +56,7 @@ pub struct LineReader<'o> {
     end: u64,
     chunk: Vec<u8>,
     chunk_start: u64,
+    likely_done_at: u64,
 }
 
 impl<'o> LineReader<'o> {
@@ -47,7 +68,13 @@ impl<'o> LineReader<'o> {
             end: to.min(object.length()),
             chunk: Vec::new(),
             chunk_start: from,
+            likely_done_at: u64::MAX,
         }
+    }
+
+    pub const fn likely_done_at(mut self, position: u64) -> Self {
+        self.likely_done_at = position;
+        self
     }
 
     pub const fn position(&self) -> u64 {
@@ -81,7 +108,8 @@ impl<'o> LineReader<'o> {
         let mut position = start;
         let mut taken = 0usize;
         let mut text = Vec::new();
-        while taken < MOST_BYTES_A_LINE_READ_TAKES {
+        let mut ended = None;
+        while ended.is_none() && taken < MOST_BYTES_A_LINE_READ_TAKES {
             let ahead =
                 self.bytes_from(position, MOST_BYTES_A_LINE_READ_TAKES.saturating_sub(taken))?;
             if ahead.is_empty() {
@@ -100,19 +128,35 @@ impl<'o> LineReader<'o> {
             }
             taken = taken.saturating_add(of_the_line.len());
             position = position.saturating_add(length_of(of_the_line.len()));
-            let Some(end) = line_end.and_then(|at| ahead.get(at).copied()) else {
-                continue;
-            };
-            position = position.saturating_add(1);
-            let partner = if end == b'\n' { b'\r' } else { b'\n' };
-            if self.byte(position)? == Some(partner) {
-                position = position.saturating_add(1);
-            }
-            break;
+            ended = line_end.and_then(|at| ahead.get(at)).copied();
         }
+        let ends = position;
+        let ended_by: &[u8] = match ended {
+            None => b"",
+            Some(first) => {
+                position = position.saturating_add(1);
+                let (alone, both, partner): (&[u8], &[u8], u8) = if first == b'\n' {
+                    (b"\n", b"\n\r", b'\r')
+                } else {
+                    (b"\r", b"\r\n", b'\n')
+                };
+                if self.byte(position)? == Some(partner) {
+                    position = position.saturating_add(1);
+                    both
+                } else {
+                    alone
+                }
+            }
+        };
         self.at = position;
         self.charge_a_line(start, taken > 0)?;
-        Ok(Some(RawLine { start, text }))
+        Ok(Some(RawLine {
+            start,
+            ends,
+            cut: ended.is_none() && taken == MOST_BYTES_A_LINE_READ_TAKES,
+            ended_by,
+            text,
+        }))
     }
 
     pub fn next_line_up_to_a_line_feed(&mut self) -> Result<Option<RawLine>, InputError> {
@@ -135,8 +179,15 @@ impl<'o> LineReader<'o> {
             return Ok(None);
         }
         self.at = position;
-        self.charge_a_line(start, true)?;
-        Ok(Some(RawLine { start, text }))
+        charge_work_on(&self.object, WORK_OF_HOLDING_A_LINE_FEED_IN_BYTES)?;
+        self.charge_a_line(start, text.len() > 1)?;
+        Ok(Some(RawLine {
+            start,
+            ends: position,
+            cut: false,
+            ended_by: b"",
+            text,
+        }))
     }
 
     fn byte(&mut self, offset: u64) -> Result<Option<u8>, InputError> {
@@ -159,7 +210,9 @@ impl<'o> LineReader<'o> {
     fn fill_from(&mut self, offset: u64) -> Result<(), InputError> {
         let reads_on = !self.chunk.is_empty()
             && offset == self.chunk_start.saturating_add(length_of(self.chunk.len()));
-        let chunk = if reads_on {
+        let goes_past_its_likely_end =
+            self.chunk_start < self.likely_done_at && offset >= self.likely_done_at;
+        let chunk = if reads_on && !goes_past_its_likely_end {
             self.chunk
                 .len()
                 .saturating_mul(2)
@@ -167,7 +220,12 @@ impl<'o> LineReader<'o> {
         } else {
             BYTES_OF_A_CHUNK_AT_FIRST
         };
-        let left = usize::try_from(self.end.saturating_sub(offset)).unwrap_or(usize::MAX);
+        let up_to = if offset < self.likely_done_at {
+            self.end.min(self.likely_done_at)
+        } else {
+            self.end
+        };
+        let left = usize::try_from(up_to.saturating_sub(offset)).unwrap_or(usize::MAX);
         self.chunk.resize(chunk.min(left), 0);
         match self.reading {
             Reading::First => self.object.read_at(offset, &mut self.chunk)?,
@@ -260,6 +318,18 @@ mod tests {
             }
             expected.extend([b"cd".to_vec(), b"e".to_vec()]);
             assert_eq!(lines_of(&bytes), expected, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_mailbox_line_holds_at_most_as_many_bytes_as_a_read_takes_its_line_feed_among_them() {
+        for (length, taken) in [(997, 998), (998, 999), (999, 999), (1000, 999)] {
+            let mut bytes = vec![b'x'; length];
+            bytes.extend_from_slice(b"\nz");
+            let object = Object::held(bytes.clone(), debar_matching::WorkMeter::unlimited());
+            let mut reader = LineReader::new(&object, 0, object.length(), Reading::First);
+            let first = reader.next_line_up_to_a_line_feed().unwrap().unwrap().text;
+            assert_eq!(first, bytes[..taken], "{length}");
         }
     }
 }

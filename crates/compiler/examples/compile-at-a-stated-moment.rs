@@ -8,17 +8,20 @@ use debar_compiler::{
     ProgramProofBounds, UnsupportedSignatures, account_report, compile_directories,
 };
 use debar_platform::command_line::arguments;
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 const USAGE: &str = "usage: compile-at-a-stated-moment SECONDS DATABASES refuse|allow\n  Compiles the folder DATABASES as debar-compiler does, with SECONDS since\n  1970-01-01T00:00:00Z in place of the clock's time, and prints the account.";
 
 fn main() -> ExitCode {
-    match compile() {
-        Ok(account) => {
-            println!("{account}");
-            ExitCode::SUCCESS
-        }
+    let written = compile().and_then(|account| {
+        standard_output()
+            .write(&format!("{account}\n"))
+            .map_err(|reason| reason.to_string())
+    });
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("{reason}");
+            say_if_anyone_listens(&reason);
             ExitCode::FAILURE
         }
     }

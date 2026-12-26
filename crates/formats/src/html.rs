@@ -54,6 +54,7 @@ use crate::module::{
 use crate::object::Object;
 
 pub use crate::html::links::{LinksInAText, links_in};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct HtmlPages;
 
@@ -64,6 +65,10 @@ pub const FORMAT: Format = Format {
     kinds: &PAGE_KINDS,
     found_inside: &[],
     opened_by: &[&HTML_PAGES],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
@@ -88,23 +93,26 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if context
-            .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
-            .is_err()
-        {
-            return Ok(Box::new(PageViews::Finished));
-        }
-        let without_tags = match context
-            .admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, object.length())
-        {
+        Ok(views_of_a_page(object, context))
+    }
+}
+
+fn views_of_a_page<'o>(
+    page: Object<'o>,
+    context: &mut ModuleContext,
+) -> Box<dyn PartSource<'o> + 'o> {
+    if context
+        .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, page.length())
+        .is_err()
+    {
+        return Box::new(PageViews::Finished);
+    }
+    let without_tags =
+        match context.admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, page.length()) {
             Ok(()) => WithoutTags::Matched,
             Err(_) => WithoutTags::BeyondItsBound,
         };
-        Ok(Box::new(PageViews::WithoutCommentsNext(
-            object,
-            without_tags,
-        )))
-    }
+    Box::new(PageViews::WithoutCommentsNext(page, without_tags))
 }
 
 fn next_style_image<'o>(
@@ -153,6 +161,7 @@ fn style_images_of<'o>(
                 let later = later.no_longer_held();
                 let reading = PageReading {
                     references: context.content_switches().character_references,
+                    content: context.content_being_scanned(),
                     scripts: later.scripts.read_with_the_other_views(context),
                     script_tags: ScriptTagMemory::the_same_each_time_within(
                         context.regenerated_reading(),
@@ -593,6 +602,13 @@ fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option
     }
 }
 
+fn passing_over_scripts(context: &ModuleContext) -> PageReading {
+    PageReading::passing_over_scripts(
+        context.content_switches().character_references,
+        context.content_being_scanned(),
+    )
+}
+
 fn data_uris_next<'o>(
     page: Object<'o>,
     data_uris: DataUrisFound,
@@ -610,7 +626,7 @@ fn data_uris_next<'o>(
 fn data_uris_of<'o>(page: &Object<'o>, context: &ModuleContext) -> DataUrisOfAPage<'o> {
     DataUrisOfAPage::new(
         page.clone(),
-        context.content_switches().character_references,
+        &passing_over_scripts(context),
         context.regenerated_reading(),
     )
 }
@@ -638,6 +654,7 @@ fn kept_first_view<'o>(
     let unpacking = unpacking_in_the_first_pass(page);
     let reading = PageReading {
         references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
         scripts: ScriptsOfThePage::Normalised {
             bounds: context.script_bounds(),
             unpacking,
@@ -959,6 +976,7 @@ fn scripts_unpacked_again_within<'o>(
     let most_written = context.most_written_before_admission();
     let reading = PageReading {
         references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
         scripts: ScriptsOfThePage::Normalised {
             bounds: context.script_bounds(),
             unpacking,
@@ -1007,6 +1025,7 @@ fn kept_later_view<'o>(
     let most_written = context.most_written_before_admission();
     let reading = PageReading {
         references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
         scripts: match view {
             View::Scripts => ScriptsOfThePage::Normalised {
                 bounds: context.script_bounds(),
@@ -1228,10 +1247,10 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+    use crate::context::{CharacterReferences, ContentBeingScanned};
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
-    use crate::context::CharacterReferences;
     use crate::held_bytes::{BoundedMemory, ProducedBytesHeld};
 
     fn page() -> Vec<u8> {
@@ -1249,6 +1268,7 @@ mod tests {
         PageReading {
             references: CharacterReferences::NamedAndNumeric,
             script_tags: ScriptTagMemory::within(&BoundedMemory::default()),
+            content: ContentBeingScanned::Required,
             scripts,
         }
     }
@@ -2143,7 +2163,10 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            &PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric),
+            &PageReading::passing_over_scripts(
+                CharacterReferences::NamedAndNumeric,
+                ContentBeingScanned::Required,
+            ),
             &mut production,
             u64::MAX,
             &no_room,

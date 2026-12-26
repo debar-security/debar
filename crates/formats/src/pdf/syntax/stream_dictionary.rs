@@ -329,7 +329,7 @@ fn rest_of_a_reference<T: Searchable + ?Sized>(
         .then(|| u32::try_from(number).map_or(Value::Unread, Value::HeldBy)))
 }
 
-fn is_the_rest_of_a_reference<T: Searchable + ?Sized>(
+pub fn is_the_rest_of_a_reference<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
 ) -> Result<bool, EndsInsideAToken> {
     let before = lexer.at();

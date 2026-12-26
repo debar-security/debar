@@ -4,9 +4,11 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -679,6 +681,63 @@ pub fn native_scan_under_massif(
     Ok(NativeScan {
         peak_heap_bytes: peak_heap_of(&profile)?,
         result: serde_json::from_slice(&output.stdout)?,
+    })
+}
+
+const PEAK_MEMORY_POLL: Duration = Duration::from_millis(1);
+
+pub fn ended_with_its_peak_memory(child: &mut Child) -> Outcome<(ExitStatus, Option<u64>)> {
+    let status_file = PathBuf::from(format!("/proc/{}/status", child.id()));
+    let mut peak = None;
+    loop {
+        peak = peak.max(sampled_high_water_mark(&status_file));
+        if let Some(status) = child.try_wait()? {
+            return Ok((status, peak));
+        }
+        thread::sleep(PEAK_MEMORY_POLL);
+    }
+}
+
+fn sampled_high_water_mark(status_file: &Path) -> Option<u64> {
+    fs::read_to_string(status_file).ok().and_then(|status| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+    })
+}
+
+pub struct ScanWithItsPeakMemory {
+    pub peak_kilobytes: u64,
+    pub result: Value,
+}
+
+pub fn native_scan_with_its_peak_memory(
+    image: &Path,
+    settings: &[&str],
+    input: &Path,
+    into: &Path,
+) -> Outcome<ScanWithItsPeakMemory> {
+    let result = into.join("result.json");
+    let mut child = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .stdout(File::create(&result)?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (status, peak) = ended_with_its_peak_memory(&mut child)?;
+    let peak_kilobytes = peak.ok_or_else(|| {
+        Failure(format!(
+            "the scan ended with {status} before its memory could be sampled"
+        ))
+    })?;
+    Ok(ScanWithItsPeakMemory {
+        peak_kilobytes,
+        result: serde_json::from_slice(&fs::read(&result)?)?,
     })
 }
 

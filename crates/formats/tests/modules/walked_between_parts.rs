@@ -140,6 +140,7 @@ impl Walked {
         for refusal in refusals {
             let limit = match refusal {
                 Reached::Alerting(limit)
+                | Reached::InTheLinesAt { limit, .. }
                 | Reached::Silently(limit)
                 | Reached::CuttingShort(limit)
                 | Reached::BeyondTheReference(limit)

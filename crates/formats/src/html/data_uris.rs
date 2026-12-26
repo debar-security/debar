@@ -4,7 +4,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, write_within};
 use crate::charged_list::ChargedList;
-use crate::context::{CharacterReferences, ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome};
 use crate::held_bytes::BoundedMemory;
 use crate::html::data_uri_files::FileBytes;
 use crate::html::output::Ready;
@@ -33,9 +33,9 @@ struct OpenFile {
 }
 
 impl<'o> DataUrisOfAPage<'o> {
-    pub fn new(page: Object<'o>, references: CharacterReferences, memory: &BoundedMemory) -> Self {
+    pub fn new(page: Object<'o>, reading: &PageReading, memory: &BoundedMemory) -> Self {
         Self {
-            chunks: PageInChunks::new(page, &PageReading::passing_over_scripts(references)),
+            chunks: PageInChunks::new(page, reading),
             written_last_first: ChargedList::within(memory),
             a_file_handed_on: false,
         }

@@ -28,6 +28,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - `unbounded` is its default.
 - Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
+## The Size Settings Of Web Pages And Text Do Not Bound Content Only Debar Finds
+
+- A page or text only Debar finds is matched through every normalised form it has at any value of `limits.normalised-page-size`, `limits.page-without-tags-size` and `limits.normalised-text-size`, and names none of them; `limits.extra-content-work` and `memory.extra-content` bound that work.
+
 ## limits.excess-container-records Bounds The Records Read From One Scan's Containers Beyond One For Each Of Their Bytes
 
 - A scan may take this many, plus one for each byte of each object a format module reads; one handed more ends incomplete, naming the bound.
@@ -232,7 +236,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A ZIP archive's list of members, and its list of the members its directory names that were not read, are held within `memory.container-reading` until its members are extracted.
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A mail message's plan of its parts is held within `memory.container-reading` until its parts are scanned.
-- A multipart mail message whose plan does not fit scans the parts that fit, and `container-reading` is named among the limits reached.
+- A multipart mail message whose plan does not fit scans the parts that fit, and `container-reading` is named among the limits reached; the parts that do not fit are scanned as extra content.
 - The pages of a PDF kept to be read again, as many of 16 KiB as a quarter of the room left holds, from 1 to 16, its table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
 - A PDF for which not even one such page fits is not looked into for its objects; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.

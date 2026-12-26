@@ -235,6 +235,6 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file or comment that decodes to more than the size it declares names `content-found-and-not-handed-on` with the same cause.
 - A file whose decoded bytes are fewer than it declares, or fail the CRC-32, the BLAKE2sp hash or the RAR 1.4 checksum its header lists, names `damaged-structure`, and is scanned as decoded.
 - In an archive marked as a volume it names `missing-volume` instead when it continues a solid stream no file before it there began.
-- An empty file, and what follows the archive's end block, name nothing.
+- An empty file, and what follows the archive's end block, name nothing. What stands there in a format Debar knows is scanned or named (`specs/content-behind-an-end.lazyspec.md`).
 - An intact archive whose files are all scanned names nothing, whatever its version and method, and so does a volume all of whose files lie in it whole.
 - Nothing here is named in the comparison report.
