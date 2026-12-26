@@ -55,7 +55,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next
 
 - It is passed over also where `update.optional-databases` names the database, with a warning, and a later mirror that has it gives it again.
-- When no mirror has it the update is refused, naming the held signature file and what to do, and `image.path` is left as it was.
+- When the mirrors asked lack only that database the update is refused, naming the held signature file and what to do, and `image.path` is left as it was.
 - The update after one that took it again finds nothing new.
 
 ## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried

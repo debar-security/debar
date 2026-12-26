@@ -272,7 +272,12 @@ impl<'a> PreparedMirrors<'a> {
                 &mut budget,
             ) {
                 Fetched::Found(answer) => answer,
-                Fetched::NotFound if held.is_none() || may_be_absent(database, update) => continue,
+                Fetched::NotFound
+                    if held.is_none_or(|held| held.refused_signature.is_some())
+                        || may_be_absent(database, update) =>
+                {
+                    continue;
+                }
                 Fetched::NotFound => {
                     return Ok(MirrorEnd::Unusable(MirrorFailure::HeldDatabaseNotFound {
                         address: address.to_string(),

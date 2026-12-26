@@ -1644,9 +1644,14 @@ fn a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_fo
     };
 
     let before = deployment.published();
-    let no_other = deployment.update_from_mirrors(&[&without_bytecode.address], &named_optional);
-    assert_refused_and_unchanged(&deployment, &no_other, before, REQUIREMENT);
-    assert!(names_what_to_do(&no_other), "{REQUIREMENT}: {no_other:?}");
+    for optional in [named_optional, ["--update.optional-databases=main"]] {
+        let no_other = deployment.update_from_mirrors(&[&without_bytecode.address], &optional);
+        assert_refused_and_unchanged(&deployment, &no_other, before, REQUIREMENT);
+        assert!(
+            names_what_to_do(&no_other) && !text(&no_other.stderr).contains("does not name it"),
+            "{REQUIREMENT}: {no_other:?}"
+        );
+    }
 
     let mirrors = [
         without_bytecode.address.as_str(),
