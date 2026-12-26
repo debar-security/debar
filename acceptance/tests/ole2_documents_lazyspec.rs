@@ -5298,6 +5298,7 @@ fn a_vba_modules_source_is_matched_whole_in_native_mode_however_it_is_compressed
     assert_a_project_only_native_mode_reaches_is_read_as_its_format_defines(REQUIREMENT, &scans);
     assert_text_past_a_chunk_is_matched_as_written_too(REQUIREMENT);
     assert_a_stream_read_over_and_over_keeps_no_other_from_being_read(REQUIREMENT, &scans);
+    assert_a_second_reading_takes_nothing_from_what_was_read_before_it(REQUIREMENT, &scans);
 }
 
 fn assert_a_stream_read_over_and_over_keeps_no_other_from_being_read(
@@ -5440,6 +5441,24 @@ fn assert_only_what_reads_otherwise_is_read_again(requirement: &str, scans: &Mar
         !scans.in_a_report(&document).contains(&last),
         "{requirement}: a comparison report matches what the reference scanner reads"
     );
+    write_file(&input, &document).unwrap();
+    let without_extra_content = native_scan(
+        &scans.compiled.image,
+        &input,
+        &[
+            "--matching.every-match=true",
+            "--limits.extra-content-objects=0",
+        ],
+    );
+    let names = sorted_native_detections(&without_extra_content);
+    let last_as_written = marks_within("W", LENGTH).pop().unwrap();
+    assert!(scans.natively(&document).0.contains(&last_as_written));
+    assert!(
+        ![&last, &last_as_written]
+            .iter()
+            .any(|name| names.contains(name)),
+        "{requirement}: the second reading is extra content in every form"
+    );
     let in_an_office_open_xml_document =
         acceptance::zip_archive::zip_archive(&[acceptance::zip_archive::Member::deflated(
             "word/vbaProject.bin",
@@ -5498,6 +5517,41 @@ fn assert_text_past_a_chunk_is_matched_as_written_too(requirement: &str) {
         assert!(
             names.iter().any(|name| name == PATH_FOUND),
             "{requirement}: text a code page does not define, {what}: {names:?}"
+        );
+    }
+}
+
+fn assert_a_second_reading_takes_nothing_from_what_was_read_before_it(
+    requirement: &str,
+    scans: &MarkedScans,
+) {
+    const CHUNKS: usize = 64;
+    let input = scans.directory.join("two-projects");
+    let project = |storage: &str, modules: &[(&str, u32)], stream: &[u8]| {
+        let directory = compressed(&dir_stream_naming_streams_at(modules));
+        let streams = vec![
+            Node::stream("dir", &directory),
+            Node::stream(modules[0].0, stream),
+        ];
+        Node::storage(storage, vec![Node::storage("VBA", streams)])
+    };
+    let stored = compressed_as(&vec![b' '; CHUNKS * CHUNK_BYTES], &[ChunkForm::Raw]);
+    let places = [0, 4098, 2 * 4098, 3 * 4098].map(|offset| ("Many", offset));
+    let ordinary = compressed(&marked_source(CHUNK_BYTES));
+    for (of_stored_chunks, of_an_ordinary_module) in [("A", "B"), ("B", "A")] {
+        let projects = [
+            project(of_stored_chunks, &places, &stored),
+            project(of_an_ordinary_module, &[("One", 0)], &ordinary),
+        ];
+        write_file(&input, &ole2_document(&projects)).unwrap();
+        let settings = ["--matching.every-match=true", "--memory.extra-content=1MiB"];
+        let result = native_scan(&scans.compiled.image, &input, &settings);
+        let mut names = sorted_native_detections(&result);
+        names.dedup();
+        assert_eq!(
+            names,
+            marks_within("T", CHUNK_BYTES),
+            "{requirement}: an ordinary project in {of_an_ordinary_module}"
         );
     }
 }

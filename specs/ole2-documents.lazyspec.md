@@ -93,7 +93,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The format compresses a source in chunks of 4,096 bytes, each on its own: a chunk may end on any token of its last group of eight, on a copy or a letter, or be stored as it is, and the last may hold 4,096 bytes too. The reference scanner reads some of these otherwise, and loses text after them.
 - Where the reading the format defines gives a module's source or a `dir` stream other bytes, native mode matches that reading as well, as extra content (`extra-content`), in every form in which the reference scanner's reading is matched: the project's text, that text with every ASCII byte as it is written, and the module as it is written. Text anywhere in the source is found.
 - A source both readings give the same bytes is matched once.
-- That second reading takes each stream once, and again only as far as what it reads again adds up to no more than the document's length and `memory.container-reading`. A module it then leaves out names `extra-content`; no other stream goes unread for it, and what the reference scanner's reading gives is matched whatever it takes.
+- That second reading takes each stream once, and again only as far as what it reads again adds up to no more than the document's length and `memory.container-reading`, or `memory.extra-content` in a project the reference scanner reads nothing of. A module it then leaves out names `extra-content`; no other stream goes unread for it, and what the reference scanner's reading gives is matched whatever it takes.
 - A comparison report matches the reference scanner's reading alone.
 
 ## A VBA Source Its Format Does Not Define Is Matched As Far As It Goes And Named

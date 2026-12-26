@@ -334,6 +334,25 @@ mod tests {
     }
 
     #[test]
+    fn each_chunk_and_each_zero_past_the_last_is_charged() {
+        const CHUNKS: u16 = 1000;
+        const ZEROS: u32 = 100_000;
+        let charged = |chunks: &[u8]| {
+            let container = [&[1], chunks].concat();
+            let work = WorkMeter::unlimited();
+            let mut reading = ChunksAsTheFormatDefines::from(0, work.clone());
+            while let Decompressed::Chunk(_) = reading.next(&mut HeldContainer(&container)).unwrap()
+            {
+            }
+            work.spent()
+        };
+        let of_empty_chunks = charged(&[0, 0xb0, 0].repeat(usize::from(CHUNKS)));
+        let of_zeros = charged(&vec![0; usize::try_from(ZEROS).unwrap()]);
+        assert!(of_empty_chunks >= u64::from(CHUNKS), "{of_empty_chunks}");
+        assert!(of_zeros >= u64::from(ZEROS), "{of_zeros}");
+    }
+
+    #[test]
     fn readings_of_one_stretch_of_zeros_go_on_as_one() {
         let container = [0; 3 * 4096];
         let after_two_steps = |from: u64| {
