@@ -11,6 +11,7 @@ use crate::ole2::codepages::{
 use crate::ole2::compressed_container::{
     ContainerBytes, Decompressed, Decompression, TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN,
 };
+use crate::ole2::source_decompression::{Ending, SourceDecompression, SourceReading};
 
 const CONTAINER_BLOCK_BYTES: u64 = 64 * 1024;
 const TEXT_HELD_BYTES: u64 = 512;
@@ -49,6 +50,12 @@ pub enum SourceDamage {
     LeavesSourceUnread,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunksTaken {
+    AsTheFormatDefines,
+    Otherwise,
+}
+
 #[derive(Debug, Clone)]
 pub struct Check {
     pub verdict: Verdict,
@@ -56,6 +63,7 @@ pub struct Check {
     pub cut_by_the_module_size: bool,
     pub damaged_where_it_was_read: bool,
     pub copies_from_before_its_start: bool,
+    pub chunks_taken: ChunksTaken,
     pub losses: Losses,
 }
 
@@ -77,6 +85,7 @@ impl Check {
             cut_by_the_module_size,
             damaged_where_it_was_read: !cut_by_the_module_size,
             copies_from_before_its_start: false,
+            chunks_taken: ChunksTaken::AsTheFormatDefines,
             losses: Losses::default(),
         }
     }
@@ -95,6 +104,7 @@ impl TextsChecked {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Checking<'c> {
+    pub reading: SourceReading,
     pub decoding: Decoding,
     pub largest_text: u64,
     pub stream_length: u64,
@@ -122,11 +132,15 @@ impl Checking<'_> {
             walks_begun: 0,
             checks: BTreeMap::new(),
             copying_from_before_their_start: BTreeSet::new(),
+            read_otherwise: BTreeSet::new(),
         };
         while sweep.goes_on()? {}
         for (text, check) in &mut sweep.checks {
             check.copies_from_before_its_start =
                 sweep.copying_from_before_their_start.contains(text);
+            if sweep.read_otherwise.contains(text) {
+                check.chunks_taken = ChunksTaken::Otherwise;
+            }
         }
         Ok(Some(TextsChecked {
             checks: sweep.checks,
@@ -143,6 +157,7 @@ struct Sweep<'c, 's> {
     walks_begun: u64,
     checks: BTreeMap<TextAt, Check>,
     copying_from_before_their_start: BTreeSet<TextAt>,
+    read_otherwise: BTreeSet<TextAt>,
 }
 
 impl Sweep<'_, '_> {
@@ -155,6 +170,10 @@ impl Sweep<'_, '_> {
         if walk.decompression.copied_from_before_its_start() {
             self.copying_from_before_their_start
                 .extend(walk.begun_with_it.drain(..));
+        }
+        if walk.decompression.took_a_chunk_otherwise() {
+            self.read_otherwise.extend(walk.read_alike.drain(..));
+            walk.decompression.forget_the_chunks_taken_otherwise();
         }
         if advanced == Advanced::ToTheEnd {
             return Ok(true);
@@ -172,7 +191,11 @@ impl Sweep<'_, '_> {
 
     fn begin_what_starts_before_every_walk(&mut self) -> Result<(), InputError> {
         while let Some(text) = self.waiting.front().copied() {
-            let begun = Decompression::from(u64::from(text.offset), self.checking.work.clone());
+            let begun = SourceDecompression::from(
+                self.checking.reading,
+                u64::from(text.offset),
+                self.checking.work.clone(),
+            );
             let first = self.walks.first_key_value().map(|((at, _), _)| *at);
             if first.is_some_and(|first| first < begun.position()) {
                 return Ok(());
@@ -187,12 +210,14 @@ impl Sweep<'_, '_> {
             let mut walk = Box::new(Walk {
                 decompression: begun,
                 begun_with_it: Vec::new(),
+                read_alike: Vec::new(),
                 conversions: Vec::new(),
                 cut: Vec::new(),
                 _held: held,
             });
             while let Some(text) = self.waiting.pop_front_if(|next| next.offset == text.offset) {
                 walk.begun_with_it.push(text);
+                walk.read_alike.push(text);
                 walk.conversions.push(Conversion::of(text));
             }
             self.keep(walk);
@@ -214,8 +239,9 @@ enum Advanced {
 }
 
 struct Walk {
-    decompression: Decompression,
+    decompression: SourceDecompression,
     begun_with_it: Vec<TextAt>,
+    read_alike: Vec<TextAt>,
     conversions: Vec<Conversion>,
     cut: Vec<(TextAt, Check)>,
     _held: Option<ChargedRoom>,
@@ -239,7 +265,7 @@ impl Walk {
                 self.conversions
                     .retain(|conversion| !conversion.texts.is_empty());
                 if self.conversions.is_empty() {
-                    self.decompression.keep_positions_only();
+                    self.decompression.keep_no_more_bytes();
                 }
                 self.join_what_reads_on_alike();
                 Ok(Advanced::ByAWindow)
@@ -254,17 +280,23 @@ impl Walk {
                         *check = Check::without_text(Verdict::Empty, true);
                     }
                 }
-                let cut_short = self
-                    .decompression
-                    .last_chunk_ends_at(container)?
-                    .is_none_or(|end| end > checking.stream_length);
+                let ending = self.decompression.ending(checking.stream_length);
+                let of_the_cut = match checking.reading {
+                    SourceReading::AsTheReference => ending,
+                    SourceReading::AsTheFormatDefines => Ending::Whole,
+                };
                 let checked = self
                     .conversions
                     .iter()
                     .flat_map(|conversion| conversion.checks_of_every_text(checking))
-                    .chain(self.cut.drain(..));
-                checks.extend(checked.map(|(text, mut check)| {
-                    check.damaged_where_it_was_read |= cut_short;
+                    .map(|checked| (checked, ending))
+                    .chain(self.cut.drain(..).map(|checked| (checked, of_the_cut)));
+                checks.extend(checked.map(|((text, mut check), ending)| {
+                    check.damaged_where_it_was_read = match ending {
+                        Ending::Damaged => true,
+                        Ending::NotCut => check.damaged_where_it_was_read,
+                        Ending::Whole => false,
+                    };
                     (text, check)
                 }));
                 Ok(Advanced::ToTheEnd)
@@ -286,13 +318,33 @@ impl Walk {
     }
 
     fn goes_on_as(&self, other: &Self, checking: Checking<'_>) -> Result<bool, InputError> {
-        if checking.largest_text >= TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN {
-            return Ok(false);
+        match (&self.decompression, &other.decompression) {
+            (
+                SourceDecompression::AsTheReference(own),
+                SourceDecompression::AsTheReference(its),
+            ) => {
+                if checking.largest_text >= TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN {
+                    return Ok(false);
+                }
+                checking.work.charge_bytes_within_the_budget(
+                    ByteWork::Searched,
+                    Decompression::BYTES_COMPARED,
+                )?;
+                Ok(own.goes_on_as(its))
+            }
+            (
+                SourceDecompression::AsTheFormatDefines(own),
+                SourceDecompression::AsTheFormatDefines(its),
+            ) => Ok(own.goes_on_as(its)),
+            (
+                SourceDecompression::AsTheReference(_),
+                SourceDecompression::AsTheFormatDefines(_),
+            )
+            | (
+                SourceDecompression::AsTheFormatDefines(_),
+                SourceDecompression::AsTheReference(_),
+            ) => Ok(false),
         }
-        checking
-            .work
-            .charge_bytes_within_the_budget(ByteWork::Searched, Decompression::BYTES_COMPARED)?;
-        Ok(self.decompression.goes_on_as(&other.decompression))
     }
 
     fn take_over(&mut self, other: Self) {
@@ -300,6 +352,12 @@ impl Walk {
             self.decompression = other.decompression;
         }
         self.begun_with_it.clear();
+        let (mut fewer, mut more) = (other.read_alike, std::mem::take(&mut self.read_alike));
+        if fewer.len() > more.len() {
+            std::mem::swap(&mut fewer, &mut more);
+        }
+        more.append(&mut fewer);
+        self.read_alike = more;
         self.conversions.extend(other.conversions);
         self.cut.extend(other.cut);
         self.join_what_reads_on_alike();
@@ -388,6 +446,7 @@ impl Conversion {
             cut_by_the_module_size: cut_by_the_module_size || !converts_within,
             damaged_where_it_was_read: false,
             copies_from_before_its_start: false,
+            chunks_taken: ChunksTaken::AsTheFormatDefines,
             losses,
         }
     }
@@ -484,7 +543,7 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes as _;
 
-    use super::{Checking, SourceDamage, TextAt};
+    use super::{Checking, SourceDamage, SourceReading, TextAt};
     use crate::held_bytes::BoundedMemory;
     use crate::ole2::codepages::{Codepage, Decoding};
 
@@ -512,12 +571,23 @@ mod tests {
         text
     }
 
+    const NO_HEADER: u16 = 0;
+    const HEADER_OF_A_WINDOW: u16 = 0xb000 | (2 + 2 * 9 + 3 - 3);
+
     fn container_of_windows(windows: &[Vec<u8>], tail: &[u8]) -> (Vec<u8>, Vec<u32>) {
+        container_of_windows_headed(NO_HEADER, windows, tail)
+    }
+
+    fn container_of_windows_headed(
+        header: u16,
+        windows: &[Vec<u8>],
+        tail: &[u8],
+    ) -> (Vec<u8>, Vec<u32>) {
         let mut container = vec![0x01];
         let mut starts = Vec::new();
         for (at, window) in windows.iter().enumerate() {
             starts.push(u32::try_from(container.len() - 1).unwrap());
-            container.extend_from_slice(&[0, 0]);
+            container.extend_from_slice(&header.to_le_bytes());
             container.push(0);
             container.extend_from_slice(&window[..8]);
             container.push(0);
@@ -543,8 +613,25 @@ mod tests {
         largest_text: u64,
         work: &WorkMeter,
     ) -> Vec<String> {
+        checked_as(
+            SourceReading::AsTheReference,
+            container,
+            texts,
+            largest_text,
+            work,
+        )
+    }
+
+    fn checked_as(
+        reading: SourceReading,
+        container: &[u8],
+        texts: &[TextAt],
+        largest_text: u64,
+        work: &WorkMeter,
+    ) -> Vec<String> {
         let memory = BoundedMemory::bounded_by(None);
         let checking = Checking {
+            reading,
             decoding: Decoding::AsTheReference,
             largest_text,
             stream_length: container.length(),
@@ -589,7 +676,12 @@ mod tests {
                 .map(|_| window_of(&mut picks, units))
                 .collect();
             let tail: &[u8] = [&b""[..], b"\0end", b"\x01\x05"][picks.below(3)];
-            let (container, starts) = container_of_windows(&windows, tail);
+            let header = [NO_HEADER, HEADER_OF_A_WINDOW][case % 2];
+            let (mut container, starts) = container_of_windows_headed(header, &windows, tail);
+            if case % 4 == 1 {
+                let header_at = usize::try_from(starts[picks.below(starts.len())]).unwrap() + 1;
+                container[header_at] ^= 1;
+            }
             let mut texts = Vec::new();
             for start in &starts {
                 for offset in [*start, start + 1, start + 5] {
@@ -601,15 +693,24 @@ mod tests {
                     }
                 }
             }
-            for largest_text in [u64::MAX, 1 << 30, 24_580, 12_300, 8_192, 4_096, 100] {
-                let together = checked(&container, &texts, largest_text, &WorkMeter::unlimited());
-                for (text, together) in texts.iter().zip(together) {
-                    let alone =
-                        checked(&container, &[*text], largest_text, &WorkMeter::unlimited());
+            for (reading, largest_text) in [
+                SourceReading::AsTheReference,
+                SourceReading::AsTheFormatDefines,
+            ]
+            .into_iter()
+            .flat_map(|reading| {
+                [u64::MAX, 1 << 30, 24_580, 12_300, 8_192, 4_096, 100]
+                    .map(|largest_text| (reading, largest_text))
+            }) {
+                let check = |texts: &[TextAt]| {
+                    let work = WorkMeter::unlimited();
+                    checked_as(reading, &container, texts, largest_text, &work)
+                };
+                for (text, together) in texts.iter().zip(check(&texts)) {
                     assert_eq!(
-                        alone,
+                        check(&[*text]),
                         [together],
-                        "{text:?} of case {case} within {largest_text}"
+                        "{text:?} of case {case} within {largest_text}, {reading:?}"
                     );
                 }
             }
@@ -657,6 +758,7 @@ mod tests {
             let memory = BoundedMemory::bounded_by(None);
             let work = WorkMeter::unlimited();
             let checking = Checking {
+                reading: SourceReading::AsTheReference,
                 decoding: Decoding::AsTheReference,
                 largest_text: 1 << 30,
                 stream_length: stream.as_slice().length(),
@@ -682,24 +784,33 @@ mod tests {
     #[test]
     fn a_stream_is_converted_once_however_many_texts_begin_in_it() {
         let windows = vec![b"Sub a()\xe9\x82\xa0 End A".to_vec(); 2_000];
-        let (container, starts) = container_of_windows(&windows, b"");
-        let work_of = |begun: usize| {
-            let texts: Vec<TextAt> = starts[..begun]
-                .iter()
-                .map(|offset| TextAt {
-                    offset: *offset,
-                    codepage: Codepage(1258),
-                })
-                .collect();
-            let work = WorkMeter::unlimited();
-            checked(&container, &texts, 1 << 30, &work);
-            work.spent()
-        };
-        let (one, many) = (work_of(1), work_of(1_000));
-        assert!(
-            many < 3 * one,
-            "{many} units for 1,000 texts, {one} for one"
-        );
+        for reading in [
+            SourceReading::AsTheReference,
+            SourceReading::AsTheFormatDefines,
+        ] {
+            let (container, starts) =
+                container_of_windows_headed(HEADER_OF_A_WINDOW, &windows, b"");
+            let work_of = |begun: usize| {
+                let texts: Vec<TextAt> = starts[..begun]
+                    .iter()
+                    .map(|offset| TextAt {
+                        offset: *offset,
+                        codepage: Codepage(1258),
+                    })
+                    .collect();
+                let work = WorkMeter::unlimited();
+                let checked = checked_as(reading, &container, &texts, 1 << 30, &work);
+                if matches!(reading, SourceReading::AsTheFormatDefines) {
+                    assert!(checked.iter().all(|check| check.contains("read: false")));
+                }
+                work.spent()
+            };
+            let (one, many) = (work_of(1), work_of(1_000));
+            assert!(
+                many < 3 * one,
+                "{reading:?}: {many} units for 1,000 texts, {one} for one"
+            );
+        }
     }
 
     #[test]
@@ -725,6 +836,7 @@ mod tests {
         let memory = BoundedMemory::bounded_by(None);
         let work = WorkMeter::allowing(converted / 4);
         let checking = Checking {
+            reading: SourceReading::AsTheReference,
             decoding: Decoding::AsTheReference,
             largest_text: 1 << 30,
             stream_length: container.as_slice().length(),

@@ -820,12 +820,14 @@ fn a_source_the_project_does_not_name_is_scanned_as_extra_content() {
 }
 
 #[test]
-fn a_module_source_copied_from_before_its_start_is_named_only_where_a_scan_says_what_it_left_out() {
+fn a_module_source_copied_from_before_its_start_is_named_as_extra_content_where_a_scan_does_not_say_what_it_left_out()
+ {
     let copied_from_nowhere = source_copied_from_before_its_start(b"Sub One");
     let (document, _) = project(&[("One", copied_from_nowhere)], 1252, &["One"]);
     assert_eq!(named(&scanned(&document)), ["DamagedStructure"]);
     let report = scanned_keeping(NotScannedRecords::Dropped, &OLE2_DOCUMENTS, &document, None);
-    assert_eq!(named(&report), Vec::<String>::new());
+    let omitted: Vec<OmittedContent> = report.limits.iter().map(|event| event.omitted).collect();
+    assert_eq!(omitted, [OmittedContent::Extra]);
 }
 
 #[test]

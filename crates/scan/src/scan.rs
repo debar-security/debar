@@ -673,9 +673,15 @@ struct PlacesOfAPart {
     begins: Option<ReadingId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TakenUpAs {
+    AnObject(Option<ObjectKind>),
+    AView { matched_as: ObjectKind },
+}
+
 struct WaitingObject<'o> {
     arrival: Arrival,
-    kind: Option<ObjectKind>,
+    taken_up_as: TakenUpAs,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
     tables_read: TablesRead,
@@ -830,7 +836,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn waiting_object_scanned(&mut self, waiting: WaitingObject<'o>) -> Result<Flow, ScanFailure> {
         let WaitingObject {
             arrival,
-            kind,
+            taken_up_as,
             bytes,
             tables_read,
             place,
@@ -849,12 +855,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             });
         }
+        let owner = place.kind_of_the_parent();
+        let of = place.parent();
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
         self.current_mut().tables_read = tables_read;
-        let flow = self.object_steps(kind);
-        let flow = self.stopped_if_the_work_was_spent(flow);
-        self.finish_layer_after(&flow);
+        let flow = match taken_up_as {
+            TakenUpAs::AnObject(kind) => {
+                let flow = self.object_steps(kind);
+                let flow = self.stopped_if_the_work_was_spent(flow);
+                self.finish_layer_after(&flow);
+                flow
+            }
+            TakenUpAs::AView { matched_as } => {
+                self.view_matched(matched_as, HashLookups::LeftOut, owner, of)
+            }
+        };
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
             Child::Scanned | Child::Trusted => {
@@ -990,6 +1006,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes, self.ledger.work());
+        let flow = self.view_matched(matched_as, hash_lookups, hooks_the_owner_reaches, of);
+        self.popped_after(flow)
+    }
+
+    fn view_matched(
+        &mut self,
+        matched_as: ObjectKind,
+        hash_lookups: HashLookups,
+        hooks_the_owner_reaches: Option<ObjectKind>,
+        of: LayerId,
+    ) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hash_lookups = hash_lookups;
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
@@ -1002,8 +1029,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
-        let flow = self.stopped_if_the_work_was_spent(flow);
-        self.popped_after(flow)
+        self.stopped_if_the_work_was_spent(flow)
     }
 
     fn admission(&self, length: u64) -> Result<(), Limit> {
@@ -1104,7 +1130,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 } = child;
                 self.left_waiting(
                     arrival,
-                    kind,
+                    TakenUpAs::AnObject(kind),
                     WaitingBytes::Found(bytes),
                     held,
                     tables_read,
@@ -1117,13 +1143,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn left_waiting(
         &mut self,
         arrival: Arrival,
-        kind: Option<ObjectKind>,
+        taken_up_as: TakenUpAs,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
         tables_read: TablesRead,
         read_from: Option<PlaceInAContainer>,
     ) -> Result<Child, ScanFailure> {
-        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+        let left_unscanned_up_to = match taken_up_as {
+            TakenUpAs::AnObject(_) => LARGEST_OBJECT_LEFT_UNSCANNED,
+            TakenUpAs::AView { .. } => 0,
+        };
+        if bytes.length() <= left_unscanned_up_to {
             return Ok(Child::Queued);
         }
         let parent = self.current().id;
@@ -1161,7 +1191,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         self.waiting.push_back(WaitingObject {
             arrival,
-            kind,
+            taken_up_as,
             bytes,
             room,
             tables_read,
@@ -1829,6 +1859,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
+                | PartRole::ViewFoundByDebarAlone { .. }
         ) && self.nested_in_a_certificate_table()
         {
             Child::Aborted
@@ -1891,7 +1922,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child {
                     found_by: FoundBy::DebarAlone,
                     ..
-                }
+                } | PartRole::ViewFoundByDebarAlone { .. }
             )
     }
 
@@ -2535,7 +2566,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             PartRole::NormalisedChild
             | PartRole::View { .. }
-            | PartRole::ViewWithoutHashLookups { .. } => &[],
+            | PartRole::ViewWithoutHashLookups { .. }
+            | PartRole::ViewFoundByDebarAlone { .. } => &[],
         };
         let places = self.places_of(&part, &its_own_windows);
         self.last_popped = LastPopped::NotScanned;
@@ -2610,7 +2642,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             PartRole::NormalisedChild
             | PartRole::View { .. }
-            | PartRole::ViewWithoutHashLookups { .. } => {}
+            | PartRole::ViewWithoutHashLookups { .. }
+            | PartRole::ViewFoundByDebarAlone { .. } => {}
         }
         places
     }
@@ -2786,10 +2819,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let tables_read = self.tables_read_of_a_part(&part.bytes);
-        if let PartRole::Child {
-            kind,
-            found_by: FoundBy::DebarAlone,
-        } = part.role
+        let waits_as = match part.role {
+            PartRole::Child {
+                kind,
+                found_by: FoundBy::DebarAlone,
+            } => Some((Arrival::Part, TakenUpAs::AnObject(kind))),
+            PartRole::ViewFoundByDebarAlone { matched_as } => {
+                Some((Arrival::View, TakenUpAs::AView { matched_as }))
+            }
+            PartRole::Child {
+                found_by: FoundBy::TheReference,
+                ..
+            }
+            | PartRole::ReadingOfOtherParts { .. }
+            | PartRole::NormalisedChild
+            | PartRole::View { .. }
+            | PartRole::ViewWithoutHashLookups { .. } => None,
+        };
+        if let Some((arrival, taken_up_as)) = waits_as
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
@@ -2803,8 +2850,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
             return self.left_waiting(
-                Arrival::Part,
-                kind,
+                arrival,
+                taken_up_as,
                 bytes,
                 None,
                 tables_read,
@@ -2860,7 +2907,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 drop(held);
                 child
             }
-            PartRole::ViewWithoutHashLookups { matched_as } => {
+            PartRole::ViewWithoutHashLookups { matched_as }
+            | PartRole::ViewFoundByDebarAlone { matched_as } => {
                 let child = self.scan_view(matched_as, HashLookups::LeftOut, bytes, room);
                 drop(held);
                 child
@@ -2886,12 +2934,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.refused_at_the_push(length)
             }
-            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } if length == 0 => {
+            PartRole::View { .. }
+            | PartRole::ViewWithoutHashLookups { .. }
+            | PartRole::ViewFoundByDebarAlone { .. }
+                if length == 0 =>
+            {
                 Ok(None)
             }
-            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } => {
-                self.view_refused_at_the_push(length, room)
-            }
+            PartRole::View { .. }
+            | PartRole::ViewWithoutHashLookups { .. }
+            | PartRole::ViewFoundByDebarAlone { .. } => self.view_refused_at_the_push(length, room),
         }
     }
 

@@ -2,6 +2,8 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::limits::Limit;
+use crate::ole2::chunks_as_the_format_defines::{ChunkHeader, chunk_bytes_of};
+use crate::ole2::source_decompression::{Ending, SourceDecompression, SourceReading};
 use crate::pulled::Reading;
 
 const CONTAINER_SIGNATURE: u8 = 0x01;
@@ -12,8 +14,6 @@ const POSITION_COUNTER_MASK: u64 = 0xffff_ffff;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
 const CONTAINER_SIGNATURE_BYTES: u64 = 1;
 const CHUNK_HEADER_BYTES: u64 = 2;
-const CHUNK_LENGTH_BITS: u16 = 0x0fff;
-const CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD: u64 = 3;
 pub const TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN: u64 = POSITION_COUNTER_MASK;
 const COPY_TOKEN_BYTES: u64 = 2;
 const SHORTEST_COPY: u64 = 3;
@@ -23,9 +23,17 @@ const LENGTH_BIT_THRESHOLDS: [u64; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const CONTAINER_BYTES_READ_AT_ONCE: usize = 64 * 1024;
 const PARTS_OF_A_WORK_UNIT: u64 = 512;
 const PARTS_FOR_A_POSITION: u64 = 1;
-const PARTS_FOR_A_TOKEN: u64 = 128;
+const PARTS_FOR_A_TOKEN: u64 = 768;
 const PARTS_CHARGED_AT_ONCE: u64 = PARTS_OF_A_WORK_UNIT * 4096;
 const PARTS_FOR_STARTING: u64 = PARTS_OF_A_WORK_UNIT;
+const PARTS_FOR_A_CHUNK_TAKEN_UP: u64 = PARTS_OF_A_WORK_UNIT;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecordsRead {
+    pub records: Records,
+    pub are_read_otherwise: bool,
+    pub are_damaged: bool,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Records {
@@ -35,30 +43,36 @@ pub enum Records {
 }
 
 pub fn decompressed(
+    reading: SourceReading,
     container: &mut dyn ContainerBytes,
     work: WorkMeter,
     room_for: &mut dyn FnMut(u64) -> Result<(), Limit>,
-) -> Result<Records, InputError> {
-    let mut decompression = Decompression::from(0, work);
+) -> Result<RecordsRead, InputError> {
+    let mut decompression = SourceDecompression::from(reading, 0, work);
     let mut output = Vec::new();
-    loop {
+    let records = loop {
         let (piece, ended) = match decompression.next(container)? {
             Decompressed::Chunk(chunk) => (chunk, false),
             Decompressed::End(tail) => (tail, true),
-            Decompressed::Damaged => return Ok(Records::Unreadable),
+            Decompressed::Damaged => break Records::Unreadable,
         };
         if let Err(limit) = room_for(piece.length()) {
-            return Ok(Records::LeftOutUnder(limit));
+            break Records::LeftOutUnder(limit);
         }
         output.extend_from_slice(piece);
         if ended {
-            return Ok(if output.is_empty() {
+            break if output.is_empty() {
                 Records::Unreadable
             } else {
                 Records::Written(output)
-            });
+            };
         }
-    }
+    };
+    Ok(RecordsRead {
+        records,
+        are_read_otherwise: decompression.took_a_chunk_otherwise(),
+        are_damaged: decompression.ending(u64::MAX) == Ending::Damaged,
+    })
 }
 
 pub fn starts_as_a_container(container: &mut dyn ContainerBytes) -> Result<bool, InputError> {
@@ -70,7 +84,7 @@ pub trait ContainerBytes {
 }
 
 #[cfg(test)]
-struct HeldContainer<'c>(&'c [u8]);
+pub struct HeldContainer<'c>(pub &'c [u8]);
 
 #[cfg(test)]
 impl ContainerBytes for HeldContainer<'_> {
@@ -126,16 +140,118 @@ impl<S: ObjectBytes> ContainerBytes for StreamedContainer<S> {
     }
 }
 
+pub struct TokenCharge {
+    parts_not_yet_charged: u64,
+    work: WorkMeter,
+}
+
+impl TokenCharge {
+    pub const fn to_start(work: WorkMeter) -> Self {
+        Self {
+            parts_not_yet_charged: PARTS_FOR_STARTING,
+            work,
+        }
+    }
+
+    pub fn tokens_read(&mut self, tokens: u64, positions: u64) -> Result<(), InputError> {
+        self.parts_read(
+            positions
+                .saturating_mul(PARTS_FOR_A_POSITION)
+                .saturating_add(tokens.saturating_mul(PARTS_FOR_A_TOKEN)),
+        )
+    }
+
+    pub fn a_chunk_taken_up(&mut self) -> Result<(), InputError> {
+        self.parts_read(PARTS_FOR_A_CHUNK_TAKEN_UP)
+    }
+
+    fn parts_read(&mut self, parts: u64) -> Result<(), InputError> {
+        self.parts_not_yet_charged = self.parts_not_yet_charged.saturating_add(parts);
+        if self.parts_not_yet_charged >= PARTS_CHARGED_AT_ONCE {
+            self.work
+                .charge(self.parts_not_yet_charged / PARTS_OF_A_WORK_UNIT);
+            self.parts_not_yet_charged %= PARTS_OF_A_WORK_UNIT;
+            self.stop_if_the_work_ran_out()?;
+        }
+        Ok(())
+    }
+
+    pub fn charge_what_is_not_yet_charged(&mut self) -> Result<(), InputError> {
+        self.work
+            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
+        self.parts_not_yet_charged = 0;
+        self.stop_if_the_work_ran_out()
+    }
+
+    pub fn stop_if_the_work_ran_out(&self) -> Result<(), InputError> {
+        if self.work.ran_out() {
+            return Err(InputError::WorkSpent);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TokenCharge {
+    fn drop(&mut self) {
+        self.work
+            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
+    }
+}
+
 pub struct Decompression {
     at: u64,
     ring: [u8; RING_BYTES],
     produced: u64,
-    parts_not_yet_charged: u64,
-    work: WorkMeter,
+    charge: TokenCharge,
     after_a_token: bool,
     copied_from_before_its_start: bool,
-    chunk_header_at: u64,
+    chunk: ChunkBeingRead,
+    took_a_chunk_otherwise: bool,
     output: Output,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChunkBeingRead {
+    header_at: u64,
+    header: HeaderField,
+    produced_before_it: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HeaderField {
+    NotYetRead,
+    Read(u16),
+    PastTheEnd,
+}
+
+impl ChunkBeingRead {
+    fn read_header(&mut self, container: &mut dyn ContainerBytes) -> Result<(), InputError> {
+        if let HeaderField::NotYetRead = self.header {
+            self.header = match (
+                container.byte(self.header_at)?,
+                container.byte(self.header_at.saturating_add(1))?,
+            ) {
+                (Some(low), Some(high)) => HeaderField::Read(u16::from_le_bytes([low, high])),
+                _ => HeaderField::PastTheEnd,
+            };
+        }
+        Ok(())
+    }
+
+    fn ends_at(&self) -> Option<u64> {
+        match self.header {
+            HeaderField::Read(field) => Some(self.header_at.saturating_add(chunk_bytes_of(field))),
+            HeaderField::NotYetRead | HeaderField::PastTheEnd => None,
+        }
+    }
+
+    fn is_compressed_up_to(&self, at: u64) -> bool {
+        let HeaderField::Read(field) = self.header else {
+            return false;
+        };
+        matches!(ChunkHeader::of(field), ChunkHeader::Compressed { .. })
+            && self.ends_at() == Some(at)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +272,15 @@ impl Decompression {
             at: from.saturating_add(SKIPPED_BEFORE_THE_FIRST_FLAG),
             ring: [0u8; RING_BYTES],
             produced: 0,
-            parts_not_yet_charged: PARTS_FOR_STARTING,
-            work,
+            charge: TokenCharge::to_start(work),
             after_a_token: true,
             copied_from_before_its_start: false,
-            chunk_header_at: from.saturating_add(CONTAINER_SIGNATURE_BYTES),
+            chunk: ChunkBeingRead {
+                header_at: from.saturating_add(CONTAINER_SIGNATURE_BYTES),
+                header: HeaderField::NotYetRead,
+                produced_before_it: 0,
+            },
+            took_a_chunk_otherwise: false,
             output: Output::Bytes,
         }
     }
@@ -179,22 +299,16 @@ impl Decompression {
         self.copied_from_before_its_start
     }
 
-    pub fn last_chunk_ends_at(
-        &self,
-        container: &mut dyn ContainerBytes,
-    ) -> Result<Option<u64>, InputError> {
-        let (Some(low), Some(high)) = (
-            container.byte(self.chunk_header_at)?,
-            container.byte(self.chunk_header_at.saturating_add(1))?,
-        ) else {
-            return Ok(None);
-        };
-        let length = u16::from_le_bytes([low, high]) & CHUNK_LENGTH_BITS;
-        Ok(Some(
-            self.chunk_header_at
-                .saturating_add(u64::from(length))
-                .saturating_add(CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD),
-        ))
+    pub const fn took_a_chunk_otherwise(&self) -> bool {
+        self.took_a_chunk_otherwise
+    }
+
+    pub const fn forget_the_chunks_taken_otherwise(&mut self) {
+        self.took_a_chunk_otherwise = false;
+    }
+
+    pub fn last_chunk_is_cut(&self, stream_ends_at: u64) -> bool {
+        self.chunk.ends_at().is_none_or(|end| end > stream_ends_at)
     }
 
     pub fn goes_on_as(&self, other: &Self) -> bool {
@@ -218,7 +332,8 @@ impl Decompression {
         &mut self,
         container: &mut dyn ContainerBytes,
     ) -> Result<Decompressed<'_>, InputError> {
-        self.stop_if_the_work_ran_out()?;
+        self.charge.stop_if_the_work_ran_out()?;
+        self.chunk.read_header(container)?;
         while let Some(flags) = container.byte(self.at)? {
             self.at = self.at.saturating_add(1);
             for bit in 0..8 {
@@ -228,6 +343,7 @@ impl Decompression {
                         container.byte(self.at)?,
                         container.byte(self.at.saturating_add(1))?,
                     ) else {
+                        self.took_a_chunk_otherwise = true;
                         return Ok(Decompressed::Damaged);
                     };
                     self.at = self.at.saturating_add(COPY_TOKEN_BYTES);
@@ -235,13 +351,19 @@ impl Decompression {
                     self.tokens_produced(1, length)?;
                 } else {
                     if self.closes_a_window(in_ring) {
-                        if container
-                            .byte(self.at.saturating_add(CHUNK_HEADER_BYTES - 1))?
-                            .is_none()
-                        {
+                        let mut next = ChunkBeingRead {
+                            header_at: self.at,
+                            header: HeaderField::NotYetRead,
+                            produced_before_it: self.produced,
+                        };
+                        next.read_header(container)?;
+                        if matches!(next.header, HeaderField::PastTheEnd) {
+                            self.took_a_chunk_otherwise = true;
                             return Ok(Decompressed::Damaged);
                         }
-                        self.chunk_header_at = self.at;
+                        self.took_a_chunk_otherwise |=
+                            self.produced_in_this_chunk() != WINDOW_BYTES || self.ends_elsewhere();
+                        self.chunk = next;
                         self.at = self.at.saturating_add(CHUNK_HEADER_BYTES);
                         self.after_a_token = false;
                         return Ok(Decompressed::Chunk(&self.ring));
@@ -259,7 +381,9 @@ impl Decompression {
                 self.after_a_token = true;
             }
         }
-        self.charge_what_is_not_yet_charged()?;
+        self.took_a_chunk_otherwise |=
+            self.produced_in_this_chunk() >= WINDOW_BYTES || self.ends_elsewhere();
+        self.charge.charge_what_is_not_yet_charged()?;
         let tail = ring_slot(self.produced);
         Ok(Decompressed::End(self.ring.get(..tail).unwrap_or_default()))
     }
@@ -268,49 +392,26 @@ impl Decompression {
         self.produced & POSITION_COUNTER_MASK != 0 && in_ring == 0 && self.after_a_token
     }
 
+    const fn produced_in_this_chunk(&self) -> u64 {
+        self.produced.saturating_sub(self.chunk.produced_before_it)
+    }
+
+    fn ends_elsewhere(&self) -> bool {
+        !self.chunk.is_compressed_up_to(self.at)
+    }
+
     fn tokens_produced(&mut self, tokens: u64, positions: u64) -> Result<(), InputError> {
         self.produced = self.produced.saturating_add(positions);
-        let parts = positions
-            .saturating_mul(PARTS_FOR_A_POSITION)
-            .saturating_add(tokens.saturating_mul(PARTS_FOR_A_TOKEN));
-        self.parts_not_yet_charged = self.parts_not_yet_charged.saturating_add(parts);
-        if self.parts_not_yet_charged >= PARTS_CHARGED_AT_ONCE {
-            self.work
-                .charge(self.parts_not_yet_charged / PARTS_OF_A_WORK_UNIT);
-            self.parts_not_yet_charged %= PARTS_OF_A_WORK_UNIT;
-            self.stop_if_the_work_ran_out()?;
-        }
-        Ok(())
-    }
-
-    fn charge_what_is_not_yet_charged(&mut self) -> Result<(), InputError> {
-        self.work
-            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
-        self.parts_not_yet_charged = 0;
-        self.stop_if_the_work_ran_out()
-    }
-
-    fn stop_if_the_work_ran_out(&self) -> Result<(), InputError> {
-        if self.work.ran_out() {
-            return Err(InputError::WorkSpent);
-        }
-        Ok(())
+        self.charge.tokens_read(tokens, positions)
     }
 
     fn copy(&mut self, token: u16, in_ring: u64) -> u64 {
-        let length_bits = MOST_LENGTH_BITS.saturating_sub(
-            u32::try_from(
-                LENGTH_BIT_THRESHOLDS
-                    .iter()
-                    .filter(|threshold| in_ring > **threshold)
-                    .count(),
-            )
-            .unwrap_or(0),
-        );
+        let length_bits = length_bits_at(in_ring);
         let length_mask = (1u16 << length_bits).wrapping_sub(1);
         let length = u64::from(token & length_mask).saturating_add(SHORTEST_COPY);
         let distance = u64::from(token.checked_shr(length_bits).unwrap_or(0)).saturating_add(1);
         self.copied_from_before_its_start |= distance > self.produced;
+        self.took_a_chunk_otherwise |= distance > self.produced_in_this_chunk();
         if self.output == Output::Bytes {
             self.copy_in_ring(length, distance);
         }
@@ -363,11 +464,12 @@ impl Decompression {
     }
 }
 
-impl Drop for Decompression {
-    fn drop(&mut self) {
-        self.work
-            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
-    }
+pub fn length_bits_at(in_chunk: u64) -> u32 {
+    let thresholds_passed = LENGTH_BIT_THRESHOLDS
+        .iter()
+        .filter(|threshold| in_chunk > **threshold)
+        .count();
+    MOST_LENGTH_BITS.saturating_sub(u32::try_from(thresholds_passed).unwrap_or(0))
 }
 
 fn ring_slot(position: u64) -> usize {
@@ -383,6 +485,15 @@ mod tests {
     )]
 
     use super::*;
+
+    fn read_by_the_reference(
+        container: &mut dyn ContainerBytes,
+        work: WorkMeter,
+        room_for: &mut dyn FnMut(u64) -> Result<(), Limit>,
+    ) -> Result<Records, InputError> {
+        decompressed(SourceReading::AsTheReference, container, work, room_for)
+            .map(|read| read.records)
+    }
 
     enum Token {
         Literal(u8),
@@ -453,7 +564,7 @@ mod tests {
 
         let within = |most: u64| {
             let mut left = most;
-            decompressed(
+            read_by_the_reference(
                 &mut HeldContainer(&stream),
                 WorkMeter::unlimited(),
                 &mut |bytes| {
@@ -476,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn decompression_charges_a_unit_to_start_a_quarter_unit_a_token_and_a_unit_for_each_512_positions()
+    fn decompression_charges_a_unit_to_start_one_and_a_half_a_token_and_a_unit_for_each_512_positions()
      {
         let windows = 4096;
         let stream = after_windows_of_copies_only(windows, WRITTEN);
@@ -485,9 +596,9 @@ mod tests {
         let tokens = windows + 1 + 1 + written;
         let work = WorkMeter::unlimited();
 
-        decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
+        read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
 
-        assert_eq!(work.spent(), 1 + (positions + tokens * 128).div_ceil(512));
+        assert_eq!(work.spent(), 1 + (positions + tokens * 768).div_ceil(512));
     }
 
     #[test]
@@ -495,7 +606,8 @@ mod tests {
         let stream = after_windows_of_copies_only(1 << 17, WRITTEN);
         let work = WorkMeter::allowing(1 << 20);
 
-        let stopped = decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(()));
+        let stopped =
+            read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(()));
 
         assert!(matches!(stopped, Err(InputError::WorkSpent)));
         assert!(work.spent() <= (1 << 20) + PARTS_CHARGED_AT_ONCE / PARTS_OF_A_WORK_UNIT);
@@ -538,7 +650,8 @@ mod tests {
         let work = WorkMeter::unlimited();
 
         let damaged =
-            decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
+            read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(()))
+                .unwrap();
 
         assert_eq!(damaged, Records::Unreadable);
         assert!(
@@ -561,7 +674,8 @@ mod tests {
         let work = WorkMeter::unlimited();
 
         let damaged =
-            decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
+            read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(()))
+                .unwrap();
 
         assert_eq!(damaged, Records::Unreadable);
         assert!(
@@ -576,7 +690,7 @@ mod tests {
         let stream = stream_of(&copies_then_a_closed_window());
         let work = WorkMeter::unlimited();
 
-        let refused = decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| {
+        let refused = read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| {
             Err(Limit::MostProducedBytesHeld)
         })
         .unwrap();
@@ -614,7 +728,7 @@ mod tests {
 
         let ran_out_after = (0..1000).position(|_| {
             matches!(
-                decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())),
+                read_by_the_reference(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())),
                 Err(InputError::WorkSpent)
             )
         });
@@ -646,13 +760,13 @@ mod tests {
         let at_one_window = cycling_positions_then_a_literal(1);
         assert!(at_two_to_the_thirty_two.len() < 3 << 20);
 
-        let wrapped = decompressed(
+        let wrapped = read_by_the_reference(
             &mut HeldContainer(&at_two_to_the_thirty_two),
             WorkMeter::unlimited(),
             &mut |_| Ok(()),
         )
         .unwrap();
-        let closed = decompressed(
+        let closed = read_by_the_reference(
             &mut HeldContainer(&at_one_window),
             WorkMeter::unlimited(),
             &mut |_| Ok(()),

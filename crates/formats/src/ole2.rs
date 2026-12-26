@@ -1,6 +1,8 @@
+mod beside_the_reference;
 mod biff_names;
 mod biff_records;
 mod bytes_in_use;
+mod chunks_as_the_format_defines;
 pub mod codepages;
 mod compressed_container;
 mod directory;
@@ -29,6 +31,7 @@ mod project_text;
 mod project_text_reading;
 mod projects_left_out;
 mod sectors;
+mod source_decompression;
 mod stream_bytes;
 mod stream_decoding;
 mod stream_tail;

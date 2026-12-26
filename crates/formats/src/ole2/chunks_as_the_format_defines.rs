@@ -1,0 +1,250 @@
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
+
+use crate::ole2::compressed_container::{
+    ContainerBytes, Decompressed, TokenCharge, length_bits_at,
+};
+
+const CONTAINER_SIGNATURE_BYTES: u64 = 1;
+const CHUNK_HEADER_BYTES: u64 = 2;
+const CHUNK_LENGTH_BITS: u16 = 0x0fff;
+const CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD: u64 = 3;
+const CHUNK_SIGNATURE_BITS: u16 = 0b0111 << 12;
+const CHUNK_SIGNATURE: u16 = 0b0011 << 12;
+const COMPRESSED_FLAG: u16 = 1 << 15;
+const SOURCE_BYTES_IN_A_CHUNK: usize = 4096;
+const SOURCE_BYTES_IN_A_CHUNK_COUNTED: u64 = 4096;
+const COPY_TOKEN_BYTES: u64 = 2;
+const SHORTEST_COPY: usize = 3;
+const PADDING_LOOKED_THROUGH_AT_ONCE: u64 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkHeader {
+    Compressed { chunk_bytes: u64 },
+    Raw { chunk_bytes: u64 },
+    OfNoChunk,
+}
+
+impl ChunkHeader {
+    pub fn of(field: u16) -> Self {
+        let chunk_bytes = chunk_bytes_of(field);
+        if field & CHUNK_SIGNATURE_BITS != CHUNK_SIGNATURE {
+            Self::OfNoChunk
+        } else if field & COMPRESSED_FLAG != 0 {
+            Self::Compressed { chunk_bytes }
+        } else if chunk_bytes == CHUNK_HEADER_BYTES + SOURCE_BYTES_IN_A_CHUNK_COUNTED {
+            Self::Raw { chunk_bytes }
+        } else {
+            Self::OfNoChunk
+        }
+    }
+}
+
+pub fn chunk_bytes_of(field: u16) -> u64 {
+    u64::from(field & CHUNK_LENGTH_BITS).saturating_add(CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    TheFirstChunk,
+    Chunks,
+    Padding,
+    NothingMore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    More,
+    End,
+    Damage,
+}
+
+pub struct ChunksAsTheFormatDefines {
+    at: u64,
+    chunk: [u8; SOURCE_BYTES_IN_A_CHUNK],
+    produced: usize,
+    reads: Reads,
+    is_damaged: bool,
+    charge: TokenCharge,
+}
+
+impl ChunksAsTheFormatDefines {
+    pub fn from(from: u64, work: WorkMeter) -> Self {
+        Self {
+            at: from.saturating_add(CONTAINER_SIGNATURE_BYTES),
+            chunk: [0; SOURCE_BYTES_IN_A_CHUNK],
+            produced: 0,
+            reads: Reads::TheFirstChunk,
+            is_damaged: false,
+            charge: TokenCharge::to_start(work),
+        }
+    }
+
+    pub const fn position(&self) -> u64 {
+        self.at
+    }
+
+    pub const fn is_damaged(&self) -> bool {
+        self.is_damaged
+    }
+
+    pub const fn read_no_further(&mut self) {
+        self.reads = Reads::NothingMore;
+    }
+
+    pub fn goes_on_as(&self, other: &Self) -> bool {
+        self.at == other.at && self.reads == other.reads && self.reads != Reads::TheFirstChunk
+    }
+
+    pub fn next(
+        &mut self,
+        container: &mut dyn ContainerBytes,
+    ) -> Result<Decompressed<'_>, InputError> {
+        self.charge.stop_if_the_work_ran_out()?;
+        self.produced = 0;
+        let reached = match self.reads {
+            Reads::TheFirstChunk | Reads::Chunks => self.next_chunk(container)?,
+            Reads::Padding => self.look_through_padding(container)?,
+            Reads::NothingMore => {
+                self.charge.charge_what_is_not_yet_charged()?;
+                return Ok(Decompressed::End(&[]));
+            }
+        };
+        if reached != Reached::More {
+            self.is_damaged = reached == Reached::Damage;
+            self.reads = Reads::NothingMore;
+        }
+        Ok(Decompressed::Chunk(
+            self.chunk.get(..self.produced).unwrap_or_default(),
+        ))
+    }
+
+    fn next_chunk(&mut self, container: &mut dyn ContainerBytes) -> Result<Reached, InputError> {
+        self.charge.a_chunk_taken_up()?;
+        let low = container.byte(self.at)?;
+        let high = container.byte(self.at.saturating_add(1))?;
+        let (low, high) = match (low, high) {
+            (None, _) if self.reads == Reads::TheFirstChunk => return Ok(Reached::Damage),
+            (None, _) => return Ok(Reached::End),
+            (Some(0), Some(0) | None) => {
+                self.reads = Reads::Padding;
+                return Ok(Reached::More);
+            }
+            (Some(_), None) => return Ok(Reached::Damage),
+            (Some(low), Some(high)) => (low, high),
+        };
+        self.reads = Reads::Chunks;
+        let data_at = self.at.saturating_add(CHUNK_HEADER_BYTES);
+        match ChunkHeader::of(u16::from_le_bytes([low, high])) {
+            ChunkHeader::Compressed { chunk_bytes } => {
+                self.at = self.at.saturating_add(chunk_bytes);
+                self.tokens_between(data_at, self.at, container)
+            }
+            ChunkHeader::Raw { chunk_bytes } => {
+                self.at = self.at.saturating_add(chunk_bytes);
+                self.raw_from(data_at, container)
+            }
+            ChunkHeader::OfNoChunk => Ok(Reached::Damage),
+        }
+    }
+
+    fn look_through_padding(
+        &mut self,
+        container: &mut dyn ContainerBytes,
+    ) -> Result<Reached, InputError> {
+        let up_to = self
+            .at
+            .saturating_add(1)
+            .next_multiple_of(PADDING_LOOKED_THROUGH_AT_ONCE);
+        while self.at < up_to {
+            match container.byte(self.at)? {
+                Some(0) => self.at = self.at.saturating_add(1),
+                Some(_) => return Ok(Reached::Damage),
+                None => return Ok(Reached::End),
+            }
+            self.charge.tokens_read(1, 0)?;
+        }
+        Ok(Reached::More)
+    }
+
+    fn raw_from(
+        &mut self,
+        data_at: u64,
+        container: &mut dyn ContainerBytes,
+    ) -> Result<Reached, InputError> {
+        for (place, at) in self.chunk.iter_mut().zip(data_at..) {
+            let Some(byte) = container.byte(at)? else {
+                return Ok(Reached::Damage);
+            };
+            *place = byte;
+            self.produced = self.produced.saturating_add(1);
+            self.charge.tokens_read(1, 1)?;
+        }
+        Ok(Reached::More)
+    }
+
+    fn tokens_between(
+        &mut self,
+        data_at: u64,
+        ends_at: u64,
+        container: &mut dyn ContainerBytes,
+    ) -> Result<Reached, InputError> {
+        let mut at = data_at;
+        while at < ends_at {
+            let Some(flags) = container.byte(at)? else {
+                return Ok(Reached::Damage);
+            };
+            at = at.saturating_add(1);
+            for bit in 0..u8::BITS {
+                if at >= ends_at {
+                    break;
+                }
+                let Some(low) = container.byte(at)? else {
+                    return Ok(Reached::Damage);
+                };
+                let produced = if (flags >> bit) & 1 == 0 {
+                    at = at.saturating_add(1);
+                    self.literal(low)
+                } else {
+                    let high_at = at.saturating_add(1);
+                    at = at.saturating_add(COPY_TOKEN_BYTES);
+                    match container.byte(high_at)? {
+                        Some(high) if at <= ends_at => self.copy(u16::from_le_bytes([low, high])),
+                        Some(_) | None => None,
+                    }
+                };
+                let Some(produced) = produced else {
+                    return Ok(Reached::Damage);
+                };
+                self.charge.tokens_read(1, produced)?;
+            }
+        }
+        Ok(Reached::More)
+    }
+
+    fn literal(&mut self, byte: u8) -> Option<u64> {
+        *self.chunk.get_mut(self.produced)? = byte;
+        self.produced = self.produced.saturating_add(1);
+        Some(1)
+    }
+
+    fn copy(&mut self, token: u16) -> Option<u64> {
+        let length_bits = length_bits_at(u64::try_from(self.produced).ok()?);
+        let length_mask = (1u16 << length_bits).wrapping_sub(1);
+        let length = usize::from(token & length_mask).saturating_add(SHORTEST_COPY);
+        let distance = usize::from(token.checked_shr(length_bits).unwrap_or(0)).saturating_add(1);
+        let from = self.produced.checked_sub(distance)?;
+        let ends_at = self.produced.saturating_add(length);
+        if ends_at > SOURCE_BYTES_IN_A_CHUNK {
+            return None;
+        }
+        while self.produced < ends_at {
+            let copied =
+                (ends_at.saturating_sub(self.produced)).min(self.produced.saturating_sub(from));
+            self.chunk
+                .copy_within(from..from.saturating_add(copied), self.produced);
+            self.produced = self.produced.saturating_add(copied);
+        }
+        u64::try_from(length).ok()
+    }
+}

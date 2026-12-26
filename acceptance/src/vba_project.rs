@@ -1,6 +1,7 @@
 pub const CHUNK_BYTES: usize = 4096;
 const CONTAINER_SIGNATURE: u8 = 0x01;
 const CHUNK_SIGNATURE_AND_FLAG: u16 = 0b1011 << 12;
+const RAW_CHUNK: u16 = 0b0011 << 12 | 0x0fff;
 const SHORTEST_COPY: usize = 3;
 const TOKENS_PER_FLAG_BYTE: usize = 8;
 pub const WINDOWS_1252: u16 = 1252;
@@ -61,14 +62,31 @@ pub fn vba_project_stream_caching(numbers: CacheNumbers, modules: &[(&str, u32)]
     stream
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastToken {
+    Copy,
+    Literal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkForm {
+    Shortest,
+    EndingOnTokenOfItsGroup { token: usize, last: LastToken },
+    WithAFlagByteForNoToken,
+    WithEveryUnusedFlagSet,
+    Raw,
+}
+
 #[must_use]
 pub fn compressed(source: &[u8]) -> Vec<u8> {
+    compressed_as(source, &[ChunkForm::Shortest])
+}
+
+#[must_use]
+pub fn compressed_as(source: &[u8], forms: &[ChunkForm]) -> Vec<u8> {
     let mut container = vec![CONTAINER_SIGNATURE];
-    for chunk in source.chunks(CHUNK_BYTES) {
-        let body = compressed_chunk(chunk);
-        let size = u16::try_from(body.len().saturating_add(2).saturating_sub(3)).unwrap_or(0);
-        container.extend_from_slice(&(CHUNK_SIGNATURE_AND_FLAG | size).to_le_bytes());
-        container.extend_from_slice(&body);
+    for (chunk, form) in source.chunks(CHUNK_BYTES).zip(forms.iter().cycle()) {
+        container.extend(chunk_as(chunk, *form));
     }
     container
 }
@@ -85,34 +103,139 @@ pub fn compressed_of_repeated_chunks(chunk: &[u8], chunks: usize, tail: &[u8]) -
     container
 }
 
-fn compressed_chunk(chunk: &[u8]) -> Vec<u8> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Literal(u8),
+    Copy { distance: usize, length: usize },
+}
+
+fn chunk_as(chunk: &[u8], form: ChunkForm) -> Vec<u8> {
+    let tokens = shortest_tokens(chunk);
+    let body = match form {
+        ChunkForm::Shortest => written(&tokens),
+        ChunkForm::EndingOnTokenOfItsGroup { token, last } => {
+            written(&ending_on(token, last, &tokens, chunk))
+        }
+        ChunkForm::WithAFlagByteForNoToken => {
+            let mut body = written(&tokens);
+            if tokens.len().is_multiple_of(TOKENS_PER_FLAG_BYTE) {
+                body.push(0);
+            }
+            body
+        }
+        ChunkForm::WithEveryUnusedFlagSet => with_every_unused_flag_set(&tokens),
+        ChunkForm::Raw => Vec::new(),
+    };
+    if chunk.len() == CHUNK_BYTES && (form == ChunkForm::Raw || body.len() > CHUNK_BYTES) {
+        return [&RAW_CHUNK.to_le_bytes(), chunk].concat();
+    }
+    let body = if form == ChunkForm::Raw {
+        written(&tokens)
+    } else {
+        body
+    };
+    let size = u16::try_from(body.len().saturating_add(2).saturating_sub(3)).unwrap_or(0);
+    [
+        &(CHUNK_SIGNATURE_AND_FLAG | size).to_le_bytes(),
+        body.as_slice(),
+    ]
+    .concat()
+}
+
+fn shortest_tokens(chunk: &[u8]) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut position = 0usize;
+    while let Some(literal) = chunk.get(position) {
+        let offset_bits = offset_bits(position);
+        let longest = usize::from(u16::MAX >> offset_bits).saturating_add(SHORTEST_COPY);
+        let farthest = 1usize << offset_bits;
+        let (distance, length) = longest_match(chunk, position, farthest, longest);
+        if length >= SHORTEST_COPY {
+            tokens.push(Token::Copy { distance, length });
+            position = position.saturating_add(length);
+        } else {
+            tokens.push(Token::Literal(*literal));
+            position = position.saturating_add(1);
+        }
+    }
+    tokens
+}
+
+fn ending_on(token: usize, last: LastToken, shortest: &[Token], chunk: &[u8]) -> Vec<Token> {
+    let mut tokens = shortest.to_vec();
+    if last == LastToken::Literal {
+        shorten_the_copy_at(tokens.len().saturating_sub(1), &mut tokens, chunk);
+    }
+    let mut at = 0usize;
+    while tokens.len() % TOKENS_PER_FLAG_BYTE != token % TOKENS_PER_FLAG_BYTE
+        && at.saturating_add(1) < tokens.len()
+    {
+        if !shorten_the_copy_at(at, &mut tokens, chunk) {
+            at = at.saturating_add(1);
+        }
+    }
+    tokens
+}
+
+fn shorten_the_copy_at(at: usize, tokens: &mut Vec<Token>, chunk: &[u8]) -> bool {
+    let ends_at: usize = tokens
+        .iter()
+        .take(at.saturating_add(1))
+        .map(length_of)
+        .sum();
+    let Some(Token::Copy { length, .. }) = tokens.get_mut(at) else {
+        return false;
+    };
+    if *length == SHORTEST_COPY {
+        return false;
+    }
+    *length = length.saturating_sub(1);
+    let literal = chunk.get(ends_at.saturating_sub(1)).copied().unwrap_or(0);
+    tokens.insert(at.saturating_add(1), Token::Literal(literal));
+    true
+}
+
+const fn length_of(token: &Token) -> usize {
+    match token {
+        Token::Literal(_) => 1,
+        Token::Copy { length, .. } => *length,
+    }
+}
+
+fn with_every_unused_flag_set(tokens: &[Token]) -> Vec<u8> {
+    let mut body = written(tokens);
+    let in_the_last_group = tokens.len() % TOKENS_PER_FLAG_BYTE;
+    if in_the_last_group == 0 {
+        return body;
+    }
+    let last_group = tokens.len().saturating_sub(in_the_last_group);
+    let its_flags = written(tokens.get(..last_group).unwrap_or_default()).len();
+    if let Some(flags) = body.get_mut(its_flags) {
+        *flags |= u8::MAX << in_the_last_group;
+    }
+    body
+}
+
+fn written(tokens: &[Token]) -> Vec<u8> {
     let mut body = Vec::new();
     let mut position = 0usize;
-    while position < chunk.len() {
-        let flag_at = body.len();
-        body.push(0u8);
-        for token in 0..TOKENS_PER_FLAG_BYTE {
-            if position >= chunk.len() {
-                break;
-            }
-            let offset_bits = offset_bits(position);
-            let length_bits = 16u32.saturating_sub(offset_bits);
-            let longest = usize::from(u16::MAX >> offset_bits).saturating_add(SHORTEST_COPY);
-            let farthest = 1usize << offset_bits;
-            let (distance, length) = longest_match(chunk, position, farthest, longest);
-            if length >= SHORTEST_COPY {
-                let encoded = (u16::try_from(distance.saturating_sub(1)).unwrap_or(0)
-                    << length_bits)
-                    | u16::try_from(length.saturating_sub(SHORTEST_COPY)).unwrap_or(0);
-                body.extend_from_slice(&encoded.to_le_bytes());
-                if let Some(flags) = body.get_mut(flag_at) {
-                    *flags |= 1 << token;
+    for group in tokens.chunks(TOKENS_PER_FLAG_BYTE) {
+        let flags = group.iter().zip(0..).fold(0u8, |flags, (token, bit)| {
+            flags | u8::from(matches!(token, Token::Copy { .. })) << bit
+        });
+        body.push(flags);
+        for token in group {
+            match token {
+                Token::Literal(byte) => body.push(*byte),
+                Token::Copy { distance, length } => {
+                    let length_bits = 16u32.saturating_sub(offset_bits(position));
+                    let encoded = (u16::try_from(distance.saturating_sub(1)).unwrap_or(0)
+                        << length_bits)
+                        | u16::try_from(length.saturating_sub(SHORTEST_COPY)).unwrap_or(0);
+                    body.extend_from_slice(&encoded.to_le_bytes());
                 }
-                position = position.saturating_add(length);
-            } else {
-                body.push(chunk.get(position).copied().unwrap_or(0));
-                position = position.saturating_add(1);
             }
+            position = position.saturating_add(length_of(token));
         }
     }
     body

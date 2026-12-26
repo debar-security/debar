@@ -108,8 +108,8 @@ use acceptance::tnef_file::{
     recipients, rendering, rich_text_property, title, tnef_file, version,
 };
 use acceptance::vba_project::{
-    CacheNumbers, Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
-    vba_project_stream_caching,
+    CacheNumbers, ChunkForm, Module, compressed as vba_compressed, compressed_as, dir_stream,
+    dir_stream_naming_streams_at, minimal_vba_project_stream, vba_project_stream_caching,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
@@ -758,6 +758,11 @@ fn ole2() {
     );
     out(
         "ole2",
+        "project_with_a_stored_chunk.doc",
+        &project_with_a_stored_chunk(&large),
+    );
+    out(
+        "ole2",
         "word_6_document_with_macros.doc",
         &word_6_document_with_macros(),
     );
@@ -774,6 +779,24 @@ fn project_with_a_performance_cache(source: &[u8]) -> Vec<u8> {
             Node::stream("_VBA_PROJECT", &cache),
             Node::stream("Module1", &vba_compressed(source)),
             Node::stream("Module2", &vba_compressed(TEXT)),
+        ],
+    )])
+}
+
+fn project_with_a_stored_chunk(source: &[u8]) -> Vec<u8> {
+    let modules = [("Module1", 0)];
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream(
+                "_VBA_PROJECT",
+                &vba_project_stream_caching(CacheNumbers::LittleEndian, &modules),
+            ),
+            Node::stream(
+                "dir",
+                &vba_compressed(&dir_stream_naming_streams_at(&modules)),
+            ),
+            Node::stream("Module1", &compressed_as(source, &[ChunkForm::Raw])),
         ],
     )])
 }

@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -19,10 +20,10 @@ use acceptance::produced_bytes::{
 use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
-    CacheNumbers, Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
-    dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
-    dir_stream_naming_streams_at, dir_stream_naming_streams_in, minimal_vba_project_stream,
-    vba_project_stream_caching,
+    CHUNK_BYTES, CacheNumbers, ChunkForm, LastToken, Module, NameInACodepage, US_ASCII,
+    WINDOWS_1252, compressed, compressed_as, dir_stream, dir_stream_in_codepage,
+    dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at, dir_stream_naming_streams_at,
+    dir_stream_naming_streams_in, minimal_vba_project_stream, vba_project_stream_caching,
 };
 use acceptance::word_6_document::{
     WordBasicMacro, WordVersion, macro_entry, macro_table, word_document_stream,
@@ -1409,7 +1410,7 @@ struct Decompressed {
 
 impl Decompressed {
     const fn charged(&self) -> u128 {
-        (self.positions + self.tokens * 128).div_ceil(512)
+        (self.positions + self.tokens * 768).div_ceil(512)
     }
 
     const fn charged_from_its_start(&self) -> u128 {
@@ -3343,7 +3344,22 @@ fn caches_and_modules(caches: &[Vec<u8>], modules: usize) -> Vec<u8> {
     ole2_document(&[Node::storage("VBA", held)])
 }
 
-fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 9] {
+fn modules_at_every_fourth_byte_of(chunks: &[u8]) -> Vec<u8> {
+    let offsets: Vec<u32> = (0..u32::try_from(chunks.len()).unwrap())
+        .step_by(4)
+        .collect();
+    let directory = dir_stream_naming_one_stream_at("Module1", &offsets);
+    let stream = [&[1], chunks].concat();
+    project_compiled_as(
+        &minimal_vba_project_stream(),
+        vec![
+            Node::stream("dir", &compressed(&directory)),
+            Node::stream("Module1", &stream),
+        ],
+    )
+}
+
+fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 11] {
     [
         (
             "performance caches beside as many streams of one name",
@@ -3375,6 +3391,12 @@ fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 9] {
                 directory_streams_and_modules(&[directory], streams)
             },
         ),
+        ("modules at each short chunk of one stream", |streams| {
+            modules_at_every_fourth_byte_of(&[1, 0xb0, 0, b'a'].repeat(16 * streams))
+        }),
+        ("modules at each fourth of a stream of zeros", |streams| {
+            modules_at_every_fourth_byte_of(&[0; 4].repeat(16 * streams))
+        }),
         ("projects beside as many streams of one name", |streams| {
             let directory = dir_stream_naming_one_stream_at("Module1", &[0]);
             directory_streams_and_modules(&vec![directory; streams], streams)
@@ -5121,4 +5143,497 @@ fn a_module_or_macro_past_a_limit_names_that_limit() {
         limits.contains(&"file-size".to_owned()),
         "{REQUIREMENT}: a macro: {limits:?}"
     );
+}
+
+const LENGTH_OF_A_MARKED_LINE: usize = 17;
+const LONGEST_MARKED_SOURCE: usize = 5 * CHUNK_BYTES;
+
+fn mark(number: usize) -> String {
+    format!("Marker_{number:06}_x")
+}
+
+fn marked_source(length: usize) -> Vec<u8> {
+    let mut source: Vec<u8> = (0..=length / LENGTH_OF_A_MARKED_LINE)
+        .flat_map(|number| format!("{}\r\n", mark(number)).into_bytes())
+        .collect();
+    source.truncate(length);
+    source
+}
+
+fn patterns_of_every_mark() -> String {
+    (0..=LONGEST_MARKED_SOURCE / LENGTH_OF_A_MARKED_LINE)
+        .flat_map(|number| {
+            let as_written = lowercase_hex(mark(number).as_bytes());
+            let in_the_text = lowercase_hex(mark(number).to_lowercase().as_bytes());
+            [("W", as_written), ("T", in_the_text)]
+                .map(|(prefix, text)| format!("{prefix}.{number:06}:0:*:{text}"))
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+fn marks_within(prefix: &str, length: usize) -> Vec<String> {
+    (0..length.div_ceil(LENGTH_OF_A_MARKED_LINE))
+        .filter(|number| number * LENGTH_OF_A_MARKED_LINE + mark(*number).len() <= length)
+        .map(|number| format!("{prefix}.{number:06}.UNOFFICIAL"))
+        .collect()
+}
+
+struct MarkedScans {
+    directory: acceptance::ScratchDirectory,
+    compiled: CompiledImage,
+}
+
+impl MarkedScans {
+    fn of(test: &str) -> Self {
+        let patterns = patterns_of_every_mark();
+        let (directory, compiled) = databases_with(test, &[("marks.ndb", &patterns)]);
+        Self {
+            directory,
+            compiled,
+        }
+    }
+
+    fn natively(&self, document: &[u8]) -> (Vec<String>, Vec<String>) {
+        let (mut names, findings) =
+            detected_natively(&self.directory, &self.compiled.image, document);
+        names.dedup();
+        let mut limits: Vec<String> = limits_named(&findings)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        limits.dedup();
+        (names, limits)
+    }
+
+    fn in_a_report(&self, document: &[u8]) -> Vec<String> {
+        let found = objects(&self.directory, &self.compiled.image, document, &[]);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+fn project_of_a_module_written_as(container: &[u8]) -> Vec<u8> {
+    project_compiled_as(
+        &vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]),
+        vec![
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_streams_at(&[("One", 0)])),
+            ),
+            Node::stream("One", container),
+        ],
+    )
+}
+
+fn in_both_forms(length: usize) -> Vec<String> {
+    [marks_within("T", length), marks_within("W", length)].concat()
+}
+
+fn every_form_of_a_chunk() -> Vec<Vec<ChunkForm>> {
+    let ending = (1..=8).flat_map(|token| {
+        [LastToken::Copy, LastToken::Literal]
+            .map(|last| vec![ChunkForm::EndingOnTokenOfItsGroup { token, last }])
+    });
+    let whole = [
+        ChunkForm::Shortest,
+        ChunkForm::WithAFlagByteForNoToken,
+        ChunkForm::WithEveryUnusedFlagSet,
+        ChunkForm::Raw,
+    ];
+    let mixed = vec![
+        ChunkForm::Shortest,
+        ChunkForm::Raw,
+        ChunkForm::EndingOnTokenOfItsGroup {
+            token: 8,
+            last: LastToken::Copy,
+        },
+    ];
+    whole
+        .map(|form| vec![form])
+        .into_iter()
+        .chain(ending)
+        .chain([mixed])
+        .collect()
+}
+
+#[test]
+fn a_vba_modules_source_is_matched_whole_in_native_mode_however_it_is_compressed() {
+    const REQUIREMENT: &str =
+        "A VBA Module's Source Is Matched Whole In Native Mode, However It Is Compressed";
+    const LENGTHS: [usize; 16] = [
+        1,
+        9,
+        100,
+        1_000,
+        CHUNK_BYTES - 1,
+        CHUNK_BYTES,
+        CHUNK_BYTES + 1,
+        CHUNK_BYTES + 9,
+        6_000,
+        2 * CHUNK_BYTES - 1,
+        2 * CHUNK_BYTES,
+        2 * CHUNK_BYTES + 1,
+        3 * CHUNK_BYTES,
+        15_000,
+        4 * CHUNK_BYTES + 77,
+        LONGEST_MARKED_SOURCE,
+    ];
+    let scans = MarkedScans::of("ole2-vba-however-compressed");
+    for length in LENGTHS {
+        let source = marked_source(length);
+        for forms in every_form_of_a_chunk() {
+            let document = project_of_a_module_written_as(&compressed_as(&source, &forms));
+            assert_eq!(
+                scans.natively(&document),
+                (in_both_forms(length), Vec::new()),
+                "{REQUIREMENT}: {length} bytes with chunks as {forms:?}"
+            );
+        }
+    }
+    assert_every_module_is_read_however_the_directory_is_compressed(REQUIREMENT, &scans);
+    assert_only_what_reads_otherwise_is_read_again(REQUIREMENT, &scans);
+    assert_a_project_only_native_mode_reaches_is_read_as_its_format_defines(REQUIREMENT, &scans);
+    assert_text_past_a_chunk_is_matched_as_written_too(REQUIREMENT);
+    assert_a_stream_read_over_and_over_keeps_no_other_from_being_read(REQUIREMENT, &scans);
+}
+
+fn assert_a_stream_read_over_and_over_keeps_no_other_from_being_read(
+    requirement: &str,
+    scans: &MarkedScans,
+) {
+    const CHUNKS: usize = 64;
+    const STORED_CHUNK_BYTES: u32 = 4098;
+    const LENGTH: usize = 2 * CHUNK_BYTES;
+    let input = scans.directory.join("many-places");
+    let shared = compressed_as(&vec![b' '; CHUNKS * CHUNK_BYTES], &[ChunkForm::Raw]);
+    let last = compressed_as(&marked_source(LENGTH), &[EIGHTH_TOKEN]);
+    let found_in = |places: u32, is_cached: bool, is_listed: bool| {
+        let mut modules: Vec<(&str, u32)> = (0..places)
+            .map(|place| ("Many", place * STORED_CHUNK_BYTES))
+            .collect();
+        modules.push(("Last", 0));
+        let named_where = |is_named: bool| if is_named { modules.as_slice() } else { &[] };
+        let document = project_compiled_as(
+            &vba_project_stream_caching(CacheNumbers::LittleEndian, named_where(is_cached)),
+            vec![
+                Node::stream(
+                    "dir",
+                    &compressed(&dir_stream_naming_streams_at(named_where(is_listed))),
+                ),
+                Node::stream("Many", &shared),
+                Node::stream("Last", &last),
+            ],
+        );
+        write_file(&input, &document).unwrap();
+        let settings = [
+            "--matching.every-match=true",
+            "--memory.container-reading=1MiB",
+        ];
+        let result = native_scan(&scans.compiled.image, &input, &settings);
+        let mut names = sorted_native_detections(&result);
+        names.dedup();
+        names.retain(|name| name.starts_with(if is_listed { "T." } else { "W." }));
+        let is_left_out = limits_named(&result["findings"]).contains(&"extra-content");
+        (names, is_left_out)
+    };
+    for (is_cached, is_listed, prefix) in [(true, false, "W"), (false, true, "T")] {
+        for (places, is_left_out) in [(1, false), (64, true)] {
+            assert_eq!(
+                found_in(places, is_cached, is_listed),
+                (marks_within(prefix, LENGTH), is_left_out),
+                "{requirement}: beside a stream {places} modules lie in, cached {is_cached}"
+            );
+        }
+    }
+}
+
+const EIGHTH_TOKEN: ChunkForm = ChunkForm::EndingOnTokenOfItsGroup {
+    token: 8,
+    last: LastToken::Copy,
+};
+
+fn modules_of_a_mark_each(modules: usize) -> Vec<Node> {
+    (0..modules)
+        .map(|number| {
+            let source = format!("{}\r\n", mark(number));
+            Node::stream(&format!("Module{number}"), &compressed(source.as_bytes()))
+        })
+        .collect()
+}
+
+fn assert_every_module_is_read_however_the_directory_is_compressed(
+    requirement: &str,
+    scans: &MarkedScans,
+) {
+    const MODULES: usize = 80;
+    let names: Vec<String> = (0..MODULES)
+        .map(|number| format!("Module{number}"))
+        .collect();
+    let listed: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let directory = dir_stream_naming_streams_at(&listed);
+    assert!(directory.len() > 2 * CHUNK_BYTES);
+    for padding in [
+        0,
+        CHUNK_BYTES - directory.len() % CHUNK_BYTES,
+        2 * CHUNK_BYTES - directory.len() % CHUNK_BYTES - 1,
+    ] {
+        let directory = [directory.as_slice(), &vec![0; padding]].concat();
+        for forms in every_form_of_a_chunk() {
+            let mut streams = vec![Node::stream("dir", &compressed_as(&directory, &forms))];
+            streams.extend(modules_of_a_mark_each(MODULES));
+            let document = project_compiled_as(&minimal_vba_project_stream(), streams);
+            assert_eq!(
+                scans.natively(&document),
+                (
+                    marks_within("T", MODULES * LENGTH_OF_A_MARKED_LINE),
+                    Vec::new()
+                ),
+                "{requirement}: a directory of {} bytes with chunks as {forms:?}",
+                directory.len()
+            );
+        }
+    }
+}
+
+fn assert_only_what_reads_otherwise_is_read_again(requirement: &str, scans: &MarkedScans) {
+    const LENGTH: usize = 3 * CHUNK_BYTES;
+    let input = scans.directory.join("seen");
+    let distinct_matched = |forms: &[ChunkForm]| {
+        let source = marked_source(LENGTH + 100);
+        let document = project_of_a_module_written_as(&compressed_as(&source, forms));
+        write_file(&input, &document).unwrap();
+        let seen = seen_by_signatures(&scans.compiled.image, &input, "unbounded").unwrap();
+        let sources = seen.iter().filter(|sight| {
+            sight["sight"] == "matched"
+                && sight["depth"] == 1
+                && ["Script", "Ole2"]
+                    .map(Value::from)
+                    .contains(&sight["matched_as"])
+        });
+        let (of_the_document, objects_beside_it): (Vec<&Value>, Vec<&Value>) =
+            sources.partition(|sight| sight["object"] == 0);
+        [of_the_document, objects_beside_it].map(|sights| {
+            sights
+                .iter()
+                .map(|sight| sight["reads"].to_string())
+                .collect::<BTreeSet<String>>()
+                .len()
+        })
+    };
+    assert_eq!(
+        distinct_matched(&[ChunkForm::WithAFlagByteForNoToken]),
+        [2, 0],
+        "{requirement}: a module both readings give the same is matched as text and as written"
+    );
+    assert_eq!(
+        distinct_matched(&[ChunkForm::Raw]),
+        [3, 1],
+        "{requirement}: one the reference scanner reads otherwise is matched as both readings"
+    );
+    let document =
+        project_of_a_module_written_as(&compressed_as(&marked_source(LENGTH), &[EIGHTH_TOKEN]));
+    let last = marks_within("T", LENGTH).pop().unwrap();
+    assert!(
+        !scans.in_a_report(&document).contains(&last),
+        "{requirement}: a comparison report matches what the reference scanner reads"
+    );
+    let in_an_office_open_xml_document =
+        acceptance::zip_archive::zip_archive(&[acceptance::zip_archive::Member::deflated(
+            "word/vbaProject.bin",
+            &document,
+        )]);
+    for document in [document, in_an_office_open_xml_document] {
+        assert!(
+            scans.natively(&document).0.contains(&last),
+            "{requirement}: native mode matches the source whole"
+        );
+    }
+}
+
+fn assert_a_project_only_native_mode_reaches_is_read_as_its_format_defines(
+    requirement: &str,
+    scans: &MarkedScans,
+) {
+    const LENGTH: usize = 2 * CHUNK_BYTES;
+    let container = compressed_as(&marked_source(LENGTH), &[EIGHTH_TOKEN]);
+    let directory = Node::stream(
+        "dir",
+        &compressed(&dir_stream_naming_streams_at(&[("One", 0)])),
+    );
+    let project = Node::storage("VBA", vec![directory, Node::stream("One", &container)]);
+    assert_eq!(
+        scans.natively(&ole2_document(&[project])),
+        (marks_within("T", LENGTH), Vec::new()),
+        "{requirement}: in a project the reference scanner reads nothing of"
+    );
+}
+
+fn assert_text_past_a_chunk_is_matched_as_written_too(requirement: &str) {
+    const SHIFT_JIS: u16 = 932;
+    let patterns = patterns_of_project_texts();
+    let (directory, compiled) =
+        databases_with("ole2-vba-kept-ascii", &[("text.ndb", patterns.as_str())]);
+    let source = [marked_source(CHUNK_BYTES), source_greeting(b"\x87\x40")].concat();
+    let project = [
+        ("beside a cache", vec![Node::stream("_VBA_PROJECT", b"")]),
+        ("alone", Vec::new()),
+    ];
+    for (what, beside_it) in project {
+        let streams = [
+            vec![
+                Node::stream(
+                    "dir",
+                    &compressed(&dir_stream_naming_streams_in(SHIFT_JIS, &[("One", 0)])),
+                ),
+                Node::stream("One", &compressed_as(&source, &[EIGHTH_TOKEN])),
+            ],
+            beside_it,
+        ]
+        .concat();
+        let document = ole2_document(&[Node::storage("VBA", streams)]);
+        let (names, _) = detected_natively(&directory, &compiled.image, &document);
+        assert!(
+            names.iter().any(|name| name == PATH_FOUND),
+            "{requirement}: text a code page does not define, {what}: {names:?}"
+        );
+    }
+}
+
+const CHUNK_HEADER_AT: usize = 1;
+
+fn first_chunk_then(second: &[u8]) -> Vec<u8> {
+    [
+        &compressed_as(&marked_source(CHUNK_BYTES), &[EIGHTH_TOKEN]),
+        second,
+    ]
+    .concat()
+}
+
+fn chunk_of(header_bits: u16, tokens: &[u8]) -> Vec<u8> {
+    let header = header_bits | u16::try_from(tokens.len() - 1).unwrap();
+    [&header.to_le_bytes(), tokens].concat()
+}
+
+fn harmless_chunk() -> Vec<u8> {
+    compressed(HARMLESS_SOURCE)[CHUNK_HEADER_AT..].to_vec()
+}
+
+fn chunks_the_format_does_not_define() -> [(&'static str, Vec<u8>); 9] {
+    const COMPRESSED: u16 = 0b1011 << 12;
+    const RAW: u16 = 0b0011 << 12;
+    let harmless = harmless_chunk();
+    let too_much = [&[0b1111_1110, b'a'][..], &[0xff, 0x0f]].concat();
+    [
+        (
+            "a chunk without its signature",
+            chunk_of(0b1101 << 12, &[0, b'a']),
+        ),
+        ("a stored chunk that is not full", chunk_of(RAW, &[0, b'a'])),
+        (
+            "a stored chunk the stream's end cuts",
+            [&(RAW | 0x0fff).to_le_bytes()[..], &[b' '; 100]].concat(),
+        ),
+        (
+            "a chunk that copies from the one before it",
+            chunk_of(COMPRESSED, &[0b0000_0001, 0, 0x50]),
+        ),
+        (
+            "a chunk that decompresses to more than its text may hold",
+            chunk_of(COMPRESSED, &too_much),
+        ),
+        (
+            "a chunk the stream's end cuts",
+            harmless[..harmless.len() - 3].to_vec(),
+        ),
+        (
+            "a copy the chunk's end cuts",
+            [
+                chunk_of(COMPRESSED, &[0b0000_0010, b'a', 0]),
+                harmless.clone(),
+            ]
+            .concat(),
+        ),
+        ("a header cut short", vec![0x35]),
+        (
+            "text behind zeros that are no chunk",
+            [vec![0; 5000], harmless.clone()].concat(),
+        ),
+    ]
+}
+
+#[test]
+fn a_vba_source_its_format_does_not_define_is_matched_as_far_as_it_goes_and_named() {
+    const REQUIREMENT: &str =
+        "A VBA Source Its Format Does Not Define Is Matched As Far As It Goes And Named";
+    let scans = MarkedScans::of("ole2-vba-undefined");
+    let of_the_first_chunk = in_both_forms(CHUNK_BYTES);
+    for (case, second) in chunks_the_format_does_not_define() {
+        let document = project_of_a_module_written_as(&first_chunk_then(&second));
+        let (names, limits) = scans.natively(&document);
+        assert_eq!(limits, ["damaged-structure"], "{REQUIREMENT}: {case}");
+        assert!(
+            of_the_first_chunk.iter().all(|name| names.contains(name)),
+            "{REQUIREMENT}: {case}: what lies before it is matched"
+        );
+    }
+    for (case, container, found) in [
+        (
+            "zeros behind the last chunk",
+            [
+                compressed_as(&marked_source(CHUNK_BYTES), &[EIGHTH_TOKEN]),
+                vec![0; 9000],
+            ]
+            .concat(),
+            CHUNK_BYTES,
+        ),
+        (
+            "a single zero behind the last chunk",
+            first_chunk_then(&[0]),
+            CHUNK_BYTES,
+        ),
+        (
+            "a chunk that is not full before the last",
+            [
+                compressed(&marked_source(85)),
+                compressed(&marked_source(CHUNK_BYTES)[85..])[CHUNK_HEADER_AT..].to_vec(),
+            ]
+            .concat(),
+            CHUNK_BYTES,
+        ),
+        ("nothing but zeros", vec![0; 6000], 0),
+    ] {
+        let (names, limits) = scans.natively(&project_of_a_module_written_as(&container));
+        assert_eq!(limits, Vec::<String>::new(), "{REQUIREMENT}: {case}");
+        assert!(
+            in_both_forms(found).iter().all(|name| names.contains(name)),
+            "{REQUIREMENT}: {case}: {names:?}"
+        );
+    }
+    let directory = dir_stream_naming_streams_at(&[("One", 0)]);
+    for (case, directory, expected) in [
+        (
+            "zeros behind a directory",
+            [compressed(&directory), vec![0; 100]].concat(),
+            whole(),
+        ),
+        (
+            "a directory with a chunk without its signature behind it",
+            [compressed(&directory), chunk_of(0b1101 << 12, &[0, 0])].concat(),
+            incomplete_for("damaged-structure"),
+        ),
+    ] {
+        let document = project_compiled_as(
+            &minimal_vba_project_stream(),
+            vec![
+                Node::stream("dir", &directory),
+                Node::stream("One", &compressed(HARMLESS_SOURCE)),
+            ],
+        );
+        let (names, limits) = scans.natively(&document);
+        assert_eq!(names, Vec::<String>::new());
+        assert_eq!(limits, expected.1, "{REQUIREMENT}: {case}");
+    }
 }

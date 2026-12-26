@@ -8,7 +8,10 @@
 mod instructions_a_unit;
 
 use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::vba_project::{CacheNumbers, compressed, vba_project_stream_caching};
+use acceptance::vba_project::{
+    CacheNumbers, ChunkForm, LastToken, compressed, compressed_as, dir_stream_naming_streams_at,
+    vba_project_stream_caching,
+};
 use acceptance::word_6_document::{WordVersion, macro_entry, macro_table, word_document_stream};
 use instructions_a_unit::{Shape, assert_a_unit_costs_what_it_stands_for};
 
@@ -37,6 +40,55 @@ fn project(shape: &'static str, caches: &[Vec<u8>], streams: &[Node]) -> Shape {
         named: shape,
         document: with(&<[u8]>::to_vec),
         the_same_objects_stored: with(&|cache| vec![0; cache.len()]),
+        least_share_of_what_a_unit_stands_for: LEAST_SHARE,
+    }
+}
+
+fn sources_the_reference_reads_otherwise() -> Vec<(&'static str, Vec<u8>)> {
+    let chunks_of = |chunk: &[u8]| [&[1][..], &chunk.repeat(100_000)].concat();
+    vec![
+        (
+            "a long source of stored chunks",
+            compressed_as(&letters(400_000), &[ChunkForm::Raw]),
+        ),
+        (
+            "a long source whose chunks end on their eighth token",
+            compressed_as(
+                &letters(400_000),
+                &[ChunkForm::EndingOnTokenOfItsGroup {
+                    token: 8,
+                    last: LastToken::Copy,
+                }],
+            ),
+        ),
+        ("a source of empty chunks", chunks_of(&[0, 0xb0, 0])),
+        (
+            "a source of chunks of a letter",
+            chunks_of(&[1, 0xb0, 0, b'a']),
+        ),
+        (
+            "a source before a long stretch of zeros",
+            [compressed(b"End Sub\r\n"), vec![0; 400_000]].concat(),
+        ),
+    ]
+}
+
+fn project_texts(shape: &'static str, source: &[u8]) -> Shape {
+    let directory = compressed(&dir_stream_naming_streams_at(&[("One", 0)]));
+    let with = |directory: &[u8]| {
+        ole2_document(&[Node::storage(
+            "VBA",
+            vec![
+                Node::stream("_VBA_PROJECT", &[]),
+                Node::stream("dir", directory),
+                Node::stream("One", source),
+            ],
+        )])
+    };
+    Shape {
+        named: shape,
+        document: with(&directory),
+        the_same_objects_stored: with(&vec![0; directory.len()]),
         least_share_of_what_a_unit_stands_for: LEAST_SHARE,
     }
 }
@@ -162,4 +214,22 @@ fn a_unit_of_work_on_the_modules_of_a_project_costs_what_it_stands_for() {
 #[test]
 fn a_unit_of_work_on_the_macros_of_a_word_6_document_costs_what_it_stands_for() {
     assert_a_unit_costs_what_it_stands_for("word-6-macro-cost", FILE_TYPES, &word_documents());
+}
+
+#[test]
+fn a_unit_of_work_on_a_source_read_in_two_ways_costs_what_it_stands_for() {
+    let sources = sources_the_reference_reads_otherwise();
+    let as_written: Vec<Shape> = sources
+        .iter()
+        .map(|(shape, source)| {
+            let one = Node::stream("One", source);
+            project(shape, &[cache_of(&[("One", 0)])], &[one])
+        })
+        .collect();
+    let in_the_text: Vec<Shape> = sources
+        .iter()
+        .map(|(shape, source)| project_texts(shape, source))
+        .collect();
+    assert_a_unit_costs_what_it_stands_for("office-two-readings", FILE_TYPES, &as_written);
+    assert_a_unit_costs_what_it_stands_for("office-two-texts", FILE_TYPES, &in_the_text);
 }

@@ -5,18 +5,18 @@ use debar_platform::input::InputError;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::GrowingRoom;
-use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{EntryIndex, EntryType, RawEntry, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::folders::PROJECT_DIRECTORY_STREAM;
 use crate::ole2::project_text::ModuleSource;
-use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
+use crate::ole2::project_text_reading::{ModuleStreams, ReadAs, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
+use crate::ole2::source_decompression::SourceReading;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::visited::Visited;
 
 const MAP_ENTRY_BYTES: u64 = 128;
-const BYTES_COUNTED_FOR_OPENING_A_STREAM: u64 = 64;
+pub const BYTES_COUNTED_FOR_OPENING_A_STREAM: u64 = 64;
 
 pub enum StreamsToLookIn<'v> {
     EveryFolder,
@@ -39,13 +39,14 @@ pub struct ProjectsOfAFolder {
     pub texts: ProjectTexts,
 }
 
-type ModuleGiven = (Decoding, Option<Folder>, String, u32, u16);
+type ModuleGiven = (ReadAs, Option<Folder>, String, u32, u16);
 
 #[derive(Default)]
 pub struct ProjectsLeftOut {
     waiting: VecDeque<(ProjectLeftOut, ProjectTexts)>,
     given: BTreeMap<ModuleGiven, Folder>,
     bytes_that_may_be_read: u64,
+    bytes_that_may_be_read_as_the_format_defines: u64,
     streams: BTreeMap<String, BTreeSet<(Folder, StreamChain)>>,
     held: Option<GrowingRoom>,
 }
@@ -171,6 +172,7 @@ impl ProjectsLeftOut {
             streams,
             given: BTreeMap::new(),
             bytes_that_may_be_read,
+            bytes_that_may_be_read_as_the_format_defines: bytes_that_may_be_read,
             held: Some(names),
         })
     }
@@ -194,13 +196,13 @@ impl ProjectsLeftOut {
     pub const fn modules_of<'p, 'o>(
         &'p mut self,
         folder: Folder,
-        decoding: Decoding,
+        read_as: ReadAs,
         sectors: &'p Sectors<'o>,
     ) -> ModulesOfProjectsLeftOut<'p, 'o> {
         ModulesOfProjectsLeftOut {
             projects: self,
             folder,
-            decoding,
+            read_as,
             sectors,
             a_stream_is_nowhere: false,
             a_stream_is_in_another_text: false,
@@ -211,7 +213,7 @@ impl ProjectsLeftOut {
 pub struct ModulesOfProjectsLeftOut<'p, 'o> {
     projects: &'p mut ProjectsLeftOut,
     folder: Folder,
-    decoding: Decoding,
+    read_as: ReadAs,
     sectors: &'p Sectors<'o>,
     a_stream_is_nowhere: bool,
     a_stream_is_in_another_text: bool,
@@ -230,7 +232,7 @@ impl ModulesOfProjectsLeftOut<'_, '_> {
         let name = source.stream_name.clone();
         let bytes = u64::try_from(name.capacity()).unwrap_or(u64::MAX);
         match self.projects.given.entry((
-            self.decoding,
+            self.read_as,
             within,
             name,
             source.offset,
@@ -285,12 +287,15 @@ impl ModuleStreams for ModulesOfProjectsLeftOut<'_, '_> {
         Ok(StreamsOfAModule::Every(found.into_iter().collect()))
     }
 
-    fn may_be_read(&mut self, bytes: u64) -> bool {
-        let left = self
-            .projects
-            .bytes_that_may_be_read
-            .checked_sub(bytes.max(BYTES_COUNTED_FOR_OPENING_A_STREAM));
-        self.projects.bytes_that_may_be_read = left.unwrap_or(0);
+    fn may_be_read(&mut self, _chain: StreamChain, bytes: u64, sources: SourceReading) -> bool {
+        let allowed = match sources {
+            SourceReading::AsTheReference => &mut self.projects.bytes_that_may_be_read,
+            SourceReading::AsTheFormatDefines => {
+                &mut self.projects.bytes_that_may_be_read_as_the_format_defines
+            }
+        };
+        let left = allowed.checked_sub(bytes.max(BYTES_COUNTED_FOR_OPENING_A_STREAM));
+        *allowed = left.unwrap_or(0);
         left.is_some()
     }
 }
