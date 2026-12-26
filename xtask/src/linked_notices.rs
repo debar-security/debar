@@ -10,7 +10,9 @@ use crate::workspace::MetadataError;
 
 pub const TEXTS_THEIR_CRATES_LACK: &str = "licence-texts.toml";
 const LICENCE_TEXTS: [&str; 4] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE"];
-const OTHER_NOTICES: [&str; 3] = ["NOTICE", "COPYRIGHT", "THIRD-PARTY-NOTICES"];
+const OTHER_NOTICES: [&str; 3] = ["NOTICE", "COPYRIGHT", NOTICES_OF_CODE_TAKEN_OVER];
+const NOTICES_OF_CODE_TAKEN_OVER: &str = "THIRD-PARTY-NOTICES";
+const SOURCE_FILES: &str = "src/";
 const SOURCE_CODE: &str = "rs";
 const RULE: &str =
     "================================================================================";
@@ -21,6 +23,9 @@ pub enum NoticeError {
     EntryIncomplete(String),
     NoLicenceText(String),
     EntryOfNoCrateWithoutText(String),
+    EntryOfNoLinkedCrate(String),
+    NoticeOfNoFile(String),
+    NoticeOfAFileThatIsGone { notice: String, file: String },
     NoTextIn { entry: String, named: String },
     UnknownCrate(String),
     Folder { path: PathBuf, reason: String },
@@ -35,7 +40,7 @@ impl fmt::Display for NoticeError {
             }
             Self::EntryIncomplete(entry) => write!(
                 formatter,
-                "the entry of {entry} in {TEXTS_THEIR_CRATES_LACK} must fill in `name`, `version`, `reason` and one of `as-in` and `text`"
+                "the entry of {entry} in {TEXTS_THEIR_CRATES_LACK} must fill in `name`, `version`, `reason` and one of `as-in`, `text` and `text-beside-its-own`"
             ),
             Self::NoLicenceText(linked) => write!(
                 formatter,
@@ -44,6 +49,18 @@ impl fmt::Display for NoticeError {
             Self::EntryOfNoCrateWithoutText(entry) => write!(
                 formatter,
                 "{TEXTS_THEIR_CRATES_LACK} lists {entry}, which is not linked or has a licence text of its own; remove the entry"
+            ),
+            Self::EntryOfNoLinkedCrate(entry) => write!(
+                formatter,
+                "{TEXTS_THEIR_CRATES_LACK} gives {entry} a text beside its own, and no crate of that name and version is linked; look whether the linked version still lacks it"
+            ),
+            Self::NoticeOfNoFile(notice) => write!(
+                formatter,
+                "{notice} names no file of its crate; name each file that holds what was taken over, as in {SOURCE_FILES}a_file.rs"
+            ),
+            Self::NoticeOfAFileThatIsGone { notice, file } => write!(
+                formatter,
+                "{notice} is for {file}, which its crate does not have; name the files that now hold what was taken over, or remove the notice with the last of them"
             ),
             Self::NoTextIn { entry, named } => write!(
                 formatter,
@@ -102,6 +119,7 @@ struct Entry {
 enum EntryText {
     AsIn(String),
     Given(String),
+    BesideItsOwn(String),
 }
 
 pub fn notices_of_what_is_linked(
@@ -113,11 +131,8 @@ pub fn notices_of_what_is_linked(
     let mut said = Vec::new();
     for entry in entries(list)? {
         let notices = match &entry.text {
-            EntryText::Given(text) => vec![Notice {
-                file: TEXTS_THEIR_CRATES_LACK.to_owned(),
-                text: tidy(text),
-                is_a_licence_text: true,
-            }],
+            EntryText::Given(text) => vec![text_of_an_entry(text, true)],
+            EntryText::BesideItsOwn(text) => vec![text_of_an_entry(text, false)],
             EntryText::AsIn(named) => linked
                 .iter()
                 .find(|linked| linked.name == *named && linked.has_a_licence_text())
@@ -127,13 +142,17 @@ pub fn notices_of_what_is_linked(
                     named: named.clone(),
                 })?,
         };
-        let without = linked
+        let of_the_entry = linked
             .iter_mut()
-            .find(|linked| {
-                linked.published && linked.title() == entry.title && !linked.has_a_licence_text()
-            })
-            .ok_or_else(|| NoticeError::EntryOfNoCrateWithoutText(entry.title.clone()))?;
-        without.notices.extend(notices);
+            .find(|linked| linked.published && linked.title() == entry.title);
+        let lacking = match entry.text {
+            EntryText::BesideItsOwn(_) => of_the_entry
+                .ok_or_else(|| NoticeError::EntryOfNoLinkedCrate(entry.title.clone()))?,
+            EntryText::AsIn(_) | EntryText::Given(_) => of_the_entry
+                .filter(|linked| !linked.has_a_licence_text())
+                .ok_or_else(|| NoticeError::EntryOfNoCrateWithoutText(entry.title.clone()))?,
+        };
+        lacking.notices.extend(notices);
         said.push(format!("{}: {}", entry.title, entry.reason));
     }
     if let Some(without) = linked
@@ -143,6 +162,14 @@ pub fn notices_of_what_is_linked(
         return Err(NoticeError::NoLicenceText(without.title()));
     }
     Ok(written(&linked, &said))
+}
+
+fn text_of_an_entry(text: &str, is_a_licence_text: bool) -> Notice {
+    Notice {
+        file: TEXTS_THEIR_CRATES_LACK.to_owned(),
+        text: tidy(text),
+        is_a_licence_text,
+    }
 }
 
 fn written(linked: &[Linked], said: &[String]) -> String {
@@ -223,7 +250,7 @@ fn linked_crates(tree: &str, metadata: &str) -> Result<Vec<Linked>, NoticeError>
                 .ok_or(MetadataError::MissingField("manifest_path"))?;
             let said =
                 |name, not_stated: &str| field(package, name).unwrap_or(not_stated).to_owned();
-            Ok(Linked {
+            let linked = Linked {
                 name: name.to_owned(),
                 version: version.to_owned(),
                 licence: said("license", "licence not stated"),
@@ -232,9 +259,39 @@ fn linked_crates(tree: &str, metadata: &str) -> Result<Vec<Linked>, NoticeError>
                     .get("source")
                     .is_some_and(|source| !source.is_null()),
                 notices: notices_under(folder)?,
-            })
+            };
+            if !linked.published {
+                refuse_a_notice_of_no_file_there(&linked, folder)?;
+            }
+            Ok(linked)
         })
         .collect()
+}
+
+fn refuse_a_notice_of_no_file_there(own: &Linked, folder: &Path) -> Result<(), NoticeError> {
+    let taken_over = own
+        .notices
+        .iter()
+        .filter(|notice| is_named_for(&notice.file, &[NOTICES_OF_CODE_TAKEN_OVER]));
+    for notice in taken_over {
+        let title = format!("{} ({})", own.title(), notice.file);
+        let named: Vec<&str> = notice
+            .text
+            .split(|character: char| character.is_whitespace() || "(),:;`".contains(character))
+            .map(|word| word.trim_end_matches('.'))
+            .filter(|word| word.starts_with(SOURCE_FILES))
+            .collect();
+        if named.is_empty() {
+            return Err(NoticeError::NoticeOfNoFile(title));
+        }
+        if let Some(gone) = named.iter().find(|file| !folder.join(file).is_file()) {
+            return Err(NoticeError::NoticeOfAFileThatIsGone {
+                notice: title,
+                file: (*gone).to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn field<'a>(package: &'a Value, name: &str) -> Option<&'a str> {
@@ -318,9 +375,14 @@ fn entries(list: &str) -> Result<Vec<Entry>, NoticeError> {
                 filled("version").unwrap_or_default()
             );
             let incomplete = || NoticeError::EntryIncomplete(title.clone());
-            let text = match (filled("as-in"), filled("text")) {
-                (Some(named), None) => EntryText::AsIn(named),
-                (None, Some(text)) => EntryText::Given(text),
+            let text = match (
+                filled("as-in"),
+                filled("text"),
+                filled("text-beside-its-own"),
+            ) {
+                (Some(named), None, None) => EntryText::AsIn(named),
+                (None, Some(text), None) => EntryText::Given(text),
+                (None, None, Some(text)) => EntryText::BesideItsOwn(text),
                 _ => return Err(incomplete()),
             };
             filled("name")

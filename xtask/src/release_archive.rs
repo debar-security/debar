@@ -317,7 +317,7 @@ fn released_version(metadata: &str) -> Result<String, ArchiveError> {
     }
 }
 
-fn linked_notices(source: &Path, metadata: &str) -> Result<String, ArchiveError> {
+pub fn linked_notices(source: &Path, metadata: &str) -> Result<String, ArchiveError> {
     let mut tree = cargo(source);
     tree.args([
         "tree",

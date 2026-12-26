@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use xtask::linked_notices::{NoticeError, notices_of_what_is_linked};
-use xtask::release_archive::{ArchiveError, archive_name, path_remappings};
+use xtask::release_archive::{ArchiveError, archive_name, linked_notices, path_remappings};
 
 const VERSION: &str = "1.2.3";
 const PROGRAMS: [(&str, &str, &str); 2] = [
@@ -293,7 +293,7 @@ fn an_archive_holds_the_notices_of_what_is_linked_into_its_programs() {
     let checkout = Checkout::new(&folder.join("checkout"));
     write(
         &checkout.root.join("crates/compiler/THIRD-PARTY-NOTICES"),
-        "a table taken from elsewhere\n",
+        "src/main.rs holds a table taken from elsewhere\n",
     );
     write(
         &checkout.root.join("crates/compiler/src/licence.rs"),
@@ -489,6 +489,88 @@ fn a_notice_alone_is_no_licence_text_and_an_entry_is_for_one_version() {
         notices.contains("a notice") && notices.contains("its text"),
         "{notices}"
     );
+}
+
+#[test]
+fn a_notice_can_stand_beside_the_licence_text_of_a_crate() {
+    let entry = "[[crate]]\nname = \"linked\"\nversion = \"1.0.0\"\nreason = \"left out\"\ntext-beside-its-own = \"of what it took over\"\n";
+    let whole = Published::holding("beside", &[("LICENSE", "of the crate")]);
+    let notices = whole
+        .notices(entry)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        notices.contains("of the crate") && notices.contains("of what it took over"),
+        "{notices}"
+    );
+
+    let without = Published::holding("beside-nothing", &[]);
+    assert_eq!(
+        without.notices(entry),
+        Err(NoticeError::NoLicenceText("linked 1.0.0".to_owned()))
+    );
+    assert_eq!(
+        whole.notices(&entry.replace("1.0.0", "0.9.0")),
+        Err(NoticeError::EntryOfNoLinkedCrate("linked 0.9.0".to_owned()))
+    );
+}
+
+#[test]
+fn a_notice_of_debars_own_crate_names_the_files_it_is_for_and_they_are_there() {
+    let notices_of = |name: &str, notice: &str| {
+        let folder = new_directory(name);
+        write(&folder.join("src/taken_over.rs"), "");
+        write(&folder.join("THIRD-PARTY-NOTICES"), notice);
+        let metadata = format!(
+            r#"{{"packages": [{{"name": "own", "version": "1.0.0", "source": null,
+                "manifest_path": "{}/Cargo.toml"}}]}}"#,
+            folder.display()
+        );
+        notices_of_what_is_linked("own v1.0.0\n", &metadata, "")
+    };
+    let named = "The tables (src/taken_over.rs) are those\nof src/taken_over.rs.";
+    assert!(notices_of("own-files-there", named).is_ok_and(|notices| notices.contains(named)));
+    assert_eq!(
+        notices_of("own-file-gone", "src/taken_over.rs and\nsrc/gone.rs, too"),
+        Err(NoticeError::NoticeOfAFileThatIsGone {
+            notice: "own 1.0.0 (THIRD-PARTY-NOTICES)".to_owned(),
+            file: "src/gone.rs".to_owned(),
+        })
+    );
+    assert_eq!(
+        notices_of("own-file-not-named", "taken_over.rs is of another project"),
+        Err(NoticeError::NoticeOfNoFile(
+            "own 1.0.0 (THIRD-PARTY-NOTICES)".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn every_notice_in_debars_own_crates_is_among_those_an_archive_holds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let metadata = run(
+        &root,
+        "cargo",
+        &["metadata", "--format-version", "1", "--locked"],
+    );
+    let written = linked_notices(&root, &metadata).unwrap_or_else(|error| panic!("{error}"));
+    let files = run(&root, "git", &["ls-files", "crates", ":!*.rs"]);
+    let notices: Vec<&str> = files
+        .lines()
+        .filter(|file| {
+            let name = file.rsplit('/').next().unwrap_or(file).to_lowercase();
+            ["notice", "licen", "copying", "copyright", "third"]
+                .iter()
+                .any(|word| name.contains(word))
+        })
+        .collect();
+    assert!(!notices.is_empty(), "the crates hold no notice");
+    for file in notices {
+        let text = String::from_utf8_lossy(&read(&root.join(file))).into_owned();
+        assert!(
+            written.contains(text.trim()),
+            "an archive would not hold {file}"
+        );
+    }
 }
 
 #[test]

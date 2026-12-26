@@ -53,6 +53,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | say or assume anything about how a reference scanner behaves | That format's notes in `study/`. If the answer is not there, ask the `signature-expert` agent, which reads the reference and writes the answer down. Never answer from memory (Constitution §5) |
 | write code that parses, unpacks or normalises scanned content | Constitution §2, §8 and §9, and that format's notes in `study/` on what a signature observes there |
 | add a crate or raise a dependency's version | "Depend with care" in `CODING-GUIDELINES.md`, then "Raising a version, or adding a crate" in `architecture-overview/dependency-audits.md` |
+| take code or a table over from another project, into a released crate | Its licence, which must be on the list in "Depend with care" in `CODING-GUIDELINES.md`; its notice, naming the files that hold it as `src/…`, goes into the crate's `THIRD-PARTY-NOTICES` in the same change |
 | open a file, map memory, open a socket or read the clock | Constitution §9. Ask the platform layer for it |
 | write a committed file that mentions a reference scanner | Constitution §4. A committed file may name its signature format as supported and the surface Debar is compatible with (commands, parameters, protocol messages, configuration options, output). How it works inside goes in `study/` |
 | start a piece of work | `architecture-overview/ROADMAP.md` for where it sits, and `PRODUCT.md` and `specs/` for what is already settled |

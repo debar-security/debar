@@ -2,7 +2,7 @@
 
 A release is one archive per architecture, `debar-vX.Y.Z-linux-amd64.tar.gz` and `debar-vX.Y.Z-linux-arm64.tar.gz`, and `SHA256SUMS`, their digests. This page says where a release runs. It also says how to check that a download is whole, that the project's own release workflow built it for the version it names, and, without trusting that workflow, that it follows from the source.
 
-An archive holds `debar`, the `debar-compiler` that `debar update` runs beside it, Debar's licence (`COPYING`), and the licences and notices of what is linked into the two programs (`THIRD-PARTY-NOTICES` and `RUST-STANDARD-LIBRARY-NOTICES.html`). `debar --version` says which release a program is from.
+An archive holds `debar`, the `debar-compiler` that `debar update` runs beside it, Debar's licence (`COPYING`), and the licences and notices of what the two programs hold of others: the linked crates and what Debar's own code took over (`THIRD-PARTY-NOTICES`), and Rust's standard library (`RUST-STANDARD-LIBRARY-NOTICES.html`). `debar --version` says which release a program is from.
 
 ## The systems it runs on
 
@@ -59,7 +59,7 @@ The task builds a copy of the commit that it takes out of git itself, so a chang
 
 The programs name the folders they were built from as `/debar` and `/dependencies`, so they tell nothing about the machine that built them, and the archive's files carry the time of the commit, no owner's name and fixed permissions.
 
-The notices are made from the same locked dependencies when the archive is built. The build stops when a linked crate brings no licence text and `licence-texts.toml` does not say where its text is, and when a program would need a newer glibc than this page names.
+The notices are made from the same locked dependencies when the archive is built. The build stops when a linked crate brings no licence text and `licence-texts.toml` does not say where its text is, when a notice of Debar's own crates is for a file that is gone, and when a program would need a newer glibc than this page names.
 
 Before a release is drafted, its workflow builds each archive a second time, on another machine, later, in another folder and with another number of processors at work, and stops when a single byte differs. The same check runs every night on `main`.
 
