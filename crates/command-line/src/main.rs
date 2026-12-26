@@ -73,8 +73,8 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
   was, 2 when it finished with warnings: it published the new image but a step after the\n\
   publishing rename failed, a mirror failed and a later one served the update, or the new image\n\
-  lacks an own database the one before it had (the image is published or found current; each\n\
-  warning says what happened), 3 when every mirror asked to be retried later (nothing is taken\n\
+  lacks, or may lack, an own database the one before it had (the image is published or found\n\
+  current; each warning says what happened), 3 when every mirror asked to be retried later (nothing is taken\n\
   and the current image stays; each mirror is left alone until the time it named), 4 when the\n\
   options or settings are refused, and 5 when what the update did cannot be written to standard\n\
   output, after it was done.";
