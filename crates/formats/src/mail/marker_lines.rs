@@ -13,7 +13,7 @@ const BINHEX_SIMILARITY: i32 = 90;
 const WORK_OF_COMPARING_A_BYTE_WITH_THE_NOTICE_IN_BYTES: usize = 128;
 
 pub fn may_be_a_marker(text: &[u8]) -> bool {
-    names_an_encoding(text) || contains(text, BINHEX_NAME) || starts_yenc_data(text)
+    names_an_encoding(text) || names_binhex(text) || starts_yenc_data(text)
 }
 
 pub fn names_an_encoding(text: &[u8]) -> bool {
@@ -24,8 +24,12 @@ pub fn starts_yenc_data(text: &[u8]) -> bool {
     text.starts_with(YENC_BEGIN)
 }
 
+pub fn names_binhex(text: &[u8]) -> bool {
+    contains(text, BINHEX_NAME)
+}
+
 pub fn is_a_binhex_notice(object: &Object<'_>, text: &[u8]) -> Result<bool, InputError> {
-    if !contains(text, BINHEX_NAME) {
+    if !names_binhex(text) {
         return Ok(false);
     }
     let work = text

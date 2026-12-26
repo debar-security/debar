@@ -41,7 +41,7 @@ What a scan finds inside an LHA or LZH archive, and how each file in it is teste
 ## What An LHA Holds Beside Its Files' Own Bytes Is Scanned
 
 - A comment, and every other header extension or field whose contents Debar does not read, is scanned.
-- Bytes that are in no file and in no header are not named when they stand behind the end mark, no file follows them and they hold no method mark that one such change would make whole, with a header level behind it.
+- Bytes that are in no file and in no header are not named when they stand behind the end mark, no file follows them and they hold no method mark that one such change would make whole, with a header level behind it. What stands there in a format Debar knows is scanned or named (`specs/content-behind-an-end.lazyspec.md`).
 - Bytes that a file's packed size holds behind the file's data name `bytes-in-use` with the cause `not-accounted-for`, unless they repeat one byte or are one or two behind compressed data.
 
 ## An LHA File A Limit Refuses Is Named

@@ -7,6 +7,7 @@ use crate::egg::records::{
     UNIX_INFORMATION, WINDOWS_INFORMATION, block_at, bytes_at, bytes_that_must_follow,
     field_head_at, file_head_at, holds, magic_at,
 };
+use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::unread_bytes::{Ahead, FoundMark, Position};
@@ -112,11 +113,33 @@ impl Place {
 }
 
 pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputError> {
+    Ok(match walked_from(archive, from)? {
+        Walked::AStep(step) => Some(step),
+        Walked::ToTheEnd(_) => None,
+    })
+}
+
+pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    let mut place = Place::THE_START;
+    loop {
+        match walked_from(archive, place)? {
+            Walked::AStep(step) => place = step.next,
+            Walked::ToTheEnd(last) => return Ok(vec![last.position.read_up_to()]),
+        }
+    }
+}
+
+enum Walked {
+    AStep(Step),
+    ToTheEnd(Place),
+}
+
+fn walked_from(archive: &Object<'_>, from: Place) -> Result<Walked, InputError> {
     let mut place = from;
     loop {
         let (stated, next) = match place.position.ahead(archive)? {
             Ahead::ARecord(position) => match record(archive, place.to(position))? {
-                Read::Stated(step) => return Ok(Some(step)),
+                Read::Stated(step) => return Ok(Walked::AStep(step)),
                 Read::OnlyStructure(next) => {
                     place = next;
                     continue;
@@ -134,9 +157,9 @@ pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputE
                 (Stated::Unreadable(unread), place.at_a_mark(found))
             }
             Ahead::NoRecord { unread, next } => (Stated::Unreadable(unread), place.to(next)),
-            Ahead::Nothing => return Ok(None),
+            Ahead::Nothing => return Ok(Walked::ToTheEnd(place)),
         };
-        return Ok(Some(Step { stated, next }));
+        return Ok(Walked::AStep(Step { stated, next }));
     }
 }
 

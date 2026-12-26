@@ -274,7 +274,7 @@ fn objects_found_in<T: Searchable + ?Sized>(
         ) else {
             break;
         };
-        read_object(text, found.table, index, found.signs);
+        let _ = read_object(text, found.table, index, found.signs);
         if text.refused() {
             break;
         }

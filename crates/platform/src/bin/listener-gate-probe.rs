@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 
+use debar_platform::standard_streams::say_if_anyone_listens;
+
 const NOT_UNDERSTOOD: u8 = 2;
 
 #[cfg(target_os = "linux")]
@@ -23,7 +25,7 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            say_if_anyone_listens(&error);
             linux::report_which_passed_descriptors_are_open();
             ExitCode::FAILURE
         }
@@ -44,6 +46,7 @@ mod linux {
     use std::time::Duration;
 
     use debar_platform::listener::{AcceptError, Deadline, Listener, SocketMode};
+    use debar_platform::standard_streams::say_if_anyone_listens;
 
     const REPLY_TIME: Duration = Duration::from_secs(30);
     const BACKLOG: NonZeroU32 = NonZeroU32::new(4).unwrap();
@@ -51,7 +54,7 @@ mod linux {
 
     pub(super) fn accept_on_each_passed_listener() -> Result<(), String> {
         let listeners = Listener::passed_in().map_err(|error| error.to_string())?;
-        eprintln!("taken {}", listeners.len());
+        say_if_anyone_listens(&format!("taken {}", listeners.len()));
         for (index, listener) in listeners.iter().enumerate() {
             let mut connection = listener.accept().map_err(|error| error.to_string())?;
             let greeting = format!("accepted by passed listener {index}\n");
@@ -60,7 +63,7 @@ mod linux {
                 .map_err(|error| error.to_string())?;
         }
         let again = Listener::passed_in().map_err(|error| error.to_string())?;
-        eprintln!("taken again {}", again.len());
+        say_if_anyone_listens(&format!("taken again {}", again.len()));
         Ok(())
     }
 
@@ -81,13 +84,13 @@ mod linux {
             filling.push(file);
         }
         match listener.accept() {
-            Err(AcceptError::OutOfResources(_)) => eprintln!("out of resources"),
+            Err(AcceptError::OutOfResources(_)) => say_if_anyone_listens("out of resources"),
             Err(other) => return Err(format!("expected out of resources, got {other}")),
             Ok(_) => return Err("accepted with no descriptor left".to_owned()),
         }
         drop(filling);
         listener.accept().map_err(|error| error.to_string())?;
-        eprintln!("accepted once descriptors were free");
+        say_if_anyone_listens("accepted once descriptors were free");
         Ok(())
     }
 
@@ -102,7 +105,7 @@ mod linux {
         let mode = SocketMode::new(0o666).ok_or("no mode")?;
         let listener = Listener::on_local_path(Path::new(path), mode, BACKLOG)
             .map_err(|error| error.to_string())?;
-        eprintln!("listening");
+        say_if_anyone_listens("listening");
         listener
             .accept()
             .map(drop)
@@ -111,14 +114,14 @@ mod linux {
 
     pub(super) fn report_which_passed_descriptors_are_open() {
         match Listener::passed_in() {
-            Ok(again) => eprintln!("asked again: took {}", again.len()),
-            Err(error) => eprintln!("asked again: {error}"),
+            Ok(again) => say_if_anyone_listens(&format!("asked again: took {}", again.len())),
+            Err(error) => say_if_anyone_listens(&format!("asked again: {error}")),
         }
         for descriptor in PASSED_DESCRIPTORS_REPORTED {
             let open = Path::new(&format!("/proc/self/fd/{descriptor}"))
                 .symlink_metadata()
                 .is_ok();
-            eprintln!("descriptor {descriptor} open: {open}");
+            say_if_anyone_listens(&format!("descriptor {descriptor} open: {open}"));
         }
     }
 }

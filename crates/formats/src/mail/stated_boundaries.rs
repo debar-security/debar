@@ -1,0 +1,216 @@
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ops::Bound;
+
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
+
+const BYTES_HELD_BESIDE_A_BOUNDARY: usize = 12 * size_of::<Vec<u8>>();
+const COPIES_HELD_OF_A_BOUNDARY: usize = 3;
+const BOUNDARIES_ALL_COMPARED: usize = 4;
+const WORK_OF_A_COMPARISON_IN_BYTES: usize = 6;
+const BYTES_COMPARED_FOR_ONE: usize = 8;
+
+type Place = usize;
+
+#[derive(Debug)]
+pub struct Boundaries {
+    stated: Vec<Vec<u8>>,
+    in_lower_case: BTreeMap<Vec<u8>, Place>,
+    written_in_another_case: BTreeMap<Vec<u8>, Place>,
+    after_their_dashes: BTreeMap<(Vec<u8>, usize), Place>,
+    room: GrowingRoom,
+    any_did_not_fit: bool,
+    work_in_bytes: Cell<usize>,
+}
+
+impl Boundaries {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            stated: Vec::new(),
+            in_lower_case: BTreeMap::new(),
+            written_in_another_case: BTreeMap::new(),
+            after_their_dashes: BTreeMap::new(),
+            room: memory.growing_room(),
+            any_did_not_fit: false,
+            work_in_bytes: Cell::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn all(&self) -> &[Vec<u8>] {
+        &self.stated
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.stated.is_empty()
+    }
+
+    pub fn hold_an_empty_one(&self) -> bool {
+        self.stated.iter().any(Vec::is_empty)
+    }
+
+    pub const fn any_did_not_fit(&self) -> bool {
+        self.any_did_not_fit
+    }
+
+    pub fn get(&self, place: Place) -> &[u8] {
+        self.stated.get(place).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn take_work_in_bytes(&self) -> usize {
+        self.work_in_bytes.take()
+    }
+
+    fn looks_up(&self, text: &[u8]) {
+        let steps = usize::try_from(self.stated.len().checked_ilog2().unwrap_or(0)).unwrap_or(0);
+        self.compares(steps.saturating_add(2), text.len());
+    }
+
+    pub fn compares(&self, comparisons: usize, length: usize) {
+        let each =
+            WORK_OF_A_COMPARISON_IN_BYTES.saturating_add(length.div_euclid(BYTES_COMPARED_FOR_ONE));
+        self.work_in_bytes.set(
+            self.work_in_bytes
+                .get()
+                .saturating_add(comparisons.saturating_mul(each)),
+        );
+    }
+
+    pub fn add(&mut self, boundary: Vec<u8>) {
+        if self.any_did_not_fit {
+            return;
+        }
+        let lower = boundary.to_ascii_lowercase();
+        self.looks_up(&lower);
+        let known = self.in_lower_case.get(&lower).copied();
+        if known.is_some_and(|known| self.get(known) == boundary)
+            || self.written_in_another_case.contains_key(&boundary)
+        {
+            return;
+        }
+        let bytes = boundary
+            .capacity()
+            .saturating_mul(COPIES_HELD_OF_A_BOUNDARY)
+            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY);
+        if !self.room.grown_by(u64::try_from(bytes).unwrap_or(u64::MAX)) {
+            self.any_did_not_fit = true;
+            return;
+        }
+        let place = self.stated.len();
+        let dashes = dashes_at_the_start_of(&lower);
+        if dashes > 0 {
+            let after = lower.get(dashes..).unwrap_or_default().to_vec();
+            self.after_their_dashes.insert((after, dashes), place);
+        }
+        if let Some(known) = known {
+            self.written_in_another_case
+                .insert(self.get(known).to_vec(), known);
+        }
+        self.in_lower_case.insert(lower, place);
+        self.stated.push(boundary);
+    }
+
+    pub fn that_may_delimit(&self, line: &[u8], cut: bool) -> impl Iterator<Item = Place> {
+        let all_are_compared = self.stated.len() <= BOUNDARIES_ALL_COMPARED;
+        let every_one = if all_are_compared {
+            0..self.stated.len()
+        } else {
+            0..0
+        };
+        let looked_up = if all_are_compared {
+            Vec::new()
+        } else {
+            self.looked_up_for(line, cut)
+        };
+        every_one.chain(looked_up)
+    }
+
+    fn looked_up_for(&self, line: &[u8], cut: bool) -> Vec<Place> {
+        let lower = line.to_ascii_lowercase();
+        let mut found = Vec::new();
+        self.written_as(b"", b"", &mut found);
+        if let (Some(named), Some(written)) = (lower.strip_prefix(b"--"), line.get(2..)) {
+            self.written_as(named, written, &mut found);
+            if let (Some(closed), Some(written)) =
+                (named.strip_suffix(b"--"), written.strip_suffix(b"--"))
+            {
+                self.written_as(closed, written, &mut found);
+            }
+            found.extend(self.longest_that_starts(named));
+            if cut {
+                self.started_by(named, written, &mut found);
+            }
+        }
+        if lower.first() == Some(&b'-') {
+            let after_one = lower.get(1..).unwrap_or_default();
+            self.written_as(after_one, line.get(1..).unwrap_or_default(), &mut found);
+            let after_two = lower.get(2..).unwrap_or_default();
+            let dashes = dashes_at_the_start_of(after_two);
+            let after_dashes = after_two.get(dashes..).unwrap_or_default();
+            let written = line
+                .get(2_usize.saturating_add(dashes)..)
+                .unwrap_or_default();
+            self.written_as(after_dashes, written, &mut found);
+            if dashes > 0 && !self.after_their_dashes.is_empty() {
+                self.looks_up(after_dashes);
+                let after_dashes = after_dashes.to_vec();
+                found.extend(
+                    self.after_their_dashes
+                        .range((after_dashes.clone(), 0)..=(after_dashes, dashes))
+                        .next_back()
+                        .map(|(_, place)| *place),
+                );
+            }
+        }
+        found
+    }
+
+    fn written_as(&self, lower: &[u8], written: &[u8], found: &mut Vec<Place>) {
+        self.looks_up(lower);
+        found.extend(self.in_lower_case.get(lower).copied());
+        if !self.written_in_another_case.is_empty() {
+            self.looks_up(written);
+            found.extend(self.written_in_another_case.get(written).copied());
+        }
+    }
+
+    fn longest_that_starts(&self, named: &[u8]) -> Option<Place> {
+        let mut start = named;
+        loop {
+            self.looks_up(start);
+            let (last_before, place) = self
+                .in_lower_case
+                .range::<[u8], _>((Bound::Unbounded, Bound::Included(start)))
+                .next_back()?;
+            let shared = last_before
+                .iter()
+                .zip(start)
+                .take_while(|(one, other)| one == other)
+                .count();
+            self.compares(4, shared);
+            if shared == last_before.len() {
+                return Some(*place);
+            }
+            start = start.get(..shared)?;
+        }
+    }
+
+    fn started_by(&self, lower: &[u8], written: &[u8], found: &mut Vec<Place>) {
+        for (index, start) in [
+            (&self.in_lower_case, lower),
+            (&self.written_in_another_case, written),
+        ] {
+            for (_, place) in index
+                .range::<[u8], _>((Bound::Included(start), Bound::Unbounded))
+                .take_while(|(boundary, _)| boundary.starts_with(start))
+            {
+                self.compares(1, start.len());
+                found.push(*place);
+            }
+        }
+    }
+}
+
+fn dashes_at_the_start_of(text: &[u8]) -> usize {
+    text.iter().take_while(|byte| **byte == b'-').count()
+}

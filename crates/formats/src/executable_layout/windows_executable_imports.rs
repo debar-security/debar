@@ -1,6 +1,8 @@
 mod ordinal_names;
 
-use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, SetupWork, WorkMeter};
+use debar_matching::{
+    DigestNeed, DigestsInProgress, ImportWork, ObjectDigests, SetupWork, WorkMeter,
+};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::address_index::AddressIndex;
@@ -151,7 +153,7 @@ impl ImportsRead<'_, '_> {
             self.functions_left = left;
             at = at.saturating_add(FUNCTION_BYTES);
             self.work
-                .charge_setup_within_the_budget(SetupWork::ExecutableImport)?;
+                .charge_setup_within_the_budget(SetupWork::ExecutableImports(ImportWork::Listed))?;
             if function & BY_ORDINAL != 0 {
                 let ordinal = u16::try_from(function & u32::from(u16::MAX)).unwrap_or(u16::MAX);
                 match name_of_ordinal(ordinals, ordinal) {
@@ -182,7 +184,7 @@ impl ImportsRead<'_, '_> {
 
     fn library_name(&mut self, library: &Library) -> Result<Option<Vec<u8>>, InputError> {
         self.work
-            .charge_setup_within_the_budget(SetupWork::ExecutableImport)?;
+            .charge_setup_within_the_budget(SetupWork::ExecutableImports(ImportWork::Listed))?;
         let Some(at) = self.addresses.file_offset(library.name).map(u64::from) else {
             return Ok(None);
         };
@@ -245,10 +247,10 @@ impl ImportText {
 
     fn digest_what_waits(&mut self) -> Result<(), InputError> {
         self.work
-            .charge_setup_within_the_budget(SetupWork::ImportText {
+            .charge_setup_within_the_budget(SetupWork::ExecutableImports(ImportWork::Text {
                 bytes: self.not_yet_digested.len(),
                 digests: self.need,
-            })?;
+            }))?;
         self.digesting.update(&self.not_yet_digested)?;
         self.not_yet_digested.clear();
         Ok(())
@@ -297,7 +299,9 @@ impl<'o> Window<'o> {
 
     fn fill_from(&mut self, at: u64, bytes: u64) -> Result<(), InputError> {
         self.work
-            .charge_setup_within_the_budget(SetupWork::ImportWindowFilled)?;
+            .charge_setup_within_the_budget(SetupWork::ExecutableImports(
+                ImportWork::WindowFilled,
+            ))?;
         let filled = usize::try_from(bytes).unwrap_or(0);
         if self.room.len() < filled {
             self.room.resize(filled, 0);
