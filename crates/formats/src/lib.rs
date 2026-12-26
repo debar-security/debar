@@ -198,7 +198,7 @@ pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     IfItFails, JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
     ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAs,
-    Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, nothing_left_unopened,
+    Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
