@@ -15,11 +15,11 @@ use debar_platform::network::{
 };
 
 use crate::UpdateSettings;
-use crate::database_set::may_be_absent;
+use crate::database_set::{HeldSignatureRefused, may_be_absent};
 use crate::generations::HeldDatabase;
 use crate::retry_later::{MirrorWait, RetryLaterTimes};
 use crate::staging::Staging;
-use crate::update_error::{REFUSAL_REMEDY, UpdateError};
+use crate::update_error::{REFUSAL_REMEDY, UpdateError, write_what_replaces_a_held_database};
 
 const LARGEST_CREDENTIALS_FILE: u64 = 4096;
 pub(crate) const PROXY_CREDENTIALS_FILE: &str = "proxy-credentials";
@@ -56,6 +56,11 @@ pub enum MirrorFailure {
     },
     HeldDatabaseNotFound {
         address: String,
+    },
+    RefusedHeldDatabaseNotFound {
+        address: String,
+        refused: HeldSignatureRefused,
+        named_optional: bool,
     },
     OlderThanHeld {
         address: String,
@@ -111,6 +116,18 @@ impl fmt::Display for MirrorFailure {
                 formatter,
                 "{address} was not found, though the current generation holds that database and update.optional-databases does not name it"
             ),
+            Self::RefusedHeldDatabaseNotFound {
+                address,
+                refused,
+                named_optional,
+            } => {
+                write!(
+                    formatter,
+                    "{address} was not found, though that database must be taken again, since {}, its signature file in the current generation, is now refused",
+                    refused.file.display()
+                )?;
+                write_what_replaces_a_held_database(formatter, &refused.database, !named_optional)
+            }
             Self::OlderThanHeld {
                 address,
                 offered,
@@ -153,8 +170,40 @@ pub(crate) enum MirrorIntake<T> {
     Waiting(Vec<MirrorWait>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefusedHeldDatabases {
+    MustBeServed,
+    MayBeAbsentWhereOptional,
+}
+
+#[derive(Clone, Copy)]
+struct Taking<'a> {
+    staging: &'a Staging,
+    update: &'a UpdateSettings,
+    current: &'a [HeldDatabase],
+}
+
+struct Asked<'a> {
+    retry_later: RetryLaterTimes,
+    now: Duration,
+    waiting: Vec<MirrorWait>,
+    failures: Vec<MirrorFailure>,
+    lacking_a_refused_held_database: Vec<(&'a WebAddress, MirrorFailure)>,
+}
+
+impl Asked<'_> {
+    fn every_failure(self) -> Vec<MirrorFailure> {
+        let lacking = self.lacking_a_refused_held_database.into_iter();
+        self.failures
+            .into_iter()
+            .chain(lacking.map(|(_, failure)| failure))
+            .collect()
+    }
+}
+
 enum MirrorEnd {
     Taken,
+    LacksARefusedHeldDatabase(MirrorFailure),
     RetryLater(Option<Duration>),
     Failed(MirrorFailure),
     Unusable(MirrorFailure),
@@ -192,57 +241,46 @@ impl<'a> PreparedMirrors<'a> {
         current: &[HeldDatabase],
         accept: impl Fn(&Staging) -> Result<T, UpdateError>,
     ) -> Result<MirrorIntake<T>, UpdateError> {
-        let mut retry_later = RetryLaterTimes::read(&update.directory)?;
-        let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
-        let mut waiting = Vec::new();
-        let mut failures = Vec::new();
+        let mut asked = Asked {
+            retry_later: RetryLaterTimes::read(&update.directory)?,
+            now: time_since_the_epoch().map_err(UpdateError::Clock)?,
+            waiting: Vec::new(),
+            failures: Vec::new(),
+            lacking_a_refused_held_database: Vec::new(),
+        };
+        let taking = Taking {
+            staging,
+            update,
+            current,
+        };
         for mirror in &self.settings.mirrors {
-            let name = mirror.to_string();
-            if let Some(wait) = retry_later.waiting_for(&name, now) {
-                waiting.push(wait);
-                continue;
-            }
-            let mut attempts_left = self.settings.attempts.max(1);
-            loop {
-                staging.start_receiving_again()?;
-                match self.take_from(mirror, staging, update, current)? {
-                    MirrorEnd::Taken => match accept(staging) {
-                        Ok(accepted) => {
-                            retry_later.forget(&name);
-                            retry_later.save()?;
-                            return Ok(MirrorIntake::Accepted {
-                                accepted,
-                                passed_over: failures,
-                            });
-                        }
-                        Err(error) if error.refuses_what_a_source_offered() => {
-                            failures.push(MirrorFailure::NotAccepted {
-                                mirror: name.clone(),
-                                error: Box::new(error),
-                            });
-                            break;
-                        }
-                        Err(error) => return Err(error),
-                    },
-                    MirrorEnd::Unusable(failure) => {
-                        failures.push(failure);
-                        break;
-                    }
-                    MirrorEnd::RetryLater(after) => {
-                        waiting.push(retry_later.wait(&name, after, now));
-                        retry_later.save()?;
-                        break;
-                    }
-                    MirrorEnd::Failed(failure) => {
-                        attempts_left = attempts_left.saturating_sub(1);
-                        if attempts_left == 0 {
-                            failures.push(failure);
-                            break;
-                        }
-                    }
-                }
+            let rule = RefusedHeldDatabases::MustBeServed;
+            if let Some(accepted) = self.ask(mirror, taking, rule, &mut asked, &accept)? {
+                return Ok(MirrorIntake::Accepted {
+                    accepted,
+                    passed_over: asked.every_failure(),
+                });
             }
         }
+        let lacking: Vec<&WebAddress> = asked
+            .lacking_a_refused_held_database
+            .iter()
+            .map(|(mirror, _)| *mirror)
+            .collect();
+        for mirror in lacking {
+            let rule = RefusedHeldDatabases::MayBeAbsentWhereOptional;
+            if let Some(accepted) = self.ask(mirror, taking, rule, &mut asked, &accept)? {
+                asked
+                    .lacking_a_refused_held_database
+                    .retain(|(lacking, _)| *lacking != mirror);
+                return Ok(MirrorIntake::Accepted {
+                    accepted,
+                    passed_over: asked.every_failure(),
+                });
+            }
+        }
+        let waiting = std::mem::take(&mut asked.waiting);
+        let failures = asked.every_failure();
         if failures.is_empty() {
             Ok(MirrorIntake::Waiting(waiting))
         } else {
@@ -250,13 +288,77 @@ impl<'a> PreparedMirrors<'a> {
         }
     }
 
+    fn ask<'m, T>(
+        &self,
+        mirror: &'m WebAddress,
+        taking: Taking<'_>,
+        rule: RefusedHeldDatabases,
+        asked: &mut Asked<'m>,
+        accept: &impl Fn(&Staging) -> Result<T, UpdateError>,
+    ) -> Result<Option<T>, UpdateError> {
+        let name = mirror.to_string();
+        if let Some(wait) = asked.retry_later.waiting_for(&name, asked.now) {
+            asked.waiting.push(wait);
+            return Ok(None);
+        }
+        let mut attempts_left = self.settings.attempts.max(1);
+        loop {
+            taking.staging.start_receiving_again()?;
+            match self.take_from(mirror, taking, rule)? {
+                MirrorEnd::Taken => match accept(taking.staging) {
+                    Ok(accepted) => {
+                        asked.retry_later.forget(&name);
+                        asked.retry_later.save()?;
+                        return Ok(Some(accepted));
+                    }
+                    Err(error) if error.refuses_what_a_source_offered() => {
+                        asked.failures.push(MirrorFailure::NotAccepted {
+                            mirror: name,
+                            error: Box::new(error),
+                        });
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                },
+                MirrorEnd::LacksARefusedHeldDatabase(failure) => {
+                    asked
+                        .lacking_a_refused_held_database
+                        .push((mirror, failure));
+                    return Ok(None);
+                }
+                MirrorEnd::Unusable(failure) => {
+                    asked.failures.push(failure);
+                    return Ok(None);
+                }
+                MirrorEnd::RetryLater(after) => {
+                    asked
+                        .waiting
+                        .push(asked.retry_later.wait(&name, after, asked.now));
+                    asked.retry_later.save()?;
+                    return Ok(None);
+                }
+                MirrorEnd::Failed(failure) => {
+                    attempts_left = attempts_left.saturating_sub(1);
+                    if attempts_left == 0 {
+                        asked.failures.push(failure);
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
     fn take_from(
         &self,
         mirror: &WebAddress,
-        staging: &Staging,
-        update: &UpdateSettings,
-        current: &[HeldDatabase],
+        taking: Taking<'_>,
+        rule: RefusedHeldDatabases,
     ) -> Result<MirrorEnd, UpdateError> {
+        let Taking {
+            staging,
+            update,
+            current,
+        } = taking;
         let mut answered = false;
         let mut budget = DownloadBudget::new(update.download_size, update.download_time);
         for database in mirrored_databases() {
@@ -272,11 +374,12 @@ impl<'a> PreparedMirrors<'a> {
                 &mut budget,
             ) {
                 Fetched::Found(answer) => answer,
-                Fetched::NotFound if held.is_none() || may_be_absent(database, update) => continue,
                 Fetched::NotFound => {
-                    return Ok(MirrorEnd::Unusable(MirrorFailure::HeldDatabaseNotFound {
-                        address: address.to_string(),
-                    }));
+                    let named_optional = may_be_absent(database, update);
+                    match what_is_not_found_ends(&address, held, named_optional, rule) {
+                        None => continue,
+                        Some(end) => return Ok(end),
+                    }
                 }
                 Fetched::Ended(end) => return Ok(end),
             };
@@ -293,7 +396,9 @@ impl<'a> PreparedMirrors<'a> {
                 }
             };
             match held {
-                Some(held) if offered == held.record.version && !held.signature_is_refused => {
+                Some(held)
+                    if offered == held.record.version && held.refused_signature.is_none() =>
+                {
                     continue;
                 }
                 Some(held) if offered < held.record.version => {
@@ -372,6 +477,37 @@ impl<'a> PreparedMirrors<'a> {
             }
         }
     }
+}
+
+fn what_is_not_found_ends(
+    address: &WebAddress,
+    held: Option<&HeldDatabase>,
+    named_optional: bool,
+    rule: RefusedHeldDatabases,
+) -> Option<MirrorEnd> {
+    let held = held?;
+    let address = address.to_string();
+    let Some(file) = &held.refused_signature else {
+        return (!named_optional).then_some(MirrorEnd::Unusable(
+            MirrorFailure::HeldDatabaseNotFound { address },
+        ));
+    };
+    if named_optional && rule == RefusedHeldDatabases::MayBeAbsentWhereOptional {
+        return None;
+    }
+    let failure = MirrorFailure::RefusedHeldDatabaseNotFound {
+        address,
+        refused: HeldSignatureRefused {
+            database: held.record.name.clone(),
+            file: file.clone(),
+        },
+        named_optional,
+    };
+    Some(if named_optional {
+        MirrorEnd::LacksARefusedHeldDatabase(failure)
+    } else {
+        MirrorEnd::Unusable(failure)
+    })
 }
 
 enum Fetched {

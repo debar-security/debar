@@ -31,7 +31,7 @@ pub use debar_clamav_update_rules::{
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
-pub use database_set::{DatabaseRecord, SignedTime};
+pub use database_set::{DatabaseRecord, HeldSignatureRefused, SignedTime};
 pub use image_path_refusal::ImagePathRefusal;
 pub use mirror_intake::{MirrorFailure, MirrorSettings};
 pub use retry_later::MirrorWait;
@@ -90,6 +90,7 @@ pub enum AfterPublishing {
     EarlierGenerationsNotRemoved(Box<UpdateError>),
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
+    PublishedWithoutAHeldDatabase(HeldSignatureRefused),
     PublishersSignaturesLeftOut(Vec<SignaturesLeftOut>),
 }
 
@@ -115,6 +116,12 @@ impl fmt::Display for AfterPublishing {
             Self::MirrorPassedOver(failure) => write!(
                 formatter,
                 "a mirror failed and was passed over for the next: {failure}"
+            ),
+            Self::PublishedWithoutAHeldDatabase(refused) => write!(
+                formatter,
+                "the image was published without {}, which update.optional-databases names: {}, its signature file in the generation used until now, is now refused, and no source gave that database again, so files only it detects scan clean; an update from a source that holds it takes it again",
+                refused.database,
+                refused.file.display()
             ),
             Self::PublishersSignaturesLeftOut(files) => write!(
                 formatter,
@@ -279,7 +286,7 @@ fn update_through(
     };
     if let HeldImage::AsTheSettingsAsk(left_out) = &held
         && let Some(current) = current
-        && !set.takes_anything()
+        && !set.differs_from_the_held_one()
         && own_unchanged
     {
         return Ok(UpdateOutcome::NothingNew {
@@ -301,7 +308,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings = warnings_known_so_far(passed_over, finished.signatures_left_out());
+    let mut warnings = warnings_of_publishing(&set, passed_over, finished.signatures_left_out());
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -401,6 +408,18 @@ fn warnings_known_so_far(
         .into_iter()
         .map(AfterPublishing::MirrorPassedOver)
         .chain(left_out)
+        .collect()
+}
+
+fn warnings_of_publishing(
+    set: &DatabaseSet,
+    passed_over: Vec<MirrorFailure>,
+    signatures_left_out: &[SignaturesLeftOut],
+) -> Vec<AfterPublishing> {
+    let done_without = set.done_without().iter().cloned();
+    warnings_known_so_far(passed_over, signatures_left_out)
+        .into_iter()
+        .chain(done_without.map(AfterPublishing::PublishedWithoutAHeldDatabase))
         .collect()
 }
 

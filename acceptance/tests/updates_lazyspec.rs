@@ -1611,6 +1611,263 @@ fn a_held_detached_signature_that_is_now_refused_is_replaced_by_the_publisher_s_
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Offers {
+    BytecodeAndDaily,
+    DailyAlone,
+    Nothing,
+    BytecodeWithASignatureThatIsRefused,
+    NoAnswer,
+    ARetryLater,
+}
+
+impl Offers {
+    fn files(self) -> Vec<(&'static str, Served)> {
+        let with = |files: &[&'static str]| -> Vec<(&'static str, Served)> {
+            files
+                .iter()
+                .map(|file| (*file, Served::File(pinned(file))))
+                .collect()
+        };
+        let daily = ["daily.cvd", "daily-28165.cvd.sign"];
+        match self {
+            Self::BytecodeAndDaily => [with(&SMALLEST_SIGNED_SET), with(&daily)].concat(),
+            Self::DailyAlone => with(&daily),
+            Self::Nothing | Self::NoAnswer => Vec::new(),
+            Self::BytecodeWithASignatureThatIsRefused => [
+                with(&["bytecode.cvd"]),
+                vec![(
+                    "bytecode-339.cvd.sign",
+                    Served::File(detached_signature_carrying(17)),
+                )],
+                with(&daily),
+            ]
+            .concat(),
+            Self::ARetryLater => vec![("bytecode.cvd", Served::RetryLater { seconds: 3_600 })],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OfferedBy {
+    Folder(Offers),
+    Mirrors(&'static [Offers]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    WithThePublishersSignature,
+    WithoutTheDatabase,
+    Refused,
+}
+
+#[test]
+fn a_held_database_whose_signature_is_refused_is_asked_of_every_mirror_then_done_without_only_where_the_setting_names_it()
+ {
+    use Ends::{Refused, WithThePublishersSignature, WithoutTheDatabase};
+    use OfferedBy::{Folder, Mirrors};
+    use Offers::{
+        ARetryLater, BytecodeAndDaily, BytecodeWithASignatureThatIsRefused, DailyAlone, NoAnswer,
+        Nothing,
+    };
+    let mended = [WithThePublishersSignature; 2];
+    let judged_by_the_setting = [WithoutTheDatabase, Refused];
+    let nothing_to_publish = [Refused; 2];
+    for (offered_by, [ends_where_named, ends_where_not_named]) in [
+        (Folder(BytecodeAndDaily), mended),
+        (Folder(DailyAlone), judged_by_the_setting),
+        (Folder(Nothing), nothing_to_publish),
+        (Mirrors(&[BytecodeAndDaily]), mended),
+        (Mirrors(&[DailyAlone]), judged_by_the_setting),
+        (Mirrors(&[Nothing]), nothing_to_publish),
+        (Mirrors(&[DailyAlone, BytecodeAndDaily]), mended),
+        (Mirrors(&[BytecodeAndDaily, DailyAlone]), mended),
+        (Mirrors(&[DailyAlone, NoAnswer, BytecodeAndDaily]), mended),
+        (Mirrors(&[DailyAlone, DailyAlone]), judged_by_the_setting),
+        (Mirrors(&[Nothing, DailyAlone]), judged_by_the_setting),
+        (Mirrors(&[DailyAlone, NoAnswer]), judged_by_the_setting),
+        (Mirrors(&[DailyAlone, ARetryLater]), judged_by_the_setting),
+        (
+            Mirrors(&[DailyAlone, BytecodeWithASignatureThatIsRefused]),
+            judged_by_the_setting,
+        ),
+    ] {
+        for (optional, ends) in [
+            ("bytecode,main", ends_where_named),
+            ("daily,main", ends_where_not_named),
+        ] {
+            assert_a_refused_held_signature_ends(offered_by, optional, ends);
+        }
+    }
+}
+
+struct SourceOfferingToARefusedHeldSignature {
+    deployment: Deployment,
+    offered_by: OfferedBy,
+    held_signature: PathBuf,
+    addresses: Vec<String>,
+    _mirrors: Vec<LoopbackMirror>,
+}
+
+impl SourceOfferingToARefusedHeldSignature {
+    fn new(offered_by: OfferedBy, case: &str) -> Self {
+        let mut deployment = Deployment::new("held-signature-not-offered", &SMALLEST_SIGNED_SET);
+        let first = deployment.update(&[]);
+        assert_eq!(first.status.code(), Some(0), "{case}: {first:?}");
+        deployment.given_part_of_the_set = false;
+        spoil_the_held_signature(&deployment, false);
+        for file in SMALLEST_SIGNED_SET {
+            fs::remove_file(deployment.source.join(file)).unwrap();
+        }
+        let mut mirrors = Vec::new();
+        let mut addresses = Vec::new();
+        match offered_by {
+            OfferedBy::Folder(offers) => {
+                for (file, served) in offers.files() {
+                    if let Served::File(contents) = served {
+                        fs::write(deployment.source.join(file), contents).unwrap();
+                    }
+                }
+            }
+            OfferedBy::Mirrors(each) => {
+                for offers in each {
+                    if matches!(offers, Offers::NoAnswer) {
+                        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                        addresses.push(format!("http://{}", listener.local_addr().unwrap()));
+                    } else {
+                        let mirror = mirror_serving(offers.files());
+                        addresses.push(mirror.address.clone());
+                        mirrors.push(mirror);
+                    }
+                }
+            }
+        }
+        Self {
+            held_signature: in_the_generation_in_use(
+                &deployment,
+                "databases/bytecode-339.cvd.sign",
+            ),
+            deployment,
+            offered_by,
+            addresses,
+            _mirrors: mirrors,
+        }
+    }
+
+    fn offers_nothing(&self) -> bool {
+        matches!(
+            self.offered_by,
+            OfferedBy::Folder(Offers::Nothing) | OfferedBy::Mirrors([Offers::Nothing])
+        )
+    }
+
+    fn update(&self, optional: &str) -> Output {
+        let optional = format!("--update.optional-databases={optional}");
+        let settings = [optional.as_str(), "--update.attempts=1"];
+        match self.offered_by {
+            OfferedBy::Folder(_) => self.deployment.update(&settings),
+            OfferedBy::Mirrors(_) => {
+                let addresses: Vec<&str> = self.addresses.iter().map(String::as_str).collect();
+                self.deployment.update_from_mirrors(&addresses, &settings)
+            }
+        }
+    }
+
+    fn assert_published_with_the_publisher_s_signature(&self, output: &Output, case: &str) {
+        let published = text(&output.stdout);
+        assert!(
+            published.contains("published generation")
+                && published.contains("bytecode 339")
+                && published.contains("daily 28165"),
+            "{case}: {output:?}"
+        );
+        let held_now =
+            in_the_generation_in_use(&self.deployment, "databases/bytecode-339.cvd.sign");
+        assert_eq!(
+            fs::read(held_now).unwrap(),
+            pinned("bytecode-339.cvd.sign"),
+            "{case}"
+        );
+    }
+
+    fn assert_published_without_bytecode(&self, output: &Output, case: &str) {
+        assert_eq!(
+            output.status.code(),
+            Some(FINISHED_WITH_WARNINGS),
+            "{case}: {output:?}"
+        );
+        let published = text(&output.stdout);
+        assert!(
+            published.contains("daily 28165") && !published.contains("bytecode"),
+            "{case}: {output:?}"
+        );
+        assert!(
+            text(&output.stderr).lines().any(|line| {
+                line.starts_with("debar: warning: the image was published without bytecode, ")
+                    && line.contains(&self.held_signature.display().to_string())
+            }),
+            "{case}: {output:?}"
+        );
+    }
+
+    fn assert_refused(
+        &self,
+        output: &Output,
+        before: Option<(u64, u64)>,
+        the_setting_is_named: bool,
+        case: &str,
+    ) {
+        assert_refused_and_unchanged(&self.deployment, output, before, case);
+        let said = text(&output.stderr);
+        assert!(
+            said.contains(&self.held_signature.display().to_string())
+                && said.contains("take the update from a source that holds bytecode"),
+            "{case}: {output:?}"
+        );
+        assert_eq!(
+            said.contains("or name bytecode in update.optional-databases"),
+            the_setting_is_named,
+            "{case}: {output:?}"
+        );
+    }
+}
+
+fn assert_a_refused_held_signature_ends(offered_by: OfferedBy, optional: &str, ends: Ends) {
+    const REQUIREMENT: &str = "A Held Database Whose Signature Is Refused Is Asked Of Every Mirror, Then Done Without Only Where update.optional-databases Names It";
+    const BYTECODE_IS_OPTIONAL: &str = "bytecode,main";
+    let case = format!("{REQUIREMENT}: {offered_by:?}, optional {optional}");
+    let source = SourceOfferingToARefusedHeldSignature::new(offered_by, &case);
+    let before = source.deployment.published();
+    let output = source.update(optional);
+    let mut optional_from_now_on = optional;
+    match ends {
+        Ends::WithThePublishersSignature => {
+            source.assert_published_with_the_publisher_s_signature(&output, &case);
+        }
+        Ends::WithoutTheDatabase => source.assert_published_without_bytecode(&output, &case),
+        Ends::Refused => {
+            let the_setting_is_named = optional != BYTECODE_IS_OPTIONAL;
+            source.assert_refused(&output, before, the_setting_is_named, &case);
+            if source.offers_nothing() {
+                return;
+            }
+            optional_from_now_on = BYTECODE_IS_OPTIONAL;
+            let named = source.update(optional_from_now_on);
+            source.assert_published_without_bytecode(&named, &case);
+        }
+    }
+    assert!(
+        !text(&output.stderr).contains("update.optional-databases does not name it"),
+        "{case}: {output:?}"
+    );
+    let next = source.update(optional_from_now_on);
+    assert!(
+        matches!(next.status.code(), Some(0 | FINISHED_WITH_WARNINGS))
+            && text(&next.stdout).contains("nothing new"),
+        "{case}: {next:?}"
+    );
+}
+
 const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
 const MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE: u64 = 10_000_000_000;
 const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
@@ -2830,7 +3087,7 @@ impl Deployment {
     }
 
     fn command_from_mirrors(&self, mirrors: &[&str], settings: &[&str]) -> Command {
-        let mut command = Command::new(&release_binaries().unwrap().debar);
+        let mut command = Command::new(&self.debar);
         without_deployment_settings(&mut command)
             .arg("update")
             .arg(format!("--image.path={}", self.image_path.display()))

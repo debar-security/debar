@@ -16,7 +16,7 @@ use debar_platform::network::ProxyRefused;
 use debar_platform::process::ProcessError;
 use debar_platform::randomness::RandomnessUnavailable;
 
-use crate::database_set::FloorSource;
+use crate::database_set::{FloorSource, HeldSignatureRefused};
 use crate::image_path_refusal::ImagePathRefusal;
 use crate::mirror_intake::MirrorFailure;
 use crate::retry_later::MirrorWait;
@@ -45,6 +45,10 @@ pub enum UpdateError {
         floor_from: FloorSource,
     },
     NoDatabases,
+    HeldSignatureRefused {
+        refused: HeldSignatureRefused,
+        setting_would_do_without_it: bool,
+    },
     MissingDatabases {
         missing: Vec<&'static str>,
     },
@@ -112,6 +116,7 @@ impl UpdateError {
             | Self::NotAListedDatabase { .. }
             | Self::BelowItsFloor { .. }
             | Self::NoDatabases
+            | Self::HeldSignatureRefused { .. }
             | Self::MissingDatabases { .. }
             | Self::NoSignedTime
             | Self::NoSignedTimeFor { .. }
@@ -186,6 +191,22 @@ impl fmt::Display for UpdateError {
                 formatter,
                 "the source holds no whole signed database and there is no current generation"
             ),
+            Self::HeldSignatureRefused {
+                refused,
+                setting_would_do_without_it,
+            } => {
+                write!(
+                    formatter,
+                    "{}, the signature file of the {} the current generation holds, is now refused, and the source does not offer that database, so it cannot be kept",
+                    refused.file.display(),
+                    refused.database
+                )?;
+                write_what_replaces_a_held_database(
+                    formatter,
+                    &refused.database,
+                    *setting_would_do_without_it,
+                )
+            }
             Self::MissingDatabases { missing } => write!(
                 formatter,
                 "the image would be without {}, which the source does not offer and no current generation holds, so files only they detect would scan clean; take the update from a source that holds every database of the publisher's, or name in update.optional-databases each one to do without",
@@ -289,6 +310,24 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+pub(crate) fn write_what_replaces_a_held_database(
+    formatter: &mut fmt::Formatter<'_>,
+    database: &str,
+    setting_would_do_without_it: bool,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "; take the update from a source that holds {database}"
+    )?;
+    if setting_would_do_without_it {
+        write!(
+            formatter,
+            ", or name {database} in update.optional-databases to publish without it"
+        )?;
+    }
+    Ok(())
+}
 
 fn write_a_database_s_age(
     formatter: &mut fmt::Formatter<'_>,
