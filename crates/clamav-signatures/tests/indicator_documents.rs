@@ -487,6 +487,16 @@ fn a_byte_that_belongs_to_a_character_beyond_ascii_is_no_markup() {
     for (case, encoding, before_the_hash) in [
         ("a code page", "IBM437", b"<x a='\x80'>\xff</x>".as_slice()),
         ("a trail byte", "SHIFT_JIS", b"<x>\x83\x5c\xb1</x>"),
+        (
+            "a pair before the end of a section",
+            "SHIFT_JIS",
+            b"<x><![CDATA[\x83]]><y>]]></x>",
+        ),
+        (
+            "the same in another encoding",
+            "GBK",
+            b"<x><![CDATA[\x81]]><y>]]></x>",
+        ),
         ("a pair that ends in <", "JOHAB", b"<x a='\xd9<'>\xd9<</x>"),
         ("a pair that ends in >", "johab", b"<x \xd9>='b'/>"),
         ("a pair that ends in a sign", "BIG5", b"<x>\xa4\x7c</x>"),
@@ -926,6 +936,14 @@ fn what_a_document_says_beside_its_hashes_decides_which_of_them_count() {
             format!("<IndicatorItem></IndicatorItem>{}", typed(" type='md5'")),
             true,
         ),
+    ] {
+        assert_eq!(is_read(holding(&items).as_bytes()), read, "{case}");
+    }
+}
+
+#[test]
+fn the_markup_beside_a_hash_decides_whether_it_counts() {
+    for (case, items, read) in [
         (
             "a prefix out of scope",
             format!(
@@ -965,6 +983,35 @@ fn what_a_document_says_beside_its_hashes_decides_which_of_them_count() {
             "behind the end of a document within the document",
             format!("<ioc></ioc>{}", typed(" type='md5'")),
             true,
+        ),
+        (
+            "a prefix declared as nothing",
+            format!(
+                "<x xmlns:Q=''>{}</x>",
+                typed(" type='md5'").replace("Content", "Q:Content")
+            ),
+            false,
+        ),
+        ("spaces around a sign", typed(" type \n= \t'md5'"), true),
+        (
+            "an entity before the hash",
+            typed(" type='md5'").replace(MD5, &format!("&e;{MD5}")),
+            false,
+        ),
+        (
+            "a tag whose name is none",
+            format!("<-x/>{}", typed(" type='md5'")),
+            false,
+        ),
+        (
+            "a type definition within an element",
+            format!("<!DOCTYPE ioc>{}", typed(" type='md5'")),
+            false,
+        ),
+        (
+            "a content within a content",
+            typed(" type='md5'").replace(MD5, &format!("<Content type='md5'>{MD5}</Content>")),
+            false,
         ),
         (
             "a > in an attribute",
@@ -1028,4 +1075,90 @@ fn a_default_that_is_no_token_though_declared_as_one_is_not_given() {
     let tokens = "<!ATTLIST Context document NMTOKEN #IMPLIED search NMTOKENS #IMPLIED>";
     let written = searched.replace("/><Content>", " search='FileItem/Md5sum'/><Content>");
     assert!(is_read(&with_the_definition(tokens, &written)));
+}
+
+#[test]
+fn a_definition_that_gives_no_type_of_a_hash_gives_none() {
+    let by_entity = typed(" type='&h;'");
+    let by_default = typed("");
+    for (case, definition, items) in [
+        (
+            "an outside entity in a value",
+            "<!ENTITY h 'md5&x;'><!ENTITY x SYSTEM 'x'>",
+            &by_entity,
+        ),
+        (
+            "an entity within itself",
+            "<!ENTITY h 'md5&h;'>",
+            &by_entity,
+        ),
+        (
+            "a parameter entity that ends the definition",
+            "<!ENTITY % p ']>'> %p; <!ENTITY h 'md5'>",
+            &by_entity,
+        ),
+        (
+            "a parameter entity for a word of the document's own",
+            "<!ENTITY % t 'CDATA'><!ATTLIST Content type %t; 'md5'>",
+            &by_default,
+        ),
+        (
+            "a parameter entity in a value of the document's own",
+            "<!ENTITY % t 'd'><!ENTITY h 'm%t;5'>",
+            &by_entity,
+        ),
+    ] {
+        assert!(!is_read(&with_the_definition(definition, items)), "{case}");
+    }
+    let ended_by_an_entity =
+        with_the_definition("<!ENTITY h 'md5'><!ENTITY % p ']'> %p;", &by_entity);
+    let ended_by_an_entity = String::from_utf8(ended_by_an_entity)
+        .unwrap()
+        .replace("%p;]>", "%p;>");
+    assert!(!is_read(ended_by_an_entity.as_bytes()));
+    let notation = "<!NOTATION md5 SYSTEM 'x'><!ATTLIST Content type NOTATION (md5) 'md5'>";
+    assert!(is_read(&with_the_definition(notation, &by_default)));
+}
+
+#[test]
+fn a_parameter_entity_adds_as_much_as_the_document_is_long_and_stands_40_deep_in_a_value() {
+    let by_entity = typed(" type='&h;'");
+    let twice = |length: usize| {
+        let spaces = " ".repeat(length);
+        format!("<!ENTITY % s '{spaces}'> %s; %s; <!ENTITY h 'md5'>")
+    };
+    assert!(is_read(&with_the_definition(&twice(2_000), &by_entity)));
+    let document = with_the_definition(
+        &format!("{}{}", twice(1_000_000), " ".repeat(1_100_000)),
+        &by_entity,
+    );
+    assert!(is_read(&document));
+
+    let within_a_value = |count: usize| {
+        let entities: String = (1..count)
+            .map(|entity| format!("<!ENTITY % e{entity} '&#37;e{};'>", entity + 1))
+            .collect();
+        let used = "<!ENTITY % q \"<!ENTITY h '&#37;e1;'>\"> %q;";
+        format!("{entities}<!ENTITY % e{count} 'md5'>{used}")
+    };
+    assert!(is_read(&with_the_definition(
+        &within_a_value(40),
+        &by_entity
+    )));
+    let too_deep = compiled(
+        "own.ioc",
+        &with_the_definition(&within_a_value(41), &by_entity),
+    );
+    assert_eq!(too_deep.account.damaged.len(), 1);
+}
+
+#[test]
+fn each_character_a_name_may_not_hold_is_an_underscore_in_it() {
+    let document = holding(&typed(" type='md5'"));
+    let compiled = compiled("a\\b?c%d*e:f|g\"h<i>j k\tl.ioc", document.as_bytes());
+
+    assert_eq!(
+        compiled.name_reported_for(MD5),
+        Some(format!("a_b_c_d_e_f_g_h_i_j_k_l.ioc.{MD5}.UNOFFICIAL"))
+    );
 }

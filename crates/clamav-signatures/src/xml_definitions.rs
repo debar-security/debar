@@ -273,6 +273,8 @@ mod tests {
     #[test]
     fn entities_that_multiply_give_no_value_longer_than_256_bytes() {
         assert_eq!(value_of_entities_doubling(8), Some("x".repeat(256)));
+        let mut definitions = Definitions::default();
+        assert_eq!(definitions.normalised(&"x".repeat(257), true), None);
         for times in 9..=12 {
             assert_eq!(value_of_entities_doubling(times), None);
         }
