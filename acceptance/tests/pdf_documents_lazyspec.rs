@@ -640,6 +640,14 @@ fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
     let encryption = "/Encrypt 3 0 R";
     for (case, document, is_named) in [
         ("whole", whole.clone(), false),
+        (
+            "by a stream told of at the line end before it",
+            with_each_last(
+                &by_a_stream,
+                &[("\n4 0 obj\n<< /Type /XRef", "\n\n4 0 obj\n<< /Type /XRef")],
+            ),
+            false,
+        ),
         ("by a stream", by_a_stream, false),
         (
             "only before the hint table",

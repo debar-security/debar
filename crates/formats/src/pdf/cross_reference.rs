@@ -6,9 +6,9 @@ use crate::pdf::filter_chain::StreamWindow;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
     EndsWhere, Holds, Neighbours, NumberedBefore, NumberedObjects, ObjectName, ObjectReader,
-    Placed, Ration, RationedText, StreamRead, Trailer, WereAllFound, WhatFollows,
-    after_the_white_space_at, count_alone_at, may_name_a_root_or_an_encryption, numbered_before,
-    object_beginning_at, rows_laid_out_by, rows_of_the_table_at, trailer_at,
+    Placed, Ration, RationedText, StreamRead, Trailer, WereAllFound, WhatFollows, count_alone_at,
+    may_name_a_root_or_an_encryption, numbered_before, object_beginning_at, rows_laid_out_by,
+    rows_of_the_table_at, trailer_at,
 };
 use crate::pdf::tokens::is_line_end;
 use crate::pulled::Pull;
@@ -211,8 +211,7 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
             | Placed::Nowhere => true,
             Placed::At { offset, generation } => {
                 let text = self.text();
-                let at = after_the_white_space_at(&text, offset);
-                object_beginning_at(&text, at)
+                object_beginning_at(&text, offset)
                     .is_some_and(|(name, _)| name == ObjectName { number, generation })
             }
         };

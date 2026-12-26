@@ -58,6 +58,7 @@ pub fn object_beginning_at<T: Searchable + ?Sized>(
     offset: u64,
 ) -> Option<(ObjectName, u64)> {
     let mut lexer = Lexer::within(text, offset, text.length());
+    lexer.passes_white_space();
     let name = object_name(&mut lexer, KEYWORD_OF_AN_OBJECT)?;
     Some((name, lexer.at()))
 }
@@ -397,10 +398,12 @@ mod tests {
     }
 
     #[test]
-    fn an_object_begins_where_its_number_does() {
-        let object = Some((named(5, 1), 7));
-        assert_eq!(object_beginning_at(b"5 1 obj<<".as_slice(), 0), object);
-        for text in [" 5 1 obj", "5 1 object", "+5 1 obj", "5 1 R", "51 obj"] {
+    fn an_object_begins_where_its_number_does_or_at_the_white_space_before_it() {
+        for (text, value) in [("5 1 obj<<", 7), ("\n5 1 obj<<", 8), (" \r\n5 1 obj<<", 10)] {
+            let object = Some((named(5, 1), value));
+            assert_eq!(object_beginning_at(text.as_bytes(), 0), object, "{text}");
+        }
+        for text in ["%\n5 1 obj", "5 1 object", "+5 1 obj", "5 1 R", "51 obj"] {
             assert_eq!(object_beginning_at(text.as_bytes(), 0), None, "{text}");
         }
     }
