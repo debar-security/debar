@@ -28,6 +28,7 @@ pub struct ContainerEntry<'e> {
     pub real_size: u64,
     pub encrypted: bool,
     pub position: u64,
+    pub stated_check: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -194,7 +195,10 @@ impl<'m> SignatureTest<'m> {
             && record.container_size.holds(entry.container_size)
             && record.compressed_size.holds(entry.compressed_size)
             && record.real_size.holds(entry.real_size)
-            && record.position.holds(entry.position);
+            && record.position.holds(entry.position)
+            && record
+                .stated_check
+                .is_none_or(|check| entry.stated_check == Some(check.get()));
         if !facts_hold {
             return Ok(false);
         }

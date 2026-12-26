@@ -256,6 +256,7 @@ fn builder_with_kinds() -> ImageBuilder {
     });
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: TEXT_PIECE_LENGTH,
+        of_texts_found_to_be_pages: false,
     });
     for (magic, kind) in [
         (PDF_MAGIC, ObjectKind::Pdf),

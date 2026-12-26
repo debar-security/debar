@@ -278,6 +278,7 @@ impl<'o> Carried<'o> {
             real_size: record.data.length,
             encrypted: false,
             position,
+            stated_check: None,
         }))
     }
 

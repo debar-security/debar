@@ -7,6 +7,8 @@
     clippy::cast_possible_truncation
 )]
 
+use std::num::NonZeroU32;
+
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, CountComparison, CountTest, EntryNameAutomaton, ExecutableAnchor,
@@ -814,6 +816,7 @@ fn rule(name: &str) -> ContainerSignature<'_> {
         real_size: SizeCondition::Any,
         encrypted: None,
         position: SizeCondition::Any,
+        stated_check: None,
     }
 }
 
@@ -826,6 +829,7 @@ fn entry(name: &[u8]) -> ContainerEntry<'_> {
         real_size: 17,
         encrypted: false,
         position: 2,
+        stated_check: None,
     }
 }
 
@@ -843,6 +847,30 @@ fn container_detections(
         .into_iter()
         .map(|detection| detection.name)
         .collect()
+}
+
+#[test]
+fn a_container_signature_with_a_check_matches_only_an_entry_stating_it() {
+    let image = container_image(&[ContainerSignature {
+        stated_check: NonZeroU32::new(0x0102_0304),
+        ..rule("Test.Check")
+    }]);
+    for (stated_check, expected) in [
+        (Some(0x0102_0304), vec!["Test.Check"]),
+        (Some(0x0403_0201), vec![]),
+        (Some(0), vec![]),
+        (None, vec![]),
+    ] {
+        let stating = ContainerEntry {
+            stated_check,
+            ..entry(b"evil.exe")
+        };
+        assert_eq!(
+            container_detections(&image, &stating, true),
+            expected,
+            "{stated_check:?}"
+        );
+    }
 }
 
 #[test]
@@ -1174,6 +1202,7 @@ fn a_container_signature_tests_every_fact_it_names() {
         },
         encrypted: Some(false),
         position: SizeCondition::Exactly(2),
+        stated_check: None,
         ..rule("Test.Facts")
     }]);
     assert_eq!(
@@ -1203,6 +1232,7 @@ fn a_container_signature_tests_every_fact_it_names() {
         },
         ContainerEntry {
             position: 1,
+            stated_check: None,
             ..entry(b"a")
         },
     ] {
