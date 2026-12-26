@@ -583,8 +583,12 @@ fn update_command(options: &[OsString]) -> ExitCode {
             if let UpdateOutcome::Published(publication)
             | UpdateOutcome::PublishedWithWarnings { publication, .. } = &outcome
             {
-                for switched in &publication.switched_off {
-                    println!("debar: {}", terminal_safe(switched));
+                for said in publication
+                    .indicators_not_read
+                    .iter()
+                    .chain(&publication.switched_off)
+                {
+                    println!("debar: {}", terminal_safe(said));
                 }
             }
             for allowed in databases_allowed_out_of_date(&outcome) {

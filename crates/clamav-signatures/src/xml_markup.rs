@@ -1,20 +1,20 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::xml_definitions::{Definitions, Reference, reference_at_the_start_of};
+use crate::xml_definitions::{
+    Definitions, GivenPrefixes, MOST_ENTITIES_WITHIN_ONE_ANOTHER, Reference,
+    reference_at_the_start_of,
+};
+use crate::xml_type_definition::read_type_definition;
 
 const MOST_ELEMENTS_WITHIN_ONE_ANOTHER: usize = 257;
-const COMMENT: &str = "<!--";
-const COMMENT_END: &str = "-->";
+pub const COMMENT: &str = "<!--";
+pub const COMMENT_END: &str = "-->";
 const LITERAL_TEXT: &str = "<![CDATA[";
 const LITERAL_TEXT_END: &str = "]]>";
-const INSTRUCTION: &str = "<?";
-const INSTRUCTION_END: &str = "?>";
+pub const INSTRUCTION: &str = "<?";
+pub const INSTRUCTION_END: &str = "?>";
 const TYPE_DEFINITION: &str = "<!DOCTYPE";
-const ENTITY_DECLARATION: &str = "<!ENTITY";
-const ATTRIBUTE_DECLARATION: &str = "<!ATTLIST";
-const OTHER_DECLARATION: &str = "<!";
-const NAMESPACE_ATTRIBUTE: &str = "xmlns";
 const NAMESPACE_ATTRIBUTE_START: &str = "xmlns:";
 const PREFIX_ALWAYS_DECLARED: &str = "xml";
 
@@ -26,6 +26,8 @@ pub enum MarkupDamage {
     EndTagOfAnotherElement,
     DeclarationNotWritten,
     ElementsTooDeep,
+    EntitiesTooDeep,
+    EntitiesTooLong,
 }
 
 impl fmt::Display for MarkupDamage {
@@ -44,14 +46,20 @@ impl fmt::Display for MarkupDamage {
                 formatter,
                 "an element more than {MOST_ELEMENTS_WITHIN_ONE_ANOTHER} deep"
             ),
+            Self::EntitiesTooDeep => write!(
+                formatter,
+                "a parameter entity more than {MOST_ENTITIES_WITHIN_ONE_ANOTHER} deep"
+            ),
+            Self::EntitiesTooLong => formatter
+                .write_str("parameter entities that add more text than the document may take"),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stopped {
-    Damaged(usize, MarkupDamage),
-    DefinitionNotRead,
+pub struct Stopped {
+    pub at: usize,
+    pub damage: MarkupDamage,
 }
 
 #[derive(Clone, Copy)]
@@ -71,12 +79,14 @@ pub enum Markup<'t> {
 struct OpenElement<'t> {
     name: &'t str,
     prefixes: u32,
+    is_given_prefixes: bool,
 }
 
 #[derive(Default)]
 struct Prefixes<'t> {
     declared: Vec<&'t str>,
     in_scope: BTreeMap<&'t str, u32>,
+    given: Vec<GivenPrefixes<'t>>,
 }
 
 impl<'t> Prefixes<'t> {
@@ -86,7 +96,10 @@ impl<'t> Prefixes<'t> {
         *declarations = declarations.saturating_add(1);
     }
 
-    fn forget(&mut self, latest: u32) {
+    fn forget(&mut self, latest: u32, given: bool) {
+        if given {
+            self.given.pop();
+        }
         for _ in 0..latest {
             if let Some(prefix) = self.declared.pop()
                 && let Some(declarations) = self.in_scope.get_mut(prefix)
@@ -99,12 +112,16 @@ impl<'t> Prefixes<'t> {
         }
     }
 
+    fn is_in_scope(&self, prefix: &str) -> bool {
+        prefix == PREFIX_ALWAYS_DECLARED
+            || self.in_scope.contains_key(prefix)
+            || self.given.iter().any(|given| given.contains(prefix))
+    }
+
     fn local_name(&self, name: &'t str) -> &'t str {
         match name.split_once(':') {
             Some((prefix, local))
-                if !local.is_empty()
-                    && !local.contains(':')
-                    && (prefix == PREFIX_ALWAYS_DECLARED || self.in_scope.contains_key(prefix)) =>
+                if !local.is_empty() && !local.contains(':') && self.is_in_scope(prefix) =>
             {
                 local
             }
@@ -192,8 +209,11 @@ impl<'t> MarkupReader<'t> {
         self.at = self.text.len().saturating_sub(rest.len());
     }
 
-    fn damaged(&self, damage: MarkupDamage) -> Stopped {
-        Stopped::Damaged(self.at, damage)
+    const fn damaged(&self, damage: MarkupDamage) -> Stopped {
+        Stopped {
+            at: self.at,
+            damage,
+        }
     }
 
     fn text_or_entity(&mut self, rest: &'t str) -> Markup<'t> {
@@ -238,7 +258,8 @@ impl<'t> MarkupReader<'t> {
             return Err(self.damaged(MarkupDamage::EndTagOfAnotherElement));
         };
         let local_name = self.prefixes.local_name(name);
-        self.prefixes.forget(element.prefixes);
+        self.prefixes
+            .forget(element.prefixes, element.is_given_prefixes);
         self.move_to(after);
         Ok(Markup::End(local_name))
     }
@@ -274,15 +295,22 @@ impl<'t> MarkupReader<'t> {
                 MarkupDamage::EndsWithin("a tag")
             }));
         };
+        let given = self.definitions.prefixes_given_to(name);
+        let is_given_prefixes = given.is_some();
+        self.prefixes.given.extend(given);
         let tag = StartTag {
             local_name: self.prefixes.local_name(name),
             name,
             attributes: from_the_attributes,
         };
         if is_empty {
-            self.prefixes.forget(prefixes);
+            self.prefixes.forget(prefixes, is_given_prefixes);
         } else {
-            self.open.push(OpenElement { name, prefixes });
+            self.open.push(OpenElement {
+                name,
+                prefixes,
+                is_given_prefixes,
+            });
         }
         self.move_to(after);
         Ok(Markup::Start(tag))
@@ -290,162 +318,17 @@ impl<'t> MarkupReader<'t> {
 
     fn read_type_definition(&mut self) -> Result<(), Stopped> {
         self.move_by(TYPE_DEFINITION.len());
-        loop {
-            match self.next_word()? {
-                Word::End => return Ok(()),
-                Word::Plain("[") => self.read_internal_declarations()?,
-                Word::Plain(_) | Word::Quoted(_) => {}
+        match read_type_definition(self.rest(), &mut self.definitions) {
+            Ok(length) => {
+                self.move_by(length);
+                Ok(())
+            }
+            Err(stopped) => {
+                self.move_by(stopped.at);
+                Err(self.damaged(stopped.damage))
             }
         }
     }
-
-    fn read_internal_declarations(&mut self) -> Result<(), Stopped> {
-        loop {
-            let rest = self.rest().trim_start_matches(is_space);
-            self.move_to(rest);
-            if rest.starts_with(']') {
-                self.move_by(1);
-                return Ok(());
-            } else if rest.starts_with(COMMENT) {
-                self.pass_over(COMMENT, COMMENT_END, "a comment")?;
-            } else if rest.starts_with(INSTRUCTION) {
-                self.pass_over(INSTRUCTION, INSTRUCTION_END, "a processing instruction")?;
-            } else if rest.starts_with(ENTITY_DECLARATION) {
-                self.move_by(ENTITY_DECLARATION.len());
-                self.read_entity()?;
-            } else if rest.starts_with(ATTRIBUTE_DECLARATION) {
-                self.move_by(ATTRIBUTE_DECLARATION.len());
-                self.read_attributes()?;
-            } else if rest.starts_with(OTHER_DECLARATION) {
-                self.move_by(OTHER_DECLARATION.len());
-                self.pass_over_the_declaration()?;
-            } else if rest.starts_with('%') {
-                return Err(Stopped::DefinitionNotRead);
-            } else if rest.is_empty() {
-                return Err(self.damaged(MarkupDamage::EndsWithin("the document type definition")));
-            } else {
-                return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-            }
-        }
-    }
-
-    fn pass_over_the_declaration(&mut self) -> Result<(), Stopped> {
-        while !matches!(self.next_word()?, Word::End) {}
-        Ok(())
-    }
-
-    fn read_entity(&mut self) -> Result<(), Stopped> {
-        if let Word::Plain(name) = self.next_word()?
-            && name != "%"
-        {
-            match self.next_word()? {
-                Word::Quoted(literal) => self.definitions.define_entity(name, Some(literal)),
-                Word::Plain(_) => self.definitions.define_entity(name, None),
-                Word::End => {
-                    return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-                }
-            }
-        }
-        self.pass_over_the_declaration()
-    }
-
-    fn read_attributes(&mut self) -> Result<(), Stopped> {
-        let Word::Plain(element) = self.next_word()? else {
-            return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-        };
-        loop {
-            let attribute = match self.next_word()? {
-                Word::End => return Ok(()),
-                Word::Plain(attribute) => attribute,
-                Word::Quoted(_) => {
-                    return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-                }
-            };
-            let is_text = self.read_attribute_type()?;
-            let default = match self.next_word()? {
-                Word::Plain("#REQUIRED" | "#IMPLIED") => None,
-                Word::Plain("#FIXED") => match self.next_word()? {
-                    Word::Quoted(value) => Some(value),
-                    Word::Plain(_) | Word::End => {
-                        return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-                    }
-                },
-                Word::Quoted(value) => Some(value),
-                Word::Plain(_) | Word::End => {
-                    return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-                }
-            };
-            if default.is_some() && attribute.starts_with(NAMESPACE_ATTRIBUTE) {
-                return Err(Stopped::DefinitionNotRead);
-            }
-            self.definitions
-                .define_attribute(element, attribute, is_text, default);
-        }
-    }
-
-    fn read_attribute_type(&mut self) -> Result<bool, Stopped> {
-        let mut word = self.next_word()?;
-        if matches!(word, Word::Plain("NOTATION")) {
-            word = self.next_word()?;
-        }
-        match word {
-            Word::Plain("(") => loop {
-                match self.next_word()? {
-                    Word::Plain(")") => return Ok(false),
-                    Word::Plain(_) => {}
-                    Word::Quoted(_) | Word::End => {
-                        return Err(self.damaged(MarkupDamage::DeclarationNotWritten));
-                    }
-                }
-            },
-            Word::Plain(named) => Ok(named == "CDATA"),
-            Word::Quoted(_) | Word::End => Err(self.damaged(MarkupDamage::DeclarationNotWritten)),
-        }
-    }
-
-    fn next_word(&mut self) -> Result<Word<'t>, Stopped> {
-        let rest = self.rest().trim_start_matches(is_space);
-        self.move_to(rest);
-        let Some(first) = rest.chars().next() else {
-            return Err(self.damaged(MarkupDamage::EndsWithin("the document type definition")));
-        };
-        match first {
-            '>' => {
-                self.move_by(1);
-                Ok(Word::End)
-            }
-            '"' | '\'' => {
-                let quoted = rest.get(1..).unwrap_or_default();
-                let Some((literal, after)) = quoted.split_once(first) else {
-                    return Err(
-                        self.damaged(MarkupDamage::EndsWithin("the document type definition"))
-                    );
-                };
-                self.move_to(after);
-                Ok(Word::Quoted(literal))
-            }
-            '(' | ')' | '|' | '[' | '%' => {
-                self.move_by(1);
-                Ok(Word::Plain(rest.get(..1).unwrap_or_default()))
-            }
-            _ => {
-                let end = rest
-                    .find(|character| {
-                        is_space(character)
-                            || matches!(character, '>' | '"' | '\'' | '(' | ')' | '|' | '[')
-                    })
-                    .unwrap_or(rest.len());
-                self.move_by(end);
-                Ok(Word::Plain(rest.get(..end).unwrap_or_default()))
-            }
-        }
-    }
-}
-
-enum Word<'t> {
-    Plain(&'t str),
-    Quoted(&'t str),
-    End,
 }
 
 struct Attributes<'t>(&'t str);
@@ -480,7 +363,7 @@ fn name_at_the_start_of(text: &str) -> (&str, &str) {
     text.split_at_checked(end).unwrap_or((text, ""))
 }
 
-const fn is_space(character: char) -> bool {
+pub const fn is_space(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r')
 }
 

@@ -364,6 +364,15 @@ fn a_document_is_read_in_the_encodings_such_documents_come_in() {
         ("UTF-16 little", little(units("\u{feff}", undeclared))),
         ("UTF-16 big", big(units("\u{feff}", undeclared))),
         ("UTF-16 without a mark", little(units("", &plain))),
+        ("UTF-16 big without a mark", big(units("", &plain))),
+        (
+            "UTF-32 little with its mark",
+            wide(&format!("\u{feff}{undeclared}"), u32::to_le_bytes),
+        ),
+        (
+            "UTF-32 big with its mark",
+            wide(&format!("\u{feff}{undeclared}"), u32::to_be_bytes),
+        ),
         ("UTF-32 big", wide(&plain, u32::to_be_bytes)),
         ("UTF-32 little", wide(&plain, u32::to_le_bytes)),
         (
@@ -389,36 +398,152 @@ fn a_document_is_read_in_the_encodings_such_documents_come_in() {
     }
 }
 
+fn declaring(encoding: &str, before_the_hash: &[u8]) -> Vec<u8> {
+    let document = holding(&item("FileItem/Md5sum", "md5", MD5)).replace("us-ascii", encoding);
+    let (declaration, rest) = document.split_once("<Indicator ").unwrap();
+    [
+        declaration.as_bytes(),
+        before_the_hash,
+        b"<Indicator ",
+        rest.as_bytes(),
+    ]
+    .concat()
+}
+
 #[test]
-fn a_document_debar_cannot_read_is_named_as_not_supported() {
-    let plain = holding(&item("FileItem/Md5sum", "md5", MD5));
-    let with = |definition: &str| {
-        plain
-            .replace("<ioc ", &format!("<!DOCTYPE ioc [{definition}]><ioc "))
-            .into_bytes()
-    };
-    for (document, holds) in [
-        (
-            plain.replace("us-ascii", "UTF-7").into_bytes(),
-            "indicators of compromise in an encoding Debar does not read",
-        ),
-        (
-            b"\x4c\x6f\xa7\x94\x93".to_vec(),
-            "indicators of compromise in an encoding Debar does not read",
-        ),
-        (
-            with("<!ENTITY % more SYSTEM 'more.dtd'> %more;"),
-            "indicators of compromise with a document type definition Debar does not read",
-        ),
+fn a_document_in_an_encoding_that_is_no_extension_of_ascii_is_named_as_not_supported() {
+    for document in [
+        declaring("UTF-7", b""),
+        declaring("UTF-7-IMAP", b""),
+        declaring("ISO-2022-JP", b""),
+        declaring("iso-2022-kr", b""),
+        declaring("IBM037", b""),
+        declaring("KOI-7", b""),
+        declaring("ISO-8859-12", b""),
+        declaring("x-sjis", b""),
+        b"\x4c\x6f\xa7\x94\x93".to_vec(),
     ] {
         let compiled = compiled("own.ioc", &document);
 
         let left_out = compiled.account.signatures_left_out();
-        assert_eq!(left_out.len(), 1, "{holds}");
-        assert_eq!(left_out[0].holds, holds);
+        assert_eq!(left_out.len(), 1);
+        assert_eq!(
+            left_out[0].holds,
+            "indicators of compromise in an encoding Debar does not read"
+        );
         assert_eq!(left_out[0].because, LeftOutBecause::NotSupported);
         assert_eq!(compiled.name_reported_for(MD5), None);
     }
+}
+
+#[test]
+fn an_encoding_that_extends_ascii_is_read_under_every_name_it_has() {
+    for name in [
+        "IBM437",
+        "437",
+        "cp850",
+        "CP866",
+        "Latin1",
+        "L1",
+        "LATIN-9",
+        "ISO_8859-1",
+        "csISOLatin1",
+        "KOI8-T",
+        "koi8-r",
+        "MACINTOSH",
+        "MacCyrillic",
+        "windows-1251",
+        "TIS-620",
+        "HP-ROMAN8",
+        "TSCII",
+        "ARMSCII-8",
+        "EUC-KR",
+        "euc-jp",
+        "EUC-TW",
+        "GB2312",
+        "CP932",
+        "Windows-31J",
+        "Shift_JIS",
+        "CP936",
+        "GBK",
+        "gb18030",
+        "UHC",
+        "CP949",
+        "BIG5",
+        "Big5-HKSCS",
+        "JOHAB",
+        "ISO6937",
+        "T.61",
+        "ISO646-DE",
+        "ISO-IR-193",
+        "iso-latin-1",
+    ] {
+        assert!(is_read(&declaring(name, b"")), "{name}");
+    }
+}
+
+#[test]
+fn a_byte_that_belongs_to_a_character_beyond_ascii_is_no_markup() {
+    for (case, encoding, before_the_hash) in [
+        ("a code page", "IBM437", b"<x a='\x80'>\xff</x>".as_slice()),
+        ("a trail byte", "SHIFT_JIS", b"<x>\x83\x5c\xb1</x>"),
+        ("a pair that ends in <", "JOHAB", b"<x a='\xd9<'>\xd9<</x>"),
+        ("a pair that ends in >", "johab", b"<x \xd9>='b'/>"),
+        ("a pair that ends in a sign", "BIG5", b"<x>\xa4\x7c</x>"),
+        (
+            "a pair before a pair",
+            "GBK",
+            b"<x a='\x81\x81'>\x81\x81</x>",
+        ),
+        ("four bytes", "GB18030", b"<x>\x81\x30\x81\x30</x>"),
+        ("an accent and its letter", "ISO6937", b"<x>\xc2e\xc8 </x>"),
+        ("a letter below the space", "VISCII", b"<x>\x02\x1e</x>"),
+        ("a delete sign", "IBM856", b"<x>\x1c</x>"),
+        (
+            "signs in other places",
+            "ISIRI-3342",
+            b"\xbcx\xbe\xbc/x\xbe",
+        ),
+        ("a byte of no character", "EUC-JP", b"<x>\xff</x>"),
+    ] {
+        let compiled = compiled("own.ioc", &declaring(encoding, before_the_hash));
+
+        assert!(compiled.name_reported_for(MD5).is_some(), "{case}");
+        assert_eq!(compiled.account.damaged, [], "{case}");
+    }
+
+    let quoted_once = String::from_utf8(declaring("NATS-DANO", b""))
+        .unwrap()
+        .replace('"', "'");
+    assert!(is_read(
+        quoted_once
+            .replace("<Indicator ", "<x a='\"'/><Indicator ")
+            .as_bytes()
+    ));
+    let document = declaring("ISO646-DE", b"");
+    let with_a_letter_for_a_bracket = String::from_utf8(document)
+        .unwrap()
+        .replace("<ioc ", "<!DOCTYPE [oc><ioc ");
+    assert!(is_read(with_a_letter_for_a_bracket.as_bytes()));
+    let end_tag_within_a_pair = compiled("own.ioc", &declaring("JOHAB", b"<x>\x84</x>"));
+    assert_eq!(end_tag_within_a_pair.account.damaged.len(), 1);
+    assert!(is_read(&declaring("SHIFT_JIS", b"<x>\x83</x>")));
+    assert!(!is_read(&declaring("IBM856", b"<x>\x1a</x>")));
+}
+
+#[test]
+fn the_declared_encoding_is_read_behind_a_mark_of_utf_8_and_after_a_long_declaration() {
+    let mark = b"\xef\xbb\xbf".as_slice();
+    let one_byte = declaring("IBM437", b"<x>\xe9</x>");
+    let unknown = declaring("ISO-2022-JP", "<x>\u{e9}</x>".as_bytes());
+    let long = declaring("IBM437", b"<x>\xe9</x>");
+    let long = String::from_utf8_lossy(&long)
+        .replacen(" encoding", &format!("{} encoding", " ".repeat(5_000)), 1)
+        .replace(char::REPLACEMENT_CHARACTER, "");
+
+    assert!(is_read(&[mark, &one_byte].concat()));
+    assert!(is_read(&[mark, &unknown].concat()));
+    assert!(is_read(long.as_bytes()));
 }
 
 #[test]
@@ -515,4 +640,392 @@ fn a_hostile_document_keeps_the_hash_before_what_is_hostile_in_it() {
         };
         assert!(is_read(document.as_bytes()), "{case}");
     }
+}
+
+fn with_the_definition(definition: &str, items: &str) -> Vec<u8> {
+    holding(items)
+        .replace("<ioc ", &format!("<!DOCTYPE ioc [{definition}]>\n<ioc "))
+        .into_bytes()
+}
+
+fn typed(attributes: &str) -> String {
+    format!("<IndicatorItem><Content{attributes}>{MD5}</Content></IndicatorItem>")
+}
+
+#[test]
+fn declarations_a_parameter_entity_holds_count_and_outside_ones_are_passed_over() {
+    let by_entity = typed(" type='&h;'");
+    let by_default = typed("");
+    for (case, definition, items) in [
+        (
+            "an entity",
+            "<!ENTITY % p \"<!ENTITY h 'md5'>\"> %p;",
+            &by_entity,
+        ),
+        (
+            "a default",
+            "<!ENTITY % p \"<!ATTLIST Content type CDATA 'md5'>\"> %p;",
+            &by_default,
+        ),
+        (
+            "one from outside",
+            "<!ENTITY % p SYSTEM 'http://127.0.0.1/x.dtd'> %p; <!ENTITY h 'md5'>",
+            &by_entity,
+        ),
+        (
+            "one not declared",
+            "<!ENTITY % p ''> %p; %q;<!ENTITY h 'md5'>",
+            &by_entity,
+        ),
+        (
+            "one that declares another",
+            "<!ENTITY % a \"<!ENTITY &#37; b '<!ENTITY h &#34;md5&#34;>'>\"> %a; %b;",
+            &by_entity,
+        ),
+        (
+            "one within another",
+            "<!ENTITY % b \"<!ENTITY h 'md5'>\"><!ENTITY % a '&#37;b;'> %a;",
+            &by_entity,
+        ),
+        (
+            "words of a declaration",
+            "<!ENTITY % t \"type CDATA 'md5'\"><!ENTITY % a '<!ATTLIST Content &#37;t;>'> %a;",
+            &by_default,
+        ),
+        (
+            "a part of a value",
+            "<!ENTITY % t 'd'><!ENTITY % a \"<!ENTITY h 'm&#37;t;5'>\"> %a;",
+            &by_entity,
+        ),
+        (
+            "one used twice",
+            "<!ENTITY % p \"<!ENTITY h 'md5'>\"> %p; %p;",
+            &by_entity,
+        ),
+        (
+            "the first of two",
+            "<!ENTITY % p \"<!ENTITY h 'md5'>\"><!ENTITY % p ''> %p;",
+            &by_entity,
+        ),
+    ] {
+        let compiled = compiled("own.ioc", &with_the_definition(definition, items));
+
+        assert!(compiled.name_reported_for(MD5).is_some(), "{case}");
+        assert_eq!(compiled.account.damaged, [], "{case}");
+    }
+}
+
+#[test]
+fn a_default_gives_an_element_and_those_within_it_a_prefix() {
+    let prefixed =
+        format!("<a:IndicatorItem><Content type='md5'>{MD5}</Content></a:IndicatorItem>");
+    let prefixed_item = format!(
+        "<IndicatorItem/><IndicatorItem><a:Content type='md5'>{MD5}</a:Content></IndicatorItem>"
+    );
+    let long = format!("<!ATTLIST ioc xmlns:a CDATA '{}'>", "u".repeat(1_000));
+    for (case, definition, items, read) in [
+        (
+            "a prefix",
+            "<!ATTLIST ioc xmlns:a CDATA 'u'>",
+            &prefixed,
+            true,
+        ),
+        ("a long name of a space", long.as_str(), &prefixed, true),
+        (
+            "an empty name of a space",
+            "<!ATTLIST ioc xmlns:a CDATA ''>",
+            &prefixed,
+            true,
+        ),
+        (
+            "of the element itself",
+            "<!ATTLIST a:IndicatorItem xmlns:a CDATA #FIXED 'u'>",
+            &prefixed,
+            true,
+        ),
+        (
+            "of an element around",
+            "<!ATTLIST IndicatorItem xmlns:a CDATA 'u'>",
+            &prefixed_item,
+            true,
+        ),
+        (
+            "of an element before",
+            "<!ATTLIST x xmlns:a CDATA 'u'>",
+            &prefixed,
+            false,
+        ),
+        (
+            "no default",
+            "<!ATTLIST ioc xmlns:a CDATA #IMPLIED>",
+            &prefixed,
+            false,
+        ),
+        (
+            "a space without a prefix",
+            "<!ATTLIST ioc xmlns CDATA 'u'>",
+            &typed(" type='md5'"),
+            true,
+        ),
+        (
+            "no space at all",
+            "<!ATTLIST ioc xmlnsfoo CDATA 'u'>",
+            &typed(" type='md5'"),
+            true,
+        ),
+    ] {
+        let items = format!("<x></x><x/>{items}");
+
+        assert_eq!(
+            is_read(&with_the_definition(definition, &items)),
+            read,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn parameter_entities_beyond_a_bound_are_damage() {
+    let entities = |count: usize| -> String {
+        let within: String = (1..count)
+            .map(|entity| format!("<!ENTITY % e{entity} '&#37;e{};'>", entity + 1))
+            .collect();
+        format!("{within}<!ENTITY % e{count} \"<!ENTITY h 'md5'>\"> %e1;")
+    };
+    let hash = typed(" type='&h;'");
+
+    assert!(is_read(&with_the_definition(&entities(40), &hash)));
+
+    let mib = " ".repeat(1024 * 1024);
+    let half = " ".repeat(512 * 1024);
+    let doubled = |entity: &str| format!("<!ENTITY % s '{entity}'> %s;");
+    assert!(is_read(&with_the_definition(
+        &format!("{} <!ENTITY h 'md5'>", doubled(&mib)),
+        &hash
+    )));
+
+    for (case, definition, damage) in [
+        ("deep", entities(41), MarkupDamage::EntitiesTooDeep),
+        (
+            "of itself",
+            "<!ENTITY % a '&#37;a;'> %a;".to_owned(),
+            MarkupDamage::EntitiesTooDeep,
+        ),
+        (
+            "of itself in a value",
+            "<!ENTITY % a \"<!ENTITY h '&#37;a;'>\"> %a;".to_owned(),
+            MarkupDamage::EntitiesTooDeep,
+        ),
+        (
+            "long",
+            format!("{} %s; %s; %s;", doubled(&half)),
+            MarkupDamage::EntitiesTooLong,
+        ),
+        (
+            "long in a value",
+            format!(
+                "{} <!ENTITY % a \"<!ENTITY h '&#37;s;&#37;s;&#37;s;'>\"> %a;",
+                doubled(&half)
+            ),
+            MarkupDamage::EntitiesTooLong,
+        ),
+    ] {
+        let compiled = compiled("own.ioc", &with_the_definition(&definition, &hash));
+
+        assert_eq!(
+            compiled.account.damaged[0].damage,
+            DocumentDamage::Markup(damage),
+            "{case}"
+        );
+        assert_eq!(compiled.name_reported_for(MD5), None, "{case}");
+    }
+}
+
+#[test]
+fn an_entity_used_again_keeps_its_value_however_deep_it_stands() {
+    let definition = "<!ENTITY a '&b;'><!ENTITY b 'md5'>";
+    let twice = format!(
+        "{}{}",
+        typed(" type='&a;'").replace(MD5, OTHER_MD5),
+        typed(" type='&a;'")
+    );
+    let compiled = compiled("own.ioc", &with_the_definition(definition, &twice));
+    assert!(compiled.name_reported_for(MD5).is_some());
+    assert!(compiled.name_reported_for(OTHER_MD5).is_some());
+
+    let entities = |count: usize| -> String {
+        let within: String = (1..count)
+            .map(|entity| format!("<!ENTITY e{entity} '&e{};'>", entity + 1))
+            .collect();
+        format!("{within}<!ENTITY e{count} 'md5'>")
+    };
+    let used = typed(" type='&e1;'");
+    assert!(is_read(&with_the_definition(&entities(40), &used)));
+    assert!(!is_read(&with_the_definition(&entities(41), &used)));
+}
+
+#[test]
+fn spaces_around_a_token_are_not_part_of_it_however_many() {
+    let spaces = "&#32;".repeat(1_000);
+    let tokens = "<!ATTLIST Content type NMTOKEN #IMPLIED>";
+    let spaced = typed(&format!(" type='{spaces}md5{spaces}'"));
+
+    assert!(is_read(&with_the_definition(tokens, &spaced)));
+    assert!(!is_read(&with_the_definition("", &spaced)));
+}
+
+#[test]
+fn what_a_document_says_beside_its_hashes_decides_which_of_them_count() {
+    let stated = |context: &str| {
+        format!("<IndicatorItem>{context}<Content type='string'>{MD5}</Content></IndicatorItem>")
+    };
+    let named = "<Context document='FileItem' search='FileItem/Md5sum'/>";
+    for (case, items, read) in [
+        ("the hash of a file", stated(named), true),
+        (
+            "of a process",
+            stated("<Context document='ProcessItem' search='FileItem/Md5sum'/>"),
+            false,
+        ),
+        (
+            "of no document",
+            stated("<Context search='FileItem/Md5sum'/>"),
+            false,
+        ),
+        (
+            "an item ends",
+            format!("<IndicatorItem>{named}</IndicatorItem>{}", stated("")),
+            false,
+        ),
+        ("typed SHA-1", typed(" type='sha1'"), true),
+        ("typed in capitals", typed(" type='Sha1'"), true),
+        ("typed otherwise", typed(" type='sha512'"), false),
+        (
+            "behind an indicator within",
+            format!(
+                "<Indicator><Indicator></Indicator></Indicator>{}",
+                typed(" type='md5'")
+            ),
+            true,
+        ),
+        (
+            "behind the indicators",
+            format!("</Indicator>{}<Indicator>", typed(" type='md5'")),
+            false,
+        ),
+        (
+            "behind indicators within",
+            format!(
+                "<Indicator></Indicator></Indicator>{}<Indicator>",
+                typed(" type='md5'")
+            ),
+            false,
+        ),
+        (
+            "an indicator within an item",
+            format!("<IndicatorItem></IndicatorItem>{}", typed(" type='md5'")),
+            true,
+        ),
+        (
+            "a prefix out of scope",
+            format!(
+                "<x xmlns:Q='u'></x>{}",
+                typed(" type='md5'").replace("Content", "Q:Content")
+            ),
+            false,
+        ),
+        (
+            "a prefix of an empty element",
+            format!(
+                "<x xmlns:Q='u'/>{}",
+                typed(" type='md5'").replace("Content", "Q:Content")
+            ),
+            false,
+        ),
+        (
+            "markup in a CDATA section",
+            format!(
+                "<x><![CDATA[</x><IndicatorItem>]]></x>{}",
+                typed(" type='md5'")
+            ),
+            true,
+        ),
+        (
+            "a hash in a CDATA section",
+            typed(" type='md5'").replace(MD5, &format!("<![CDATA[{MD5}]]>")),
+            false,
+        ),
+        (
+            "a < in an attribute",
+            format!("{}<x a='<'/>", typed(" type='md5'").replace(MD5, OTHER_MD5))
+                + &typed(" type='md5'"),
+            false,
+        ),
+        (
+            "behind the end of a document within the document",
+            format!("<ioc></ioc>{}", typed(" type='md5'")),
+            true,
+        ),
+        (
+            "a > in an attribute",
+            format!("<x a='>'/>{}", typed(" type='md5'")),
+            true,
+        ),
+    ] {
+        assert_eq!(is_read(holding(&items).as_bytes()), read, "{case}");
+    }
+}
+
+#[test]
+fn the_first_declaration_of_a_name_counts() {
+    for (case, definition, items, read) in [
+        (
+            "an entity",
+            "<!ENTITY h 'md5'><!ENTITY h 'x'>",
+            typed(" type='&h;'"),
+            true,
+        ),
+        (
+            "a later entity",
+            "<!ENTITY h 'x'><!ENTITY h 'md5'>",
+            typed(" type='&h;'"),
+            false,
+        ),
+        (
+            "a default",
+            "<!ATTLIST Content type CDATA 'md5'><!ATTLIST Content type CDATA 'x'>",
+            typed(""),
+            true,
+        ),
+        (
+            "a later default",
+            "<!ATTLIST Content type CDATA 'x'><!ATTLIST Content type CDATA 'md5'>",
+            typed(""),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            is_read(&with_the_definition(definition, &items)),
+            read,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_default_that_is_no_token_though_declared_as_one_is_not_given() {
+    let searched = format!(
+        "<IndicatorItem><Context document='FileItem'/><Content>{MD5}</Content></IndicatorItem>"
+    );
+    for (kind, is_given) in [("CDATA", true), ("NMTOKEN", false), ("NMTOKENS", false)] {
+        let default = format!("<!ATTLIST Context search {kind} 'FileItem/Md5sum'>");
+        assert_eq!(
+            is_read(&with_the_definition(&default, &searched)),
+            is_given,
+            "{kind}"
+        );
+    }
+    let tokens = "<!ATTLIST Context document NMTOKEN #IMPLIED search NMTOKENS #IMPLIED>";
+    let written = searched.replace("/><Content>", " search='FileItem/Md5sum'/><Content>");
+    assert!(is_read(&with_the_definition(tokens, &written)));
 }

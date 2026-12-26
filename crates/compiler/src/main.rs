@@ -8,8 +8,9 @@ use std::process::ExitCode;
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
     CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
-    DatabaseValidityMoment, ExpiredCertificates, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
-    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
+    DatabaseValidityMoment, ExpiredCertificates, INDICATORS_LINE_PREFIX, MOST_FILES_NAMED,
+    OUTPUTS_LEFT, Outputs, UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
+    unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
@@ -167,12 +168,12 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 say(switched);
             }
             for damaged in &compilation.account.damaged {
-                say(damaged);
+                say(&format!("{INDICATORS_LINE_PREFIX}{damaged}"));
             }
             let without_a_hash = &compilation.account.without_a_hash;
             if !without_a_hash.is_empty() {
                 say(&format!(
-                    "no hash of a file is read from {}, so nothing there detects",
+                    "{INDICATORS_LINE_PREFIX}no hash of a file is read from {}, so nothing there detects",
                     first_and_how_many_more(without_a_hash, MOST_FILES_NAMED)
                 ));
             }

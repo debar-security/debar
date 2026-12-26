@@ -1,7 +1,11 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-const MOST_ENTITIES_WITHIN_ONE_ANOTHER: usize = 40;
+pub const MOST_ENTITIES_WITHIN_ONE_ANOTHER: usize = 40;
 const LONGEST_VALUE: usize = 256;
+const SPACES_KEPT_OF_A_RUN: &str = "  ";
+const NAMESPACE_ATTRIBUTE_START: &str = "xmlns:";
 
 pub enum Reference<'t> {
     Character(char),
@@ -48,8 +52,9 @@ fn predefined(name: &str) -> Option<char> {
 }
 
 enum Entity<'t> {
-    Declared(&'t str),
+    Declared(Cow<'t, str>),
     External,
+    BeingExpanded,
     Expanded(Option<String>),
 }
 
@@ -58,32 +63,59 @@ struct Attribute {
     default: Option<String>,
 }
 
+pub type GivenPrefixes<'t> = Rc<BTreeSet<Cow<'t, str>>>;
+
 #[derive(Default)]
 pub struct Definitions<'t> {
-    entities: BTreeMap<&'t str, Entity<'t>>,
-    attributes: BTreeMap<(&'t str, &'t str), Attribute>,
+    entities: BTreeMap<Cow<'t, str>, Entity<'t>>,
+    declarations: BTreeMap<Cow<'t, str>, Option<Rc<str>>>,
+    attributes: BTreeMap<(Cow<'t, str>, Cow<'t, str>), Attribute>,
+    given_prefixes: BTreeMap<Cow<'t, str>, GivenPrefixes<'t>>,
 }
 
 impl<'t> Definitions<'t> {
-    pub fn define_entity(&mut self, name: &'t str, literal: Option<&'t str>) {
+    pub fn define_entity(&mut self, name: Cow<'t, str>, literal: Option<Cow<'t, str>>) {
         self.entities
             .entry(name)
-            .or_insert(literal.map_or(Entity::External, Entity::Declared));
+            .or_insert_with(|| literal.map_or(Entity::External, Entity::Declared));
+    }
+
+    pub fn define_parameter_entity(&mut self, name: Cow<'t, str>, literal: Option<&str>) {
+        self.declarations.entry(name).or_insert_with(|| {
+            literal
+                .and_then(with_characters_for_their_numbers)
+                .map(Rc::from)
+        });
+    }
+
+    pub fn declarations_in(&self, parameter_entity: &str) -> Option<Rc<str>> {
+        self.declarations.get(parameter_entity)?.clone()
     }
 
     pub fn define_attribute(
         &mut self,
-        element: &'t str,
-        attribute: &'t str,
+        element: &Cow<'t, str>,
+        attribute: Cow<'t, str>,
         is_text: bool,
-        default: Option<&'t str>,
+        default: Option<&str>,
     ) {
-        if self.attributes.contains_key(&(element, attribute)) {
+        let key = (element.clone(), attribute);
+        if self.attributes.contains_key(&key) {
             return;
         }
-        let default = default.and_then(|default| self.normalised(default, is_text));
-        self.attributes
-            .insert((element, attribute), Attribute { is_text, default });
+        if default.is_some()
+            && let Some(prefix) = without_the_namespace_start(&key.1)
+        {
+            Rc::make_mut(self.given_prefixes.entry(element.clone()).or_default()).insert(prefix);
+        }
+        let default = default
+            .and_then(|default| self.normalised(default, is_text))
+            .filter(|default| is_text || holds_tokens_only(default));
+        self.attributes.insert(key, Attribute { is_text, default });
+    }
+
+    pub fn prefixes_given_to(&self, element: &str) -> Option<GivenPrefixes<'t>> {
+        self.given_prefixes.get(element).cloned()
     }
 
     pub fn attribute_value(
@@ -92,7 +124,9 @@ impl<'t> Definitions<'t> {
         attribute: &'t str,
         written: Option<&'t str>,
     ) -> Option<String> {
-        let definition = self.attributes.get(&(element, attribute));
+        let definition = self
+            .attributes
+            .get(&(Cow::Borrowed(element), Cow::Borrowed(attribute)));
         match written {
             Some(written) => {
                 let is_text = definition.is_none_or(|definition| definition.is_text);
@@ -117,18 +151,25 @@ impl<'t> Definitions<'t> {
         loop {
             let at = rest.find('&').unwrap_or(rest.len());
             let (before, from_the_reference) = rest.split_at_checked(at)?;
-            if value.len().saturating_add(before.len()) > LONGEST_VALUE {
-                return None;
-            }
-            push_with_spaces(&mut value, before);
+            append(
+                &mut value,
+                before.chars().map(|character| {
+                    if character.is_ascii_whitespace() {
+                        ' '
+                    } else {
+                        character
+                    }
+                }),
+            )?;
             if from_the_reference.is_empty() {
                 return Some(value);
             }
             let (reference, after) = reference_at_the_start_of(from_the_reference)?;
             match reference {
-                Reference::Character(character) => value.push(character),
+                Reference::Character(character) => append(&mut value, [character])?,
                 Reference::Entity(name) => {
-                    value.push_str(&self.expansion_of(name, within.saturating_add(1))?);
+                    let expansion = self.expansion_of(name, within.saturating_add(1))?;
+                    append(&mut value, expansion.chars())?;
                 }
             }
             rest = after;
@@ -139,13 +180,13 @@ impl<'t> Definitions<'t> {
         if within > MOST_ENTITIES_WITHIN_ONE_ANOTHER {
             return None;
         }
-        let literal = match self.entities.get(name)? {
-            Entity::Declared(literal) => *literal,
-            Entity::External => return None,
-            Entity::Expanded(value) => return value.clone(),
+        let entity = self.entities.get_mut(name)?;
+        let expansion = match std::mem::replace(entity, Entity::BeingExpanded) {
+            Entity::Declared(literal) => with_characters_for_their_numbers(&literal)
+                .and_then(|literal| self.expanded(&literal, within)),
+            Entity::Expanded(expansion) => expansion,
+            Entity::External | Entity::BeingExpanded => None,
         };
-        let expansion = with_characters_for_their_numbers(literal)
-            .and_then(|literal| self.expanded(&literal, within));
         if let Some(entity) = self.entities.get_mut(name) {
             *entity = Entity::Expanded(expansion.clone());
         }
@@ -153,14 +194,36 @@ impl<'t> Definitions<'t> {
     }
 }
 
-fn push_with_spaces(value: &mut String, text: &str) {
-    value.extend(text.chars().map(|character| {
-        if character.is_ascii_whitespace() {
-            ' '
-        } else {
-            character
+fn holds_tokens_only(value: &str) -> bool {
+    value.chars().all(|character| {
+        !character.is_ascii()
+            || character.is_ascii_alphanumeric()
+            || matches!(character, ' ' | '.' | '-' | '_' | ':')
+    })
+}
+
+fn append(value: &mut String, characters: impl IntoIterator<Item = char>) -> Option<()> {
+    for character in characters {
+        if character == ' ' && value.ends_with(SPACES_KEPT_OF_A_RUN) {
+            continue;
         }
-    }));
+        value.push(character);
+        if value.len() > LONGEST_VALUE {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn without_the_namespace_start<'t>(attribute: &Cow<'t, str>) -> Option<Cow<'t, str>> {
+    match attribute {
+        Cow::Borrowed(attribute) => attribute
+            .strip_prefix(NAMESPACE_ATTRIBUTE_START)
+            .map(Cow::Borrowed),
+        Cow::Owned(attribute) => attribute
+            .strip_prefix(NAMESPACE_ATTRIBUTE_START)
+            .map(|prefix| Cow::Owned(prefix.to_owned())),
+    }
 }
 
 fn with_characters_for_their_numbers(literal: &str) -> Option<String> {
@@ -177,4 +240,31 @@ fn with_characters_for_their_numbers(literal: &str) -> Option<String> {
     }
     value.push_str(rest);
     Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value_of_entities_doubling(times: usize) -> Option<String> {
+        let mut definitions = Definitions::default();
+        definitions.define_entity("e0".into(), Some("x".into()));
+        for doubling in 1..=times {
+            let inner = doubling.saturating_sub(1);
+            definitions.define_entity(
+                format!("e{doubling}").into(),
+                Some(format!("&e{inner};&e{inner};").into()),
+            );
+        }
+        let written = format!("&e{times};");
+        definitions.normalised(&written, true)
+    }
+
+    #[test]
+    fn entities_that_multiply_give_no_value_longer_than_256_bytes() {
+        assert_eq!(value_of_entities_doubling(8), Some("x".repeat(256)));
+        for times in 9..=12 {
+            assert_eq!(value_of_entities_doubling(times), None);
+        }
+    }
 }

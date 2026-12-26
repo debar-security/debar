@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_image::Digest;
 
-use crate::document_text::{TextDamage, text_of};
+use crate::document_text::{EncodingNotRead, TextDamage, text_of};
 use crate::hash_lines::read_digest;
 use crate::xml_markup::{Markup, MarkupDamage, MarkupReader, StartTag, Stopped, resolved_text};
 
@@ -17,12 +17,6 @@ const FILES: &str = "FileItem";
 const SEARCHES_OF_A_HASH: [&str; 3] = ["FileItem/Md5sum", "FileItem/Sha1sum", "FileItem/Sha256sum"];
 const TYPES_OF_A_HASH: [&str; 3] = ["md5", "sha1", "sha256"];
 const LONGEST_HASH: usize = 64;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentNotRead {
-    InThisEncoding,
-    WithThisTypeDefinition,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentDamage {
@@ -56,8 +50,8 @@ pub struct IndicatorDocument {
     pub unread: Option<UnreadRest>,
 }
 
-pub fn read_document(document: &[u8]) -> Result<IndicatorDocument, DocumentNotRead> {
-    let decoded = text_of(document).map_err(|_| DocumentNotRead::InThisEncoding)?;
+pub fn read_document(document: &[u8]) -> Result<IndicatorDocument, EncodingNotRead> {
+    let decoded = text_of(document)?;
     let whole: &str = &decoded.text;
     let readable = decoded
         .damage
@@ -66,13 +60,15 @@ pub fn read_document(document: &[u8]) -> Result<IndicatorDocument, DocumentNotRe
     let mut read = Items::default();
     let stopped = read.read_all(MarkupReader::of(readable));
     let damage = match (stopped, decoded.damage) {
-        (Err(Stopped::DefinitionNotRead), _) => {
-            return Err(DocumentNotRead::WithThisTypeDefinition);
-        }
-        (Err(Stopped::Damaged(_, MarkupDamage::EndsWithin(_))) | Ok(()), Some((at, damage))) => {
-            Some((at, DocumentDamage::Text(damage)))
-        }
-        (Err(Stopped::Damaged(at, damage)), _) => Some((at, DocumentDamage::Markup(damage))),
+        (
+            Ok(())
+            | Err(Stopped {
+                damage: MarkupDamage::EndsWithin(_),
+                ..
+            }),
+            Some((at, damage)),
+        ) => Some((at, DocumentDamage::Text(damage))),
+        (Err(stopped), _) => Some((stopped.at, DocumentDamage::Markup(stopped.damage))),
         (Ok(()), None) => None,
     };
     Ok(IndicatorDocument {

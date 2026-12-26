@@ -36,7 +36,7 @@ use crate::hash_duplicates::entries_not_reported;
 use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line};
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
-use crate::indicator_documents::{DocumentNotRead, is_space_in_c, read_document};
+use crate::indicator_documents::{is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
 use crate::name_classes::indicator_named;
@@ -373,8 +373,6 @@ const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
 const INDICATORS_IN_ANOTHER_ENCODING: &str =
     "indicators of compromise in an encoding Debar does not read";
-const INDICATORS_WITH_ANOTHER_DEFINITION: &str =
-    "indicators of compromise with a document type definition Debar does not read";
 const CHARACTERS_A_NAME_REPLACES: [char; 10] = ['\\', '/', '?', '%', '*', ':', '|', '"', '<', '>'];
 const LINE_COMMENT: &[u8] = b"//";
 const BLOCK_COMMENT: &[u8] = b"/*";
@@ -491,25 +489,7 @@ pub fn compile_within(
         (load_priority(left.name, *left_kind), left.name)
             .cmp(&(load_priority(right.name, *right_kind), right.name))
     });
-    let mut loader = Loader {
-        image,
-        ignored: IgnoreList::default(),
-        pages: PagesMatched::AsTheSwitchesSay,
-        account,
-        longest_parts: BTreeMap::new(),
-        hash_lines: Vec::new(),
-        lines_needing_a_feature: Vec::new(),
-        switch_lines: BTreeMap::new(),
-        magic: Vec::new(),
-        switches: EngineSwitches::default(),
-        certificate_rules: Vec::new(),
-        icon_groups: None,
-        url_rules: Vec::new(),
-        startup_program_loaded: false,
-        proof_steps: BTreeMap::new(),
-        proof_bounds,
-        dates,
-    };
+    let mut loader = Loader::new(image, account, proof_bounds, dates);
     for (file, kind) in databases {
         match kind {
             FileKind::Container(container_kind) => {
@@ -619,7 +599,34 @@ struct LinePlace {
     line: usize,
 }
 
-impl Loader<'_> {
+impl<'i> Loader<'i> {
+    fn new(
+        image: &'i mut ImageBuilder,
+        account: Account,
+        proof_bounds: ProgramProofBounds,
+        dates: CertificateDatesRule,
+    ) -> Self {
+        Self {
+            image,
+            ignored: IgnoreList::default(),
+            pages: PagesMatched::AsTheSwitchesSay,
+            account,
+            longest_parts: BTreeMap::new(),
+            hash_lines: Vec::new(),
+            lines_needing_a_feature: Vec::new(),
+            switch_lines: BTreeMap::new(),
+            magic: Vec::new(),
+            switches: EngineSwitches::default(),
+            certificate_rules: Vec::new(),
+            icon_groups: None,
+            url_rules: Vec::new(),
+            startup_program_loaded: false,
+            proof_steps: BTreeMap::new(),
+            proof_bounds,
+            dates,
+        }
+    }
+
     fn finish(mut self) -> Result<Account, DatabaseError> {
         self.withdraw_unreported_duplicates()?;
         self.use_the_default_file_types_unless_a_file_magic_is_listed()?;
@@ -916,16 +923,10 @@ impl Loader<'_> {
         kind: FileKind,
         contents: &[u8],
     ) -> Result<(), DatabaseError> {
-        let document = match read_document(contents) {
-            Ok(document) => document,
-            Err(reason) => {
-                let holds = FileKind::NotYetCompiled(match reason {
-                    DocumentNotRead::InThisEncoding => INDICATORS_IN_ANOTHER_ENCODING,
-                    DocumentNotRead::WithThisTypeDefinition => INDICATORS_WITH_ANOTHER_DEFINITION,
-                });
-                self.account_every_line(source, Some(holds), contents, LineOutcome::NotYetCompiled);
-                return Ok(());
-            }
+        let Ok(document) = read_document(contents) else {
+            let holds = FileKind::NotYetCompiled(INDICATORS_IN_ANOTHER_ENCODING);
+            self.account_every_line(source, Some(holds), contents, LineOutcome::NotYetCompiled);
+            return Ok(());
         };
         let file = self.account.files.len();
         let named = name_of_a_document(source.member.unwrap_or(source.file));
@@ -1807,9 +1808,14 @@ fn member_kind(member: &Member) -> Option<FileKind> {
 
 #[cfg(test)]
 mod tests {
-    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+    #![allow(clippy::unwrap_used)]
 
-    use super::FILE_KINDS;
+    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+    use debar_image::{DigestAlgorithm, Image, PartitionKey};
+
+    use super::*;
+
+    const DIGEST: &str = "44d88612fea8a8f36de82e1278abb02f";
 
     #[test]
     fn the_update_rules_name_every_database_extension_this_part_compiles() {
@@ -1818,5 +1824,48 @@ mod tests {
         compiled.sort_unstable();
         named.sort_unstable();
         assert_eq!(compiled, named);
+    }
+
+    const DIGEST_BYTES: [u8; 16] = [
+        0x44, 0xd8, 0x86, 0x12, 0xfe, 0xa8, 0xa8, 0xf3, 0x6d, 0xe8, 0x2e, 0x12, 0x78, 0xab, 0xb0,
+        0x2f,
+    ];
+
+    #[test]
+    fn a_hash_of_a_document_in_a_publishers_container_is_named_without_unofficial() {
+        let document = format!(
+            "<ioc><Indicator><IndicatorItem><Content type='md5'>{DIGEST}</Content></IndicatorItem></Indicator></ioc>"
+        );
+        for (official, named) in [
+            (true, format!("daily.ioc.{DIGEST}")),
+            (false, format!("daily.ioc.{DIGEST}.UNOFFICIAL")),
+        ] {
+            let mut image = ImageBuilder::new();
+            let source = Source {
+                file: "daily.cvd",
+                member: Some("daily.ioc"),
+                official,
+                signed: official,
+            };
+            Loader::new(
+                &mut image,
+                Account::default(),
+                ProgramProofBounds::DEFAULT,
+                CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+            )
+            .load_indicators(&source, FileKind::Indicators, document.as_bytes())
+            .unwrap();
+            let bytes = image.finish().unwrap();
+            let image = Image::open(&bytes).unwrap();
+            let hashes = image
+                .hash_partition(PartitionKey {
+                    purpose: HashPurpose::WholeObjectDetection,
+                    category: Category::Malware,
+                    algorithm: DigestAlgorithm::Md5,
+                })
+                .unwrap();
+            let name = hashes.lookup_any_size(&DIGEST_BYTES).unwrap().unwrap();
+            assert_eq!(image.signature_name(name).unwrap().text, named);
+        }
     }
 }

@@ -28,7 +28,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
 | `.imp` | hashes of import tables |
-| `.ioc` | a document in an encoding Debar does not read, or whose document type definition uses a parameter entity or declares a namespace |
+| `.ioc` | a document that declares an encoding whose bytes do not include those of ASCII, below |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
@@ -84,11 +84,12 @@ An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the has
 
 - The name reported is the document's file name, a dot and the hash as written, such as `campaign.ioc.44d88612fea8a8f36de82e1278abb02f.UNOFFICIAL`. A space, and each of `\ / ? % * : | " < >`, is an underscore in it.
 - The logic of the document is not followed: one hash detects alone, though the document asks for others with it or negates it. Take a hash that marks no malware out of the document.
-- File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from; `debar update` does not.
+- File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from, as does the `debar update` that publishes.
 - An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
-- A document is read in UTF-8, UTF-16, UTF-32, ASCII and the single-byte and East Asian encodings that extend ASCII. Nothing a document refers to is fetched.
+- A document is read in UTF-8, UTF-16 or UTF-32, told by its first bytes, or in the encoding it declares when the bytes of that include those of ASCII: ASCII and its national forms, the ISO 8859, Windows, DOS and Macintosh code pages, KOI8, Shift JIS, EUC, Big5, GBK, GB 18030, Johab, TCVN, T.61 and the like, about 700 names in any capitals. One that declares UTF-7, an EBCDIC code page, an ISO-2022 encoding, a 7-bit set without Latin letters, or a name Debar does not know, is refused by name.
+- Entities and attribute defaults the document itself declares count, those in its parameter entities too. Nothing a document refers to is fetched. Entities more than 40 deep, attribute values above 256 bytes, and parameter entities that add more text than the document is long, or more than 1 MiB to a shorter one, are not expanded. These bounds are fixed.
 
-**A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep. Its hashes before that detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler` prints a line such as `own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+**A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep. Its hashes before that detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler`, and the `debar update` that publishes, print a line such as `indicators: own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 
 ## Lines that load but never detect
 

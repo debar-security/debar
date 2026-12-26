@@ -2,6 +2,7 @@
 
 mod account;
 mod archive_entry_lines;
+mod ascii_extensions;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;
@@ -39,6 +40,7 @@ mod type_names;
 mod url_lines;
 mod xml_definitions;
 mod xml_markup;
+mod xml_type_definition;
 
 pub use account::{
     Account, DamagedDocument, FileAccount, LineOutcome, ProgramAccount, ProgramNeed,

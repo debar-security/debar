@@ -1,14 +1,15 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::ascii_extensions::ascii_extension_named;
+
 const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
 const EBCDIC_DECLARATION: &[u8] = b"\x4c\x6f\xa7\x94";
 const DECLARATION: &str = "<?xml";
 const DECLARATION_END: &str = "?>";
 const DECLARED_ENCODING: &str = "encoding";
-const LONGEST_DECLARATION: usize = 1024;
 
-const UNICODE_ENCODINGS: [&str; 14] = [
+const UNICODE_ENCODINGS: [&str; 16] = [
     "utf-8",
     "utf8",
     "utf-16",
@@ -23,50 +24,8 @@ const UNICODE_ENCODINGS: [&str; 14] = [
     "ucs-4",
     "iso-10646-ucs-2",
     "iso-10646-ucs-4",
-];
-
-const ENCODINGS_THAT_KEEP_ASCII: [&str; 31] = [
-    "ascii",
-    "us-ascii",
-    "ansi_x3.4-1968",
-    "iso646-us",
-    "latin1",
-    "latin2",
-    "latin3",
-    "latin4",
-    "latin5",
-    "latin6",
-    "latin7",
-    "latin8",
-    "latin9",
-    "latin10",
-    "koi8-r",
-    "koi8-u",
-    "shift_jis",
-    "shift-jis",
-    "sjis",
-    "euc-jp",
-    "eucjp",
-    "euc-kr",
-    "euckr",
-    "euc-cn",
-    "gb2312",
-    "gbk",
-    "gb18030",
-    "big5",
-    "big5-hkscs",
-    "macintosh",
-    "tis-620",
-];
-
-const FAMILIES_THAT_KEEP_ASCII: [&str; 7] = [
-    "iso-8859-",
-    "iso8859-",
-    "iso_8859-",
-    "windows-125",
-    "windows-874",
-    "cp125",
-    "cp874",
+    "iso-ir-193",
+    "osf05010001",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +77,7 @@ const fn is_forbidden(character: char) -> bool {
 
 fn decoded(document: &[u8]) -> Result<DocumentText<'_>, EncodingNotRead> {
     if let Some(text) = document.strip_prefix(UTF_8_MARK) {
-        return Ok(utf_8(text));
+        return Ok(in_its_declared_encoding(text).unwrap_or_else(|_| utf_8(text)));
     }
     if document.starts_with(EBCDIC_DECLARATION) {
         return Err(EncodingNotRead);
@@ -140,25 +99,27 @@ fn in_its_declared_encoding(document: &[u8]) -> Result<DocumentText<'_>, Encodin
     let Some(declared) = declared_encoding(document) else {
         return Ok(utf_8(document));
     };
-    let declared = declared.to_ascii_lowercase();
-    if UNICODE_ENCODINGS.contains(&declared.as_str()) {
-        Ok(utf_8(document))
-    } else if ENCODINGS_THAT_KEEP_ASCII.contains(&declared.as_str())
-        || FAMILIES_THAT_KEEP_ASCII
-            .iter()
-            .any(|family| declared.starts_with(family))
+    if UNICODE_ENCODINGS
+        .iter()
+        .any(|unicode| unicode.eq_ignore_ascii_case(&declared))
     {
-        Ok(ascii_and_others(document))
-    } else {
-        Err(EncodingNotRead)
+        return Ok(utf_8(document));
     }
+    let encoding = ascii_extension_named(&declared).ok_or(EncodingNotRead)?;
+    Ok(DocumentText {
+        text: encoding.ascii_characters_of(document),
+        damage: None,
+    })
 }
 
 fn declared_encoding(document: &[u8]) -> Option<String> {
-    let start = document.get(..LONGEST_DECLARATION).unwrap_or(document);
-    let start = String::from_utf8_lossy(start);
-    let declaration = start.trim_start().strip_prefix(DECLARATION)?;
-    let (declaration, _) = declaration.split_once(DECLARATION_END)?;
+    let declaration = document
+        .trim_ascii_start()
+        .strip_prefix(DECLARATION.as_bytes())?;
+    let end = declaration
+        .windows(DECLARATION_END.len())
+        .position(|bytes| bytes == DECLARATION_END.as_bytes())?;
+    let declaration = String::from_utf8_lossy(declaration.get(..end)?);
     let (_, stated) = declaration.split_once(DECLARED_ENCODING)?;
     let stated = stated.trim_start().strip_prefix('=')?.trim_start();
     let quote = stated
@@ -180,25 +141,6 @@ fn utf_8(text: &[u8]) -> DocumentText<'_> {
             damage: Some((error.valid_up_to(), TextDamage::NotInItsEncoding)),
         },
     }
-}
-
-fn ascii_and_others(document: &[u8]) -> DocumentText<'_> {
-    let text = match std::str::from_utf8(document) {
-        Ok(text) if text.is_ascii() => Cow::Borrowed(text),
-        _ => Cow::Owned(
-            document
-                .iter()
-                .map(|byte| {
-                    if byte.is_ascii() {
-                        char::from(*byte)
-                    } else {
-                        char::REPLACEMENT_CHARACTER
-                    }
-                })
-                .collect(),
-        ),
-    };
-    DocumentText { text, damage: None }
 }
 
 fn utf_16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> DocumentText<'static> {
