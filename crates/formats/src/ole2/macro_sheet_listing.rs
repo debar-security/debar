@@ -17,6 +17,7 @@ pub struct MacroSheetListing<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListingEnd {
     Whole,
+    DamagedBehindTheLastSheet,
     Damaged,
 }
 
@@ -66,6 +67,9 @@ impl<S: ObjectBytes> PullToAnEnding for MacroSheetListing<S> {
                     }
                 }
                 NextRecord::End => return Ok(Pulled::Ended(ListingEnd::Whole)),
+                NextRecord::Damaged(_) if self.records.sheets_have_ended() => {
+                    return Ok(Pulled::Ended(ListingEnd::DamagedBehindTheLastSheet));
+                }
                 NextRecord::Damaged(_) => return Ok(Pulled::Ended(ListingEnd::Damaged)),
             }
         }

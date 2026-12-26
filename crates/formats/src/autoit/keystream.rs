@@ -1,7 +1,7 @@
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
-use crate::autoit::charge_instructions;
+use crate::charged_instructions::charge_instructions;
 
 const MERSENNE_WORDS: usize = 624;
 const MERSENNE_MIDDLE: usize = 397;

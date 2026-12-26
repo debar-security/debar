@@ -57,7 +57,7 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 ## What An EGG Holds Beside Its Files' Own Bytes Is Scanned
 
 - The comment of the archive, in its head or behind its files, and of each file is scanned.
-- Another EGG behind the end mark is opened too. An EGG that cannot be read there, and the four bytes that start any other record of an EGG or of an ALZ, name `damaged-structure`; other bytes there leave no finding.
+- Another EGG behind the end mark is opened too. An EGG that cannot be read there, and the four bytes that start any other record of an EGG or of an ALZ, name `damaged-structure`; other bytes there leave no finding, but what stands directly there in a format Debar knows is scanned or named (`specs/content-behind-an-end.lazyspec.md`).
 
 ## An EGG File A Limit Refuses Is Named
 

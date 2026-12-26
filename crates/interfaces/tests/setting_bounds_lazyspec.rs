@@ -27,15 +27,15 @@ use std::time::Duration;
 use debar::for_the_crates_own_tests::{ComparisonReportError, write_comparison_report};
 use debar::{EffectiveSettings, GivenSettings};
 use debar_formats::{
-    AccountsForItself, Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartSource, Stage, executable_icons,
+    AccountsForItself, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError, ModuleOutput,
+    Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage, executable_icons,
 };
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
     CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, FoundAtAnOffset, Greed,
-    GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules, Hosts,
-    IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, FoundAtAnOffset,
+    FoundBy, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
+    Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
     ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
     LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
     MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
@@ -143,7 +143,21 @@ fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
 }
 
 fn page_image() -> Vec<u8> {
-    let mut builder = builder_typing(b"<html>", ObjectKind::Html);
+    page_image_of(builder_typing(b"<html>", ObjectKind::Html))
+}
+
+fn page_image_typing_the_outputs() -> Vec<u8> {
+    page_image_of(typing_the_outputs_too(b"<html>", ObjectKind::Html))
+}
+
+fn typing_the_outputs_too(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
+    let mut builder = builder_typing(magic, kind);
+    builder.add_type_magic(MagicTable::Files, 0, OUTPUTS_MAGIC, ObjectKind::Xar);
+    describe(&mut builder, ObjectKind::Xar, vec![RAW]);
+    builder
+}
+
+fn page_image_of(mut builder: ImageBuilder) -> Vec<u8> {
     describe(&mut builder, ObjectKind::Html, vec![RAW]);
     add_body(&mut builder, RAW, WITHOUT_COMMENTS, b"alpha <b>beta");
     add_body(&mut builder, RAW, WITHOUT_TAGS, b"alpha beta");
@@ -151,7 +165,14 @@ fn page_image() -> Vec<u8> {
 }
 
 fn text_image() -> Vec<u8> {
-    let mut builder = builder_typing(b"Text", ObjectKind::Text);
+    text_image_of(builder_typing(b"Text", ObjectKind::Text))
+}
+
+fn text_image_typing_the_outputs() -> Vec<u8> {
+    text_image_of(typing_the_outputs_too(b"Text", ObjectKind::Text))
+}
+
+fn text_image_of(mut builder: ImageBuilder) -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
     });
@@ -452,6 +473,117 @@ fn limits_normalised_text_size_bounds_the_text_matched_through_its_normalised_te
             views_matched(&image, TEXT, &[(setting, value.clone())]),
             wanted,
             "{REQUIREMENT}: {value}"
+        );
+    }
+}
+
+struct HoldsAPartOnlyDebarFinds;
+
+static HOLDS_A_PART_ONLY_DEBAR_FINDS: HoldsAPartOnlyDebarFinds = HoldsAPartOnlyDebarFinds;
+
+struct PartOnlyDebarFinds {
+    length: Option<u64>,
+}
+
+impl FormatModule for HoldsAPartOnlyDebarFinds {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Xar]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(PartOnlyDebarFinds {
+            length: object
+                .length()
+                .checked_sub(u64::try_from(OUTPUTS_MAGIC.len()).unwrap()),
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for PartOnlyDebarFinds {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.length.take().map(|length| {
+            ModuleOutput::Part(Part {
+                bytes: PartBytes::Window {
+                    offset: u64::try_from(OUTPUTS_MAGIC.len()).unwrap(),
+                    length,
+                },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::DebarAlone,
+                },
+            })
+        }))
+    }
+}
+
+#[test]
+fn the_size_settings_of_web_pages_and_text_do_not_bound_content_only_debar_finds() {
+    const REQUIREMENT: &str =
+        "The Size Settings Of Web Pages And Text Do Not Bound Content Only Debar Finds";
+    let modules: [&dyn FormatModule; 3] =
+        [&HOLDS_A_PART_ONLY_DEBAR_FINDS, &HTML_PAGES, &PLAIN_TEXT];
+    let setting_and_limit = [
+        ("limits.normalised-page-size", Limit::LargestNormalisedPage),
+        (
+            "limits.page-without-tags-size",
+            Limit::LargestPageWithoutTags,
+        ),
+        ("limits.normalised-text-size", Limit::LargestNormalisedText),
+    ];
+    for (image, content, wanted) in [
+        (
+            page_image_typing_the_outputs(),
+            PAGE,
+            vec![WITHOUT_COMMENTS, WITHOUT_TAGS],
+        ),
+        (
+            text_image_typing_the_outputs(),
+            TEXT,
+            vec![IN_NORMALISED_TEXT, IN_OWN_BYTES],
+        ),
+    ] {
+        let image = Image::open(&image).unwrap();
+        for value in ["1B", "unbounded"] {
+            let found = scan_with_modules(
+                &image,
+                &Held(&[OUTPUTS_MAGIC, content].concat()),
+                &settings(&setting_and_limit.map(|(setting, _)| (setting, value.to_owned()))),
+                FormatModules::new(&modules),
+                &mut Unobserved,
+            );
+            assert_eq!(complete(found), wanted, "{REQUIREMENT}: {value}");
+        }
+        let without_added_time = scan_with_modules(
+            &image,
+            &Held(&[OUTPUTS_MAGIC, content].concat()),
+            &settings(&[("limits.extra-content-work", "0ms".to_owned())]),
+            FormatModules::new(&modules),
+            &mut Unobserved,
+        );
+        assert!(
+            without_added_time
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::AddedScanTime),
+            "{REQUIREMENT}: {:?}",
+            without_added_time.limits
         );
     }
 }
@@ -3314,7 +3446,6 @@ fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
         let given = whole_object_bytes(Some(value));
         let waited = scanned_whole(&waiting, &path, &given).bytes_read_again;
         let without = scanned_whole(&nothing_waits, &path, &given).bytes_read_again;
-        println!("bytes read again at {value}: {waited} waiting, {without} with nothing waiting");
         assert_eq!(
             waited > without,
             read_again,
@@ -8223,14 +8354,11 @@ impl FormatsReached {
             let in_format = self.0.get(&format).unwrap_or_else(|| {
                 panic!("{KEPT_BOUND_REQUIREMENT}: no file of {format:?} was scanned")
             });
-            println!(
-                "{KEPT_BOUND_REQUIREMENT}: {format:?}: {} scans, {} typed with content kept, {} with project text found",
-                in_format.scans, in_format.typed_with_content_kept, in_format.project_text_found
-            );
             assert!(
                 in_format.typed_with_content_kept >= SCANS_EVERY_ROOT_FORMAT_MUST_BE_READ_IN,
-                "{KEPT_BOUND_REQUIREMENT}: only {} scans of a {format:?} were typed and yielded content",
-                in_format.typed_with_content_kept
+                "{KEPT_BOUND_REQUIREMENT}: only {} of {} scans of a {format:?} were typed and yielded content",
+                in_format.typed_with_content_kept,
+                in_format.scans
             );
             if format == RootFormat::VbaProjectOle2 {
                 assert!(
@@ -8989,8 +9117,8 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
     });
     assert!(
-        regenerated_reading_named(&mail_cut) && first_part_detected && !detected_inside(&mail_cut),
-        "{REQUIREMENT}: a multipart mail whose plan does not fit scans the parts that fit: {:?} {:?}",
+        regenerated_reading_named(&mail_cut) && first_part_detected && detected_inside(&mail_cut),
+        "{REQUIREMENT}: a multipart mail whose plan does not fit scans the parts that fit, and the others as extra content: {:?} {:?}",
         mail_cut.limits,
         mail_cut.reported
     );

@@ -3,9 +3,9 @@ use std::rc::Rc;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::autoit::charge_instructions;
 use crate::autoit::words::{FUNCTIONS, KEYWORDS};
 use crate::byte_store::Production;
+use crate::charged_instructions::charge_instructions;
 use crate::module::ModuleError;
 use crate::object::Object;
 

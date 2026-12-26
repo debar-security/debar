@@ -9,6 +9,7 @@ use crate::module::{
     Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct Ole2DocumentsBehindTheirSize;
 
@@ -20,6 +21,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&OLE2_DOCUMENTS_BEHIND_THEIR_SIZE],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::HangulOle2];
