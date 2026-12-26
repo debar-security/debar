@@ -86,7 +86,7 @@ struct OpenElement<'t> {
 struct Prefixes<'t> {
     declared: Vec<&'t str>,
     in_scope: BTreeMap<&'t str, u32>,
-    given: Vec<GivenPrefixes<'t>>,
+    given: Vec<GivenPrefixes>,
 }
 
 impl<'t> Prefixes<'t> {

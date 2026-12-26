@@ -58,19 +58,30 @@ enum Entity<'t> {
     Expanded(Option<String>),
 }
 
+pub struct AttributeDeclaration<'t> {
+    pub name: Cow<'t, str>,
+    pub is_text: bool,
+    pub default: Option<Cow<'t, str>>,
+}
+
 struct Attribute {
     is_text: bool,
     default: Option<String>,
 }
 
-pub type GivenPrefixes<'t> = Rc<BTreeSet<Cow<'t, str>>>;
+#[derive(Default)]
+struct Element<'t> {
+    attributes: BTreeMap<Cow<'t, str>, Attribute>,
+    given_prefixes: Option<GivenPrefixes>,
+}
+
+pub type GivenPrefixes = Rc<BTreeSet<String>>;
 
 #[derive(Default)]
 pub struct Definitions<'t> {
     entities: BTreeMap<Cow<'t, str>, Entity<'t>>,
     declarations: BTreeMap<Cow<'t, str>, Option<Rc<str>>>,
-    attributes: BTreeMap<(Cow<'t, str>, Cow<'t, str>), Attribute>,
-    given_prefixes: BTreeMap<Cow<'t, str>, GivenPrefixes<'t>>,
+    elements: BTreeMap<Cow<'t, str>, Element<'t>>,
 }
 
 impl<'t> Definitions<'t> {
@@ -92,41 +103,51 @@ impl<'t> Definitions<'t> {
         self.declarations.get(parameter_entity)?.clone()
     }
 
-    pub fn define_attribute(
+    pub fn define_attributes(
         &mut self,
-        element: &Cow<'t, str>,
-        attribute: Cow<'t, str>,
-        is_text: bool,
-        default: Option<&str>,
+        element: Cow<'t, str>,
+        declarations: Vec<AttributeDeclaration<'t>>,
     ) {
-        let key = (element.clone(), attribute);
-        if self.attributes.contains_key(&key) {
-            return;
-        }
-        if default.is_some()
-            && let Some(prefix) = without_the_namespace_start(&key.1)
+        let mut defined = self.elements.remove(&element).unwrap_or_default();
+        for AttributeDeclaration {
+            name,
+            is_text,
+            default,
+        } in declarations
         {
-            Rc::make_mut(self.given_prefixes.entry(element.clone()).or_default()).insert(prefix);
+            if defined.attributes.contains_key(&name) {
+                continue;
+            }
+            if default.is_some()
+                && let Some(prefix) = name.strip_prefix(NAMESPACE_ATTRIBUTE_START)
+            {
+                Rc::make_mut(defined.given_prefixes.get_or_insert_default())
+                    .insert(prefix.to_owned());
+            }
+            let default = default
+                .and_then(|default| self.normalised(&default, is_text))
+                .filter(|default| is_text || holds_tokens_only(default));
+            defined
+                .attributes
+                .insert(name, Attribute { is_text, default });
         }
-        let default = default
-            .and_then(|default| self.normalised(default, is_text))
-            .filter(|default| is_text || holds_tokens_only(default));
-        self.attributes.insert(key, Attribute { is_text, default });
+        self.elements.insert(element, defined);
     }
 
-    pub fn prefixes_given_to(&self, element: &str) -> Option<GivenPrefixes<'t>> {
-        self.given_prefixes.get(element).cloned()
+    pub fn prefixes_given_to(&self, element: &str) -> Option<GivenPrefixes> {
+        self.elements.get(element)?.given_prefixes.clone()
     }
 
     pub fn attribute_value(
         &mut self,
-        element: &'t str,
-        attribute: &'t str,
-        written: Option<&'t str>,
+        element: &str,
+        attribute: &str,
+        written: Option<&str>,
     ) -> Option<String> {
         let definition = self
-            .attributes
-            .get(&(Cow::Borrowed(element), Cow::Borrowed(attribute)));
+            .elements
+            .get(element)
+            .and_then(|element| element.attributes.get(attribute));
         match written {
             Some(written) => {
                 let is_text = definition.is_none_or(|definition| definition.is_text);
@@ -213,17 +234,6 @@ fn append(value: &mut String, characters: impl IntoIterator<Item = char>) -> Opt
         }
     }
     Some(())
-}
-
-fn without_the_namespace_start<'t>(attribute: &Cow<'t, str>) -> Option<Cow<'t, str>> {
-    match attribute {
-        Cow::Borrowed(attribute) => attribute
-            .strip_prefix(NAMESPACE_ATTRIBUTE_START)
-            .map(Cow::Borrowed),
-        Cow::Owned(attribute) => attribute
-            .strip_prefix(NAMESPACE_ATTRIBUTE_START)
-            .map(|prefix| Cow::Owned(prefix.to_owned())),
-    }
 }
 
 fn with_characters_for_their_numbers(literal: &str) -> Option<String> {

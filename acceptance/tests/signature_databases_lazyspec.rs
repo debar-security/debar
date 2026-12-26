@@ -1617,10 +1617,10 @@ fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
     let directory = scratch_directory("indicators-with-entities").unwrap();
     let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
     let within_one_another = |count: usize, start: &str, reference: &str, last: &str| -> String {
-        let declared: String = (1..count)
+        let declared: Vec<String> = (1..count)
             .map(|entity| format!("<!ENTITY {start}e{entity} '{reference}e{};'>", entity + 1))
             .collect();
-        format!("{declared}<!ENTITY {start}e{count} \"{last}\">")
+        format!("{}<!ENTITY {start}e{count} \"{last}\">", declared.concat())
     };
     let kind = "<!ENTITY kind 'sha256'>";
     let twice = |bytes: usize| format!("<!ENTITY % s '{}'> %s; %s; {kind}", " ".repeat(bytes));
@@ -1692,8 +1692,9 @@ fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
 
         assert!(accepted.status.success(), "{REQUIREMENT}: {case}: {said}");
         assert_eq!(
-            !names_found_by(&directory, &format!("{case}-scanned"), &databases, OWN_TEXT)
-                .is_empty(),
+            names_found_by(&directory, &format!("{case}-scanned"), &databases, OWN_TEXT)
+                .iter()
+                .any(|name| name.starts_with("own.ioc.")),
             detects,
             "{REQUIREMENT}: {case}: {said}"
         );

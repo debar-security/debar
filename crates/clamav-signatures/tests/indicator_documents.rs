@@ -868,10 +868,10 @@ fn an_entity_used_again_keeps_its_value_however_deep_it_stands() {
 fn spaces_around_a_token_are_not_part_of_it_however_many() {
     let spaces = "&#32;".repeat(1_000);
     let tokens = "<!ATTLIST Content type NMTOKEN #IMPLIED>";
-    let spaced = typed(&format!(" type='{spaces}md5{spaces}'"));
+    let padded = typed(&format!(" type='{spaces}md5{spaces}'"));
 
-    assert!(is_read(&with_the_definition(tokens, &spaced)));
-    assert!(!is_read(&with_the_definition("", &spaced)));
+    assert!(is_read(&with_the_definition(tokens, &padded)));
+    assert!(!is_read(&with_the_definition("", &padded)));
 }
 
 #[test]

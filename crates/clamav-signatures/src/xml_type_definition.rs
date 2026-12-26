@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::xml_definitions::{Definitions, MOST_ENTITIES_WITHIN_ONE_ANOTHER};
+use crate::xml_definitions::{AttributeDeclaration, Definitions, MOST_ENTITIES_WITHIN_ONE_ANOTHER};
 use crate::xml_markup::{
     COMMENT, COMMENT_END, INSTRUCTION, INSTRUCTION_END, MarkupDamage, is_space,
 };
@@ -266,10 +266,14 @@ impl<'t> DefinitionReader<'t, '_> {
         let Word::Plain(element) = self.next_word()? else {
             return Err(MarkupDamage::DeclarationNotWritten);
         };
+        let mut declarations = Vec::new();
         loop {
-            let attribute = match self.next_word()? {
-                Word::End => return Ok(()),
-                Word::Plain(attribute) => attribute,
+            let name = match self.next_word()? {
+                Word::End => {
+                    self.definitions.define_attributes(element, declarations);
+                    return Ok(());
+                }
+                Word::Plain(name) => name,
                 Word::Quoted(_) => return Err(MarkupDamage::DeclarationNotWritten),
             };
             let is_text = self.read_attribute_type()?;
@@ -282,8 +286,11 @@ impl<'t> DefinitionReader<'t, '_> {
                 Word::Plain(word) if matches!(word.as_ref(), "#REQUIRED" | "#IMPLIED") => None,
                 Word::Plain(_) | Word::End => return Err(MarkupDamage::DeclarationNotWritten),
             };
-            self.definitions
-                .define_attribute(&element, attribute, is_text, default.as_deref());
+            declarations.push(AttributeDeclaration {
+                name,
+                is_text,
+                default,
+            });
         }
     }
 

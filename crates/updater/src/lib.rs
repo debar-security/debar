@@ -330,17 +330,7 @@ fn update_through(
         .iter()
         .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
     if the_rename_is_durable
-        && let Err(error) =
-            time_since_the_epoch()
-                .map_err(UpdateError::Clock)
-                .and_then(|replaced_at| {
-                    generations.remove_those_no_longer_kept(
-                        finished.name(),
-                        current.map(generations::Generation::name),
-                        settings,
-                        replaced_at,
-                    )
-                })
+        && let Err(error) = remove_earlier_generations(generations, &finished, current, settings)
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,
@@ -364,6 +354,21 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn remove_earlier_generations(
+    generations: &Generations,
+    finished: &generations::FinishedGeneration,
+    current: Option<&generations::Generation>,
+    settings: &UpdateSettings,
+) -> Result<(), UpdateError> {
+    let replaced_at = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    generations.remove_those_no_longer_kept(
+        finished.name(),
+        current.map(generations::Generation::name),
+        settings,
+        replaced_at,
+    )
 }
 
 fn allowed_out_of_date_in(
