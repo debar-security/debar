@@ -15,14 +15,32 @@ const BITS_PER_WORD: u32 = u64::BITS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
     pub ancestors: &'r [ObjectKind],
+    pub depth: u32,
     pub retyped: bool,
 }
 
 impl ObjectContext<'static> {
     pub const TOP_LEVEL: Self = Self {
         ancestors: &[],
+        depth: 0,
         retyped: false,
     };
+}
+
+impl ObjectContext<'_> {
+    fn lies_within(&self, intermediates: &[KindCondition]) -> bool {
+        let deep_enough =
+            u32::try_from(intermediates.len()).is_ok_and(|levels| levels <= self.depth);
+        let mut from_the_parent_up = self.ancestors.iter();
+        deep_enough
+            && intermediates
+                .iter()
+                .rev()
+                .all(|intermediate| match intermediate {
+                    KindCondition::AnyKind => true,
+                    KindCondition::Kind(wanted) => from_the_parent_up.next() == Some(wanted),
+                })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -714,13 +732,6 @@ enum ConditionsOutcome {
     Fail,
 }
 
-fn kind_matches(condition: KindCondition, kind: ObjectKind) -> bool {
-    match condition {
-        KindCondition::AnyKind => true,
-        KindCondition::Kind(wanted) => wanted == kind,
-    }
-}
-
 fn conditions_before_the_outcome(
     conditions: &ConditionsRecord<'_>,
     context: &ObjectContext<'_>,
@@ -741,17 +752,8 @@ fn conditions_before_the_outcome(
             return ConditionsOutcome::FailOnAncestors;
         }
     }
-    if !conditions.intermediates.is_empty() {
-        let holds = conditions.intermediates.len() <= context.ancestors.len()
-            && conditions
-                .intermediates
-                .iter()
-                .rev()
-                .zip(context.ancestors)
-                .all(|(condition, kind)| kind_matches(*condition, *kind));
-        if !holds {
-            return ConditionsOutcome::FailOnAncestors;
-        }
+    if !context.lies_within(&conditions.intermediates) {
+        return ConditionsOutcome::FailOnAncestors;
     }
     if conditions
         .file_size
