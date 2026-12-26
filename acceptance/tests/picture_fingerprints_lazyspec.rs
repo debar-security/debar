@@ -556,6 +556,7 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
         .env_clear()
         .arg("scan")
         .arg("--matching.every-match=true")
+        .arg("--spill.space=unbounded")
         .arg("--image")
         .arg(&compiled.image)
         .arg(&input)
