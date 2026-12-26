@@ -91,6 +91,15 @@ impl Generations {
         Ok(None)
     }
 
+    pub(crate) fn newest_published(&self) -> Result<Option<Generation>, UpdateError> {
+        let names = names_that_are_text_in(&self.root)?;
+        Ok(self
+            .finished()?
+            .into_iter()
+            .filter(|generation| names.contains(&format!("{}{PUBLISHED_SUFFIX}", generation.name)))
+            .max_by(|older, newer| older.name.cmp(&newer.name)))
+    }
+
     pub(crate) fn image_of(&self, name: &str) -> Option<PathBuf> {
         is_a_generation_name(name).then(|| {
             Generation {
@@ -416,21 +425,16 @@ impl OwnDatabases {
         }
     }
 
-    pub(crate) fn refuse_a_folder_without_any(
-        settings: &UpdateSettings,
-    ) -> Result<(), UpdateError> {
-        match &settings.own_databases {
-            Some(folder) => {
-                own_names_in(folder, &mut Intake::of_one_source(settings)).map(|_names| ())
-            }
-            None => Ok(()),
-        }
-    }
-
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
         let mut intake = Intake::of_one_source(settings);
+        let names = intake.names_in(folder)?;
+        if !names.iter().any(|name| is_meant_as_a_database(name)) {
+            return Err(UpdateError::NoOwnDatabases {
+                folder: folder.to_path_buf(),
+            });
+        }
         let mut files = Vec::new();
-        for name in own_names_in(folder, &mut intake)? {
+        for name in names {
             let contents = intake.read(&folder.join(&name))?;
             files.push((name, contents));
         }
@@ -451,17 +455,6 @@ impl OwnDatabases {
             .iter()
             .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
             .fold(0, u64::saturating_add)
-    }
-}
-
-fn own_names_in(folder: &Path, intake: &mut Intake<'_>) -> Result<Vec<String>, UpdateError> {
-    let names = intake.names_in(folder)?;
-    if names.iter().any(|name| is_meant_as_a_database(name)) {
-        Ok(names)
-    } else {
-        Err(UpdateError::NoOwnDatabases {
-            folder: folder.to_path_buf(),
-        })
     }
 }
 

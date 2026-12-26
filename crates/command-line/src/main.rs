@@ -575,9 +575,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    let warn = |warning: &str| say(&format!("warning: {warning}"));
     let updated = match &from {
-        Some(from) => update_from_folder(&effective, from, unaccounted),
-        None => update_from_mirrors(&effective, unaccounted),
+        Some(from) => update_from_folder(&effective, from, unaccounted, &warn),
+        None => update_from_mirrors(&effective, unaccounted, &warn),
     };
     match updated {
         Ok(outcome) => {
@@ -604,7 +605,7 @@ fn update_command(options: &[OsString]) -> ExitCode {
                 UpdateOutcome::Published(_) | UpdateOutcome::Waiting { .. } => &[],
             };
             for warning in warnings {
-                say(&format!("warning: {warning}"));
+                warn(&warning.to_string());
             }
             let code = match &outcome {
                 UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),

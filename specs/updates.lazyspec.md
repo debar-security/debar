@@ -141,9 +141,19 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## An Update That Publishes Without An Own Database The Generation In Use Held Warns Once
 
-- An update that publishes an image without a database the generation in use holds a copy of from `update.own-databases` names it in a warning and exits 2, whether the file was taken out, renamed or missing, or the setting was left out.
+- An update that publishes an image without a database the generation in use holds a copy of from `update.own-databases` says so in a warning and exits 2, whether the file was taken out, renamed or missing, or the setting was left out.
 - The next update that finds nothing new exits 0 and does not say it again.
 - Changed contents under the same name, a file that is no database gone, and the same files in another folder are not warned of.
+
+## An Update Names Every Own Database That Is Gone Before The New Image Is In Place
+
+- The warning names every one, however many there are, and is written before `image.path` names the new image, so an update killed while it warns has left the image it had, and the next update warns again.
+- Once the image is published, a second warning says that it is.
+
+## An Update With No Image In Use Compares Own Databases With The Newest Published Generation
+
+- When the image was removed from `image.path`, or `--replace-unaccounted-image` puts the new one over another file there, the newest generation in `update.directory` that was published is what the own databases are compared with; a generation that was never put in place is not.
+- An `update.directory` that holds no published generation, as one started anew, brings no warning.
 
 ## A Link Or A Folder In update.own-databases Refuses The Update
 
