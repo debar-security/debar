@@ -1,15 +1,17 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use crate::pdf::ciphers::{Decryption, Method};
 use crate::pdf::file_key::{KeyMaterial, Revision, file_key_of_the_empty_password};
-use crate::pdf::objects::{ObjectTable, object_id};
+use crate::pdf::object_dictionary::HintTable;
+use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::string_values::{StringStart, string_start};
 use crate::pdf::tokens::{dictionary_int, dictionary_value, is_c_space, is_digit, read_count};
 use crate::pdf::two_way_search::Stretch;
 
-const TRAILER_WINDOW: u64 = 2048;
+const END_WINDOW: u64 = 2048;
+const WINDOW_BEFORE_A_HINT_TABLE: u64 = 1024;
 const END_OF_FILE_MARK: &[u8] = b"%%EOF";
 const START_OF_THE_CROSS_REFERENCE: &[u8] = b"startxref";
 const ENCRYPT_KEY: &[u8] = b"/Encrypt";
@@ -38,70 +40,126 @@ const HASHES_BYTES_BEFORE_REVISION_5: usize = 32;
 const HASHES_BYTES_FROM_REVISION_5: usize = 48;
 const WRAPPED_KEY_BYTES: usize = 32;
 
-pub fn decryption<T: Searchable + ?Sized>(
-    document: &T,
-    table: &ObjectTable,
-    work: &WorkMeter,
-) -> Result<Option<Decryption>, InputError> {
-    let window_start = document.length().saturating_sub(TRAILER_WINDOW);
-    let window_length = document.length().saturating_sub(window_start);
-    work.charge_bytes_within_the_budget(ByteWork::Searched, window_length)?;
-    let mut trailer_window = Vec::new();
-    document.copy(window_start, window_length, &mut trailer_window);
-    let trailer_window = trailer_window.as_slice();
-    let window_end = trailer_window.length();
-    if !the_trailer_is_read(trailer_window, window_end) {
-        return Ok(None);
-    }
-    let Some(encrypt_id) = encrypt_reference(trailer_window, 0, window_end) else {
-        return Ok(None);
-    };
-    let Some(document_id) = string_start(
-        trailer_window,
-        0,
-        window_end,
-        DOCUMENT_ID_KEY,
-        trailer_window.len(),
-    )
-    .map(|id| id.bytes) else {
-        return Ok(None);
-    };
-    let Some(handler) = table
-        .find_from(0, encrypt_id)
-        .and_then(|index| table.get(index))
-    else {
-        return Ok(None);
-    };
-    let dictionary = Dictionary {
-        start: handler.start,
-        end: handler.start.saturating_add(handler.size),
-    };
-    dictionary.decryption(document, &document_id, work)
+#[derive(Default)]
+pub struct StatedEncryption {
+    handler_id: Option<u32>,
+    document_id: Option<Vec<u8>>,
 }
 
-fn the_trailer_is_read(trailer_window: &[u8], window_end: u64) -> bool {
-    const AFTER_THE_FIRST_BYTE: u64 = 1;
-    let Some(end_of_file) = last_found(
-        trailer_window,
-        END_OF_FILE_MARK,
-        AFTER_THE_FIRST_BYTE,
-        window_end,
-    ) else {
-        return false;
-    };
+impl StatedEncryption {
+    pub fn at_the_end_of<T: Searchable + ?Sized>(document: &T) -> Self {
+        let mut stated = Self::default();
+        let trailer_window = Window::before(document.length(), END_WINDOW);
+        if the_trailer_is_read(document, trailer_window) {
+            stated.replace_by_what_is_stated_in(document, trailer_window);
+        }
+        stated
+    }
+
+    pub fn replace_by_the_trailer_before<T: Searchable + ?Sized>(
+        &mut self,
+        hint_table: HintTable,
+        document: &T,
+    ) {
+        let trailer_window = Window::before(hint_table.at, WINDOW_BEFORE_A_HINT_TABLE);
+        self.replace_by_what_is_stated_in(document, trailer_window);
+    }
+
+    fn replace_by_what_is_stated_in<T: Searchable + ?Sized>(
+        &mut self,
+        document: &T,
+        trailer_window: Window,
+    ) {
+        let Window { start, end } = trailer_window;
+        if document.find(ENCRYPT_KEY, start, end).is_none() {
+            return;
+        }
+        if let Some(handler_id) = encrypt_reference(document, start, end) {
+            self.handler_id = Some(handler_id);
+        }
+        let length = end.saturating_sub(start);
+        let kept = usize::try_from(length).unwrap_or(0);
+        if let Some(document_id) = string_start(document, start, length, DOCUMENT_ID_KEY, kept) {
+            self.document_id = Some(document_id.bytes);
+        }
+    }
+
+    pub fn decryption<T: Searchable + ?Sized>(
+        &self,
+        document: &T,
+        table: &ObjectTable,
+        work: &WorkMeter,
+    ) -> Result<Option<OpenedEncryption>, InputError> {
+        let (Some(handler_id), Some(document_id)) = (self.handler_id, &self.document_id) else {
+            return Ok(None);
+        };
+        let Some(chosen) = table.find_from(0, handler_id) else {
+            return Ok(None);
+        };
+        let Some(handler) = table.get(chosen) else {
+            return Ok(None);
+        };
+        let Some(decryption) = Dictionary::of(handler).decryption(document, document_id, work)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(OpenedEncryption {
+            decryption,
+            handler_start: handler.start,
+            is_confirmed: false,
+        }))
+    }
+}
+
+pub struct OpenedEncryption {
+    pub decryption: Decryption,
+    pub handler_start: u64,
+    pub is_confirmed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Window {
+    start: u64,
+    end: u64,
+}
+
+impl Window {
+    const fn before(end: u64, longest: u64) -> Self {
+        Self {
+            start: end.saturating_sub(longest),
+            end,
+        }
+    }
+}
+
+fn the_trailer_is_read<T: Searchable + ?Sized>(document: &T, trailer_window: Window) -> bool {
+    let after_the_first_byte = trailer_window.start.saturating_add(1);
     last_found(
-        trailer_window,
-        START_OF_THE_CROSS_REFERENCE,
-        AFTER_THE_FIRST_BYTE,
-        end_of_file,
+        document,
+        END_OF_FILE_MARK,
+        after_the_first_byte,
+        trailer_window.end,
     )
+    .and_then(|end_of_file| {
+        last_found(
+            document,
+            START_OF_THE_CROSS_REFERENCE,
+            after_the_first_byte,
+            end_of_file,
+        )
+    })
     .is_some()
 }
 
-fn last_found(trailer_window: &[u8], needle: &[u8], from: u64, end: u64) -> Option<u64> {
+fn last_found<T: Searchable + ?Sized>(
+    document: &T,
+    needle: &[u8],
+    from: u64,
+    end: u64,
+) -> Option<u64> {
     let mut last = None;
     let mut at = from;
-    while let Some(found) = trailer_window.find(needle, at, end) {
+    while let Some(found) = document.find(needle, at, end) {
         last = Some(found);
         at = found.saturating_add(1);
     }
@@ -167,6 +225,13 @@ struct HandlerFields {
 }
 
 impl Dictionary {
+    const fn of(handler: &PdfObject) -> Self {
+        Self {
+            start: handler.start,
+            end: handler.start.saturating_add(handler.size),
+        }
+    }
+
     fn length(&self) -> u64 {
         self.end.saturating_sub(self.start)
     }
@@ -420,4 +485,56 @@ const fn ends_a_name(byte: u8) -> bool {
             | b'/'
             | b'%'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StatedEncryption;
+    use crate::pdf::object_dictionary::HintTable;
+    use crate::pdf::objects::object_id;
+    use crate::pdf::searchable::Searchable;
+
+    const END: &str = "/Encrypt 5 0 R /ID [<05>] startxref 0 %%EOF";
+
+    fn stated(before_the_hint_table: &str, between: usize) -> (Option<u32>, Option<Vec<u8>>) {
+        let head = format!("{before_the_hint_table}{}", " ".repeat(between));
+        let document = format!("{head}{}{END}", " ".repeat(4096));
+        let document = document.as_bytes();
+        let mut stated = StatedEncryption::at_the_end_of(document);
+        let hint_table = HintTable {
+            at: head.as_bytes().length(),
+        };
+        stated.replace_by_the_trailer_before(hint_table, document);
+        (stated.handler_id, stated.document_id)
+    }
+
+    #[test]
+    fn each_of_what_is_named_before_the_hint_table_replaces_what_the_end_names() {
+        for (before, handler, id) in [
+            ("/Encrypt 7 0 R /ID [<07>]", 7, 7),
+            ("/Encrypt 7 0 R", 7, 5),
+            ("/Encrypt no reference /ID [<07>]", 5, 7),
+            ("/ID [<07>]", 5, 5),
+            ("", 5, 5),
+        ] {
+            assert_eq!(
+                stated(before, 0),
+                (Some(object_id(handler, 0)), Some(vec![id])),
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_1024_bytes_before_the_hint_table_are_read() {
+        let named = "/Encrypt 7 0 R";
+        let all_but_what_is_named = 1024 - named.len();
+        for (between, handler) in [
+            (all_but_what_is_named, 7),
+            (all_but_what_is_named.saturating_add(1), 5),
+        ] {
+            let (handler_id, _) = stated(named, between);
+            assert_eq!(handler_id, Some(object_id(handler, 0)), "{between}");
+        }
+    }
 }

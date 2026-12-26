@@ -21,9 +21,12 @@ use sha2::{Digest as _, Sha256};
 #[path = "builders/encrypted_pdf.rs"]
 mod encrypted_pdf;
 
-use encrypted_pdf::{Ending, Handler, Part, Stored, encrypted_pdf, pdf_with_a_security_handler};
+use encrypted_pdf::{
+    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, pdf_with_a_security_handler,
+};
 
-const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
+    0:20:255044462d:PDF document behind 20 bytes:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
 const SCRIPT_BODY: &[u8] = b"PDFSCRIPTBODY";
 const PAGE_TEXT: &[u8] = b"hello pdf page";
@@ -494,6 +497,14 @@ fn an_object_refused_by_a_limit_ends_the_scan_of_a_pdfs_objects() {
     assert!(holding(&admitted, &later).is_some(), "{REQUIREMENT}");
 }
 
+const EVERY_HANDLER: [Handler; 5] = [
+    Handler::Rc4OfRevision2,
+    Handler::Rc4OfRevision3,
+    Handler::AesOfRevision4,
+    Handler::AesOfRevision5,
+    Handler::AesOfRevision6,
+];
+
 #[test]
 fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     const REQUIREMENT: &str =
@@ -554,13 +565,7 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
         encrypted_pdf(handler, password, &objects)
     };
 
-    for handler in [
-        Handler::Rc4OfRevision2,
-        Handler::Rc4OfRevision3,
-        Handler::AesOfRevision4,
-        Handler::AesOfRevision5,
-        Handler::AesOfRevision6,
-    ] {
+    for handler in EVERY_HANDLER {
         for literal in [false, true] {
             let pdf = document(handler, b"", literal, true);
             let found = objects(&directory, &compiled.image, &pdf, &[]);
@@ -597,6 +602,289 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     assert_eq!(native.not_scanned, ["encrypted-document"], "{REQUIREMENT}");
 
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+    saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+    an_encryption_the_cross_reference_does_not_lead_to_is_told(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+    an_encryption_other_programs_may_not_find_is_told(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
+    let behind_other_bytes = [b"not of the document\n".as_slice(), &whole].concat();
+    let far_from_the_end = [whole.as_slice(), &[b' '; 1024]].concat();
+    let started_again = [whole.as_slice(), b"startxref\n0\n"].concat();
+    let named_before_the_hint_table = quiet_encrypted_pdf(Ending::SavedForTheWeb(
+        LastTrailer::ReadFirstWithoutAnEncryption,
+    ));
+    let by_a_stream = quiet_encrypted_pdf(Ending::CrossReferenceStream);
+    let changed = |from: &str, to: &str| with_each_last(&whole, &[(from, to)]);
+    let handler_at = first_position_of(&whole, "3 0 obj");
+    let listed = format!("{handler_at:010} 00000 n");
+    let at_the_catalogue = format!("{:010} 00000 n", first_position_of(&whole, "1 0 obj"));
+    let as_free = format!("{handler_at:010} 00000 f");
+    let under_another_generation = format!("{handler_at:010} 00001 n");
+    let table_at = first_position_of(&whole, "xref\n1 3");
+    let start = format!("startxref\n{table_at}\n");
+    let previous_is_itself = format!("/Prev {table_at} /Encrypt");
+    let in_sections_that_never_end = [
+        ("xref\n1 3", "xref\n5 3"),
+        ("/Encrypt", previous_is_itself.as_str()),
+    ];
+    let encryption = "/Encrypt 3 0 R";
+    for (case, document, is_named) in [
+        ("whole", whole.clone(), false),
+        (
+            "by a stream told of at the line end before it",
+            with_each_last(
+                &by_a_stream,
+                &[("\n4 0 obj\n<< /Type /XRef", "\n\n4 0 obj\n<< /Type /XRef")],
+            ),
+            false,
+        ),
+        ("by a stream", by_a_stream, false),
+        (
+            "only before the hint table",
+            named_before_the_hint_table,
+            true,
+        ),
+        (
+            "in a string, before another",
+            changed(encryption, "/Info (/Encrypt 3 0 R) /Encr#79pt 1 0 R"),
+            true,
+        ),
+        (
+            "inside another value",
+            changed(encryption, "/Info << /Encrypt 3 0 R >>"),
+            true,
+        ),
+        (
+            "beside another",
+            changed(encryption, "/Encrypt 3 0 R /Encrypt 1 0 R"),
+            true,
+        ),
+        ("no start", changed(&start, "startxref\n0\n"), true),
+        ("started again", started_again, true),
+        (
+            "at the catalogue",
+            changed(&listed, &at_the_catalogue),
+            true,
+        ),
+        ("as free", changed(&listed, &as_free), true),
+        (
+            "under another generation",
+            changed(&listed, &under_another_generation),
+            true,
+        ),
+        ("not listed", changed("xref\n1 3", "xref\n5 3"), true),
+        (
+            "not listed in sections that never end",
+            with_each_last(&whole, &in_sections_that_never_end),
+            true,
+        ),
+        ("behind other bytes", behind_other_bytes, true),
+        ("far from the end", far_from_the_end, true),
+    ] {
+        let input = directory.join("an-encryption-to-confirm.pdf");
+        write_file(&input, &document).unwrap();
+        let case = format!("{requirement}: named {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
+    }
+}
+
+const CHANGES_AROUND_THE_ENCRYPTION: [(&str, &str, &str, bool); 17] = [
+    ("without white space", "startxref\n", "startxref", true),
+    (
+        "in a table of fewer rows than stated",
+        "xref\n1 3",
+        "xref\n1 4",
+        true,
+    ),
+    ("without a root", "/Root 1 0 R", "", true),
+    ("beyond the size", "/Size 4", "/Size 3", true),
+    (
+        "before a section that is none",
+        "/Encrypt",
+        "/Prev 5 /Encrypt",
+        true,
+    ),
+    (
+        "beside a trailer that names none",
+        "startxref",
+        "trailer\n<< /Root 1 0 R >>\nstartxref",
+        true,
+    ),
+    (
+        "beside a trailer that names it too",
+        "startxref",
+        "trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref",
+        false,
+    ),
+    (
+        "beside a cross-reference stream that names none",
+        "startxref",
+        "9 0 obj\n<< /Ro#6ft 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside another object of its number",
+        "startxref",
+        "3 0 obj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "one white space too early",
+        "xref\n1 3",
+        " xref\n1 3",
+        false,
+    ),
+    (
+        "beside a row that places nothing",
+        "xref\n1 3",
+        "xref\n0 1\n0000000000 00000 n \n1 3",
+        false,
+    ),
+    (
+        "beside a row that leads to another object",
+        "xref\n1 3",
+        "xref\n0 1\n0000000009 00000 n \n1 3",
+        true,
+    ),
+    (
+        "beside a row beyond the size",
+        "trailer\n<<",
+        "4 1\n0000000000 65535 f \ntrailer\n<<",
+        true,
+    ),
+    (
+        "beside a trailer that may name none",
+        "startxref",
+        "trailer\n<< /Title [ >> ] /Root 1 0 R >>\nstartxref",
+        true,
+    ),
+    (
+        "beside an object that may have its number",
+        "startxref",
+        "3 0 %\nobj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside an object of its number inside another",
+        "startxref",
+        "9 0 obj\n<< >> 3 0 obj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside an object of another number",
+        "startxref",
+        "9 0 obj\n<< >>\nendobj\nstartxref",
+        false,
+    ),
+];
+
+fn an_encryption_other_programs_may_not_find_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
+    for (case, from, to, is_named) in CHANGES_AROUND_THE_ENCRYPTION {
+        let input = directory.join("an-encryption-others-may-not-find.pdf");
+        write_file(&input, &with_each_last(&whole, &[(from, to)])).unwrap();
+        let case = format!("{requirement}: named {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
+    }
+}
+
+fn quiet_encrypted_pdf(ending: Ending) -> Vec<u8> {
+    let quiet = zlib(&text_holding(b"nothing to find", "a quiet stream"));
+    let parts = [
+        Part::Plain(b"<< /Type /Catalog >>".as_slice()),
+        Part::Stream {
+            dictionary: "/Filter /FlateDecode",
+            data: &quiet,
+        },
+    ];
+    pdf_with_a_security_handler(
+        Handler::Rc4OfRevision3,
+        b"",
+        &parts,
+        Stored::Enciphered,
+        ending,
+    )
+}
+
+fn first_position_of(document: &[u8], sought: &str) -> usize {
+    document
+        .windows(sought.len())
+        .position(|bytes| bytes == sought.as_bytes())
+        .unwrap()
+}
+
+fn with_each_last(document: &[u8], changes: &[(&str, &str)]) -> Vec<u8> {
+    let mut document_so_far = document.to_vec();
+    for (from, to) in changes {
+        let at = document_so_far
+            .windows(from.len())
+            .rposition(|bytes| bytes == from.as_bytes())
+            .unwrap();
+        document_so_far.splice(at..at + from.len(), to.bytes());
+    }
+    document_so_far
+}
+
+fn saved_for_the_web_it_is_deciphered(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    flated: &[u8],
+) {
+    let quiet = text_holding(b"nothing to find", "a quiet stream");
+    for handler in EVERY_HANDLER {
+        for last_trailer in [
+            LastTrailer::WithoutAnEncryption,
+            LastTrailer::NamingTheEncryptionWithoutAnId,
+        ] {
+            let case = format!("{requirement}: {handler:?}, {last_trailer:?}");
+            let document = |password: &[u8], content: &[u8]| {
+                pdf_with_a_security_handler(
+                    handler,
+                    password,
+                    &[
+                        Part::Plain(b"<< /Type /Catalog >>"),
+                        Part::Stream {
+                            dictionary: "/Filter /FlateDecode",
+                            data: &zlib(content),
+                        },
+                    ],
+                    Stored::Enciphered,
+                    Ending::SavedForTheWeb(last_trailer),
+                )
+            };
+            let found = objects(directory, image, &document(b"", flated), &[]);
+            assert_eq!(
+                holding(&found, flated).map(detections),
+                Some(vec!["Test.Stream.UNOFFICIAL".to_owned()]),
+                "{case}"
+            );
+            for (password, verdict, not_scanned) in [
+                (b"".as_slice(), "clean", [].as_slice()),
+                (b"secret", "incomplete", ["encrypted-document"].as_slice()),
+            ] {
+                let input = directory.join("saved-for-the-web.pdf");
+                write_file(&input, &document(password, &quiet)).unwrap();
+                let native = native_verdict(image, &input).unwrap();
+                assert_eq!(native.verdict, verdict, "{case}");
+                assert_eq!(native.not_scanned, not_scanned, "{case}");
+            }
+        }
+    }
 }
 
 fn without_a_trailer_read_nothing_is_deciphered(

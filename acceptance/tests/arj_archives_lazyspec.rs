@@ -1077,12 +1077,14 @@ fn what_an_arj_holds_beside_its_files_own_bytes_is_scanned() {
     }
     let mut of_no_files_and_a_failing_check = arj_archive(&[]);
     of_no_files_and_a_failing_check[main_header(b"").len() - 3] ^= 1;
-    let nothing_behind = [archive, of_no_files_and_a_failing_check].concat();
-    assert_eq!(
-        fixture.seen(&nothing_behind).verdict(),
-        "clean",
-        "{REQUIREMENT}"
-    );
+    let behind_another = [archive, of_no_files_and_a_failing_check.clone()].concat();
+    for file in [of_no_files_and_a_failing_check, behind_another] {
+        assert_eq!(
+            fixture.seen(&file).verdict(),
+            "incomplete",
+            "{REQUIREMENT}: an archive whose own check fails"
+        );
+    }
     let other_bytes = [
         arj_archive(&[Entry::stored("a", &contents)]),
         b"bytes of nothing Debar knows".to_vec(),
