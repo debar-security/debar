@@ -6,15 +6,15 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
-    ByteSet, Category, FoundBy, Image, ImageBuilder, Indicator, KindDescription, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte, ObjectKind,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
-    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
+    ScanTime, scan_with_modules,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -127,34 +127,6 @@ fn wrapped(flags: u8, contents: &[u8]) -> Vec<u8> {
     }
 }
 
-struct Bounds {
-    deepest_level: u32,
-    most_files_of_each: u64,
-    finished_by_the_reference: u64,
-    finished_by_debar_alone: u64,
-}
-
-impl ObjectObserver for Bounds {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        assert!(
-            object.depth <= self.deepest_level,
-            "an object at depth {} is beyond the deepest level {}",
-            object.depth,
-            self.deepest_level
-        );
-        let finished = match object.found_by {
-            FoundBy::TheReference => &mut self.finished_by_the_reference,
-            FoundBy::DebarAlone => &mut self.finished_by_debar_alone,
-        };
-        *finished = finished.saturating_add(1);
-        assert!(
-            *finished <= self.most_files_of_each,
-            "{finished} objects finished where {} files are allowed",
-            self.most_files_of_each
-        );
-    }
-}
-
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -204,12 +176,7 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
-    let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
-        most_files_of_each: most_files,
-        finished_by_the_reference: 0,
-        finished_by_debar_alone: 0,
-    };
+    let mut bounds = ObjectsWithinTheLimits::of(&limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
