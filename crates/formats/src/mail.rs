@@ -52,8 +52,8 @@ use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, ReadAgainAs,
-    Stage,
+    FormatModule, ModuleError, ModuleOutput, OpenedByItsBeginning, Part, PartBytes, PartRole,
+    PartSource, ReadAgainAs, Stage,
 };
 use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
@@ -78,15 +78,7 @@ pub const FORMAT: Format = Format {
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 
-impl FormatModule for MailMessages {
-    fn kinds(&self) -> &[ObjectKind] {
-        &CLAIMED_KINDS
-    }
-
-    fn stage(&self) -> Stage {
-        Stage::BeforeOwnBytes
-    }
-
+impl OpenedByItsBeginning for MailMessages {
     fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool {
         may_begin_a_message(first_bytes)
     }
@@ -101,6 +93,16 @@ impl FormatModule for MailMessages {
                 starts_at,
             }),
         )
+    }
+}
+
+impl FormatModule for MailMessages {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {

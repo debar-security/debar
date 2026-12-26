@@ -317,7 +317,7 @@ A part only the second reading finds can be one page or one text of many megabyt
 | A body whose header names an encoding mail readers know | decoded, when it is written in it (`mail/written_encodings.rs`, which judges the same lines as they are read) | never |
 | A part behind a delimiter its section states, or before the first part of a stated `multipart` or after its last, behind any line that begins with two dashes and has a content field below it before the next empty line; or the body of a message attached as one | decoded so, else as it is written; where its header breaks off, what follows the next empty line as well | what its type states cannot be read, such as S/MIME |
 | The text of the file, or of a message attached in it, as it is written | no: the object's own bytes hold it | never |
-| A line further down that text, or the text of a part, stating a type or an encoding | what follows is read as a header; the part stays whole beside it | never |
+| A line further down that text, or the text of a part, stating a type or an encoding | what follows is read as a header; the part stays whole beside it, as does every part around it, up to `limits.depth` of them; past that it ends there | past that, once the file is shown to be mail |
 | An encoded block | when a line of it decodes | when it is damaged after that |
 | A quoted block with its data, a BinHex file, a PGP message | no | yes |
 | What readers take in more than one way: a delimiter not written as its section states it or stated by none, a header that breaks off, a section without a boundary | as in any message | once the file is shown to be mail |

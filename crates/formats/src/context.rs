@@ -411,10 +411,9 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
-    #[must_use]
-    pub const fn opening_as(mut self, opened_as: OpenedAs) -> Self {
-        self.opened_as = opened_as;
-        self
+    pub const fn opens_it_as_its_beginning_shows(&mut self) {
+        self.opened_as = OpenedAs::AKindItsBeginningShows;
+        self.links_in_mail = LinksInMail::NotChecked;
     }
 
     #[must_use]

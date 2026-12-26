@@ -784,6 +784,16 @@ fn outside_mail_only_encoded_content_and_parts_that_are_found_are_opened() {
         "{REQUIREMENT}"
     );
 
+    let within_two_parts = "X-Odd: 1\nContent-Type: multipart/x; boundary=\"----\"\n\n\
+                            ------\nContent-Type: application/x-a\n\nwords\n\
+                            ------\nContent-Type: application/x-b\n\nmore words\n\
+                            ------\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFk=\n";
+    assert_eq!(
+        parts_of(within_two_parts),
+        sorted_sha256(&[b"PARTBODY"]),
+        "{REQUIREMENT}"
+    );
+
     for (holding, contents, named) in texts_with_a_place_in_doubt() {
         let found = objects(&directory, &compiled.image, contents.as_bytes());
         assert_eq!(

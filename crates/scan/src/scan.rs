@@ -6,8 +6,8 @@ use debar_formats::{
     FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
     JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
     ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
-    ModuleOutput, NormalisedText, Object, ObjectWindow, OpenedAs, PageScripts, Part, PartBytes,
-    PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
     SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
@@ -2810,11 +2810,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let opened_as = if self.current().arrival == Arrival::ReadAgain {
-            OpenedAs::AKindItsBeginningShows
-        } else {
-            OpenedAs::TheKindItIsTypedAs
-        };
         let context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
@@ -2844,14 +2839,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .opening_as(opened_as)
-        .checking_links(
-            if opened_as == OpenedAs::TheKindItIsTypedAs && self.image.monitors_addresses()? {
-                LinksInMail::Checked
-            } else {
-                LinksInMail::NotChecked
-            },
-        )
+        .checking_links(if self.image.monitors_addresses()? {
+            LinksInMail::Checked
+        } else {
+            LinksInMail::NotChecked
+        })
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
             context
@@ -2886,6 +2878,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .where_the_tables_read_are(self.current().tables_read.clone())
             .giving_its_hook_points(self.hook_points_given())
             .following(self.content_switches()?);
+        if self.current().arrival == Arrival::ReadAgain {
+            context.opens_it_as_its_beginning_shows();
+        }
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }

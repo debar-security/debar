@@ -2812,3 +2812,14 @@ fn an_encoded_part_a_content_field_interrupts_is_never_cut_in_silence() {
         &clean[..clean.len().min(9)]
     );
 }
+
+#[test]
+fn an_encoded_part_cut_past_the_deepest_level_is_named() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let words_in_base64 = "Content-Transfer-Encoding: base64\n\nd29yZHMgYW5kIG1vcmUgd29yZHM=\n";
+    for (parts, expected) in [(10, Found::Clean), (80, Found::Named)] {
+        let message = format!("X-Odd: 1\n{}", words_in_base64.repeat(parts));
+        assert_eq!(found_in(&image, message.as_bytes()), expected, "{parts}");
+    }
+}

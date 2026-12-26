@@ -100,19 +100,6 @@ pub trait FormatModule: Sync {
         Ok(false)
     }
 
-    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool {
-        let _ = first_bytes;
-        false
-    }
-
-    fn found_by_its_beginning_beyond_the_reference(
-        &self,
-        object: &Object<'_>,
-    ) -> Result<Option<ReadAgainAs>, ModuleError> {
-        let _ = object;
-        Ok(None)
-    }
-
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
         let _ = first_bytes;
         None
@@ -127,6 +114,15 @@ pub trait FormatModule: Sync {
         let _ = (object, typed_as, entries);
         Ok(None)
     }
+}
+
+pub trait OpenedByItsBeginning: FormatModule {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool;
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError>;
 }
 
 pub trait OpenedByAMarkAlone: FormatModule {

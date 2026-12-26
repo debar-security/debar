@@ -1,7 +1,8 @@
 use debar_formats::{
-    AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
-    FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
-    OpenedByAMarkAlone, ReadAgainAs, Settled, Stage, StoreError, ToldInSeveralWays,
+    AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND,
+    BUILT_IN_MODULES_KNOWN_BY_A_BEGINNING, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
+    ListedMember, MembersReadInside, ModuleError, Object, OpenedByAMarkAlone, OpenedByItsBeginning,
+    ReadAgainAs, Settled, Stage, StoreError, ToldInSeveralWays,
 };
 use debar_image::ObjectKind;
 
@@ -11,6 +12,7 @@ use crate::report::ScanFailure;
 pub struct FormatModules<'r> {
     modules: &'r [&'r dyn FormatModule],
     for_any_kind: &'r [&'r dyn OpenedByAMarkAlone],
+    known_by_a_beginning: &'r [&'r dyn OpenedByItsBeginning],
 }
 
 impl FormatModules<'static> {
@@ -19,6 +21,7 @@ impl FormatModules<'static> {
         Self {
             modules: BUILT_IN_MODULES,
             for_any_kind: BUILT_IN_MODULES_FOR_ANY_KIND,
+            known_by_a_beginning: BUILT_IN_MODULES_KNOWN_BY_A_BEGINNING,
         }
     }
 }
@@ -29,6 +32,7 @@ impl<'r> FormatModules<'r> {
         Self {
             modules,
             for_any_kind: &[],
+            known_by_a_beginning: &[],
         }
     }
 
@@ -131,7 +135,7 @@ impl<'r> FormatModules<'r> {
     }
 
     pub(crate) fn may_find_by_its_beginning(self, first_bytes: &[u8]) -> bool {
-        self.modules
+        self.known_by_a_beginning
             .iter()
             .any(|module| module.may_be_found_by_its_beginning(first_bytes))
     }
@@ -141,7 +145,7 @@ impl<'r> FormatModules<'r> {
         opened_as: ObjectKind,
         object: &Object<'_>,
     ) -> Result<Option<ReadAgainAs>, ModuleError> {
-        for module in self.modules {
+        for module in self.known_by_a_beginning {
             if module.kinds().contains(&opened_as) {
                 continue;
             }
