@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/binhex.rs"]
+#[allow(dead_code)]
+mod binhex;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
@@ -9007,6 +9010,27 @@ fn what_a_pdf_keeps_is_held(image: &Image, pdf: &[u8], requirement: &str) {
     );
 }
 
+fn a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(image: &Image, requirement: &str) {
+    let packed = xar_archive::zlib(b"an inflated stream MEMBER-END-MARK").unwrap();
+    let pdf = [
+        format!(
+            "%PDF-1.4\n1 0 obj<</Filter/FlateDecode/Length {}>>stream\n",
+            packed.len()
+        )
+        .into_bytes(),
+        packed,
+        b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n".to_vec(),
+    ]
+    .concat();
+    let report = scanned_reading_within(image, &pdf, &[("memory.container-reading", "40KiB")]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: a PDF whose inflater finds no room to be kept: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
+}
+
 fn what_an_rtf_document_keeps_is_held(requirement: &str) {
     const OPEN_GROUPS: usize = 100;
     let rtf_image = rtf_image();
@@ -9124,6 +9148,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     let mail = multipart_mail("plan-of-parts", &parts);
     let pdf = pdf_of_streams(OBJECTS);
     what_a_pdf_keeps_is_held(&image, &pdf, REQUIREMENT);
+    a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(&image, REQUIREMENT);
     let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
     let first_part_detected = mail_cut.reported.iter().any(|reported| {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)

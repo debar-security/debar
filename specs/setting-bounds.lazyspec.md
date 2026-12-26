@@ -236,6 +236,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The pages of a PDF kept to be read again, as many of 16 KiB as a quarter of the room left holds, from 1 to 16, its table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
 - A PDF for which not even one such page fits is not looked into for its objects; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The inflater a PDF keeps for its next stream is held within `memory.container-reading` where a quarter of the room left holds it; where it does not, each stream is read with one of its own, and nothing is left out or named.
+- The block a BinHex file's forks are decoded in is held within `memory.container-reading`; where it does not fit, the forks are read again without it, `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - An RTF document's record of each group opened inside object data, and of each piece an object's bytes are kept in, is held within `memory.container-reading` while an inner object is scanned.
 - An RTF document whose records do not fit scans the objects read before they stopped fitting, and `container-reading` is named among the limits reached.
 - A web page's list of the files its data URIs hold, a part of the page at a time, and the arguments of a script's tag are held within `memory.container-reading`.

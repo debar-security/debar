@@ -6,6 +6,7 @@ use debar_image::{
 };
 use debar_scan::Verdict;
 
+use crate::binhex::{BinHexFile, NOTICE};
 use crate::hfs_plus_volume::{
     File, HfsPlusVolume, Packed, Value, chunks_between_offsets, hfs_plus_volume,
 };
@@ -43,6 +44,7 @@ fn image() -> Vec<u8> {
         (b"xar!", ObjectKind::Xar),
         (&VOLUME_MARK, ObjectKind::HfsPlusPartition),
         (MAIL_MAGIC, ObjectKind::Mail),
+        (NOTICE, ObjectKind::BinHex),
     ] {
         builder.add_type_magic(MagicTable::Files, 0, magic, kind);
     }
@@ -330,7 +332,13 @@ struct Container {
     last_content: LastContent,
 }
 
-const CONTAINERS: [Container; 10] = [
+const CONTAINERS: [Container; 11] = [
+    Container {
+        name: "a BinHex file",
+        little_reading: "2KiB",
+        holding: |last| BinHexFile::holding(last, PLAIN).bytes(),
+        last_content: LastContent::IsFoundInAnotherWay,
+    },
     Container {
         name: "an XML document of a tag with contents in its attributes",
         little_reading: "64KiB",
