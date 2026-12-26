@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T00:26:43Z",
+ "generatedAt": "2026-12-26T01:33:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -882,9 +882,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 13,
     "closed14d": 12,
-    "active": 7,
+    "active": 10,
     "waiting": 0
    },
    "measurement": null,
@@ -967,9 +967,20 @@
      "url": "https://github.com/debar-security/debar/issues/1101",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1107,
+      "title": "Detect a body from every occurrence of a part the next part can reach",
+      "url": "https://github.com/debar-security/debar/pull/1107",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 18,
@@ -1131,7 +1142,7 @@
     },
     {
      "number": 1095,
-     "title": "Leave room for the signature programs after a costly one",
+     "title": "Keep a reserve for the signature programs after a costly one",
      "url": "https://github.com/debar-security/debar/pull/1095",
      "draft": true,
      "conflicts": false,
@@ -1148,7 +1159,31 @@
      "draft": true,
      "conflicts": true,
      "gates": {
+      "ci": "none",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1108,
+     "title": "Read regular expressions as the signature format means them",
+     "url": "https://github.com/debar-security/debar/pull/1108",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
       "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1109,
+     "title": "Detect files by the hashes of OpenIOC documents",
+     "url": "https://github.com/debar-security/debar/pull/1109",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "none",
       "review": "pending",
       "harness": "pending"
      }
@@ -1172,9 +1207,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 20,
+    "open": 22,
     "closed14d": 36,
-    "active": 7,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -1793,6 +1828,30 @@
       "review": "none",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1106,
+     "title": "Match a VBA module's source whole, however it is compressed",
+     "url": "https://github.com/debar-security/debar/pull/1106",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1110,
+     "title": "Match files typed as never scanned as data",
+     "url": "https://github.com/debar-security/debar/pull/1110",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -1812,9 +1871,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 20,
-    "active": 6,
+    "active": 7,
     "waiting": 0
    },
    "measurement": null,
@@ -1912,8 +1971,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
-       "harness": "none"
+       "review": "stale",
+       "harness": "pending"
       }
      }
     },
@@ -2148,8 +2207,20 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1105,
+     "title": "Charge certificates, version information, unpacking and address rules for what they cost",
+     "url": "https://github.com/debar-security/debar/pull/1105",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
       "review": "none",
-      "harness": "none"
+      "harness": "pending"
      }
     }
    ]
@@ -2450,9 +2521,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "d7b880254b1fd662a0c9766d95816c5240f37c1d",
-     "committedAt": "2026-12-25T22:19:43Z",
-     "commitsBehindMain": 0,
+     "sha": "a97949b67e0d93823efb78ee85131c23a533a41b",
+     "committedAt": "2026-12-25T21:13:52Z",
+     "commitsBehindMain": 1,
      "mainHead": "d7b880254b1fd662a0c9766d95816c5240f37c1d"
     },
     "checks": {
@@ -3210,7 +3281,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 141,
+    "open": 144,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
@@ -4600,7 +4671,7 @@
     },
     {
      "number": 1088,
-     "title": "Debian packages, RPM packages and Zstandard files read as clean though their content is not opened",
+     "title": "Packages, mail stores and compressed files Debar does not open read as clean",
      "url": "https://github.com/debar-security/debar/issues/1088",
      "state": "open",
      "closedAt": null,
@@ -4612,6 +4683,36 @@
      "number": 1093,
      "title": "memory.budget at auto does not read a limit on the process's address space",
      "url": "https://github.com/debar-security/debar/issues/1093",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1111,
+     "title": "A few rare files behind the end of an archive are neither scanned nor named",
+     "url": "https://github.com/debar-security/debar/issues/1111",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1112,
+     "title": "Rare mail with a BinHex file is incomplete though the file was scanned",
+     "url": "https://github.com/debar-security/debar/issues/1112",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1113,
+     "title": "Test the last branches of mail and extra content that no test holds",
+     "url": "https://github.com/debar-security/debar/issues/1113",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4679,7 +4780,7 @@
    "claim": null,
    "pr": {
     "number": 1095,
-    "title": "Leave room for the signature programs after a costly one",
+    "title": "Keep a reserve for the signature programs after a costly one",
     "url": "https://github.com/debar-security/debar/pull/1095",
     "draft": true,
     "conflicts": false,
