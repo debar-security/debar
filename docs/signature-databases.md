@@ -20,6 +20,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
+| `.ioc` | OpenIOC documents: the hashes of files in them, below |
 
 ## Not supported
 
@@ -27,7 +28,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
 | `.imp` | hashes of import tables |
-| `.ioc` | indicators of compromise |
+| `.ioc` | a document in an encoding Debar does not read, or whose document type definition uses a parameter entity or declares a namespace |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
@@ -77,9 +78,21 @@ A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT
 
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
+## Indicators of compromise
+
+An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the hashes of files from it and nothing else.** An indicator whose context is `FileItem/Md5sum`, `FileItem/Sha1sum` or `FileItem/Sha256sum`, or whose content has the type `md5`, `sha1` or `sha256`, detects every file with that hash, whatever its size.
+
+- The name reported is the document's file name, a dot and the hash as written, such as `campaign.ioc.44d88612fea8a8f36de82e1278abb02f.UNOFFICIAL`. A space, and each of `\ / ? % * : | " < >`, is an underscore in it.
+- The logic of the document is not followed: one hash detects alone, though the document asks for others with it or negates it. Take a hash that marks no malware out of the document.
+- File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from; `debar update` does not.
+- An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
+- A document is read in UTF-8, UTF-16, UTF-32, ASCII and the single-byte and East Asian encodings that extend ASCII. Nothing a document refers to is fetched.
+
+**A damaged document is read up to the damage.** Its hashes before that detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler` prints a line such as `own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits). The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits), or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

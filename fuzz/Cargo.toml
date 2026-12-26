@@ -113,6 +113,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "indicator_documents"
+path = "../crates/clamav-signatures/fuzz_targets/indicator_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "file_types"
 path = "../crates/clamav-signatures/fuzz_targets/file_types.rs"
 test = false

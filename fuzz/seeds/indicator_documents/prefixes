@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<ioc xmlns="http://schemas.mandiant.com/2010/ioc"><definition><Indicator operator="OR"><!-- a --><?b c?><![CDATA[d]]><a:IndicatorItem xmlns:a="u"><a:Content type='MD5'> 44d88612fea8a8f36de82e1278abb02f
+</a:Content></a:IndicatorItem></Indicator></definition></ioc>

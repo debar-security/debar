@@ -8,14 +8,16 @@ use debar_clamav_update_rules::{
 };
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
-    HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
+    HashEntryId, HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome,
     LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
     TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
-use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
+use crate::account::{
+    Account, DamagedDocument, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness,
+};
 use crate::archive_entry_lines::{self, MalformedArchiveEntryLine};
 use crate::certificate_lines::{
     CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
@@ -34,8 +36,10 @@ use crate::hash_duplicates::entries_not_reported;
 use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line};
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
+use crate::indicator_documents::{DocumentNotRead, is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
+use crate::name_classes::indicator_named;
 use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
@@ -281,6 +285,7 @@ enum FileKind {
     Logical(Category),
     ContainerSignatures,
     ArchiveEntries(ObjectKind),
+    Indicators,
     NotYetCompiled(&'static str),
 }
 
@@ -349,7 +354,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("gdb", FileKind::UrlRules(UrlFile::Monitored)),
     ("idb", FileKind::Icons),
     ("imp", FileKind::NotYetCompiled("import table hashes")),
-    ("ioc", FileKind::NotYetCompiled("indicators of compromise")),
+    ("ioc", FileKind::Indicators),
     ("ldb", FileKind::Logical(Category::Malware)),
     ("ldu", FileKind::Logical(Category::PotentiallyUnwanted)),
     ("ndb", FileKind::Extended(Category::Malware)),
@@ -366,6 +371,11 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
 
 const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
+const INDICATORS_IN_ANOTHER_ENCODING: &str =
+    "indicators of compromise in an encoding Debar does not read";
+const INDICATORS_WITH_ANOTHER_DEFINITION: &str =
+    "indicators of compromise with a document type definition Debar does not read";
+const CHARACTERS_A_NAME_REPLACES: [char; 10] = ['\\', '/', '?', '%', '*', ':', '|', '"', '<', '>'];
 const LINE_COMMENT: &[u8] = b"//";
 const BLOCK_COMMENT: &[u8] = b"/*";
 const BLOCK_COMMENT_END: &[u8] = b"*/";
@@ -419,6 +429,7 @@ fn kind_description(kind: FileKind) -> &'static str {
         }
         FileKind::ContainerSignatures => "container signatures",
         FileKind::ArchiveEntries(_) => "archive entry signatures",
+        FileKind::Indicators => "indicators of compromise",
         FileKind::NotYetCompiled(holds) => holds,
     }
 }
@@ -821,6 +832,7 @@ impl Loader<'_> {
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
+            FileKind::Indicators => self.load_indicators(source, kind, contents),
             FileKind::NotYetCompiled(YARA_RULES) if holds_only_comments(contents) => {
                 self.account_every_line(source, Some(kind), contents, LineOutcome::Comment);
                 Ok(())
@@ -892,6 +904,78 @@ impl Loader<'_> {
                     self.hash_lines.push(LinePlace { file, line: index });
                     LineOutcome::Compiled
                 }
+            });
+        }
+        self.record(source, Some(kind), outcomes);
+        Ok(())
+    }
+
+    fn load_indicators(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        let document = match read_document(contents) {
+            Ok(document) => document,
+            Err(reason) => {
+                let holds = FileKind::NotYetCompiled(match reason {
+                    DocumentNotRead::InThisEncoding => INDICATORS_IN_ANOTHER_ENCODING,
+                    DocumentNotRead::WithThisTypeDefinition => INDICATORS_WITH_ANOTHER_DEFINITION,
+                });
+                self.account_every_line(source, Some(holds), contents, LineOutcome::NotYetCompiled);
+                return Ok(());
+            }
+        };
+        let file = self.account.files.len();
+        let named = name_of_a_document(source.member.unwrap_or(source.file));
+        let suffix = if source.official {
+            ""
+        } else {
+            UNOFFICIAL_SUFFIX
+        };
+        for (line, hash) in document.contents.iter().enumerate().rev() {
+            let Some(hash) = hash else {
+                continue;
+            };
+            let name = format!("{named}.{}{suffix}", hash.written);
+            let id = self
+                .image
+                .add_hash_signature(&HashSignature {
+                    purpose: HashPurpose::WholeObjectDetection,
+                    category: Category::Malware,
+                    size: HashedSize::Any,
+                    digest: hash.digest,
+                    name: &name,
+                    indicator: indicator_named(&name),
+                })
+                .map_err(DatabaseError::Image)?;
+            if usize::try_from(id.0).ok() != Some(self.hash_lines.len()) {
+                return Err(DatabaseError::Image(BuildError::TooManySignatures));
+            }
+            self.hash_lines.push(LinePlace { file, line });
+        }
+        let mut outcomes: Vec<LineOutcome> = document
+            .contents
+            .iter()
+            .map(|hash| match hash {
+                Some(_) => LineOutcome::Compiled,
+                None => LineOutcome::NotLoaded,
+            })
+            .collect();
+        if !outcomes.contains(&LineOutcome::Compiled) {
+            self.account.without_a_hash.push(match source.member {
+                Some(member) => format!("{}, member {member}", source.file),
+                None => source.file_name(),
+            });
+        }
+        if let Some(unread) = document.unread {
+            outcomes.extend(std::iter::repeat_n(LineOutcome::PastDamage, unread.lines));
+            self.account.damaged.push(DamagedDocument {
+                file: source.file_name(),
+                member: source.member_name(),
+                line: unread.from_line,
+                damage: unread.damage,
             });
         }
         self.record(source, Some(kind), outcomes);
@@ -1682,6 +1766,13 @@ fn feature_needed_by(signature: &LogicalLine<'_>) -> Option<EngineFeature> {
     } else {
         None
     }
+}
+
+fn name_of_a_document(file: &str) -> String {
+    file.replace(
+        |character| is_space_in_c(character) || CHARACTERS_A_NAME_REPLACES.contains(&character),
+        "_",
+    )
 }
 
 const UNWANTED_PREFIX: &str = "PUA";

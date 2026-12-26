@@ -72,6 +72,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
 - Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
 - With it, databases that hold no other signature still fail the compile.
+- An `.ioc` file in an encoding Debar does not read, or with a document type definition Debar does not read, is such a file.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.
 
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
@@ -132,6 +133,20 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## Beside An .sdb File What Is Found Inside Another File Is Still Scanned
 
 - With a signature of a `.sdb` file loaded, a ZIP behind plain text is opened and its member scanned, as it is without the file.
+
+## The Hashes In An .ioc File Detect The Files They Name
+
+- An `.ioc` file is an OpenIOC document. An indicator in it that states the MD5, SHA-1 or SHA-256 of a file, in its context or by the type of its content, detects each file with that hash, of any size.
+- The signature's name is the document's file name, with an underscore for each space and other character no name may hold, a dot and the hash as written.
+- Whether an indicator is negated or must hold together with others changes nothing, and an ignore list does not leave it out.
+- Indicators of any other kind are not loaded, and the account counts them.
+- The compiler names each document it reads no hash from. A folder that holds nothing else fails the compile.
+
+## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
+
+- The hashes before the first damage detect, and the compile is not refused.
+- The compiler names the file, the line and the damage, and the account lists them in `damaged`.
+- Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 
 ## An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States
 

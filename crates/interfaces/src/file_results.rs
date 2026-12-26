@@ -823,6 +823,7 @@ const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the 
 pub enum LeftOutBecause {
     NotSupported,
     SwitchedOff,
+    Damaged,
 }
 
 impl LeftOutBecause {
@@ -830,6 +831,7 @@ impl LeftOutBecause {
         match because {
             debar_image::LeftOutBecause::NotSupported => Self::NotSupported,
             debar_image::LeftOutBecause::SwitchedOff => Self::SwitchedOff,
+            debar_image::LeftOutBecause::Damaged => Self::Damaged,
         }
     }
 
@@ -837,6 +839,7 @@ impl LeftOutBecause {
         match self {
             Self::NotSupported => "not-supported",
             Self::SwitchedOff => "database-switch",
+            Self::Damaged => "damaged",
         }
     }
 }
@@ -854,6 +857,7 @@ impl fmt::Display for FileLeftOut {
         let because = match self.because {
             LeftOutBecause::NotSupported => "",
             LeftOutBecause::SwitchedOff => ", switched off by the databases",
+            LeftOutBecause::Damaged => ", not read past the damage",
         };
         write!(formatter, "{} ({}{because})", self.file, self.holds)
     }

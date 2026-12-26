@@ -166,6 +166,16 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
             for switched in &compilation.account.switched_off {
                 say(switched);
             }
+            for damaged in &compilation.account.damaged {
+                say(damaged);
+            }
+            let without_a_hash = &compilation.account.without_a_hash;
+            if !without_a_hash.is_empty() {
+                say(&format!(
+                    "no hash of a file is read from {}, so nothing there detects",
+                    first_and_how_many_more(without_a_hash, MOST_FILES_NAMED)
+                ));
+            }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {
                 say(&format!(
