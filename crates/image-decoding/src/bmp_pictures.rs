@@ -438,7 +438,7 @@ fn streamed_fingerprint<R: BufRead + Seek, E>(
     let plan = ShrinkingPlan::new(size, true);
     allowance_after(
         memory,
-        plan.working_bytes()
+        plan.working_bytes(memory)
             .saturating_add(block_bytes)
             .saturating_add(u64::from(size.width))
             .saturating_add(PALETTE_AND_LITERAL_BYTES),
@@ -552,7 +552,7 @@ fn held_fingerprint<R: Read + Seek, E>(
     let plan = ShrinkingPlan::new(size, false);
     allowance_after(
         memory,
-        plan.working_bytes()
+        plan.working_bytes(memory)
             .saturating_add(PALETTE_AND_LITERAL_BYTES),
     )?;
     paid(

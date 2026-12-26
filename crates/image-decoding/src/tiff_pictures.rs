@@ -16,6 +16,7 @@ use crate::pixel_colours::{grey_of_rgb, level_of_unit_float, narrowed};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{
     NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after,
+    held_beyond_what_a_size_counts,
 };
 
 const LITTLE_ENDIAN_MARK: [u8; 2] = *b"II";
@@ -91,7 +92,7 @@ pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     let mut decoder = decoder.with_limits(bounds.decoder_limits());
     let chunking = Chunking::of(&mut decoder, &payer, &picture)?;
     let plan = ShrinkingPlan::new(picture.size, true);
-    let held_bytes = directory_bytes.saturating_add(chunking.held_bytes(&picture, &plan));
+    let held_bytes = directory_bytes.saturating_add(chunking.held_bytes(&picture, &plan, memory));
     allowance_after(memory, held_bytes)?;
     payer.borrow_mut().pay(PictureWork {
         kernel_evaluations: plan.kernel_evaluations(),
@@ -726,7 +727,7 @@ impl Chunking {
         u64::from(self.rows.min(picture.size.height))
     }
 
-    fn held_bytes(&self, picture: &Picture, plan: &ShrinkingPlan) -> u64 {
+    fn held_bytes(&self, picture: &Picture, plan: &ShrinkingPlan, memory: Option<u64>) -> u64 {
         let samples = picture.samples;
         let chunk = samples
             .row_bytes(self.cropped_columns(picture))
@@ -748,7 +749,7 @@ impl Chunking {
         } else {
             0
         };
-        plan.working_bytes()
+        plan.working_bytes(memory)
             .saturating_add(chunk)
             .saturating_add(band)
             .saturating_add(padded_row)
@@ -982,6 +983,11 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
         self.payer
             .borrow_mut()
             .pay(marks.read_times(READINGS_OF_A_JPEG_CHUNK))?;
+        let held_with_the_copy = held_with_the_copy.saturating_add(held_beyond_what_a_size_counts(
+            self.memory,
+            merged_length.saturating_add(marks.records_kept_bytes()),
+        ));
+        allowance_after(self.memory, held_with_the_copy)?;
         let Some(largest) = largest else {
             return Ok(());
         };

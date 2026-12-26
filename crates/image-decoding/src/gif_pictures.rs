@@ -6,7 +6,8 @@ use crate::fingerprint_bits::fingerprint_of;
 use crate::pixel_colours::{PixelLayout, grey_row};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{
-    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after, paid,
+    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after,
+    held_beyond_what_a_size_counts, paid,
 };
 
 const SCREEN_BYTES_PER_PIXEL: u64 = 4;
@@ -43,7 +44,8 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     let decoder_need = object_length
         .saturating_mul(METADATA_GROWTH)
         .min(DECODER_METADATA_CEILING)
-        .saturating_add(DECODER_FIXED_BYTES);
+        .saturating_add(DECODER_FIXED_BYTES)
+        .saturating_add(held_beyond_what_a_size_counts(memory, object_length));
     allowance_after(memory, decoder_need)?;
 
     let mut options = DecodeOptions::new();
@@ -85,7 +87,7 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     let plan = ShrinkingPlan::new(screen, true);
     let frame_rows_held = if frame.interlaced { frame.pixels() } else { 0 };
     let own_need = plan
-        .working_bytes()
+        .working_bytes(memory)
         .saturating_add(u64::from(frame.width).saturating_mul(LINE_BYTES_PER_PIXEL))
         .saturating_add(u64::from(screen.width))
         .saturating_add(frame_rows_held)

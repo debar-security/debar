@@ -60,6 +60,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Picture The System Refuses Memory For Ends Its Own Scan, Not The Run
 
 - With `memory.picture-or-script` at `unbounded`, a TIFF that declares a row larger than the memory the process can get gets no fingerprint, and its file is `incomplete`, naming `memory.picture-or-script` among the limits reached, with `limits.scan-work` at its default and at `unbounded`.
+- So does a PNG whose metadata needs more than that memory.
 - Every other file of the run gets its result, and so do pictures scanned at once that each need most of that memory.
 
 ## A Streamed Picture Holds Memory For Its Width, Not Its Height

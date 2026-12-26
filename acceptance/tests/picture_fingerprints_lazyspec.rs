@@ -41,11 +41,11 @@ use jpegs::{
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
-    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
+    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, chunk,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
-    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
-    png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
-    study_fixture, study_fixtures, with_bytes_appended,
+    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, grid,
+    other_png, png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound,
+    sha256_hex, study_fixture, study_fixtures, with_bytes_appended,
 };
 use serde_json::{Value, json};
 use tiffs::{
@@ -66,6 +66,8 @@ const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e672068657265206174206164
 const BODY: &[u8] = b"nothing here at adl";
 const SCANNED_DETECTED: i32 = 1;
 const ADDRESS_SPACE_KIBIBYTES: u64 = 4 << 20;
+const ADDRESS_SPACE_FOR_LESS_THAN_THE_METADATA_KIBIBYTES: u64 = 512 << 10;
+const METADATA_BYTES: usize = 95_000_000;
 const FLOAT_PREDICTOR: u16 = 3;
 const PICTURES_NEEDING_MOST_OF_IT: usize = 24;
 const JPEG_THAT_PANICS_THE_DECODER: &str = "jpeg-luma-upsampled-h2v2-96x64.jpg";
@@ -868,6 +870,61 @@ fn a_picture_the_system_refuses_memory_for_ends_its_own_scan_not_the_run() {
             );
         }
     }
+}
+
+#[test]
+fn a_png_the_system_refuses_memory_for_its_metadata_ends_its_own_scan_not_the_run() {
+    const REQUIREMENT: &str =
+        "A Picture The System Refuses Memory For Ends Its Own Scan, Not The Run";
+    let (directory, compiled) = databases("picture-metadata-refused");
+    let run_of_files = directory.join("run");
+    std::fs::create_dir(&run_of_files).unwrap();
+    let rows = grid(96, 64, |x, y| (x + y) % 256)
+        .into_iter()
+        .map(|row| row.into_iter().map(|value| vec![value]).collect())
+        .collect();
+    let metadata = chunk(b"eXIf", &vec![0; METADATA_BYTES]);
+    write_file(
+        &run_of_files.join("metadata.png"),
+        &png(96, 64, 0, 8, &rows, false, &metadata),
+    )
+    .unwrap();
+    write_file(&run_of_files.join("text"), BODY).unwrap();
+    let output = Command::new("sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!(
+            r#"ulimit -v {ADDRESS_SPACE_FOR_LESS_THAN_THE_METADATA_KIBIBYTES} && exec "$0" "$@""#
+        ))
+        .arg(&release_binaries().unwrap().debar)
+        .args(["scan", "--threads.scans=1"])
+        .args(["--memory.picture-or-script=unbounded", "--image"])
+        .arg(&compiled.image)
+        .arg(&run_of_files)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(SCANNED_DETECTED),
+        "{REQUIREMENT}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut records: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    records.sort_by_key(|record| record["path"].to_string());
+    let [picture, text] = records.as_slice() else {
+        panic!("{REQUIREMENT}: {records:?}");
+    };
+    assert_eq!(text["verdict"], "detected", "{REQUIREMENT}: {text}");
+    assert_eq!(picture["verdict"], "incomplete", "{REQUIREMENT}: {picture}");
+    assert_eq!(
+        not_scanned(picture),
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
+        "{REQUIREMENT}: {picture}"
+    );
 }
 
 #[test]

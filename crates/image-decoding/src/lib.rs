@@ -185,6 +185,10 @@ fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerpri
     .ok_or(NoFingerprint::Refused(Refusal::MemoryLimit))
 }
 
+fn held_beyond_what_a_size_counts(memory: Option<u64>, bytes: u64) -> u64 {
+    if memory.is_none() { bytes } else { 0 }
+}
+
 fn granted_by_the_system(bytes: u64) -> bool {
     let mut asked_for = Vec::<u8>::new();
     let granted = asked_for

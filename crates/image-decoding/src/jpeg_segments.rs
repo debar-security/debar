@@ -5,6 +5,7 @@ use crate::jpeg_huffman_tables::{
 
 pub(crate) const MOST_COMPONENTS: usize = 4;
 const MARK_LENGTH: usize = 2;
+const RECORD_OF_A_SEGMENT_BYTES: u64 = 128;
 const BYTES_LOOKED_AT_ONCE: usize = 16;
 const HUFFMAN_TABLE_HEAD_LENGTH: usize = LONGEST_CODE + 1;
 pub(crate) const ZIGZAG_TO_NATURAL: [usize; 80] = [
@@ -686,6 +687,12 @@ impl MarksCounted {
             }
         }
         counted
+    }
+
+    pub(crate) const fn records_kept_bytes(&self) -> u64 {
+        self.segments
+            .saturating_sub(self.restarts)
+            .saturating_mul(RECORD_OF_A_SEGMENT_BYTES)
     }
 
     pub(crate) const fn read_times(&self, readings: u64) -> PictureWork {

@@ -12,7 +12,10 @@ use crate::jpeg_frames::{JpegFrame, ScansFollowed, Stopped, follow_the_scans};
 use crate::jpeg_segments::{DecoderState, MarksCounted};
 use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
-use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
+use crate::{
+    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after,
+    held_beyond_what_a_size_counts, paid,
+};
 
 #[cfg(test)]
 mod held_decoder_planes;
@@ -71,6 +74,11 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .map_err(|_| NoFingerprint::Damaged)?;
 
     let marks = MarksCounted::of(&object);
+    let held_object = held_object.saturating_add(held_beyond_what_a_size_counts(
+        memory,
+        marks.records_kept_bytes(),
+    ));
+    allowance_after(memory, held_object.saturating_add(DECODER_FIXED_BYTES))?;
     paid(&mut pay, marks.read_times(READINGS_OF_THE_HEADERS))?;
     let first_scan = DecoderState::through_the_first_scan_header(&object).ok();
     let coefficients = match &first_scan {
@@ -108,7 +116,11 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .decoder_bytes()
         .saturating_add(picture_bytes)
         .saturating_add(held_object)
-        .saturating_add(shrinking_beyond_the_grey_plane(&plan, header.frame.size))
+        .saturating_add(shrinking_beyond_the_grey_plane(
+            &plan,
+            header.frame.size,
+            memory,
+        ))
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
     paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
@@ -144,7 +156,7 @@ fn fingerprint_by_mcu_rows<E>(
     let need = frame
         .held_bytes()
         .saturating_add(held_object)
-        .saturating_add(plan.working_bytes())
+        .saturating_add(plan.working_bytes(memory))
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
     let blocks_scanned = header.frame.blocks_scanned(marks, object_length_of(object));
@@ -450,8 +462,12 @@ impl Frame {
     }
 }
 
-fn shrinking_beyond_the_grey_plane(plan: &ShrinkingPlan, size: PictureSize) -> u64 {
-    plan.working_bytes().saturating_sub(size.pixels())
+fn shrinking_beyond_the_grey_plane(
+    plan: &ShrinkingPlan,
+    size: PictureSize,
+    memory: Option<u64>,
+) -> u64 {
+    plan.working_bytes(memory).saturating_sub(size.pixels())
 }
 
 fn within_the_decoder<T, E>(decoding: impl FnOnce() -> T) -> Result<T, NoFingerprint<E>> {

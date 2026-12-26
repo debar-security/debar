@@ -6,7 +6,8 @@ use crate::fingerprint_bits::fingerprint_of;
 use crate::pixel_colours::{PixelLayout, grey_row};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{
-    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after, paid,
+    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after,
+    held_beyond_what_a_size_counts, paid,
 };
 
 const SIGNATURE_LENGTH: u64 = 8;
@@ -18,6 +19,11 @@ const LARGEST_INFLATION: u64 = 1032;
 const DECODER_ROWS_HELD: u64 = 3;
 const DECODER_GROWTH: u64 = 2;
 const LARGEST_SAMPLE_BYTES: u64 = 8;
+const GROWING_BUFFER_TIMES_ITS_CONTENT: u64 = 3;
+const MOST_ROWS_WAITING_TO_BE_UNFILTERED: u64 = 6;
+const COPIES_OF_A_CHUNK_CHARGED: u64 = 2;
+const RECORD_OF_A_CHUNK_BYTES: u64 = 512;
+const DECODER_FIXED_BYTES: u64 = 1024 * 1024;
 const PALETTE_ENTRY_BYTES: usize = 3;
 const MOST_PALETTE_ENTRIES: usize = 256;
 
@@ -84,7 +90,7 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     memory: Option<u64>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
-    let compressed_profile_bytes = compressed_profile_bytes(&mut reader)?;
+    let chunks = ChunksBeforeThePicture::of(&mut reader);
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|_| NoFingerprint::Damaged)?;
@@ -116,20 +122,30 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
         .saturating_mul(LARGEST_SAMPLE_BYTES)
         .saturating_add(1)
         .saturating_mul(DECODER_ROWS_HELD.saturating_add(1));
-    let own_need = plan.working_bytes().saturating_add(decoder_rows);
+    let own_need = plan
+        .working_bytes(memory)
+        .saturating_add(decoder_rows)
+        .saturating_add(held_beyond_what_a_size_counts(
+            memory,
+            u64::try_from(header.raw_row_length())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(MOST_ROWS_WAITING_TO_BE_UNFILTERED)
+                .saturating_mul(GROWING_BUFFER_TIMES_ITS_CONTENT)
+                .saturating_add(DECODER_FIXED_BYTES),
+        ));
     let decoder_allowance = allowance_after(memory, own_need)?;
     let decoder_limit = REFERENCE_PICTURE_BOUND.min(decoder_allowance / DECODER_GROWTH);
     decoder.set_limits(Limits {
         bytes: usize_of(decoder_limit),
     });
-    let inflated_bytes =
-        decoder_limit.min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION));
-    if memory.is_none() {
-        allowance_after(
+    let inflated_bytes = decoder_limit.min(chunks.inflated_profile_bytes());
+    allowance_after(
+        memory,
+        own_need.saturating_add(held_beyond_what_a_size_counts(
             memory,
-            own_need.saturating_add(inflated_bytes.saturating_mul(DECODER_GROWTH)),
-        )?;
-    }
+            chunks.kept_bytes(decoder_limit),
+        )),
+    )?;
     paid(
         &mut pay,
         PictureWork {
@@ -310,30 +326,54 @@ fn place_pass_row(
     }
 }
 
-fn compressed_profile_bytes<R: Read + Seek, E>(reader: &mut R) -> Result<u64, NoFingerprint<E>> {
-    let mut total = 0_u64;
-    let mut position = SIGNATURE_LENGTH;
-    loop {
-        if reader.seek(SeekFrom::Start(position)).is_err() {
-            return Ok(total);
+#[derive(Default)]
+struct ChunksBeforeThePicture {
+    count: u64,
+    bytes: u64,
+    profile_bytes: u64,
+}
+
+impl ChunksBeforeThePicture {
+    fn of<R: Read + Seek>(reader: &mut R) -> Self {
+        let mut chunks = Self::default();
+        let mut position = SIGNATURE_LENGTH;
+        loop {
+            if reader.seek(SeekFrom::Start(position)).is_err() {
+                return chunks;
+            }
+            let mut head = [0_u8; 8];
+            if reader.read_exact(&mut head).is_err() {
+                return chunks;
+            }
+            let [l0, l1, l2, l3, t0, t1, t2, t3] = head;
+            let length = u64::from(u32::from_be_bytes([l0, l1, l2, l3]));
+            let kind = [t0, t1, t2, t3];
+            if kind == PICTURE_DATA_CHUNK {
+                return chunks;
+            }
+            chunks.count = chunks.count.saturating_add(1);
+            chunks.bytes = chunks.bytes.saturating_add(length);
+            if kind == PROFILE_CHUNK {
+                chunks.profile_bytes = chunks.profile_bytes.saturating_add(length);
+            }
+            position = position
+                .saturating_add(CHUNK_HEAD_LENGTH)
+                .saturating_add(length)
+                .saturating_add(CHUNK_TAIL_LENGTH);
         }
-        let mut head = [0_u8; 8];
-        if reader.read_exact(&mut head).is_err() {
-            return Ok(total);
-        }
-        let [l0, l1, l2, l3, t0, t1, t2, t3] = head;
-        let length = u64::from(u32::from_be_bytes([l0, l1, l2, l3]));
-        let kind = [t0, t1, t2, t3];
-        if kind == PICTURE_DATA_CHUNK {
-            return Ok(total);
-        }
-        if kind == PROFILE_CHUNK {
-            total = total.saturating_add(length);
-        }
-        position = position
-            .saturating_add(CHUNK_HEAD_LENGTH)
-            .saturating_add(length)
-            .saturating_add(CHUNK_TAIL_LENGTH);
+    }
+
+    fn inflated_profile_bytes(&self) -> u64 {
+        self.profile_bytes.saturating_mul(LARGEST_INFLATION)
+    }
+
+    fn kept_bytes(&self, decoder_limit: u64) -> u64 {
+        self.bytes
+            .saturating_mul(COPIES_OF_A_CHUNK_CHARGED)
+            .saturating_add(self.inflated_profile_bytes())
+            .min(decoder_limit)
+            .saturating_mul(GROWING_BUFFER_TIMES_ITS_CONTENT)
+            .saturating_add(self.count.saturating_mul(RECORD_OF_A_CHUNK_BYTES))
     }
 }
 
