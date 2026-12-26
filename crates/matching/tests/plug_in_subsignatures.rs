@@ -1615,6 +1615,7 @@ fn detected_inside(
         object_length: object.len() as u64,
         context: ObjectContext {
             ancestors,
+            depth: ancestors.len().try_into().unwrap(),
             retyped: false,
         },
         image_fuzzy_hash: None,
