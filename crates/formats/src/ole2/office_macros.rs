@@ -233,6 +233,9 @@ impl<'o> OfficeMacros<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         while let Some(folder) = self.read_in_part.pop_first() {
+            if self.given.are_named_unread(folder) {
+                continue;
+            }
             let mut a_stream_may_hold_modules = false;
             let mut every_such_stream_was_read = true;
             for (name, chain) in self.folders.streams_of(folder) {

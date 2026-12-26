@@ -632,6 +632,12 @@ impl ModuleStreams for ModulesOfAFolder<'_> {
     fn may_be_read(&mut self, _bytes: u64) -> bool {
         true
     }
+
+    fn are_named_unread(&mut self) {
+        if let Some(given) = &mut self.given {
+            given.note_named_unread(self.folder);
+        }
+    }
 }
 
 impl<'o> FolderPass<'o> {

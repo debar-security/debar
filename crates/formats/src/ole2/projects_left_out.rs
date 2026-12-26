@@ -340,6 +340,8 @@ impl ModuleStreams for ModulesOfProjectsLeftOut<'_, '_> {
         self.projects.bytes_that_may_be_read = left.unwrap_or(0);
         left.is_some()
     }
+
+    fn are_named_unread(&mut self) {}
 }
 
 fn kept_entries(

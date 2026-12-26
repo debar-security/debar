@@ -287,7 +287,7 @@ pub fn project_text_of<'o>(
                 continue;
             }
             ProjectRecords::Unread(unread) => {
-                name_an_unread_project(unread, context, pending);
+                name_an_unread_project(unread, beside_them, context, pending);
                 continue;
             }
         };
@@ -353,6 +353,7 @@ pub fn project_text_of<'o>(
         pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
             Unsupported::VbaProjectCodePage,
         )));
+        beside_them.are_named_unread();
     }
     Ok(ascii)
 }
@@ -411,6 +412,7 @@ fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext
 
 fn name_an_unread_project(
     unread: ProjectUnread,
+    modules: &mut dyn ModuleStreams,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'_>>,
 ) {
@@ -424,6 +426,7 @@ fn name_an_unread_project(
                 pending.push_back(owed.named_by(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
+                modules.are_named_unread();
             }
         }
     }

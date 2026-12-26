@@ -4950,6 +4950,16 @@ fn ole2_document_holding_a_project(dir: &[u8]) -> Vec<u8> {
     ole2_document_holding_a_project_and_module(dir, &compressed(b"rem no macro\r\n"))
 }
 
+fn ole2_document_holding_a_project_without_modules(dir: &[u8]) -> Vec<u8> {
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &clean_contents()),
+            Node::stream("dir", dir),
+        ],
+    )])
+}
+
 fn ole2_document_holding_a_project_and_module(dir: &[u8], module: &[u8]) -> Vec<u8> {
     ole2_document(&[Node::storage(
         "VBA",
@@ -5017,8 +5027,12 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         },
         DamagedAndWhole {
             name: "ole2-stream-named-dir-that-holds-no-project",
-            damaged: ole2_document_holding_a_project(b"\x01 not the records of a project"),
-            whole: ole2_document_holding_a_project(b"\xcc not the records of a project"),
+            damaged: ole2_document_holding_a_project_without_modules(
+                b"\x01 not the records of a project",
+            ),
+            whole: ole2_document_holding_a_project_without_modules(
+                b"\xcc not the records of a project",
+            ),
         },
     ];
     documents.extend(zips_in_the_raw_bytes_of_an_ole2_document()?);
