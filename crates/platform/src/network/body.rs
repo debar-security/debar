@@ -1,6 +1,6 @@
 use super::connection::{Connection, Received};
 use super::response_head::{LARGEST_RESPONSE_HEAD, ResponseHead};
-use super::{DownloadBudget, NetworkError};
+use super::{DownloadBudget, NetworkError, Wanted};
 
 const LONGEST_CHUNK_LINE: usize = 1024;
 const NO_BODY_STATUSES: [u16; 2] = [204, 304];
@@ -12,30 +12,20 @@ enum Framing {
     Empty,
 }
 
-pub(crate) enum Taken {
-    Whole,
-    FirstBytes(u64),
-}
-
 pub(crate) fn receive_body(
     connection: &mut Connection,
     head: &ResponseHead,
-    taken: &Taken,
+    wanted: Wanted,
     budget: &mut DownloadBudget,
 ) -> Result<Vec<u8>, NetworkError> {
     let mut body = Body {
         bytes: Vec::new(),
-        most: match taken {
-            Taken::Whole => None,
-            Taken::FirstBytes(most) => Some(*most),
-        },
+        wanted,
     };
     match framing(head)? {
         Framing::Empty => {}
         Framing::Length(length) => {
-            if body.most.is_none() {
-                budget.refuse_more_than_left(length)?;
-            }
+            body.refuse_more_than_wanted(length, budget)?;
             receive_exactly(connection, length, &mut body, budget)?;
         }
         Framing::Chunked => receive_chunks(connection, &mut body, budget)?,
@@ -46,7 +36,7 @@ pub(crate) fn receive_body(
 
 struct Body {
     bytes: Vec<u8>,
-    most: Option<u64>,
+    wanted: Wanted,
 }
 
 impl Body {
@@ -55,16 +45,38 @@ impl Body {
     }
 
     fn is_full(&self) -> bool {
-        self.most.is_some_and(|most| self.length() >= most)
+        match self.wanted {
+            Wanted::FirstBytes(most) => self.length() >= most,
+            Wanted::Whole | Wanted::WholeOfAtMost(_) => false,
+        }
+    }
+
+    fn refuse_more_than_wanted(
+        &self,
+        bytes: u64,
+        budget: &DownloadBudget,
+    ) -> Result<(), NetworkError> {
+        match self.wanted {
+            Wanted::FirstBytes(_) => return Ok(()),
+            Wanted::Whole => {}
+            Wanted::WholeOfAtMost(most_bytes) => {
+                if self.length().saturating_add(bytes) > most_bytes {
+                    return Err(NetworkError::LongerThanTheFileMayBe { most_bytes });
+                }
+            }
+        }
+        budget.refuse_more_than_left(bytes)
     }
 
     fn take(&mut self, bytes: &[u8], budget: &mut DownloadBudget) -> Result<(), NetworkError> {
-        let room = self
-            .most
-            .map_or(bytes.len(), |most| {
+        self.refuse_more_than_wanted(u64::try_from(bytes.len()).unwrap_or(u64::MAX), budget)?;
+        let room = match self.wanted {
+            Wanted::FirstBytes(most) => {
                 usize::try_from(most.saturating_sub(self.length())).unwrap_or(usize::MAX)
-            })
-            .min(bytes.len());
+            }
+            Wanted::Whole | Wanted::WholeOfAtMost(_) => bytes.len(),
+        }
+        .min(bytes.len());
         let kept = bytes.get(..room).unwrap_or_default();
         budget.take(u64::try_from(kept.len()).unwrap_or(u64::MAX))?;
         self.bytes.extend_from_slice(kept);
@@ -180,9 +192,7 @@ fn receive_chunks(
         if size == 0 {
             return receive_trailers(connection);
         }
-        if body.most.is_none() {
-            budget.refuse_more_than_left(size)?;
-        }
+        body.refuse_more_than_wanted(size, budget)?;
         receive_exactly(connection, size, body, budget)?;
         if body.is_full() {
             return Ok(());

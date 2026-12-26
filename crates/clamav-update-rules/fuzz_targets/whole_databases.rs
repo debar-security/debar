@@ -2,8 +2,8 @@
 #![no_main]
 
 use debar_clamav_update_rules::{
-    CertificateDatesRule, DatabaseValidityMoment, ExpiredCertificates, HEADER_LENGTH,
-    detached_signature_name, signed_index_line, verify_whole_database,
+    CertificateDatesRule, DatabaseValidityMoment, DetachedSignatureFile, ExpiredCertificates,
+    HEADER_LENGTH, detached_signature_name, signed_index_line, verify_whole_database,
 };
 
 const DATES: CertificateDatesRule = CertificateDatesRule {
@@ -22,6 +22,8 @@ fn fuzzed(data: &[u8]) {
             let (database, rest) = data.split_at(at);
             (database, rest.get(SEPARATOR.len()..))
         });
+    let detached =
+        detached.and_then(|detached| DetachedSignatureFile::new("daily-1.cvd.sign", detached).ok());
     let _ = detached_signature_name("daily.cvd", database);
     let _ = verify_whole_database("daily.cvd", database, detached, DATES);
     let _ = signed_index_line(database.get(HEADER_LENGTH..).unwrap_or(database));

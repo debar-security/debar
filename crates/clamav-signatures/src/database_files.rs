@@ -3,8 +3,8 @@ use std::fmt;
 use std::collections::BTreeMap;
 
 use debar_clamav_update_rules::{
-    CertificateDatesRule, DETACHED_SIGNATURE_SUFFIX, DatabaseAllowedOutOfDate,
-    detached_signature_beside,
+    CertificateDatesRule, DatabaseAllowedOutOfDate, DetachedSignatureFile,
+    DetachedSignatureFileTooLong, detached_signature_beside, is_a_detached_signature_file,
 };
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
@@ -68,6 +68,7 @@ pub enum DatabaseError {
         file: String,
         reason: ContainerError,
     },
+    DetachedSignatureFileTooLong(DetachedSignatureFileTooLong),
     MalformedLine {
         file: String,
         member: Option<String>,
@@ -159,6 +160,7 @@ impl fmt::Display for DatabaseError {
         };
         match self {
             Self::Container { file, reason } => write!(formatter, "{file}: {reason}"),
+            Self::DetachedSignatureFileTooLong(refused) => write!(formatter, "{refused}"),
             Self::MalformedLine {
                 file,
                 member,
@@ -457,7 +459,7 @@ pub fn compile_within(
         if let Some(kind) = kind_of(file.name) {
             databases.push((file, kind));
         } else {
-            if file.name.ends_with(DETACHED_SIGNATURE_SUFFIX) {
+            if is_a_detached_signature_file(file.name) {
                 detached_signatures.insert(file.name, file.contents);
             }
             account.not_databases.push(file.name.to_owned());
@@ -711,9 +713,12 @@ impl Loader<'_> {
             reason,
         };
         let version = container::header_version(file.contents).map_err(failed)?;
+        let signature_name = detached_signature_beside(file.name, version);
         let detached = detached_signatures
-            .get(detached_signature_beside(file.name, version).as_str())
-            .copied();
+            .get(signature_name.as_str())
+            .map(|contents| DetachedSignatureFile::new(&signature_name, contents))
+            .transpose()
+            .map_err(DatabaseError::DetachedSignatureFileTooLong)?;
         let container =
             container::open(file.contents, kind, detached, self.dates).map_err(failed)?;
         if let Some(certificate) = &container.allowed_out_of_date {

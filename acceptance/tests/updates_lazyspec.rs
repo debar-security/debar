@@ -15,11 +15,15 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{
-    pinned_databases, release_binaries, run, scratch_directory,
+    instruction_counter, peak_heap_of, pinned_databases, release_binaries, run, scratch_directory,
     scratch_directory_on_a_linux_filesystem,
 };
+use costly_detached_signatures::{CostlySignature, costly_detached_signatures};
 use loopback_certificates::loopback_certificates;
 use loopback_mirror::{LoopbackMirror, Served, Tls};
+
+#[path = "builders/costly_detached_signatures.rs"]
+mod costly_detached_signatures;
 
 #[path = "builders/loopback_mirror.rs"]
 mod loopback_mirror;
@@ -79,18 +83,16 @@ impl Deployment {
         let programs = deployment.root.join("remembering-compile");
         fs::create_dir(&programs).unwrap();
         let debar = programs.join("debar");
-        fs::copy(&binaries.debar, &debar).unwrap();
+        copy_program(&binaries.debar, &debar);
         let compiler = programs.join("debar-compiler");
         let remembered = acceptance::target_directory()
             .join("acceptance")
             .join("remembered-compiles");
         fs::create_dir_all(&remembered).unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_remembers(&binaries.compiler, &remembered),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_remembers(&binaries.compiler, &remembered),
+        );
         deployment.debar = debar;
         deployment
     }
@@ -195,6 +197,19 @@ impl Deployment {
         }
         command.arg(&input).output().unwrap()
     }
+}
+
+fn copy_program(from: &Path, to: &Path) {
+    let copied_where_no_test_forks = Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(copied_where_no_test_forks.success());
+}
+
+fn write_program(program: &Path, script: &str) {
+    let written = program.with_extension("written");
+    fs::write(&written, script).unwrap();
+    fs::set_permissions(&written, Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_file(program);
+    copy_program(&written, program);
 }
 
 fn without_deployment_settings(command: &mut Command) -> &mut Command {
@@ -385,23 +400,39 @@ fn detached_signature_by_a_key(modulus: &[u8], exponent: &[u8], container: &[u8]
         bit_string(&[0x00; 16]),
     ]
     .concat();
+    signed_by(
+        &[name, serial].concat(),
+        &tagged(0x30, &certificate),
+        container,
+        |_| vec![0x00; 16],
+    )
+}
+
+fn signed_by(
+    signer: &[u8],
+    certificates: &[u8],
+    container: &[u8],
+    signature_of: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(container);
     let content_type = attribute(&CONTENT_TYPE_ARCS, &object_identifier(&DATA_CONTENT_ARCS));
     let message_digest = attribute(&MESSAGE_DIGEST_ARCS, &tagged(0x04, digest.as_slice()));
+    let attributes = [content_type, message_digest].concat();
+    let signature = signature_of(&tagged(0x31, &attributes));
     let signer = [
         positive_integer(&[0x01]),
-        tagged(0x30, &[name, serial].concat()),
+        tagged(0x30, signer),
         algorithm(&SHA256_ARCS),
-        tagged(0xa0, &[content_type, message_digest].concat()),
+        tagged(0xa0, &attributes),
         algorithm(&RSA_ENCRYPTION_ARCS),
-        tagged(0x04, &[0x00; 16]),
+        tagged(0x04, &signature),
     ]
     .concat();
     let signed_data = [
         positive_integer(&[0x01]),
         tagged(0x31, &algorithm(&SHA256_ARCS)),
         tagged(0x30, &object_identifier(&DATA_CONTENT_ARCS)),
-        tagged(0xa0, &tagged(0x30, &certificate)),
+        tagged(0xa0, certificates),
         tagged(0x31, &tagged(0x30, &signer)),
     ]
     .concat();
@@ -604,7 +635,7 @@ fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any
     let refused = deployment.update(&[]);
     assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
     assert!(
-        text(&refused.stderr).contains("MoreCertificatesThan { most: 16 }"),
+        text(&refused.stderr).contains("MoreMembersOfASetThan { most: 16 }"),
         "{REQUIREMENT}: {refused:?}"
     );
 }
@@ -1046,10 +1077,9 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
     let programs = unconfinable.root.join("programs");
     fs::create_dir(&programs).unwrap();
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
-    fs::write(&compiler, compiler_that_cannot_confine(&binaries.compiler)).unwrap();
-    fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+    write_program(&compiler, &compiler_that_cannot_confine(&binaries.compiler));
     let refused = unconfinable.command_of(&debar, &[]).output().unwrap();
     assert_refused_and_unchanged(&unconfinable, &refused, None, REQUIREMENT);
     assert!(
@@ -1184,11 +1214,10 @@ fn update_at(deployment: &Deployment, moment: &str, settings: &[&str]) -> Output
         .unwrap()
         .join("update-at-a-stated-moment");
     if !program.exists() {
-        fs::copy(
+        copy_program(
             &release_binaries().unwrap().update_at_a_stated_moment,
             &program,
-        )
-        .unwrap();
+        );
     }
     Command::new(program)
         .env_clear()
@@ -1404,8 +1433,17 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
     let too_long = format!("{genuine}#{}\n", "a".repeat(65_536));
     let cut_short = genuine.trim_end().get(..5_000).unwrap().to_owned();
     for (signature, named) in [
-        (too_long, "LongerThan { most_bytes: 65536 }"),
-        (cut_short, "SignatureOrCertificateDateUnreadable"),
+        (
+            too_long,
+            [
+                "bytecode-339.cvd.sign",
+                "is larger than the 65536 bytes it may hold",
+            ],
+        ),
+        (
+            cut_short,
+            ["bytecode.cvd", "SignatureOrCertificateDateUnreadable"],
+        ),
     ] {
         fs::write(deployment.source.join("bytecode-339.cvd.sign"), &signature).unwrap();
         let refused = deployment.update(&[ALLOW_EXPIRED]);
@@ -1423,10 +1461,351 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
         for output in [refused, compiled] {
             let message = text(&output.stderr);
             assert!(
-                message.contains("bytecode.cvd") && message.contains(named),
+                named.iter().all(|named| message.contains(named)),
                 "{REQUIREMENT}: {message}"
             );
         }
+    }
+    let signature = deployment.source.join("bytecode-339.cvd.sign");
+    fs::remove_file(&signature).unwrap();
+    fs::File::create(&signature)
+        .unwrap()
+        .set_len(LONGER_THAN_ANY_MACHINE_READS)
+        .unwrap();
+    let compiled = Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(&deployment.source)
+        .arg("--image")
+        .arg(deployment.root.join("compiled-image"))
+        .arg("--account")
+        .arg(deployment.root.join("compiled-account"))
+        .output()
+        .unwrap();
+    fs::remove_file(&signature).unwrap();
+    run(Command::new("mkfifo").arg(&signature)).unwrap();
+    let mut without_end = Command::new("cp")
+        .arg("/dev/zero")
+        .arg(&signature)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = deployment.update(&[]);
+    assert!(
+        !without_end.wait().unwrap().success(),
+        "{REQUIREMENT}: the pipe was read to an end it does not have"
+    );
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    for output in [compiled, refused] {
+        let message = text(&output.stderr);
+        assert!(
+            !output.status.success()
+                && message.contains("bytecode-339.cvd.sign")
+                && message.contains("is larger than the 65536 bytes it may hold"),
+            "{REQUIREMENT}: {message}"
+        );
+    }
+    fs::remove_file(&signature).unwrap();
+    fs::write(&signature, pinned("bytecode-339.cvd.sign")).unwrap();
+    let next = deployment.update(&[]);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+}
+
+const LONGER_THAN_ANY_MACHINE_READS: u64 = 1 << 40;
+
+fn in_the_generation_in_use(deployment: &Deployment, file: &str) -> PathBuf {
+    let generation = deployment.generation_of_the_published_image().unwrap();
+    let databases = generation.join("databases");
+    for folder in [&generation, &databases] {
+        fs::set_permissions(folder, Permissions::from_mode(0o755)).unwrap();
+    }
+    generation.join(file)
+}
+
+fn spoil_the_held_signature(deployment: &Deployment, longer_than_64_kib: bool) {
+    let held = in_the_generation_in_use(deployment, "databases/bytecode-339.cvd.sign");
+    fs::remove_file(&held).unwrap();
+    if longer_than_64_kib {
+        fs::File::create(&held)
+            .unwrap()
+            .set_len(LONGER_THAN_ANY_MACHINE_READS)
+            .unwrap();
+    } else {
+        fs::write(&held, detached_signature_carrying(17)).unwrap();
+    }
+}
+
+#[test]
+fn a_held_detached_signature_that_is_now_refused_is_replaced_by_the_publisher_s_and_never_by_an_older_database()
+ {
+    const REQUIREMENT: &str = "A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database";
+    let deployment = Deployment::new("held-signature-refused", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let empty = deployment.root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let mirror = mirror_serving(
+        SMALLEST_SIGNED_SET
+            .map(|file| (file, Served::File(pinned(file))))
+            .into(),
+    );
+    let from_the_folder = || deployment.update(&[]);
+    let from_the_mirror = || deployment.update_from_mirrors(&[&mirror.address], &[]);
+    let sources: [&dyn Fn() -> Output; 2] = [&from_the_folder, &from_the_mirror];
+
+    for update in sources {
+        for longer_than_64_kib in [false, true] {
+            spoil_the_held_signature(&deployment, longer_than_64_kib);
+            let before = deployment.published();
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(deployment.source.join(file), empty.join(file)).unwrap();
+            }
+            let not_offered = deployment.update(&[]);
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(empty.join(file), deployment.source.join(file)).unwrap();
+            }
+            assert_refused_and_unchanged(&deployment, &not_offered, before, REQUIREMENT);
+            assert!(
+                text(&not_offered.stderr).contains("bytecode"),
+                "{REQUIREMENT}: {not_offered:?}"
+            );
+
+            let replaced = update();
+            assert_eq!(
+                replaced.status.code(),
+                Some(0),
+                "{REQUIREMENT}: {replaced:?}"
+            );
+            assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+            let held = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+            assert_eq!(
+                fs::read(held).unwrap(),
+                pinned("bytecode-339.cvd.sign"),
+                "{REQUIREMENT}"
+            );
+            let after = deployment.published();
+            let again = update();
+            assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+            assert_eq!(deployment.published(), after, "{REQUIREMENT}");
+        }
+    }
+
+    spoil_the_held_signature(&deployment, false);
+    let record = in_the_generation_in_use(&deployment, "databases.list");
+    let of_a_newer_version =
+        fs::read_to_string(&record)
+            .unwrap()
+            .replacen("bytecode 339 ", "bytecode 340 ", 1);
+    fs::remove_file(&record).unwrap();
+    fs::write(&record, of_a_newer_version).unwrap();
+    let before = deployment.published();
+    for (update, named) in sources.into_iter().zip([
+        "bytecode version 339 is below its floor 340",
+        "offers version 339, below the version the current generation holds, 340",
+    ]) {
+        let older = update();
+        assert_refused_and_unchanged(&deployment, &older, before, REQUIREMENT);
+        assert!(
+            text(&older.stderr).contains(named),
+            "{REQUIREMENT}: {older:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_for_the_next() {
+    const REQUIREMENT: &str =
+        "A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next";
+    let mut deployment = Deployment::new("held-signature-not-offered", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    deployment.given_part_of_the_set = false;
+    spoil_the_held_signature(&deployment, false);
+    let spoiled = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+    let serving = |files: &[&'static str]| {
+        mirror_serving(
+            files
+                .iter()
+                .map(|file| (*file, Served::File(pinned(file))))
+                .collect(),
+        )
+    };
+    let without_bytecode = serving(&["daily.cvd", "daily-28165.cvd.sign"]);
+    let with_every_one = serving(&[
+        "daily.cvd",
+        "daily-28165.cvd.sign",
+        "bytecode.cvd",
+        "bytecode-339.cvd.sign",
+    ]);
+    let named_optional = ["--update.optional-databases=bytecode,main"];
+    let names_what_to_do = |output: &Output| {
+        let said = text(&output.stderr);
+        said.contains(spoiled.to_str().unwrap())
+            && said.contains("take the update from a source that holds bytecode")
+    };
+
+    let before = deployment.published();
+    let no_other = deployment.update_from_mirrors(&[&without_bytecode.address], &named_optional);
+    assert_refused_and_unchanged(&deployment, &no_other, before, REQUIREMENT);
+    assert!(names_what_to_do(&no_other), "{REQUIREMENT}: {no_other:?}");
+
+    let mirrors = [
+        without_bytecode.address.as_str(),
+        with_every_one.address.as_str(),
+    ];
+    let mended = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(
+        mended.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {mended:?}"
+    );
+    assert!(names_what_to_do(&mended), "{REQUIREMENT}: {mended:?}");
+    assert_eq!(
+        fs::read(in_the_generation_in_use(
+            &deployment,
+            "databases/bytecode-339.cvd.sign"
+        ))
+        .unwrap(),
+        pinned("bytecode-339.cvd.sign"),
+        "{REQUIREMENT}"
+    );
+    let published = deployment.published();
+    let next = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+}
+
+const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
+const MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE: u64 = 10_000_000_000;
+const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
+
+fn instructions_and_heap_to_refuse(
+    folder: &Path,
+    container: &[u8],
+    signature: &CostlySignature,
+    requirement: &str,
+) -> (u64, u64) {
+    let databases = folder.join("databases");
+    let _ = fs::remove_dir_all(&databases);
+    fs::create_dir(&databases).unwrap();
+    fs::write(databases.join("bytecode.cvd"), container).unwrap();
+    fs::write(databases.join("bytecode-339.cvd.sign"), &signature.file).unwrap();
+    let refused_under = |mut counter: Command| {
+        let refused = counter
+            .arg(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(folder.join("image"))
+            .arg("--account")
+            .arg(folder.join("account"))
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success() && text(&refused.stderr).contains(signature.refused_for),
+            "{requirement}: {refused:?}"
+        );
+    };
+    let profile = folder.join("callgrind.out");
+    let mut callgrind = instruction_counter("callgrind");
+    callgrind.arg(format!("--callgrind-out-file={}", profile.display()));
+    refused_under(callgrind);
+    let instructions = fs::read_to_string(&profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let profile = folder.join("massif.out");
+    let mut massif = instruction_counter("massif");
+    massif.arg(format!("--massif-out-file={}", profile.display()));
+    refused_under(massif);
+    (instructions, peak_heap_of(&profile).unwrap())
+}
+
+#[test]
+fn refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_of_work_and_memory()
+{
+    const REQUIREMENT: &str = "Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory";
+    let folder = scratch_directory("updates-signature-cost").unwrap();
+    let container = pinned("bytecode.cvd")[..1_024].to_vec();
+    for signature in costly_detached_signatures(&container) {
+        let CostlySignature { shape, file, .. } = &signature;
+        assert!(
+            file.len() <= LONGEST_DETACHED_SIGNATURE,
+            "{REQUIREMENT}: {shape}"
+        );
+        let (instructions, heap) =
+            instructions_and_heap_to_refuse(&folder, &container, &signature, REQUIREMENT);
+        println!(
+            "{shape}: {} bytes, {instructions} instructions, {heap} bytes",
+            file.len()
+        );
+        assert!(
+            instructions <= MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {instructions} instructions"
+        );
+        assert!(
+            heap <= MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {heap} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_s_detached_signature_longer_than_64_kib_is_ended_there_and_the_next_mirror_is_tried() {
+    const REQUIREMENT: &str = "A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried";
+    let (deployment, published) = deployment_holding_main("mirror-signature-length");
+    let daily = || ("daily.cvd", Served::File(pinned("daily.cvd")));
+    let main = || ("main.cvd", Served::File(pinned("main.cvd")));
+    let endless = Served::Endless {
+        version_answer: Vec::new(),
+    };
+    let stated = Served::File(vec![b'#'; 65_537]);
+    let refused = [endless, stated].map(|signature| {
+        mirror_serving(vec![daily(), ("daily-28165.cvd.sign", signature), main()])
+    });
+    let good = mirror_serving(vec![
+        daily(),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        main(),
+    ]);
+    let addresses = [&refused[0].address, &refused[1].address].map(String::as_str);
+
+    let alone = deployment.update_from_mirrors(&addresses, &[]);
+    assert_refused_and_unchanged(&deployment, &alone, published, REQUIREMENT);
+    let with_another =
+        deployment.update_from_mirrors(&[addresses[0], addresses[1], &good.address], &[]);
+    assert_eq!(
+        with_another.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {with_another:?}"
+    );
+    assert_ne!(deployment.published(), published, "{REQUIREMENT}");
+
+    for output in [alone, with_another] {
+        let message = text(&output.stderr);
+        for address in addresses {
+            let named = format!(
+                "{address}/daily-28165.cvd.sign: the file is larger than the 65536 bytes it may hold"
+            );
+            assert!(message.contains(&named), "{REQUIREMENT}: {message}");
+        }
+    }
+    for mirror in refused {
+        let asked = mirror
+            .requests()
+            .iter()
+            .filter(|request| request.contains(".cvd.sign"))
+            .count();
+        assert_eq!(asked, 2, "{REQUIREMENT}: once in each update");
     }
 }
 
@@ -1989,7 +2368,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         fs::create_dir(folder).unwrap();
     }
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
     for (round, milestone) in ["compiling", "compiled"].into_iter().enumerate() {
         fs::write(
@@ -1997,12 +2376,10 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
             format!("{round:032x}:3:Debar.Milestone.{round}\n"),
         )
         .unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_pauses(&binaries.compiler, &milestones, milestone),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_pauses(&binaries.compiler, &milestones, milestone),
+        );
         let baseline = deployment.published();
         let mut child = deployment
             .command_of(&debar, &[&own_setting])

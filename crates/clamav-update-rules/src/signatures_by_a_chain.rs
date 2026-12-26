@@ -5,6 +5,7 @@ use num_bigint::BigUint;
 use sha2::{Digest as _, Sha256};
 
 use crate::certificate_dates::DatabaseValidityMoment;
+use crate::detached_signature_file::{DetachedSignatureFile, DetachedSignatureFileTooLong};
 use crate::signatures::{
     DetachedSignatureInvalid, DetachedVerification, detached_signature_reaches,
 };
@@ -278,7 +279,7 @@ fn verified_through(
     detached_signature_reaches(
         &Sha256::digest(trusted_root).into(),
         CONTAINER,
-        sign_file.as_bytes(),
+        DetachedSignatureFile::new("daily-1.cvd.sign", sign_file.as_bytes()).unwrap(),
         LEVEL,
         DatabaseValidityMoment {
             seconds_since_the_epoch,
@@ -641,9 +642,17 @@ fn a_signature_file_is_read_up_to_64_kib_and_refused_beyond_before_it_is_decoded
         verified_through(root, &[comment(65_536), line.clone()], DAY_2026),
         DetachedVerification::Verified
     );
+    let too_long = b"#".repeat(65_537);
+    let refused = DetachedSignatureFile::new("daily-1.cvd.sign", &too_long);
     assert_eq!(
-        verified_through(root, &[comment(65_537), line.clone()], DAY_2026),
-        DetachedVerification::Invalid(DetachedSignatureInvalid::LongerThan { most_bytes: 65_536 })
+        refused,
+        Err(DetachedSignatureFileTooLong {
+            file: "daily-1.cvd.sign".to_owned()
+        })
+    );
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "daily-1.cvd.sign is larger than the 65536 bytes it may hold"
     );
 }
 

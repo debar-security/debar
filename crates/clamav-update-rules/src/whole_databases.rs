@@ -2,6 +2,10 @@ use std::fmt;
 
 use crate::certificate_dates::{CertificateDatesRule, OutOfDateCertificate};
 use crate::database_names::is_a_database_name;
+use crate::detached_signature_file::{
+    DETACHED_SIGNATURE_SUFFIX, DetachedSignatureFile, DetachedSignatureFileTooLong,
+    is_a_detached_signature_file,
+};
 use crate::header::{
     ContainerHeader, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused,
     VerifiedSignature, read_header, verify_signature,
@@ -10,7 +14,6 @@ use crate::signed_index::{SignedIndexError, SignedIndexLine, signed_index_line};
 
 pub(crate) const WHOLE_DATABASE_SUFFIX: &str = ".cvd";
 const WHOLE_DATABASE_EXTENSION: &str = "cvd";
-pub const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
 const PATCH_SUFFIX: &str = ".cdiff";
 const PATCH_SIGNATURE_SUFFIX: &str = ".cdiff.sign";
 
@@ -32,7 +35,7 @@ pub enum UpdateFile {
 
 #[must_use]
 pub fn update_file(file_name: &str) -> UpdateFile {
-    if file_name.ends_with(DETACHED_SIGNATURE_SUFFIX) {
+    if is_a_detached_signature_file(file_name) {
         return UpdateFile::DetachedSignature;
     }
     if file_name.ends_with(PATCH_SUFFIX) || file_name.ends_with(PATCH_SIGNATURE_SUFFIX) {
@@ -71,6 +74,7 @@ pub enum VerificationError {
         file: String,
         reason: SignatureRefused,
     },
+    DetachedSignatureFileTooLong(DetachedSignatureFileTooLong),
     CertificateOutOfDate {
         file: String,
         certificate: Box<OutOfDateCertificate>,
@@ -100,6 +104,7 @@ impl fmt::Display for VerificationError {
             Self::NotSigned { file, reason } => {
                 write!(formatter, "{file} is not signed by its publisher: {reason}")
             }
+            Self::DetachedSignatureFileTooLong(refused) => write!(formatter, "{refused}"),
             Self::CertificateOutOfDate { file, certificate } => {
                 write!(formatter, "{file}: ")?;
                 certificate.write_refusal(formatter)
@@ -129,6 +134,12 @@ impl fmt::Display for VerificationError {
 
 impl std::error::Error for VerificationError {}
 
+impl From<DetachedSignatureFileTooLong> for VerificationError {
+    fn from(refused: DetachedSignatureFileTooLong) -> Self {
+        Self::DetachedSignatureFileTooLong(refused)
+    }
+}
+
 pub fn detached_signature_name(
     file_name: &str,
     contents: &[u8],
@@ -146,7 +157,7 @@ pub fn detached_signature_name(
 pub fn verify_whole_database(
     file_name: &str,
     contents: &[u8],
-    detached_signature: Option<&[u8]>,
+    detached_signature: Option<DetachedSignatureFile<'_>>,
     dates: CertificateDatesRule,
 ) -> Result<VerifiedDatabase, VerificationError> {
     let name = whole_database_name(file_name)?;
@@ -174,7 +185,7 @@ pub fn verify_whole_database(
 pub fn allowed_out_of_date(
     file_name: &str,
     contents: &[u8],
-    detached_signature: &[u8],
+    detached_signature: DetachedSignatureFile<'_>,
     dates: CertificateDatesRule,
 ) -> Result<Option<OutOfDateCertificate>, VerificationError> {
     verified_signature(file_name, contents, Some(detached_signature), dates)
@@ -184,7 +195,7 @@ pub fn allowed_out_of_date(
 fn verified_signature(
     file_name: &str,
     contents: &[u8],
-    detached_signature: Option<&[u8]>,
+    detached_signature: Option<DetachedSignatureFile<'_>>,
     dates: CertificateDatesRule,
 ) -> Result<VerifiedSignature, VerificationError> {
     let file = file_name.to_owned();

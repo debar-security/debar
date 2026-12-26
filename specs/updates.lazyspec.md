@@ -40,13 +40,44 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused
 
-- One longer than 64 KiB is refused before it is decoded, naming the bound.
+- One longer than 64 KiB is refused before it is read further or decoded, naming the signature file and the bound.
 - One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
 - `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
+- A pipe without end that bears the signature's name is refused the same way.
+- The next update from the same folder, with the publisher's signature in place, is made.
+
+## A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database
+
+- A generation in use may hold a signature file that is longer than 64 KiB or cannot be read, as one an earlier release accepted. The next update from a folder or a mirror that offers the same version of that database takes it again and publishes a new generation.
+- An older version of the database is refused as before.
+- From a source without that database the update is refused, naming the held signature file and what to do, and `image.path` is left as it was. This holds also where `update.optional-databases` names the database.
+
+## A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next
+
+- It is passed over also where `update.optional-databases` names the database, with a warning, and a later mirror that has it gives it again.
+- When no mirror has it the update is refused, naming the held signature file and what to do, and `image.path` is left as it was.
+- The update after one that took it again finds nothing new.
+
+## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried
+
+- The download ends once it passes 64 KiB, or before it starts when the mirror states a greater length, naming the file's address and the bound.
+- The mirror is passed over without another attempt, and the update from the next one exits 2.
+- With no other mirror the update is refused, and `image.path` is left as it was.
+
+## Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory
+
+- `debar-compiler` refuses one within 10,000 million instructions and 1 MiB of memory for each of these, counted and not timed:
+  - one that carries no certificate;
+  - one whose set of certificates is as long as the file has room for;
+  - one whose certificates' names have as many parts as the file has room for;
+  - one with as many certificates, or as many signers, and as many values as are read;
+  - one with as many certificates as are read, each of the largest key that is used, two to a level of a chain to no trusted root.
+- One that holds more than 2,048 values, at whatever depth, is refused before any is decoded, naming the bound.
 
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
 - The update is refused, naming the bound.
+- The same bound holds for the members of every other set the signature holds, and is judged before any member is decoded.
 - The image at `image.path` is left unchanged.
 
 ## A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use
@@ -72,7 +103,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
 - A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
 - With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it.
-- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
+- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike, unless its held signature file is now refused. A mirror answering anything for it but that it is not found fails as for any other database.
 - A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
