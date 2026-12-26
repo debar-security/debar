@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T23:14:11Z",
+ "generatedAt": "2026-12-26T23:35:53Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -154,7 +154,7 @@
       "title": "Scan Office documents encrypted with the default password decrypted",
       "url": "https://github.com/debar-security/debar/pull/1068",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -175,7 +175,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -196,7 +196,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -410,8 +410,8 @@
    "counts": {
     "open": 9,
     "closed14d": 15,
-    "active": 2,
-    "waiting": 0
+    "active": 1,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -662,11 +662,11 @@
      "number": 1124,
      "title": "Scan what any program extracts from a ZIP archive, load the other databases, and charge RTF, 7z and expressions for what they cost",
      "url": "https://github.com/debar-security/debar/pull/1124",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "pending"
      }
     }
@@ -1890,10 +1890,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 12,
     "closed14d": 20,
     "active": 6,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1959,17 +1959,17 @@
      "url": "https://github.com/debar-security/debar/issues/1024",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1085,
-      "title": "Charge weighing an expression and counting a match for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1085",
-      "draft": true,
+      "number": 1124,
+      "title": "Scan what any program extracts from a ZIP archive, load the other databases, and charge RTF, 7z and expressions for what they cost",
+      "url": "https://github.com/debar-security/debar/pull/1124",
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "stale",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2217,6 +2217,18 @@
     }
    ],
    "pullRequests": [
+    {
+     "number": 1085,
+     "title": "Charge weighing an expression and counting a match for what they cost",
+     "url": "https://github.com/debar-security/debar/pull/1085",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "stale",
+      "harness": "pending"
+     }
+    },
     {
      "number": 1096,
      "title": "Charge 7z headers, RTF and LZW clear codes for what reading them costs",
@@ -4835,13 +4847,13 @@
    "url": "https://github.com/debar-security/debar/issues/881",
    "state": "open",
    "closedAt": null,
-   "progress": "In Progress",
+   "progress": "In Review",
    "claim": null,
    "pr": {
-    "number": 1094,
-    "title": "Read oddly spelled web pages as the supported format reads them",
-    "url": "https://github.com/debar-security/debar/pull/1094",
-    "draft": true,
+    "number": 1124,
+    "title": "Scan what any program extracts from a ZIP archive, load the other databases, and charge RTF, 7z and expressions for what they cost",
+    "url": "https://github.com/debar-security/debar/pull/1124",
+    "draft": false,
     "conflicts": false,
     "gates": {
      "ci": "pending",
@@ -4856,13 +4868,13 @@
    "url": "https://github.com/debar-security/debar/issues/949",
    "state": "open",
    "closedAt": null,
-   "progress": "In Progress",
+   "progress": "In Review",
    "claim": null,
    "pr": {
-    "number": 1095,
-    "title": "Keep a reserve for the signature programs after a costly one",
-    "url": "https://github.com/debar-security/debar/pull/1095",
-    "draft": true,
+    "number": 1124,
+    "title": "Scan what any program extracts from a ZIP archive, load the other databases, and charge RTF, 7z and expressions for what they cost",
+    "url": "https://github.com/debar-security/debar/pull/1124",
+    "draft": false,
     "conflicts": false,
     "gates": {
      "ci": "pending",
