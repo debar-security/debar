@@ -12,12 +12,11 @@ use zerocopy::IntoBytes;
 use crate::expression_search::{
     ExpressionSearchFailure, HeldSubject, matches_in_place, matches_lazily,
 };
+use crate::held_lists::{HELD_BESIDE_EACH_ALLOCATION, ROOM_A_GROWN_LIST_TAKES};
 use crate::pattern_scan::PatternDetection;
 use crate::plug_in_matching::aligned_copy;
 use crate::searched_work::SearchedWork;
 use crate::work_meter::{EntryWork, ExpressionWork, WorkMeter};
-
-const HELD_BESIDE_EACH_ALLOCATION: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerEntry<'e> {
@@ -98,7 +97,8 @@ struct SignatureTest<'m> {
 pub(crate) fn container_tests_held_bytes(signatures: u64) -> u64 {
     let held_for_each = size_of::<SignatureTest<'_>>()
         .saturating_add(size_of::<InPlaceAutomaton<'_>>())
-        .saturating_add(HELD_BESIDE_EACH_ALLOCATION);
+        .saturating_add(HELD_BESIDE_EACH_ALLOCATION)
+        .saturating_add(ROOM_A_GROWN_LIST_TAKES.saturating_mul(size_of::<PatternDetection>()));
     signatures.saturating_mul(u64::try_from(held_for_each).unwrap_or(u64::MAX))
 }
 
@@ -141,11 +141,11 @@ impl<'i, 'm> ContainerSignatureTests<'i, 'm> {
             if !test.holds(image, entry, work)? {
                 continue;
             }
-            let name = image.signature_name(test.record.name)?;
-            let strong = name.indicator == Indicator::Strong;
+            let indicator = image.signature_indicator(test.record.name)?;
+            let strong = indicator == Indicator::Strong;
             detections.push(PatternDetection {
-                name: name.text,
-                indicator: name.indicator,
+                name: test.record.name,
+                indicator,
             });
             if strong && !every_match {
                 break;

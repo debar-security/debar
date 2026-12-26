@@ -106,7 +106,7 @@ fn scanned_under(limits: &Limits) -> (Vec<String>, Vec<Limit>) {
     let mut names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();

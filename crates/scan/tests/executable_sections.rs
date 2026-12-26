@@ -297,7 +297,7 @@ fn scanned_with(image: &[u8], object: &[u8], settings: &ScanSettings<'_>) -> Out
         names: report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect(),
         work_spent: report.work_spent,
     })
@@ -780,7 +780,7 @@ fn scanned_reaching_the_time_limit(
         report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect(),
         report.limits.iter().map(|reached| reached.limit).collect(),
         report.completion,
@@ -975,7 +975,7 @@ fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_
     let names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
     Ok(())
@@ -1026,7 +1026,7 @@ fn sections_far_apart_are_both_hashed_once_hashing_starts_with_little_scan_time_
     let names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     assert_eq!(names, ["Test.Near", "Test.Far"]);
     Ok(())
@@ -1201,7 +1201,7 @@ fn a_failed_tar_members_detections_found_before_the_failure_are_in_the_verdict_a
     let names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     assert_eq!(names, ["Test.Member", "PUA.Test.Member"]);
     Ok(())
@@ -1495,7 +1495,7 @@ fn skipping_a_section_over_one_gibibyte_ends_the_scan_at_a_limit_and_is_never_ca
         let names: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
         (report.completion, names, limits, told.0)

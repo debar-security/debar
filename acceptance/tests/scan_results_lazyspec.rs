@@ -376,6 +376,17 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> 
     Ok(())
 }
 
+fn a_result_that_does_not_list_a_detection_says_so(record: &Value, requirement: &str) {
+    assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
+    assert_eq!(
+        record["findings"],
+        serde_json::json!([
+            {"kind": "not-listed", "limit": "results", "setting": "memory.results"}
+        ]),
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and_the_settings()
 -> Checked<()> {
@@ -387,7 +398,12 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
     write_file(&detected, &detected_contents())?;
 
     let result = |image: &Path, options: &[&str]| -> Checked<Value> {
-        let (_, records) = scanned(debar_scan(image)?.args(options).arg(&detected))?;
+        let (_, records) = scanned(
+            debar_scan(image)?
+                .arg("--spill.space=unbounded")
+                .args(options)
+                .arg(&detected),
+        )?;
         assert_eq!(records.len(), 1, "{REQUIREMENT}");
         records.into_iter().next().ok_or_else(|| "no result".into())
     };
@@ -434,6 +450,11 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         result(&compiled.image, &["--walk.depth=3"])?["settings"],
         record["settings"],
         "{REQUIREMENT}"
+    );
+
+    a_result_that_does_not_list_a_detection_says_so(
+        &result(&compiled.image, &["--memory.results=0B"])?,
+        REQUIREMENT,
     );
 
     let two_parts = files.join("two-parts.zip");

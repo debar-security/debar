@@ -129,6 +129,7 @@ fn detected(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -339,6 +340,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -353,7 +355,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
             .unwrap()
             .detections
             .into_iter()
-            .map(|detection| detection.name)
+            .map(|detection| image.signature_name(detection.name).unwrap().text)
             .collect();
         names.sort();
         names
@@ -458,6 +460,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: 64,
             context: ObjectContext::TOP_LEVEL,
@@ -521,6 +524,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: KEYS,
         context: ObjectContext::TOP_LEVEL,
@@ -586,6 +590,7 @@ fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_g
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -641,6 +646,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -706,6 +712,7 @@ fn a_scan_whose_executable_layout_ran_out_of_work_ends_out_of_work_and_finds_not
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,

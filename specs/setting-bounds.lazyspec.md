@@ -146,6 +146,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
 
+## memory.results Bounds What One Scan Lists And Never Its Verdict
+
+- One scan holds at most this much memory for the detections it lists, the limits and the content not scanned it names, and what its signatures still ask for while an object's nested content is scanned; past it a further one is not listed, and `results` is named among the limits reached, in a `not-listed` finding.
+- The verdict is the same at every value, `0B` included: a file whose detections find no room is `detected`.
+- What fits is listed the same, in the same order, as at `unbounded`.
+- Detections of a name already listed take at most half of it, so detections of other names still find room.
+- An icon comparison or a signature program a logical signature asks for past it is not run, and the result names `what-signatures-asked-for` as not scanned.
+
 ## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
 
 - One object's matching holds at most this many finds of types acted on at an offset beyond those recorded within the count of found objects acted on; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.

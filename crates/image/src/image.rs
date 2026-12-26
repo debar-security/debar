@@ -21,7 +21,7 @@ use crate::layout::{
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
-use crate::model::{Category, HashPurpose, UnwantedCategory};
+use crate::model::{Category, HashPurpose, Indicator, UnwantedCategory};
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
@@ -883,6 +883,12 @@ impl<'m> Image<'m> {
         let names = NamesView::read(self.section_bytes(SectionKind::Names, 0)?)
             .map_err(ImageError::NamesMalformed)?;
         names.signature_name(id).map_err(ImageError::NamesMalformed)
+    }
+
+    pub fn signature_indicator(&self, id: NameId) -> Result<Indicator, ImageError> {
+        let names = NamesView::read(self.section_bytes(SectionKind::Names, 0)?)
+            .map_err(ImageError::NamesMalformed)?;
+        names.indicator(id).map_err(ImageError::NamesMalformed)
     }
 
     pub fn verify_sections(&self) -> Result<(), ImageError> {

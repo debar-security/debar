@@ -24,7 +24,10 @@ const DEFAULT_LARGEST_PICTURE: u64 = 576 * MEBIBYTE;
 const READY_PROCESS: u64 = 64 * MEBIBYTE;
 const SPILL_DIRECTORY: &str = "/function/tmp";
 const CRAFTED_FILES_HEADING: &str = "## What a crafted file reaches first";
-const SETTING_OF_A_SMALLER_FUNCTION: &str = "memory.picture-or-script=160MiB";
+const SETTINGS_OF_A_SMALLER_FUNCTION: [&str; 2] = [
+    "memory.picture-or-script=160MiB",
+    "memory.matching-state=96MiB",
+];
 const LOWERED_LIMITS: [&str; 6] = [
     "limits.scan-size=100MiB",
     "limits.file-size=50MiB",
@@ -401,7 +404,7 @@ fn the_serverless_page_quotes_the_figures_debar_settings_prints() {
             budget_of(gibibytes * GIBIBYTE),
         );
     }
-    let in_a_smaller_function = room(&[SETTING_OF_A_SMALLER_FUNCTION]).peak;
+    let in_a_smaller_function = room(&SETTINGS_OF_A_SMALLER_FUNCTION).peak;
     page.quotes("peak in a function of 512 MiB", in_a_smaller_function);
     let budget_of_512_mib = (512 * MEBIBYTE - READY_PROCESS) / 8 * 7;
     page.quotes("7/8 of a function of 512 MiB", budget_of_512_mib);

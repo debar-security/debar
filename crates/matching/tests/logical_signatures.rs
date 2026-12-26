@@ -309,6 +309,7 @@ fn settings(potentially_unwanted: bool, categories: UnwantedCategories<'_>) -> P
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     }
 }
 
@@ -329,7 +330,7 @@ fn detected_with(
         .unwrap()
         .logical
         .detections()
-        .map(|detection| detection.name.clone())
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
         .collect()
 }
 
@@ -428,7 +429,7 @@ fn every_split_of_an_object_into_chunks_gives_the_same_logical_detections() {
             let names: Vec<String> = outcomes
                 .logical
                 .detections()
-                .map(|detection| detection.name.clone())
+                .map(|detection| image.signature_name(detection.name).unwrap().text)
                 .collect();
             assert_eq!(names, whole, "chunk {chunk}");
         }

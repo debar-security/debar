@@ -349,6 +349,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::WaitingCandidates => "waiting-candidates",
         Limit::HeldTypeFinds => "type-finds",
+        Limit::ResultsMemory => "results",
         Limit::TypeFindsLeftOut => "type-finds-left-out",
         Limit::ProgramWork => "program-work",
         Limit::ProgramTime => "program-time",

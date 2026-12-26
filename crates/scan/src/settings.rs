@@ -166,6 +166,8 @@ pub enum UnsignedPrograms {
 
 pub const DEFAULT_LARGEST_PICTURE: u64 = 576 << 20;
 
+pub const DEFAULT_MOST_HELD_FOR_RESULTS: u64 = 16 << 20;
+
 pub const DEFAULT_LARGEST_EMBEDDED_EXECUTABLE: u64 = 40 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -216,6 +218,7 @@ pub struct Limits {
     pub most_held_for_a_script: Option<u64>,
     pub largest_embedded_executable: Option<u64>,
     pub largest_matching_state: Option<u64>,
+    pub most_held_for_results: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -271,6 +274,7 @@ impl Default for Limits {
             most_held_for_a_script: Some(DEFAULT_LARGEST_PICTURE),
             largest_embedded_executable: Some(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
             largest_matching_state: Some(DEFAULT_MATCHING_STATE_BYTES),
+            most_held_for_results: Some(DEFAULT_MOST_HELD_FOR_RESULTS),
             matching: MatchingBounds::default(),
         }
     }

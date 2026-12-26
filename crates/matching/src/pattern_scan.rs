@@ -10,10 +10,10 @@ use debar_image::{
     AnchorBytes, AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingCounts, MatchingPass, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
-    ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
-    SelectionShape, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
+    MatchingCounts, MatchingPass, NameId, ObjectKind, ObjectKinds, OffsetAction, PartMemory,
+    PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures,
+    ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH,
+    SelectionFilter, SelectionShape, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
     ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
@@ -28,6 +28,7 @@ use crate::executable_layout::{
 };
 use crate::far_reaching::{FarReaching, Waits};
 use crate::first_part_starts::FirstPartStarts;
+use crate::held_lists::{ROOM_A_GROWN_LIST_TAKES, list_bytes, widened};
 use crate::kept_in_order::{KeptInOrder, Ordered};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
@@ -39,6 +40,7 @@ use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins}
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
+use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::settled_bytes::{BytesBeside, FedBytes, ObjectStart, SettledPositions, oldest_beside};
 use crate::types_found::{
@@ -56,6 +58,11 @@ const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const HITS_HELD_PER_PASS: usize = 65_536;
 pub(crate) const TABLE_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS / 2;
 const ARMED_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS - TABLE_HITS_HELD_PER_PASS;
+pub(crate) const HELD_PER_SIGNATURE_FOUND: u64 = widened(
+    ROOM_A_GROWN_LIST_TAKES * size_of::<Found>()
+        + size_of::<Found>()
+        + size_of::<PatternDetection>(),
+);
 const CANDIDATES_HELD_PER_HIT: usize = 6;
 const HITS_HELD_PER_HIT: usize = 2;
 pub(crate) const HELD_PER_PROGRAM_HIT_IN_A_PASS: usize = HITS_HELD_PER_HIT
@@ -89,6 +96,7 @@ pub struct PatternSettings<'s> {
     pub largest_object_for_regular_expressions: Option<u64>,
     pub most_files: Option<u64>,
     pub most_extra_files: Option<u64>,
+    pub most_held_for_finds: Option<u64>,
     pub bounds: &'s MatchingBounds,
 }
 
@@ -101,6 +109,7 @@ impl Default for PatternSettings<'_> {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
             bounds: &MatchingBounds::DEFAULT,
         }
     }
@@ -166,9 +175,9 @@ pub struct PatternRequest<'r> {
     pub image_fuzzy_hash: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternDetection {
-    pub name: String,
+    pub name: NameId,
     pub indicator: Indicator,
 }
 
@@ -190,6 +199,7 @@ pub enum Recording {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PatternOutcomes {
     pub detections: Vec<PatternDetection>,
+    pub unlisted: DetectionsLeftUnlisted,
     pub types_found: Vec<TypeFound>,
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
@@ -221,6 +231,27 @@ struct MatchedGroup {
     logical: LogicalFindings,
 }
 
+impl MatchedGroup {
+    fn found_again_at(
+        &self,
+        position: usize,
+        report_windows: Option<ReportWindows>,
+    ) -> impl Iterator<Item = Found> {
+        self.found.iter().map(move |earlier| {
+            let mut moved = *earlier;
+            moved.order.window = report_window(report_windows, moved.match_end);
+            moved.order.group = position;
+            moved
+        })
+    }
+
+    fn held_while_matched_again_bytes(&self) -> u64 {
+        widened(self.found.len())
+            .saturating_mul(HELD_PER_SIGNATURE_FOUND)
+            .saturating_add(self.logical.held_while_matched_bytes())
+    }
+}
+
 impl MatchedGroups {
     fn reusable_for(&self, request: &PatternRequest<'_>, layout: LayoutNeed) -> bool {
         layout == LayoutNeed::NotExecutable
@@ -231,6 +262,15 @@ impl MatchedGroups {
 
     fn group(&self, id: SignatureGroup) -> Option<&MatchedGroup> {
         self.groups.iter().find(|group| group.id == id)
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let of_groups = list_bytes(&self.groups);
+        self.groups.iter().fold(of_groups, |held, group| {
+            held.saturating_add(list_bytes(&group.found))
+                .saturating_add(group.logical.held_bytes())
+        })
     }
 }
 
@@ -1767,6 +1807,8 @@ pub struct PatternScan<'i, 'm, 'r> {
     second_pass: Option<SecondPassRoute>,
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
+    room_for_finds: RoomForFinds,
+    unlisted: DetectionsLeftUnlisted,
     matched_before: Vec<(usize, LogicalFindings)>,
     types_found: TypesFound,
     types_found_at_every_offset: bool,
@@ -1806,7 +1848,7 @@ struct ReportOrder {
     signature: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Found {
     order: ReportOrder,
     match_end: u64,
@@ -1868,16 +1910,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let reusable = matched_before.reusable_for(&request, selected.layout);
         let mut groups = Vec::with_capacity(selected.groups.len());
         let mut found = Vec::new();
+        let mut room_for_finds = RoomForFinds::of(request.settings.most_held_for_finds);
         let mut logical_before = Vec::new();
         for (position, (group, view, logical, plug_ins)) in selected.groups.into_iter().enumerate()
         {
-            if let Some(earlier) = matched_before.group(group).filter(|_| reusable) {
-                found.extend(earlier.found.iter().map(|earlier_found| {
-                    let mut moved = earlier_found.clone();
-                    moved.order.window = report_window(report_windows, moved.match_end);
-                    moved.order.group = position;
-                    moved
-                }));
+            if let Some(earlier) = matched_before.group(group).filter(|earlier| {
+                reusable && room_for_finds.takes(earlier.held_while_matched_again_bytes())
+            }) {
+                found.extend(earlier.found_again_at(position, report_windows));
                 logical_before.push((position, earlier.logical.clone()));
                 continue;
             }
@@ -1948,6 +1988,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             second_pass: None,
             selection_filter,
             found,
+            room_for_finds,
+            unlisted: DetectionsLeftUnlisted::default(),
             matched_before: logical_before,
             types_found: TypesFound::for_settings(request.selection.kind(), &request.settings),
             types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
@@ -2239,9 +2281,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn outcomes(mut self) -> Result<PatternOutcomes, PatternScanError> {
         self.found.sort_by_key(|found| found.order);
+        let mut room = self.room_for_finds;
         let mut detections = Vec::with_capacity(self.found.len());
         for found in &self.found {
-            detections.push(found.detection.clone());
+            detections.push(found.detection);
             if found.detection.indicator == Indicator::Strong && !self.settings.every_match {
                 break;
             }
@@ -2254,6 +2297,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if self.stopped || self.stop_once_past.is_some() {
             return Ok(PatternOutcomes {
                 detections,
+                unlisted: self.unlisted,
                 types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
@@ -2264,11 +2308,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 second_pass: self.second_pass,
             });
         }
-        let each_group_logical = self.each_group_logical_findings()?;
+        let each_group_logical = self.each_group_logical_findings(&mut room)?;
         let logical = self.logical_findings(&each_group_logical);
         let matched_groups = self.matched_groups(each_group_logical);
         Ok(PatternOutcomes {
             detections,
+            unlisted: self.unlisted,
             types_found,
             logical,
             matched_groups,
@@ -2281,21 +2326,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     #[inline(never)]
-    fn each_group_logical_findings(&self) -> Result<Vec<LogicalFindings>, PatternScanError> {
+    fn each_group_logical_findings(
+        &self,
+        room: &mut RoomForFinds,
+    ) -> Result<Vec<LogicalFindings>, PatternScanError> {
         let layout = self.layout_state();
         let mut each_group = Vec::with_capacity(self.groups.len());
         for group in &self.groups {
-            let mut findings = LogicalFindings::default();
-            if let Some(logical) = &group.logical {
-                logical.evaluate(
+            let findings = match &group.logical {
+                Some(logical) => logical.evaluate(
                     self.image,
                     &self.settings,
                     &self.context,
                     self.object_length,
                     layout,
-                    &mut findings,
-                )?;
-            }
+                    room,
+                )?,
+                None => LogicalFindings::default(),
+            };
             each_group.push(findings);
         }
         Ok(each_group)
@@ -2316,10 +2364,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         in_selection_order.sort_by_key(|(position, _)| *position);
         let mut findings = LogicalFindings::default();
         for (_, group_findings) in in_selection_order {
-            findings
-                .events
-                .extend(group_findings.events.iter().cloned());
-            findings.do_not_cache |= group_findings.do_not_cache;
+            findings.followed_by(group_findings);
             if findings.ends_the_scan(self.settings.every_match) {
                 break;
             }
@@ -2328,7 +2373,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn matched_groups(&self, each_group_logical: Vec<LogicalFindings>) -> MatchedGroups {
-        if self.layout_need != LayoutNeed::NotExecutable {
+        let whole =
+            !self.unlisted.any() && each_group_logical.iter().all(LogicalFindings::is_whole);
+        if self.layout_need != LayoutNeed::NotExecutable || !whole {
             return MatchedGroups::default();
         }
         let groups = self
@@ -2342,7 +2389,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .found
                     .iter()
                     .filter(|found| found.order.group == group.position)
-                    .cloned()
+                    .copied()
                     .collect(),
                 logical,
             })
@@ -4021,20 +4068,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 {
                     return Ok(());
                 }
-                let name = self.image.signature_name(name)?;
-                if name.indicator == Indicator::Strong
+                let indicator = self.image.signature_indicator(name)?;
+                if indicator == Indicator::Strong
                     && !self.settings.every_match
                     && self.stop_once_past.is_none()
                 {
                     self.stop_once_past = Some(window_end(self.report_windows, order.window));
                 }
+                if !self
+                    .room_for_finds
+                    .takes_a_detection(HELD_PER_SIGNATURE_FOUND)
+                {
+                    self.unlisted.note(indicator);
+                    return Ok(());
+                }
                 self.found.push(Found {
                     order,
                     match_end: matched.end,
-                    detection: PatternDetection {
-                        name: name.text,
-                        indicator: name.indicator,
-                    },
+                    detection: PatternDetection { name, indicator },
                 });
             }
             RecordedOutcome::TypeFound(finding) => {

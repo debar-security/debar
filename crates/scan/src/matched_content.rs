@@ -29,7 +29,7 @@ pub fn matched_content(
     let mut reported: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     reported.sort();
     MatchedContent {

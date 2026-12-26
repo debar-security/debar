@@ -393,7 +393,7 @@ fn scanned_matching(matching: Matching, object: &[u8], modules: &[Opened]) -> Se
         in_order: report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect(),
     }
 }

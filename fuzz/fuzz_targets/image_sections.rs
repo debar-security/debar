@@ -346,6 +346,7 @@ fn fuzzed(data: &[u8]) {
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),

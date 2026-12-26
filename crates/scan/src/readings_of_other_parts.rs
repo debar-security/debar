@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use debar_formats::{Accounts, GrowingRoom, ObjectWindow};
 
+use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::report::{LayerId, LimitEvent};
 
 const ROOM_FOR_A_PLACE: u64 = 128;
@@ -34,6 +35,8 @@ struct Reading {
     inside: Option<ReadingId>,
     places_not_scanned: usize,
 }
+
+const DAMAGE_HELD_BACK_BYTES: u64 = ROOM_A_GROWN_LIST_TAKES * widened(size_of::<DamageHeldBack>());
 
 struct DamageHeldBack {
     reading: ReadingId,
@@ -100,14 +103,19 @@ impl ReadingsOfOtherParts {
         }
     }
 
-    pub(crate) fn hold_back(&mut self, reading: ReadingId, damage: LimitEvent) {
-        if !self
+    pub(crate) fn holds_back(&mut self, reading: ReadingId, damage: LimitEvent) -> bool {
+        if self
             .held_back
             .iter()
             .any(|held| held.reading == reading && held.damage == damage)
         {
+            return true;
+        }
+        let has_room = self.room.grown_by(DAMAGE_HELD_BACK_BYTES);
+        if has_room {
             self.held_back.push(DamageHeldBack { reading, damage });
         }
+        has_room
     }
 
     pub(crate) fn damage_to_name(&mut self) -> Vec<LimitEvent> {

@@ -60,7 +60,7 @@ fn names(image: &Image<'_>, settings: HashSettings) -> Vec<String> {
     whole_object_detections(image, size(), &digests, settings)
         .unwrap()
         .into_iter()
-        .map(|detection| detection.name)
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
         .collect()
 }
 
@@ -270,6 +270,6 @@ fn section_hashes_are_looked_up_apart_from_whole_object_hashes() {
     let found =
         executable_section_detections(&image, size(), &digests, HashSettings::default()).unwrap();
 
-    assert_eq!(found[0].name, "Section");
+    assert_eq!(image.signature_name(found[0].name).unwrap().text, "Section");
     assert_eq!(names(&image, HashSettings::default()), Vec::<String>::new());
 }

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
@@ -8,9 +8,19 @@ use debar_image::{
 };
 
 use crate::executable_layout::LayoutState;
+use crate::held_lists::{
+    HELD_BESIDE_EACH_ALLOCATION, ROOM_A_GROWN_LIST_TAKES, list_bytes, widened,
+};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 
 const BITS_PER_WORD: u32 = u64::BITS;
+const PLACES_OF_AN_EVENT_WHILE_MATCHED: u64 = 2;
+const LOGICAL_EVENT_BYTES: u64 = widened(ROOM_A_GROWN_LIST_TAKES * size_of::<LogicalEvent>());
+const HELD_BY_A_TRIGGER_BYTES: u64 =
+    widened(size_of::<ProgramTrigger>() + HELD_BESIDE_EACH_ALLOCATION);
+pub const ONE_RESCAN_OF_EACH_KIND_BYTES: u64 =
+    PLACES_OF_AN_EVENT_WHILE_MATCHED * widened(ObjectKind::ALL.len()) * LOGICAL_EVENT_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
@@ -61,21 +71,74 @@ pub struct ProgramTrigger {
     pub subsignatures: Vec<SubsignatureFacts>,
 }
 
+impl ProgramTrigger {
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        HELD_BY_A_TRIGGER_BYTES.saturating_add(list_bytes(&self.subsignatures))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogicalEvent {
     Detection(PatternDetection),
     Rescan(ObjectKind),
-    ProgramTrigger(ProgramTrigger),
+    ProgramTrigger(Box<ProgramTrigger>),
     IfIconsMatch {
-        icon_groups: IconGroupNames<Vec<u8>>,
+        asked_by: SignatureOnIcons,
         then: SignatureOutcome,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureOnIcons {
+    group: SignatureGroup,
+    signature: LogicalSignatureId,
+}
+
+impl SignatureOnIcons {
+    pub fn icon_groups<'m>(
+        self,
+        image: &Image<'m>,
+    ) -> Result<IconGroupNames<&'m [u8]>, PatternScanError> {
+        let malformed = |reason| {
+            PatternScanError::Image(ImageError::LogicalGroupMalformed {
+                group: self.group,
+                reason,
+            })
+        };
+        let Some(view) = image.logical_group(self.group)? else {
+            return Ok(IconGroupNames::default());
+        };
+        let record = view.signature(self.signature).map_err(malformed)?;
+        let conditions = view.conditions(&record).map_err(malformed)?;
+        Ok(conditions.map_or_else(IconGroupNames::default, |conditions| conditions.icon_groups))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureOutcome {
     Detection(PatternDetection),
-    ProgramTrigger(ProgramTrigger),
+    ProgramTrigger(Box<ProgramTrigger>),
+}
+
+impl LogicalEvent {
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let beside_it = match self {
+            Self::ProgramTrigger(trigger)
+            | Self::IfIconsMatch {
+                then: SignatureOutcome::ProgramTrigger(trigger),
+                ..
+            } => trigger.held_bytes(),
+            Self::Detection(_)
+            | Self::Rescan(_)
+            | Self::IfIconsMatch {
+                then: SignatureOutcome::Detection(_),
+                ..
+            } => 0,
+        };
+        LOGICAL_EVENT_BYTES.saturating_add(beside_it)
+    }
 }
 
 impl SignatureOutcome {
@@ -99,6 +162,9 @@ impl SignatureOutcome {
 pub struct LogicalFindings {
     pub events: Vec<LogicalEvent>,
     pub do_not_cache: bool,
+    pub unlisted: DetectionsLeftUnlisted,
+    pub asked_for_past_the_room: bool,
+    pub repeated_rescans_left_out: bool,
 }
 
 impl LogicalFindings {
@@ -122,18 +188,84 @@ impl LogicalFindings {
 
     pub fn program_triggers(&self) -> impl Iterator<Item = &ProgramTrigger> {
         self.events.iter().filter_map(|event| match event {
-            LogicalEvent::ProgramTrigger(trigger) => Some(trigger),
+            LogicalEvent::ProgramTrigger(trigger) => Some(trigger.as_ref()),
             LogicalEvent::Detection(_)
             | LogicalEvent::Rescan(_)
             | LogicalEvent::IfIconsMatch { .. } => None,
         })
     }
 
+    pub(crate) const fn is_whole(&self) -> bool {
+        !self.unlisted.any() && !self.asked_for_past_the_room && !self.repeated_rescans_left_out
+    }
+
+    pub(crate) fn followed_by(&mut self, others: &Self) {
+        self.do_not_cache |= others.do_not_cache;
+        self.unlisted = self.unlisted.joined_with(others.unlisted);
+        self.asked_for_past_the_room |= others.asked_for_past_the_room;
+        self.repeated_rescans_left_out |= others.repeated_rescans_left_out;
+        self.events.extend(others.events.iter().cloned());
+    }
+
+    pub(crate) fn held_while_matched_bytes(&self) -> u64 {
+        self.held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED)
+    }
+
+    fn keep_a_rescan(
+        &mut self,
+        kind: ObjectKind,
+        past_the_room: &mut BTreeSet<ObjectKind>,
+        room: &mut RoomForFinds,
+    ) {
+        let rescan = LogicalEvent::Rescan(kind);
+        let bytes = rescan
+            .held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED);
+        if room.takes(bytes) || past_the_room.insert(kind) {
+            self.events.push(rescan);
+        } else {
+            self.repeated_rescans_left_out = true;
+        }
+    }
+
+    fn keep(&mut self, event: LogicalEvent, room: &mut RoomForFinds) {
+        let bytes = event
+            .held_bytes()
+            .saturating_mul(PLACES_OF_AN_EVENT_WHILE_MATCHED);
+        match &event {
+            LogicalEvent::Detection(detection) => {
+                if !room.takes_a_detection(bytes) {
+                    self.unlisted.note(detection.indicator);
+                    return;
+                }
+            }
+            LogicalEvent::Rescan(_)
+            | LogicalEvent::ProgramTrigger(_)
+            | LogicalEvent::IfIconsMatch { .. } => {
+                if !room.takes(bytes) {
+                    self.asked_for_past_the_room = true;
+                    return;
+                }
+            }
+        }
+        self.events.push(event);
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        self.events
+            .iter()
+            .map(LogicalEvent::held_bytes)
+            .fold(0, u64::saturating_add)
+    }
+
     pub(crate) fn ends_the_scan(&self, every_match: bool) -> bool {
         !every_match
-            && self
-                .detections()
-                .any(|detection| detection.indicator == Indicator::Strong)
+            && (self.unlisted.strong
+                || self
+                    .detections()
+                    .any(|detection| detection.indicator == Indicator::Strong))
     }
 }
 
@@ -597,8 +729,10 @@ impl<'m> LogicalState<'m> {
         context: &ObjectContext<'_>,
         object_length: u64,
         layout: LayoutState<'_>,
-        findings: &mut LogicalFindings,
-    ) -> Result<(), PatternScanError> {
+        room: &mut RoomForFinds,
+    ) -> Result<LogicalFindings, PatternScanError> {
+        let mut findings = LogicalFindings::default();
+        let mut rescans_past_the_room = BTreeSet::new();
         let mut candidates: Vec<u32> = self.armed_in_order.clone();
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
@@ -641,41 +775,46 @@ impl<'m> LogicalState<'m> {
                 .and_then(|conditions| conditions.handler_type)
                 && !context.retyped
             {
-                findings.events.push(LogicalEvent::Rescan(kind));
+                findings.keep_a_rescan(kind, &mut rescans_past_the_room, room);
                 continue;
             }
             let outcome = if record.outcome == LogicalOutcome::Detection {
-                let name = image.signature_name(record.name)?;
                 SignatureOutcome::Detection(PatternDetection {
-                    name: name.text,
-                    indicator: name.indicator,
+                    name: record.name,
+                    indicator: image.signature_indicator(record.name)?,
                 })
             } else {
-                SignatureOutcome::ProgramTrigger(ProgramTrigger {
+                SignatureOutcome::ProgramTrigger(Box::new(ProgramTrigger {
                     outcome: record.outcome,
                     subsignatures: self.facts_of(&record),
-                })
+                }))
             };
-            if let Some(icon_groups) = conditions
+            let asks_for_icons = conditions
                 .as_ref()
-                .map(|conditions| conditions.icon_groups)
-                .filter(IconGroupNames::names_any)
-            {
+                .is_some_and(|conditions| conditions.icon_groups.names_any());
+            if asks_for_icons {
                 if let LayoutState::Known(_) = layout {
-                    findings.events.push(LogicalEvent::IfIconsMatch {
-                        icon_groups: icon_groups.map(<[u8]>::to_vec),
-                        then: outcome,
-                    });
+                    let asked_by = SignatureOnIcons {
+                        group: self.group,
+                        signature: id,
+                    };
+                    findings.keep(
+                        LogicalEvent::IfIconsMatch {
+                            asked_by,
+                            then: outcome,
+                        },
+                        room,
+                    );
                 }
                 continue;
             }
             let strong = outcome.is_strong_detection();
-            findings.events.push(outcome.into_event());
+            findings.keep(outcome.into_event(), room);
             if strong && !settings.every_match {
-                return Ok(());
+                break;
             }
         }
-        Ok(())
+        Ok(findings)
     }
 
     fn facts_of(&self, record: &LogicalSignatureRecord<'_>) -> Vec<SubsignatureFacts> {

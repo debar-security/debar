@@ -35,7 +35,7 @@ copy-directory = "/tmp"
 
 **The defaults fit a function with 4 GiB of memory and the default 512 MiB `/tmp`.** Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
 
-- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 1 GiB that is 880,803,840 bytes, above one scan's peak at the defaults, 816,295,328 bytes. At 4 GiB it is 3,699,376,128 and at 10 GiB 9,336,520,704, more than one scan ever takes.
+- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 1 GiB that is 880,803,840 bytes, above one scan's peak at the defaults, 841,549,216 bytes. At 4 GiB it is 3,699,376,128 and at 10 GiB 9,336,520,704, more than one scan ever takes.
 - `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, `spill-space` is named among the limits reached, and a file with nothing detected is then `incomplete`, never clean.
 
 `debar settings` prints both resolved values and where they came from. A result's settings digest covers `spill.space`, the one of the two that can change a result, so a verdict is reproduced elsewhere by setting those bytes explicitly.
@@ -46,16 +46,17 @@ copy-directory = "/tmp"
 
 A 512 MiB `/tmp` keeps 27 spill steps and `memory.produced-bytes`, 448 MiB of produced content at once. A scan writes to `/tmp` only what it keeps beyond 16 MiB, and the default `limits.scan-size` ends a scan once the objects it decoded and their views add up to 400 MiB, so few files need more: a 7z archive whose files are compressed together and decode to 285 MiB is scanned whole. What can need more is content a format keeps beside what is scanned, in archives nested in each other, or a `limits.scan-size` you raise. What does not fit is named `spill-space`, never silent. The worst case at the default limits, 4,092,788,736 bytes, is what every kind of content could need at once; a larger `/tmp` comes closer to it, and one of 4.7 GB holds it. A `/tmp` also holds the object when it is too large to stream, so a 100 MiB object leaves that much less.
 
-**Where `/tmp` is memory**, what it holds counts against the function's memory too, and the start check does not add the two: with a `/tmp` of 512 MiB give the function 1.5 GiB. That is the 64 MiB of the ready process, one scan's peak and the whole of `/tmp`, 1,420,275,104 bytes, and leaves room for the image pages a scan touches. Each 512 MiB more of `/tmp` needs 512 MiB more of memory.
+**Where `/tmp` is memory**, what it holds counts against the function's memory too, and the start check does not add the two: with a `/tmp` of 512 MiB give the function 1.5 GiB. That is the 64 MiB of the ready process, one scan's peak and the whole of `/tmp`, 1,445,528,992 bytes, and leaves room for the image pages a scan touches. Each 512 MiB more of `/tmp` needs 512 MiB more of memory.
 
-**A function of 512 MiB** needs one setting lowered:
+**A function of 512 MiB** needs two settings lowered:
 
 ```toml
 [memory]
 picture-or-script = "160MiB"
+matching-state = "96MiB"
 ```
 
-One scan's peak is then 404,068,772 bytes, within the 411,041,792 that `memory.budget` takes at `auto` in 512 MiB. Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB. What is lost is named, never silent: a picture or a script inside a web page that needs more leaves its file `incomplete`, naming `memory.picture-or-script`. A script needs up to about six times its size, with what it unpacks, or fifteen where it is nearly all declarations, so 160 MiB is enough for a script of 26 MiB of ordinary code, and for any of 10 MiB.
+One scan's peak is then 405,341,600 bytes, within the 411,041,792 that `memory.budget` takes at `auto` in 512 MiB. Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB. What is lost is named, never silent: a picture or a script inside a web page that needs more leaves its file `incomplete`, naming `memory.picture-or-script`. A script needs up to about six times its size, with what it unpacks, or fifteen where it is nearly all declarations, so 160 MiB is enough for a script of 26 MiB of ordinary code, and for any of 10 MiB. Lowering `memory.matching-state` changes no result: an image that needs more than it is refused at start, and the official databases need 61,476,859 bytes.
 
 **Larger pictures need more than the defaults.** The default `memory.picture-or-script`, 576 MiB, fingerprints every PNG, GIF, BMP and baseline JPEG of one scan that the signatures can test, and every progressive JPEG at 4:2:0. A progressive JPEG at 4:4:4 fits up to about 94 megapixels, one at 4:2:2 up to about 141, and a colour JPEG whose components arrive in separate scans up to about 66. A larger one leaves its file `incomplete`, naming `picture`. The case to know is **an A4 page scanned at 1200 dpi**, about 139 megapixels, that scanner software saved as a progressive JPEG: it fits at 4:2:0, and at 4:4:4 it ends `incomplete` until the setting is raised:
 
@@ -64,7 +65,7 @@ One scan's peak is then 404,068,772 bytes, within the 411,041,792 that `memory.b
 picture-or-script = "1GiB"
 ```
 
-That takes one scan's peak to 1,286,057,376 bytes, so give the function 1.5 GiB, or 2 GiB where a `/tmp` of 512 MiB is memory. At `2GiB` every picture the signatures can test fits, unless its file is very large; the peak is then 2,359,799,200 bytes, for a function of 3 GiB. [sizing-memory-and-disk.md](./sizing-memory-and-disk.md#pictures) gives each kind of picture at each value.
+That takes one scan's peak to 1,311,311,264 bytes, so give the function 1.5 GiB, or 2 GiB where a `/tmp` of 512 MiB is memory. At `2GiB` every picture the signatures can test fits, unless its file is very large; the peak is then 2,385,053,088 bytes, for a function of 3 GiB. [sizing-memory-and-disk.md](./sizing-memory-and-disk.md#pictures) gives each kind of picture at each value.
 
 To find what a set of settings needs, run `debar settings --describe` with them (its last lines give one scan's peak memory and temporary space; [sizing-memory-and-disk.md](./sizing-memory-and-disk.md) explains each figure), or run `debar scan --spill.check-at-start=true` with them in a sandbox smaller than the peak: the refusal names the memory the process may use and the peak, or the free space and `spill.space`, in bytes.
 

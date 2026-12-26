@@ -574,9 +574,9 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
     let as_made = result.detections_as_made();
     assert!(
         as_made.starts_with(&[
-            OTHER_DETECTION.to_owned(),
-            DETECTION.to_owned(),
-            OTHER_DETECTION.to_owned()
+            OTHER_DETECTION.into(),
+            DETECTION.into(),
+            OTHER_DETECTION.into()
         ]),
         "{REQUIREMENT}: {as_made:?}"
     );
@@ -613,7 +613,7 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
         .scan_opened_file(opened(&unwanted_first)?, unwanted_first.clone());
     let as_made = result.detections_as_made();
     assert!(
-        as_made.starts_with(&[UNWANTED_DETECTION.to_owned(), DETECTION.to_owned()]),
+        as_made.starts_with(&[UNWANTED_DETECTION.into(), DETECTION.into()]),
         "{REQUIREMENT}: a potentially unwanted detection made before a strong one comes first: {as_made:?}"
     );
     Ok(())

@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,9 @@ use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
 use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
-    StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
+    Completion, DetectionName, LayerId, Limit, OmittedContent, ScanFailure, ScanReport,
+    ScanSettings, StopReason, StoreFault, SwitchedOff, Unobserved, Verdict, scan,
+    scan_unless_stopped,
 };
 use serde_json::{Map, Value, json};
 
@@ -174,10 +176,23 @@ pub enum NotScanned {
     },
 }
 
+impl NotScanned {
+    const fn tells_only_of_the_listing(&self) -> bool {
+        match self {
+            Self::Limit { content, .. } => match content {
+                Content::Listing => true,
+                Content::Required | Content::Extra => false,
+            },
+            Self::Content { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
     Required,
     Extra,
+    Listing,
 }
 
 impl Content {
@@ -185,6 +200,7 @@ impl Content {
         match self {
             Self::Required => "not-scanned",
             Self::Extra => "extra-not-scanned",
+            Self::Listing => "not-listed",
         }
     }
 }
@@ -242,7 +258,7 @@ pub enum FileResult {
     Scanned {
         path: PathBuf,
         verdict: FileVerdict,
-        detections: Vec<String>,
+        detections: Vec<DetectionName>,
         not_scanned: Vec<NotScanned>,
     },
     Failed {
@@ -250,7 +266,8 @@ pub enum FileResult {
         kind: FileErrorKind,
         message: String,
         retryable: bool,
-        detections: Vec<String>,
+        detected: bool,
+        detections: Vec<DetectionName>,
         not_scanned: Vec<NotScanned>,
     },
     Skipped {
@@ -269,10 +286,10 @@ impl FileResult {
                 FileVerdict::Detected => Outcome::Detected,
             },
             Self::Failed {
-                detections,
+                detected: true,
                 retryable: false,
                 ..
-            } if !detections.is_empty() => Outcome::Detected,
+            } => Outcome::Detected,
             Self::Failed { .. } => Outcome::Error,
             Self::Skipped { .. } => Outcome::Skipped,
         }
@@ -280,11 +297,11 @@ impl FileResult {
 
     #[must_use]
     pub fn detections(&self) -> Vec<&str> {
-        each_name_once(self.detections_as_made())
+        names_once_each(self.detections_as_made()).collect()
     }
 
     #[must_use]
-    pub fn detections_as_made(&self) -> &[String] {
+    pub fn detections_as_made(&self) -> &[DetectionName] {
         match self {
             Self::Scanned { detections, .. } | Self::Failed { detections, .. } => detections,
             Self::Skipped { .. } => &[],
@@ -477,13 +494,13 @@ pub(crate) fn scan_one(
                     part: None,
                 }],
             },
-            None => failed_by_input(path, &error, Vec::new(), Vec::new()),
+            None => failed_by_input(path, &error, BeforeTheFailure::default()),
         },
     }
 }
 
 pub(crate) fn stopped_before_its_scan(path: PathBuf, reason: LibraryStopReason) -> FileResult {
-    stopped(path, reason.in_the_scan_core(), Vec::new(), Vec::new())
+    stopped(path, reason.in_the_scan_core(), BeforeTheFailure::default())
 }
 
 fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
@@ -509,9 +526,14 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
 
 #[must_use]
 pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
+    let detected = match report.verdict {
+        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted => true,
+        Verdict::NotWhollyScanned | Verdict::NothingFound | Verdict::Trusted => false,
+    };
     let mut as_made = report.reported;
     as_made.sort_by_key(|reported| reported.made);
-    let detections: Vec<String> = as_made.into_iter().map(|reported| reported.name).collect();
+    let detections: Vec<DetectionName> =
+        as_made.into_iter().map(|reported| reported.name).collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
@@ -543,38 +565,33 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
             match reached.omitted {
                 OmittedContent::Extra => Content::Extra,
                 OmittedContent::Required => Content::Required,
+                OmittedContent::Listing => Content::Listing,
             },
             Some(ObjectInTheScan(reached.layer)),
         );
     }
     if let Completion::Incomplete(failure) = report.completion {
-        match bound_that_ended(&failure).and_then(row_of) {
-            Some(setting) => add(
-                setting.setting,
-                Some(setting.name()),
-                Content::Required,
-                None,
-            ),
-            None => {
-                return match failure {
-                    ScanFailure::Input(error) => {
-                        failed_by_input(path, &error, detections, not_scanned)
-                    }
-                    ScanFailure::Store(fault) => {
-                        failed_in_the_store(path, &fault, detections, not_scanned)
-                    }
-                    ScanFailure::Stopped(reason) => stopped(path, reason, detections, not_scanned),
-                    failure => FileResult::Failed {
-                        path,
-                        kind: FileErrorKind::ScanFailed,
-                        message: failure.to_string(),
-                        retryable: false,
-                        detections,
-                        not_scanned,
-                    },
-                };
-            }
-        }
+        let Some(setting) = bound_that_ended(&failure).and_then(row_of) else {
+            let before = BeforeTheFailure {
+                detected,
+                detections,
+                not_scanned,
+            };
+            return match failure {
+                ScanFailure::Input(error) => failed_by_input(path, &error, before),
+                ScanFailure::Store(fault) => failed_in_the_store(path, &fault, before),
+                ScanFailure::Stopped(reason) => stopped(path, reason, before),
+                failure => {
+                    before.failed_at(path, FileErrorKind::ScanFailed, failure.to_string(), false)
+                }
+            };
+        };
+        add(
+            setting.setting,
+            Some(setting.name()),
+            Content::Required,
+            None,
+        );
     }
     let verdict = match report.verdict {
         Verdict::StrongIndicator | Verdict::PotentiallyUnwanted => FileVerdict::Detected,
@@ -586,6 +603,33 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
         verdict,
         detections,
         not_scanned,
+    }
+}
+
+#[derive(Default)]
+struct BeforeTheFailure {
+    detected: bool,
+    detections: Vec<DetectionName>,
+    not_scanned: Vec<NotScanned>,
+}
+
+impl BeforeTheFailure {
+    fn failed_at(
+        self,
+        path: PathBuf,
+        kind: FileErrorKind,
+        message: String,
+        retryable: bool,
+    ) -> FileResult {
+        FileResult::Failed {
+            path,
+            kind,
+            message,
+            retryable,
+            detected: self.detected,
+            detections: self.detections,
+            not_scanned: self.not_scanned,
+        }
     }
 }
 
@@ -605,24 +649,17 @@ fn bound_that_ended(failure: &ScanFailure) -> Option<SettingId> {
     }
 }
 
-fn stopped(
-    path: PathBuf,
-    reason: StopReason,
-    detections: Vec<String>,
-    not_scanned: Vec<NotScanned>,
-) -> FileResult {
+fn stopped(path: PathBuf, reason: StopReason, before: BeforeTheFailure) -> FileResult {
     let (kind, retryable) = match reason {
         StopReason::ShuttingDown => (FileErrorKind::ShuttingDown, true),
         StopReason::ScanWallTime => (FileErrorKind::ScanWallTime, false),
     };
-    FileResult::Failed {
+    before.failed_at(
         path,
         kind,
-        message: ScanFailure::Stopped(reason).to_string(),
+        ScanFailure::Stopped(reason).to_string(),
         retryable,
-        detections,
-        not_scanned,
-    }
+    )
 }
 
 fn input_bound_that_ended(error: &InputError) -> Option<SettingId> {
@@ -690,6 +727,7 @@ const fn id_of_the_setting_bounding(limit: Limit) -> Option<SettingId> {
         Limit::RegularExpressionStack => SettingId::RegularExpressionStack,
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
+        Limit::ResultsMemory => SettingId::ResultsMemory,
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramTime => SettingId::AllProgramsWork,
         Limit::ProgramState => SettingId::ProgramState,
@@ -727,12 +765,7 @@ fn row_of(id: SettingId) -> Option<Setting> {
         .find(|setting| setting.id == id)
 }
 
-fn failed_by_input(
-    path: PathBuf,
-    error: &InputError,
-    detections: Vec<String>,
-    not_scanned: Vec<NotScanned>,
-) -> FileResult {
+fn failed_by_input(path: PathBuf, error: &InputError, before: BeforeTheFailure) -> FileResult {
     let kind = match error {
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
@@ -747,22 +780,11 @@ fn failed_by_input(
         | InputError::AllowanceSpent { .. }
         | InputError::WorkSpent => FileErrorKind::Unreadable,
     };
-    FileResult::Failed {
-        path,
-        kind,
-        message: error.to_string(),
-        retryable: kind == FileErrorKind::ChangedWhileScanned && detections.is_empty(),
-        detections,
-        not_scanned,
-    }
+    let retryable = kind == FileErrorKind::ChangedWhileScanned && !before.detected;
+    before.failed_at(path, kind, error.to_string(), retryable)
 }
 
-fn failed_in_the_store(
-    path: PathBuf,
-    fault: &StoreFault,
-    detections: Vec<String>,
-    not_scanned: Vec<NotScanned>,
-) -> FileResult {
+fn failed_in_the_store(path: PathBuf, fault: &StoreFault, before: BeforeTheFailure) -> FileResult {
     let kind = match (fault.shortage(), fault) {
         (Some(Shortage::Disk), _) => FileErrorKind::SpillDiskFull,
         (Some(Shortage::FileDescriptors | Shortage::LockedMemory | Shortage::SpillKeys), _) => {
@@ -780,14 +802,7 @@ fn failed_in_the_store(
             | StoreFault::KeptTextReadOutOfPlace,
         ) => FileErrorKind::ScanFailed,
     };
-    FileResult::Failed {
-        path,
-        kind,
-        message: fault.to_string(),
-        retryable: fault.shortage().is_some(),
-        detections,
-        not_scanned,
-    }
+    before.failed_at(path, kind, fault.to_string(), fault.shortage().is_some())
 }
 
 fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
@@ -806,14 +821,7 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
             format!("{failure}; walk.entries bounds how many entries a walk lists"),
         ),
     };
-    FileResult::Failed {
-        path,
-        kind,
-        message,
-        retryable: false,
-        detections: Vec::new(),
-        not_scanned: Vec::new(),
-    }
+    BeforeTheFailure::default().failed_at(path, kind, message, false)
 }
 
 const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
@@ -968,6 +976,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             json!(lowercase_hex(path.as_os_str().as_bytes())),
         );
     }
+    let mut listed: BTreeMap<&str, Listed<'_>> = BTreeMap::new();
     match result {
         FileResult::Scanned {
             verdict,
@@ -976,20 +985,21 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             ..
         } => {
             record.insert("verdict".to_owned(), json!(verdict_word(*verdict)));
-            record.insert("detections".to_owned(), detection_records(detections));
-            record.insert("findings".to_owned(), finding_records(not_scanned));
+            listed.insert("detections", Listed::Detections(detections));
+            listed.insert("findings", Listed::Findings(not_scanned));
         }
         FileResult::Failed {
             kind,
             message,
             retryable,
+            detected,
             detections,
             not_scanned,
             ..
         } => {
             if *retryable {
                 record.insert("partial".to_owned(), json!(true));
-            } else if !detections.is_empty() {
+            } else if *detected {
                 record.insert(
                     "verdict".to_owned(),
                     json!(verdict_word(FileVerdict::Detected)),
@@ -999,8 +1009,8 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
                 "error".to_owned(),
                 json!({ "kind": kind.name(), "message": message, "retryable": retryable }),
             );
-            record.insert("detections".to_owned(), detection_records(detections));
-            record.insert("findings".to_owned(), finding_records(not_scanned));
+            listed.insert("detections", Listed::Detections(detections));
+            listed.insert("findings", Listed::Findings(not_scanned));
         }
         FileResult::Skipped { reason, .. } => {
             record.insert(
@@ -1024,20 +1034,57 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     if let Some(left_out) = &provenance.signatures_left_out {
         record.insert("signatures_left_out".to_owned(), left_out.record());
     }
-    Value::Object(record)
-        .to_string()
-        .chars()
-        .fold(String::new(), |mut line, character| {
-            if acted_on_by_a_terminal(character) {
-                let mut units = [0_u16; 2];
-                for unit in character.encode_utf16(&mut units) {
-                    let _ = write!(line, "\\u{unit:04x}");
-                }
-            } else {
-                line.push(character);
+    record.extend(listed.keys().map(|name| ((*name).to_owned(), Value::Null)));
+    let mut line = String::from("{");
+    for (position, (name, value)) in record.iter().enumerate() {
+        write_separator(&mut line, position);
+        let _ = write!(line, "\"{name}\":");
+        match listed.get(name.as_str()) {
+            Some(Listed::Detections(detections)) => write_records(
+                &mut line,
+                names_once_each(detections).map(|name| json!({ "name": name })),
+            ),
+            Some(Listed::Findings(not_scanned)) => {
+                write_records(&mut line, not_scanned.iter().map(finding_record));
             }
-            line
-        })
+            None => write_value(&mut line, value),
+        }
+    }
+    line.push('}');
+    line
+}
+
+enum Listed<'r> {
+    Detections(&'r [DetectionName]),
+    Findings(&'r [NotScanned]),
+}
+
+fn write_separator(line: &mut String, position: usize) {
+    if position > 0 {
+        line.push(',');
+    }
+}
+
+fn write_records(line: &mut String, records: impl Iterator<Item = Value>) {
+    line.push('[');
+    for (position, record) in records.enumerate() {
+        write_separator(line, position);
+        write_value(line, &record);
+    }
+    line.push(']');
+}
+
+fn write_value(line: &mut String, value: &Value) {
+    for character in value.to_string().chars() {
+        if acted_on_by_a_terminal(character) {
+            let mut units = [0_u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                let _ = write!(line, "\\u{unit:04x}");
+            }
+        } else {
+            line.push(character);
+        }
+    }
 }
 
 #[must_use]
@@ -1066,6 +1113,7 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
         FileResult::Failed {
             message,
             retryable,
+            detected,
             detections,
             not_scanned,
             ..
@@ -1077,7 +1125,7 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
                     write_detections(&mut line, detections);
                     line.push(')');
                 }
-            } else if detections.is_empty() {
+            } else if !detected {
                 let _ = write!(line, "error: {}", escaped_for_text(message));
             } else {
                 line.push_str(verdict_word(FileVerdict::Detected));
@@ -1114,99 +1162,121 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
 }
 
 fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
-    if !not_scanned.is_empty() {
-        let parts: Vec<String> = not_scanned
+    write_between(
+        line,
+        " (not scanned: ",
+        not_scanned
             .iter()
-            .map(|finding| match finding {
-                NotScanned::Limit { limit, setting, .. } => {
-                    setting.as_deref().unwrap_or(limit).to_owned()
-                }
-                NotScanned::Content { what, cause } => {
-                    let named = match what {
-                        WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
-                            (*content).to_owned()
-                        }
-                        WhatWasNotScanned::SignatureProgram(program) => {
-                            format!("{} {}", what.name(), escaped_for_text(program))
-                        }
-                    };
-                    match (cause.setting(), cause.database_switch()) {
-                        (Some(setting), _) => format!("{named} by {setting}"),
-                        (None, Some(switch)) => {
-                            format!("{named} by the databases' switch {switch}")
-                        }
-                        (None, None) => named,
-                    }
-                }
-            })
-            .collect();
-        let _ = write!(line, " (not scanned: {})", parts.join(", "));
+            .filter(|finding| !finding.tells_only_of_the_listing())
+            .map(text_of_finding),
+        ")",
+    );
+    write_between(
+        line,
+        " (not listed: ",
+        not_scanned
+            .iter()
+            .filter(|finding| finding.tells_only_of_the_listing())
+            .map(text_of_finding),
+        ")",
+    );
+}
+
+fn write_between<T: fmt::Display>(
+    line: &mut String,
+    before: &str,
+    parts: impl Iterator<Item = T>,
+    after: &str,
+) {
+    let mut separator = before;
+    for part in parts {
+        let _ = write!(line, "{separator}{part}");
+        separator = ", ";
+    }
+    if separator != before {
+        line.push_str(after);
     }
 }
 
-fn finding_records(not_scanned: &[NotScanned]) -> Value {
-    Value::Array(
-        not_scanned
-            .iter()
-            .map(|finding| {
-                let mut entry = Map::new();
-                match finding {
-                    NotScanned::Limit {
-                        limit,
-                        setting,
-                        content,
-                        ..
-                    } => {
-                        entry.insert("kind".to_owned(), json!(content.finding_kind()));
-                        entry.insert("limit".to_owned(), json!(limit));
-                        if let Some(setting) = setting {
-                            entry.insert("setting".to_owned(), json!(setting));
-                        }
-                    }
-                    NotScanned::Content { what, cause } => {
-                        entry.insert("kind".to_owned(), json!("not-scanned"));
-                        entry.insert("what".to_owned(), json!(what.name()));
-                        match what {
-                            WhatWasNotScanned::Content(_) => {}
-                            WhatWasNotScanned::SignatureProgram(program) => {
-                                entry.insert("program".to_owned(), json!(program));
-                            }
-                            WhatWasNotScanned::Fact(fact) => {
-                                entry.insert("fact".to_owned(), json!(fact));
-                            }
-                        }
-                        entry.insert("cause".to_owned(), json!(cause.name()));
-                        if let Some(setting) = cause.setting() {
-                            entry.insert("setting".to_owned(), json!(setting));
-                        }
-                        if let Some(switch) = cause.database_switch() {
-                            entry.insert("switch".to_owned(), json!(switch));
-                        }
-                    }
+fn text_of_finding(finding: &NotScanned) -> Cow<'_, str> {
+    match finding {
+        NotScanned::Limit { limit, setting, .. } => {
+            Cow::Borrowed(setting.as_deref().unwrap_or(limit))
+        }
+        NotScanned::Content { what, cause } => {
+            let named = match what {
+                WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
+                    (*content).to_owned()
                 }
-                Value::Object(entry)
+                WhatWasNotScanned::SignatureProgram(program) => {
+                    format!("{} {}", what.name(), escaped_for_text(program))
+                }
+            };
+            Cow::Owned(match (cause.setting(), cause.database_switch()) {
+                (Some(setting), _) => format!("{named} by {setting}"),
+                (None, Some(switch)) => {
+                    format!("{named} by the databases' switch {switch}")
+                }
+                (None, None) => named,
             })
-            .collect(),
-    )
+        }
+    }
 }
 
-fn each_name_once(detections: &[String]) -> Vec<&str> {
+fn finding_record(finding: &NotScanned) -> Value {
+    let mut entry = Map::new();
+    match finding {
+        NotScanned::Limit {
+            limit,
+            setting,
+            content,
+            ..
+        } => {
+            entry.insert("kind".to_owned(), json!(content.finding_kind()));
+            entry.insert("limit".to_owned(), json!(limit));
+            if let Some(setting) = setting {
+                entry.insert("setting".to_owned(), json!(setting));
+            }
+        }
+        NotScanned::Content { what, cause } => {
+            entry.insert("kind".to_owned(), json!("not-scanned"));
+            entry.insert("what".to_owned(), json!(what.name()));
+            match what {
+                WhatWasNotScanned::Content(_) => {}
+                WhatWasNotScanned::SignatureProgram(program) => {
+                    entry.insert("program".to_owned(), json!(program));
+                }
+                WhatWasNotScanned::Fact(fact) => {
+                    entry.insert("fact".to_owned(), json!(fact));
+                }
+            }
+            entry.insert("cause".to_owned(), json!(cause.name()));
+            if let Some(setting) = cause.setting() {
+                entry.insert("setting".to_owned(), json!(setting));
+            }
+            if let Some(switch) = cause.database_switch() {
+                entry.insert("switch".to_owned(), json!(switch));
+            }
+        }
+    }
+    Value::Object(entry)
+}
+
+fn names_once_each(detections: &[DetectionName]) -> impl Iterator<Item = &str> {
     let mut seen = BTreeSet::new();
     detections
         .iter()
-        .map(String::as_str)
-        .filter(|name| seen.insert(*name))
-        .collect()
+        .map(DetectionName::as_str)
+        .filter(move |name| seen.insert(*name))
 }
 
-fn write_detections(line: &mut String, detections: &[String]) {
-    if !detections.is_empty() {
-        let _ = write!(
-            line,
-            " {}",
-            escaped_for_text(&each_name_once(detections).join(", "))
-        );
-    }
+fn write_detections(line: &mut String, detections: &[DetectionName]) {
+    write_between(
+        line,
+        " ",
+        names_once_each(detections).map(escaped_for_text),
+        "",
+    );
 }
 
 const fn skip_reason_word(reason: SkipReason) -> &'static str {
@@ -1226,15 +1296,6 @@ const fn verdict_word(verdict: FileVerdict) -> &'static str {
         FileVerdict::Incomplete => "incomplete",
         FileVerdict::Detected => "detected",
     }
-}
-
-fn detection_records(detections: &[String]) -> Value {
-    Value::Array(
-        each_name_once(detections)
-            .into_iter()
-            .map(|name| json!({ "name": name }))
-            .collect(),
-    )
 }
 
 fn escaped_for_text(text: &str) -> String {
@@ -1473,6 +1534,7 @@ mod tests {
             kind: FileErrorKind::Unopenable,
             message: HOSTILE.to_owned(),
             retryable: false,
+            detected: false,
             detections: Vec::new(),
             not_scanned: Vec::new(),
         };
@@ -1493,6 +1555,7 @@ mod tests {
             kind: FileErrorKind::Unopenable,
             message: HOSTILE.to_owned(),
             retryable: false,
+            detected: false,
             detections: Vec::new(),
             not_scanned: Vec::new(),
         };
@@ -1510,7 +1573,8 @@ mod tests {
             kind: FileErrorKind::ScanFailed,
             message: HOSTILE.to_owned(),
             retryable: true,
-            detections: vec![HOSTILE.to_owned()],
+            detected: true,
+            detections: vec![HOSTILE.into()],
             not_scanned: vec![
                 NotScanned::Limit {
                     limit: "file-size",
@@ -1541,7 +1605,8 @@ mod tests {
             kind: FileErrorKind::ScanFailed,
             message: "failed".to_owned(),
             retryable: false,
-            detections: vec!["Found".to_owned()],
+            detected: true,
+            detections: vec!["Found".into()],
             not_scanned: vec![NotScanned::Limit {
                 limit: "file-size",
                 setting: Some("limits.file-size".to_owned()),
@@ -1563,12 +1628,47 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_that_failed_after_detections_no_room_held_is_detected_and_names_the_setting() {
+        let changed =
+            InputError::ChangedWhileScanned(FileChange::StateDiffers(PartOfTheFileState::Size));
+
+        let result = failed_by_input(
+            PathBuf::from("p"),
+            &changed,
+            BeforeTheFailure {
+                detected: true,
+                detections: Vec::new(),
+                not_scanned: vec![NotScanned::Limit {
+                    limit: "results",
+                    setting: Some("memory.results".to_owned()),
+                    content: Content::Listing,
+                    part: None,
+                }],
+            },
+        );
+
+        assert_eq!(result.outcome(), Outcome::Detected);
+        assert_eq!(
+            json_line(&result, &provenance()),
+            format!(
+                "{{\"confinement\":\"confined\",\"detections\":[],\"error\":{{\"kind\":\"changed-while-scanned\",\"message\":\"{changed}\",\"retryable\":false}},\"findings\":[{{\"kind\":\"not-listed\",\"limit\":\"results\",\"setting\":\"memory.results\"}}],\"image\":\"\",\"path\":\"p\",\"settings\":\"\",\"verdict\":\"detected\"}}"
+            )
+        );
+        assert_eq!(
+            text_line(&result, &provenance()),
+            format!(
+                "\"p\": detected (error: {changed}) (not listed: memory.results) [image , settings , confined]"
+            )
+        );
+    }
+
+    #[test]
     fn a_spill_the_disk_has_no_room_for_is_a_retryable_spill_disk_full_failure() {
         let fault = StoreFault::SpillNotWritten(SpillWriteError::DiskFull {
             reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
         });
 
-        let result = failed_in_the_store(PathBuf::from("p"), &fault, Vec::new(), Vec::new());
+        let result = failed_in_the_store(PathBuf::from("p"), &fault, BeforeTheFailure::default());
 
         let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert_eq!(parsed["error"]["kind"], "spill-disk-full");
@@ -1580,7 +1680,7 @@ mod tests {
         let changed =
             InputError::ChangedWhileScanned(FileChange::StateDiffers(PartOfTheFileState::Size));
 
-        let result = failed_by_input(PathBuf::from("p"), &changed, Vec::new(), Vec::new());
+        let result = failed_by_input(PathBuf::from("p"), &changed, BeforeTheFailure::default());
 
         let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert_eq!(parsed["error"]["kind"], "changed-while-scanned");
@@ -1595,8 +1695,11 @@ mod tests {
         let result = failed_by_input(
             PathBuf::from("p"),
             &changed,
-            vec!["Found".to_owned()],
-            Vec::new(),
+            BeforeTheFailure {
+                detected: true,
+                detections: vec!["Found".into()],
+                not_scanned: Vec::new(),
+            },
         );
 
         assert_eq!(result.outcome(), Outcome::Detected);
@@ -1622,7 +1725,8 @@ mod tests {
                 reason: std::io::Error::from_raw_os_error(limit),
             });
 
-            let result = failed_in_the_store(PathBuf::from("p"), &fault, Vec::new(), Vec::new());
+            let result =
+                failed_in_the_store(PathBuf::from("p"), &fault, BeforeTheFailure::default());
 
             let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
             assert_eq!(parsed["error"]["kind"], "spill-short");
@@ -1637,7 +1741,8 @@ mod tests {
             kind: FileErrorKind::SpillDiskFull,
             message: "full".to_owned(),
             retryable: true,
-            detections: vec!["Found".to_owned()],
+            detected: true,
+            detections: vec!["Found".into()],
             not_scanned: Vec::new(),
         };
         assert_eq!(result.outcome(), Outcome::Error);

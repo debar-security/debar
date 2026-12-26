@@ -4,8 +4,9 @@ use debar_scan::{
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
     DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME,
     DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_HELD_FOR_RESULTS,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -136,6 +137,7 @@ pub enum SettingId {
     SecondPassPrograms,
     WaitingCandidates,
     HeldTypeFinds,
+    ResultsMemory,
     ProducedBytes,
     ReadAhead,
     CertificateTrustMemory,
@@ -415,13 +417,13 @@ const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memo
 const ALL_PROGRAMS_WORK_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-work` and `limits.certificate-trust-work`, and of `limits.extra-content-work` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
 
 const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows took 3.3 s to scan through every view and held at most 23 MiB of memory of its own, and pages built to be slow stopped at `limits.scan-work` after 13 to 15 s, measured on one arm64 machine with the official databases; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture-or-script`";
-const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, 1MiB for the accounts of which bytes of each object were scanned, the larger of `memory.picture-or-script` and what matching one object holds, since no picture is decoded and no script normalised while an object is matched, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, for the object and each level it nests to up to `limits.depth`, 24KiB with one find of each kind of object and 104 bytes for each of `limits.objects` and `limits.extra-content-objects`, 24 bytes for each of `memory.type-finds`, about 600 bytes at the default `limits.depth` for each of `limits.extra-content-objects` while it waits to be scanned, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state` and `memory.extra-content`. What matching one object holds is the sum of `memory.matching-state`, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, and 32 bytes for each of `limits.regular-expression-stack`. Processor and disk: none";
+const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, 1MiB for the accounts of which bytes of each object were scanned, the larger of `memory.picture-or-script` and what matching one object holds, since no picture is decoded and no script normalised while an object is matched, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, for the object and each level it nests to up to `limits.depth`, 32KiB with one find and one rescan of each kind of object and 104 bytes for each of `limits.objects` and `limits.extra-content-objects`, 24 bytes for each of `memory.type-finds`, about 600 bytes at the default `limits.depth` for each of `limits.extra-content-objects` while it waits to be scanned, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state`, `memory.extra-content`, `memory.results`, and 416 bytes for each of `limits.objects` and `limits.extra-content-objects`, for an object of the scanned file a hash trusts. What matching one object holds is the sum of `memory.matching-state`, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, and 32 bytes for each of `limits.regular-expression-stack`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 86] {
+pub fn settings_table() -> [Setting; 87] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -812,6 +814,21 @@ pub fn settings_table() -> [Setting; 86] {
             applies: Applies::Live,
         },
         Setting {
+            id: SettingId::ResultsMemory,
+            scope: Scope::Memory,
+            setting: "results",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_HELD_FOR_RESULTS),
+            },
+            does: "The most memory one scan holds for what it reports and for what its signatures still ask for: the detections listed, each name held once however often it is found, the limits reached and the content not scanned, up to the written result, and, while an object's nested content is scanned, the rescans and programs its logical signatures asked for. What finds no room is not listed, and `results` is named among the limits reached; the verdict is the same with or without the room, and the first of each limit is always named. Detections of a name already listed, and further objects reaching a limit already named, take at most half of it, and so do the detections of one object while it is matched, so the first detection of another name finds room after them. An object whose signatures ask for more rescans than fit is rescanned once as each kind asked for; a program or an icon comparison asked for that finds no room is not run, and the result names `what-signatures-asked-for` as not scanned.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for its detections and findings",
+                sizing: "memory: peak memory per scan grows by this amount. A detection takes 120 bytes, and the first of its name about 410 bytes more for a name of 40 characters, held to the end of the scan and written in the result, so the default of 16 MiB lists about 31,000 detections of different names, or 69,000 of names already listed; a limit reached in a further object takes about 560 bytes. A finished result is no longer counted in `memory.budget` while it waits to be written, and where whoever reads the output is slower than the scans, two for each scan that can run at once can wait beside the one being written, each within this amount. With `matching.every-match` off, a scan lists one detection, or the latest potentially unwanted one at each level of nesting. Processor and disk: none. At `unbounded`, what is listed grows with the objects of the scanned file times the signatures each matches",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
             id: SettingId::ProducedBytes,
             scope: Scope::Memory,
             setting: "produced-bytes",
@@ -1110,7 +1127,7 @@ pub fn settings_table() -> [Setting; 86] {
             does: "The most matching state the image's signatures may need one scan to hold: the record of which signatures and parts of signatures an object's matching has seen and counted, and the candidates one position of one matching pass can bring, which grow with the signatures the image holds. A scan whose record grows past what the image declares it needs fails as a malformed image. An image that needs more is refused: at start, which then does not scan, and when a newer image is published, which is then not used and the image in use is kept. It never changes what a scan sees.",
             bound: Bound::Ceiling {
                 bounds: "the matching state one scan holds for the image's signatures",
-                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 61,474,729 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow, or for about 80,000 container signatures (`.cdb`) of your own beside them, at 912 bytes each; processor and disk: none",
+                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 61,476,859 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow, or for about 78,000 container signatures (`.cdb`) of your own beside them, at 928 bytes each; processor and disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

@@ -1225,7 +1225,7 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     );
 }
 
-const SETTINGS_AT_THE_LEAST: [(&str, &str); 16] = [
+const SETTINGS_AT_THE_LEAST: [(&str, &str); 17] = [
     SPILL_SPACE_WHATEVER_THE_DISK_HOLDS,
     ("memory.matching-state", "1MiB"),
     ("memory.produced-bytes", "0B"),
@@ -1233,6 +1233,7 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 16] = [
     ("memory.whole-object-bytes", "0B"),
     ("memory.waiting-candidates", "0"),
     ("memory.type-finds", "0"),
+    ("memory.results", "0B"),
     ("memory.second-pass-programs", "0"),
     ("limits.regular-expression-stack", "1"),
     ("memory.decoder", "0B"),
@@ -1246,7 +1247,7 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 16] = [
 
 const SPILL_SPACE_WHATEVER_THE_DISK_HOLDS: (&str, &str) = ("spill.space", "1GiB");
 
-const SETTINGS_RAISED: [(&str, &str); 8] = [
+const SETTINGS_RAISED: [(&str, &str); 9] = [
     SPILL_SPACE_WHATEVER_THE_DISK_HOLDS,
     ("memory.produced-bytes", "64MiB"),
     ("memory.read-ahead", "16MiB"),
@@ -1255,6 +1256,7 @@ const SETTINGS_RAISED: [(&str, &str); 8] = [
     ("memory.decoder", "256MiB"),
     ("memory.container-reading", "128MiB"),
     ("memory.extra-content", "64MiB"),
+    ("memory.results", "64MiB"),
 ];
 
 struct MeasuredFile {
@@ -1354,14 +1356,14 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
-const PEAK_AT_THE_DEFAULTS: u64 = 816_295_328;
+const PEAK_AT_THE_DEFAULTS: u64 = 841_549_216;
 const WORST_CASE_SPILL_AT_THE_DEFAULTS: &str = "4092788736B";
 const BUDGET_AT_AUTO_IN_ONE_GIBIBYTE: u64 = 880_803_840;
 
 #[test]
 fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
     const REQUIREMENT: &str =
-        "One Scan's Peak Memory At The Default Settings Is At Most 816,295,328 Bytes";
+        "One Scan's Peak Memory At The Default Settings Is At Most 841,549,216 Bytes";
     let peak = computed_peak(
         &[("spill.space", WORST_CASE_SPILL_AT_THE_DEFAULTS)],
         REQUIREMENT,
@@ -1488,6 +1490,7 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
         passed_the_peak.is_empty(),
         "{REQUIREMENT}: {passed_the_peak:#?}"
     );
+    what_every_match_lists_is_held_within_its_setting(REQUIREMENT);
     matching_state_is_held_once_per_scan(REQUIREMENT);
     a_level_holds_no_more_than_its_place(REQUIREMENT);
 }
@@ -1707,6 +1710,149 @@ fn objects_scanned_again_in_each_other_share_the_finds_past_the_count(requiremen
         held <= most,
         "{requirement}: {FINDS_PAST_THE_COUNT} finds past the count took {held} bytes"
     );
+}
+
+const SIGNATURES_MATCHED_THROUGHOUT: usize = 20_000;
+const FILES_MATCHED_THROUGHOUT: usize = 4_000;
+const DETECTED_IN_EACH_FILE: usize = 200;
+const FILES_RESCANNED_IN_EACH_OTHER: usize = 8;
+const FIXED_STATE_RESULTS_AND_MATCHING_STATE: u64 = (8 + 2 + 8) << 20;
+
+fn body_of(family: &str, number: usize) -> String {
+    format!("{family}{number:05}")
+}
+
+fn tar_detected_throughout(family: &str) -> Vec<u8> {
+    let mut numbers = (0..SIGNATURES_MATCHED_THROUGHOUT).cycle();
+    let files: Vec<(String, String)> = (0..FILES_MATCHED_THROUGHOUT)
+        .map(|file| {
+            let contents = numbers
+                .by_ref()
+                .take(DETECTED_IN_EACH_FILE)
+                .map(|number| body_of(family, number))
+                .collect();
+            (format!("file-{file}"), contents)
+        })
+        .collect();
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|(name, contents)| Entry::file(name, contents.as_bytes()))
+        .collect();
+    tar_archive(&entries)
+}
+
+fn every_match_databases(directory: &Path) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let detecting = |family: &str| {
+        let mut signatures = String::new();
+        for number in 0..SIGNATURES_MATCHED_THROUGHOUT {
+            writeln!(
+                signatures,
+                "Every.Match.{family}-{number}:0:*:{}",
+                lowercase_hex(body_of(family, number).as_bytes())
+            )
+            .unwrap();
+        }
+        signatures
+    };
+    let mut rescanning = String::new();
+    for number in 0..SIGNATURES_MATCHED_THROUGHOUT {
+        writeln!(
+            rescanning,
+            "Every.Rescan.{number};Engine:51-255,Target:0,HandlerType:CL_TYPE_ZIP;0;{}",
+            lowercase_hex(b"RESCANNED")
+        )
+        .unwrap();
+    }
+    for (name, contents) in [
+        (
+            "types.ftm",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n0:257:7573746172:TAR:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n".to_owned(),
+        ),
+        ("strong.ndb", detecting("STRONG")),
+        ("unwanted.ndu", detecting("UNWANTED")),
+        ("rescanning.ldb", rescanning),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    compile(&databases, directory, "every-match").unwrap().image
+}
+
+fn what_every_match_lists_is_held_within_its_setting(requirement: &str) {
+    let directory = scratch_directory("peak-from-settings-every-match").unwrap();
+    let image = every_match_databases(&directory);
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    let directory = std::sync::Arc::new(directory);
+    let rescanned_in_each_other =
+        (0..FILES_RESCANNED_IN_EACH_OTHER).fold(b"\x00\x01innermost".to_vec(), |inner, _| {
+            [
+                b"\x00\x01RESCANNED ".as_slice(),
+                &zip_archive(&[Member::stored("inner", &inner)]),
+            ]
+            .concat()
+        });
+    let files: Vec<MeasuredFile> = [
+        (
+            "a tar of 4,000 files detected 800,000 times",
+            "strong.tar",
+            tar_detected_throughout("STRONG"),
+        ),
+        (
+            "a tar of 4,000 files detected as often as potentially unwanted",
+            "unwanted.tar",
+            tar_detected_throughout("UNWANTED"),
+        ),
+        (
+            "files in each other that 20,000 signatures each ask to scan again",
+            "rescanned.bin",
+            rescanned_in_each_other,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, file_name, contents)| {
+        let input = directory.join(file_name);
+        write_file(&input, &contents).unwrap();
+        MeasuredFile {
+            name,
+            image: image.clone(),
+            input,
+            unscanned: unscanned.clone(),
+            directory: directory.clone(),
+        }
+    })
+    .collect();
+    let every_match = [
+        ("matching.every-match", "true"),
+        ("matching.potentially-unwanted", "true"),
+        ("limits.scan-work", "10s"),
+    ];
+    let at_the_defaults = [&[SPILL_SPACE_WHATEVER_THE_DISK_HOLDS][..], &every_match].concat();
+    let mut passed = peaks_passed(
+        "the defaults with every match on",
+        &at_the_defaults,
+        &files,
+        requirement,
+    );
+    let at_the_least: Vec<(&str, &str)> = SETTINGS_AT_THE_LEAST
+        .iter()
+        .copied()
+        .filter(|(name, _)| !["memory.results", "memory.matching-state"].contains(name))
+        .chain([
+            ("memory.results", "2MiB"),
+            ("memory.matching-state", "8MiB"),
+        ])
+        .chain(every_match)
+        .collect();
+    passed.extend(peaks_past(
+        FIXED_STATE_RESULTS_AND_MATCHING_STATE,
+        "every setting but memory.results and memory.matching-state at the least, with every match on",
+        &at_the_least,
+        &files,
+        computed_peak(&at_the_least, requirement),
+    ));
+    assert!(passed.is_empty(), "{requirement}: {passed:#?}");
 }
 
 const HELD_FOR_A_LEVEL_BYTES: u64 = 16 * 1024;

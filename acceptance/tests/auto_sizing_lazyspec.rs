@@ -400,7 +400,7 @@ fn tightened_scans_wait_for_a_disk_that_holds_the_worst_case_of_every_scan_count
         ("memory.picture-or-script", "16MiB"),
     ];
     let mut held_back = false;
-    for memory in [GIBIBYTE, 2 * GIBIBYTE, 4 * GIBIBYTE] {
+    for memory in [GIBIBYTE, 2 * GIBIBYTE, 3 * GIBIBYTE, 4 * GIBIBYTE] {
         let resolved = |free: u64| settings_in(&Function::of(memory, free), &options);
         let one_scans_spill = |settings: &EffectiveSettings| match value_of(settings, "spill.space")
         {

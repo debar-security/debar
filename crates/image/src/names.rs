@@ -114,17 +114,19 @@ impl<'m> NamesView<'m> {
     }
 
     pub fn signature_name(&self, id: NameId) -> Result<SignatureName, NamesMalformed> {
+        Ok(SignatureName {
+            indicator: self.indicator(id)?,
+            text: self.text(id)?,
+        })
+    }
+
+    pub fn indicator(&self, id: NameId) -> Result<Indicator, NamesMalformed> {
         let index = usize::try_from(id.0).map_err(|_| NamesMalformed::Layout)?;
-        let indicator = self
-            .indicators
+        self.indicators
             .get(index)
             .copied()
             .and_then(indicator_from_code)
-            .ok_or(NamesMalformed::Encoding)?;
-        Ok(SignatureName {
-            text: self.text(id)?,
-            indicator,
-        })
+            .ok_or(NamesMalformed::Encoding)
     }
 
     fn text(&self, id: NameId) -> Result<String, NamesMalformed> {

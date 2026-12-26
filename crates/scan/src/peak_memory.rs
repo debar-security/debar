@@ -1,7 +1,8 @@
 use debar_formats::{ObjectWindow, PDF_STREAM_DECODING_HELD_BYTES};
 use debar_image::ObjectKind;
 use debar_matching::{
-    BYTES_FOR_A_WAITING_CANDIDATE, TypeFound, largest_armed_search_bytes, one_pass_hits_bytes,
+    BYTES_FOR_A_WAITING_CANDIDATE, ONE_RESCAN_OF_EACH_KIND_BYTES, TypeFound,
+    largest_armed_search_bytes, one_pass_hits_bytes,
 };
 use debar_platform::spill::PAGE_BYTES;
 
@@ -9,7 +10,7 @@ use crate::account_of_an_object::ROOM_FOR_THE_ACCOUNTS;
 use crate::byte_store::CHUNK_LENGTH;
 use crate::carried_bytes::EmbeddedObjectFound;
 use crate::layers::{MemberLeftOut, StartOfAMember};
-use crate::scan::WAITING_OBJECT_BYTES;
+use crate::scan::{HASH_TRUST_GRANTED_BYTES, WAITING_OBJECT_BYTES};
 use crate::settings::ScanSettings;
 
 pub const SCAN_FIXED_STATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -65,6 +66,9 @@ impl ScanSettings<'_> {
                 .held_type_finds
                 .and_then(|finds| finds.checked_mul(FIND_KEPT_BYTES)),
             self.held_by_the_objects_waiting(),
+            self.finds_acted_on_in_an_object()
+                .and_then(|objects| objects.checked_mul(HASH_TRUST_GRANTED_BYTES)),
+            limits.most_held_for_results,
             Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
             Some(limits.largest_decoder_history),
             limits.most_regenerated_reading_memory,
@@ -127,6 +131,7 @@ impl ScanSettings<'_> {
         self.finds_acted_on_in_an_object()?
             .checked_mul(FIND_ACTED_ON_BYTES)?
             .checked_add(ONE_FIND_OF_EACH_KIND_BYTES)?
+            .checked_add(ONE_RESCAN_OF_EACH_KIND_BYTES)?
             .checked_add(LEVEL_BOOKKEEPING_BYTES)?
             .checked_mul(levels)
     }
