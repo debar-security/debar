@@ -151,6 +151,7 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
                         return Ok(Walked::Stopped);
                     }
                     self.keep_key_of_string(string, length)?;
+                    self.pages.charge_records(1)?;
                     place = self.strings.a_string_follows(place, length);
                 }
             }

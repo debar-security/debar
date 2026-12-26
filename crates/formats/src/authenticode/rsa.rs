@@ -215,7 +215,7 @@ mod tests {
 
     use debar_matching::WorkMeter;
 
-    use super::{PublicKey, signature_verifies};
+    use super::{PublicKey, check_identity, signature_verifies};
     use crate::authenticode::algorithms::DigestAlgorithm;
     use crate::authenticode::trust_memory::TrustMemory;
 
@@ -279,6 +279,29 @@ mod tests {
         0x2e, 0x13, 0xcc, 0xb2, 0xdd, 0x8b, 0xce, 0x2f, 0xf9, 0x07, 0x33, 0xc9, 0x23, 0x66, 0xb7,
         0xc6, 0x81, 0x41, 0x70,
     ];
+
+    #[test]
+    fn a_byte_moved_from_one_field_to_the_next_makes_another_check() {
+        let identity =
+            |fields: [&[u8]; 5]| check_identity(fields, &WorkMeter::unlimited()).unwrap();
+        let bytes = [7; 10];
+        let split_at = |ends: [usize; 4]| {
+            let [first, second, third, fourth] = ends;
+            identity([
+                &bytes[..first],
+                &bytes[first..second],
+                &bytes[second..third],
+                &bytes[third..fourth],
+                &bytes[fourth..],
+            ])
+        };
+        let ends = [2, 4, 6, 8];
+        for moved in 0..ends.len() {
+            let mut others = ends;
+            others[moved] += 1;
+            assert_ne!(split_at(ends), split_at(others), "field {moved}");
+        }
+    }
 
     #[test]
     fn a_check_remembered_answers_no_check_that_differs_in_anything() {

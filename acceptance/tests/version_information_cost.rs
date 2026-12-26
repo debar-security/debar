@@ -30,6 +30,8 @@ const SHORT_STRING_BYTES: usize = 20;
 const SHORT_STRINGS_IN_A_WINDOW: usize = 1_600;
 const FEWER_SHORT_STRINGS: usize = 250;
 const LONG_STRING_BYTES: u16 = 0x4000;
+const RESOURCES_OVER_STAGGERED_STRINGS: usize = 10;
+const LENGTHS_IN_STAGGERED_STRINGS: usize = 31_000;
 
 struct Window {
     bytes: Vec<u8>,
@@ -99,6 +101,13 @@ fn long_strings() -> Vec<u8> {
     LONG_STRING_BYTES
         .to_le_bytes()
         .repeat(usize::from(LONG_STRING_BYTES))
+}
+
+fn staggered_strings() -> Vec<u8> {
+    u16::try_from(SHORT_STRING_BYTES)
+        .unwrap()
+        .to_le_bytes()
+        .repeat(LENGTHS_IN_STAGGERED_STRINGS)
 }
 
 fn directory(entries: &[(u32, u32)]) -> Vec<u8> {
@@ -226,6 +235,19 @@ fn reading_version_information_is_charged_what_it_costs() {
                         &long_strings(),
                         |_| 0,
                         |resource| 4 * resource,
+                    )
+                }),
+                1,
+            )
+        }),
+        Shape::new("strings that begin at every second byte", 16, |count| {
+            program(
+                &windows(count, || {
+                    nested_resources(
+                        RESOURCES_OVER_STAGGERED_STRINGS,
+                        &staggered_strings(),
+                        |_| 0,
+                        |resource| 2 * resource,
                     )
                 }),
                 1,
