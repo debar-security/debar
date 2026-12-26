@@ -91,10 +91,10 @@ All other input reaches the decoders through a reader over the object (the input
 
 | Picture | Debar holds |
 | --- | --- |
-| PNG, RGB, 13,000 × 13,000 (493 KB file) | about 0.6 MiB (band 416 KB, rows 117 KB) |
+| PNG, RGB, 13,000 × 13,000 (493 KB file) | at most 2.5 MiB (band 416 KB, rows and their buffer the rest) |
 | GIF, 1 × 1 frame on an 11,500 × 11,500 screen (35 bytes) | about 0.4 MiB |
 | JPEG, grey baseline, 23,000 × 23,000 (134 bytes) | 1.8 MiB (band and rows; measured, `jpeg_mcu_rows`) |
-| Any streamed picture 65,535 pixels wide | under 4 MiB |
+| Any streamed picture 65,535 pixels wide | under 4 MiB, a PNG at most 14 MiB (16-bit colour with alpha) |
 | Streamed, at the 512 MiB size bound | never more than the decoded picture, plus decoder rows |
 | PNG or GIF interlaced, BMP RLE, TIFF in one strip, at the bound | at most the decoded picture (512 MiB for a grey PNG, 128 MiB for a GIF, 256 MiB for TIFF) |
 | JPEG baseline of one scan at the bound | the band and one MCU row, under 8 MiB at any width, plus three times the object |
