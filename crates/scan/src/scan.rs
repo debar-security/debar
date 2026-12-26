@@ -72,14 +72,14 @@ use crate::layers::{
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
 use crate::not_scanned::{
-    ACCOUNT_NOT_CHECKED, ASKED_FOR_PAST_THE_ROOM, BINHEX_FILE_NOT_OPENED, BYTES_IN_USE, ContentNotScanned,
-    LONGEST_START_TESTED, LeftUnscanned, NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
-    Structure, SwitchedOff, WhatWasNotScanned, format_left_unopened, kind_left_unopened,
-    left_by_a_switch, left_unscanned_by, opened_only_with, volume_left_unopened,
-    xml_document_left_unopened,
+    ACCOUNT_NOT_CHECKED, ASKED_FOR_PAST_THE_ROOM, BINHEX_FILE_NOT_OPENED, BYTES_IN_USE,
+    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
+    format_left_unopened, kind_left_unopened, left_by_a_switch, left_unscanned_by,
+    opened_only_with, volume_left_unopened, xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
-use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
+use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
@@ -360,7 +360,6 @@ fn scan_stopped_by(
         scan.stop_seen(),
         scan.results
             .limits()
-            .iter()
             .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
@@ -822,6 +821,16 @@ impl Content {
 struct PlacesOfAPart {
     read_from: Option<PlaceInAContainer>,
     begins: Begins,
+}
+
+struct FoundBeyondTheReference<'o> {
+    arrival: Arrival,
+    kind: Option<ObjectKind>,
+    bytes: WaitingBytes<'o>,
+    held: Option<ChargedRoom>,
+    begins: Begins,
+    read_from: Option<PlaceInAContainer>,
+    lies_in: ObjectWindows,
 }
 
 struct WaitingObject<'o> {
@@ -1414,27 +1423,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     held,
                     begins,
                 } = child;
-                self.left_waiting(
+                self.left_waiting(FoundBeyondTheReference {
                     arrival,
                     kind,
-                    WaitingBytes::Found(bytes),
+                    bytes: WaitingBytes::Found(bytes),
                     held,
                     begins,
-                    None,
-                )
+                    read_from: None,
+                    lies_in: ObjectWindows::none(),
+                })
             }
         }
     }
 
-    fn left_waiting(
-        &mut self,
-        arrival: Arrival,
-        kind: Option<ObjectKind>,
-        bytes: WaitingBytes<'o>,
-        held: Option<ChargedRoom>,
-        begins: Begins,
-        read_from: Option<PlaceInAContainer>,
-    ) -> Result<Child, ScanFailure> {
+    fn left_waiting(&mut self, found: FoundBeyondTheReference<'o>) -> Result<Child, ScanFailure> {
+        let FoundBeyondTheReference {
+            arrival,
+            kind,
+            bytes,
+            held,
+            begins,
+            read_from,
+            lies_in,
+        } = found;
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Queued);
         }
@@ -1484,6 +1495,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             read_from,
             text: begins.text,
         });
+        let memory = self.regenerated_reading.clone();
+        self.current_mut()
+            .a_part_waits_in(lies_in.as_slice(), &memory);
         self.observer.extra_content_waiting(self.waiting.len());
         Ok(Child::Queued)
     }
@@ -1687,8 +1701,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.the_formats_its_first_bytes_hide_handed_on()? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
-        self.note_what_nothing_opened(waiting.opened)?;
+        let opened = waiting.opened.in_order();
+        let flow = self.what_stands_behind_its_end_handed_on(&opened)?;
+        self.note_what_nothing_opened(opened)?;
         Ok(flow)
     }
 
@@ -1752,7 +1767,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn what_stands_behind_its_end_handed_on(
         &mut self,
-        opened: &OpenedStretches,
+        opened: &OpenedInOrder,
     ) -> Result<Flow, ScanFailure> {
         if !self.asks_for_what_the_reference_passes_over() {
             return Ok(Flow::Continue);
@@ -3296,15 +3311,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some((arrival, kind)) = arrival_beyond_the_reference(part.role)
             && self.content == Content::Required
         {
-            let windows = windows_a_part_names(&part.bytes);
-            let memory = self.regenerated_reading.clone();
-            self.current_mut()
-                .a_part_waits_in(windows.as_slice(), &memory);
+            let lies_in = windows_a_part_names(&part.bytes);
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(arrival, kind, bytes, None, places.begins, places.read_from);
+            return self.left_waiting(FoundBeyondTheReference {
+                arrival,
+                kind,
+                bytes,
+                held: None,
+                begins: places.begins,
+                read_from: places.read_from,
+                lies_in,
+            });
         }
         if let Some(refused) =
             self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
@@ -4057,7 +4077,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn note_what_nothing_opened(&mut self, stretches: OpenedStretches) -> Result<(), ScanFailure> {
+    fn note_what_nothing_opened(&mut self, stretches: OpenedInOrder) -> Result<(), ScanFailure> {
         if !self.content_left_unscanned_matters() || self.current().trusted_by_its_signature {
             return Ok(());
         }
@@ -5732,6 +5752,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         .map(|(_, indicator)| (DetectedName::LeftUnlisted, indicator));
         for (name, indicator) in listed.chain(left_unlisted) {
             if self.alert(name, indicator)? == Flow::Abort {
+                if outcomes.unlisted.strong {
+                    self.results.something_found_no_room();
+                }
                 return Ok(Flow::Abort);
             }
         }
@@ -6059,7 +6082,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             || self
                 .results
                 .limits()
-                .iter()
                 .any(|event| !event.declined_trust_only && leaves_content_unread(event.limit));
         if !nothing_else_decides || !content_left_unread {
             return Ok(());

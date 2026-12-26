@@ -32,7 +32,7 @@ pub struct Reported {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MadeOrder(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
@@ -45,14 +45,6 @@ pub enum OmittedContent {
     Required,
     Extra,
     Listing,
-}
-
-impl LimitEvent {
-    pub(crate) fn tells_the_same_as(&self, other: &Self) -> bool {
-        self.limit == other.limit
-            && self.declined_trust_only == other.declined_trust_only
-            && self.omitted == other.omitted
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -17,9 +17,12 @@ use debar_scan::{
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
+const MATCHED_AGAIN: SignatureGroup = SignatureGroup(1);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const ARCHIVE_MARK: &[u8] = b"ARCHIVEMARK";
 const RESCANNED: &[u8] = b"RESCANNEDBODY";
+const BEHIND_THE_LAST_MARK: &[u8] = b"ONLYBEHINDTHELASTMARK";
+const IN_THE_LAST_ARCHIVE: &str = "Test.In-The-Last-Archive";
 const SIGNATURES_OF_EACH_INDICATOR: usize = 40;
 const RESCANNING_SIGNATURES: usize = 200;
 
@@ -38,19 +41,26 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtA
     builder.describe_object_kind(
         kind,
         KindDescription {
-            format_name: "kind".to_owned(),
-            groups: vec![GENERIC],
-            recognition: RecognitionRank::default(),
-            own_bytes: OwnBytes::Matched {
-                as_kind: None,
-                recognising_types: true,
-            },
-            matched_again_as: None,
-            found_in_full_scan_retypes: Vec::new(),
             found_at_an_offset: found,
-            executable: false,
+            ..matched_in(GENERIC)
         },
     );
+}
+
+fn matched_in(group: SignatureGroup) -> KindDescription {
+    KindDescription {
+        format_name: "kind".to_owned(),
+        groups: vec![group],
+        recognition: RecognitionRank::default(),
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types: true,
+        },
+        matched_again_as: None,
+        found_in_full_scan_retypes: Vec::new(),
+        found_at_an_offset: None,
+        executable: false,
+    }
 }
 
 fn strong_body(number: usize) -> String {
@@ -118,7 +128,26 @@ fn add_rescans(builder: &mut ImageBuilder) {
     }
 }
 
-fn image(trusted: &[&[u8]]) -> Vec<u8> {
+fn add_a_detection_where_the_last_archive_starts(builder: &mut ImageBuilder) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::FromStart {
+                distance: u32::try_from(ARCHIVE_MARK.len()).unwrap(),
+                shift: 0,
+            },
+            report_rank: 0,
+            pattern: &exactly(BEHIND_THE_LAST_MARK),
+            outcome: PatternOutcome::Detection {
+                name: IN_THE_LAST_ARCHIVE,
+                indicator: Indicator::PotentiallyUnwanted,
+            },
+        })
+        .unwrap();
+}
+
+fn image_builder() -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 16,
@@ -129,14 +158,17 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    for kind in [
-        ObjectKind::Text,
-        ObjectKind::BinaryData,
-        ObjectKind::Rar,
-        ObjectKind::Pdf,
-    ] {
+    for kind in [ObjectKind::Text, ObjectKind::Rar, ObjectKind::Pdf] {
         describe(&mut builder, kind, None);
     }
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            matched_again_as: Some(ObjectKind::Untyped),
+            ..matched_in(GENERIC)
+        },
+    );
+    builder.describe_object_kind(ObjectKind::Untyped, matched_in(MATCHED_AGAIN));
     describe(
         &mut builder,
         ObjectKind::RarSelfExtracting,
@@ -165,6 +197,12 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         .unwrap();
     add_detections(&mut builder);
     add_rescans(&mut builder);
+    add_a_detection_where_the_last_archive_starts(&mut builder);
+    builder
+}
+
+fn image(trusted: &[&[u8]]) -> Vec<u8> {
+    let mut builder = image_builder();
     for object in trusted {
         let need = DigestNeed {
             sha256: true,
@@ -381,4 +419,203 @@ fn an_object_whose_signatures_ask_for_more_rescans_than_fit_is_rescanned_once_as
         (RESCANNING_SIGNATURES, false)
     );
     assert_eq!(rescans_within(Some(0)), (1, true));
+}
+
+#[test]
+fn repeats_leave_room_for_a_name_found_after_them() {
+    const ROOM: u64 = 26_000;
+    let mut parts = vec![mark(); 9];
+    parts.push(mark() + std::str::from_utf8(BEHIND_THE_LAST_MARK).unwrap());
+    parts.extend((0..30).map(unwanted_body));
+
+    let report = scanned(&holding(&parts), Matching::EveryMatch, Some(ROOM));
+
+    assert!(names_its_results_as_not_all_listed(&report));
+    assert!(
+        names(&report).contains(&IN_THE_LAST_ARCHIVE),
+        "{:?}",
+        names(&report)
+    );
+}
+
+#[test]
+fn the_names_listed_take_no_more_than_their_room() {
+    const ROOM: u64 = 20_000;
+    let long_names: Vec<String> = (0..40)
+        .map(|number| format!("Test.{number:04}-{}", "Long".repeat(250)))
+        .collect();
+    let mut builder = image_builder();
+    for (number, name) in long_names.iter().enumerate() {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exactly(format!("LONGNAMED{number:04}").as_bytes()),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    let object = holding(
+        &(0..40)
+            .map(|number| format!("LONGNAMED{number:04}"))
+            .collect::<Vec<_>>(),
+    );
+
+    let report = scanned_against(
+        &builder.finish().unwrap(),
+        &object,
+        Matching::EveryMatch,
+        Some(ROOM),
+    );
+
+    let listed: usize = names(&report).iter().map(|name| name.len()).sum();
+    assert!(listed > 0 && u64::try_from(listed).unwrap() <= ROOM / 2);
+    assert!(names_its_results_as_not_all_listed(&report));
+}
+
+fn told_after_others(number: usize) -> String {
+    format!("TOLDAFTEROTHERS{number:04}")
+}
+
+#[test]
+fn a_first_match_that_is_not_the_one_told_without_a_bound_names_the_results() {
+    let mut builder = image_builder();
+    for number in 0..SIGNATURES_OF_EACH_INDICATOR {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 1,
+                pattern: &exactly(told_after_others(number).as_bytes()),
+                outcome: PatternOutcome::Detection {
+                    name: &format!("Test.Told-After-Others-{number}"),
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    let mut parts: Vec<String> = (0..SIGNATURES_OF_EACH_INDICATOR)
+        .map(told_after_others)
+        .collect();
+    parts.push(strong_body(0));
+    let object = holding(&parts);
+    let image = builder.finish().unwrap();
+    let scanned = |room| scanned_against(&image, &object, Matching::FirstMatch, room);
+    let whole = scanned(None);
+    let mut another_was_told = 0;
+
+    for room in (0..4_000).step_by(20) {
+        let report = scanned(Some(room));
+
+        assert_eq!(report.verdict, Verdict::StrongIndicator, "within {room}");
+        if names(&report) != names(&whole) {
+            assert!(
+                names_its_results_as_not_all_listed(&report),
+                "within {room}: {:?}",
+                names(&report)
+            );
+            another_was_told += usize::from(!report.reported.is_empty());
+        }
+    }
+
+    assert!(!names_its_results_as_not_all_listed(&whole));
+    assert!(another_was_told > 0);
+}
+
+#[test]
+fn rescans_left_out_beside_a_detection_that_is_listed_name_the_results() {
+    const ROOM_FOR_A_DETECTION_AND_SOME_RESCANS: u64 = 8_000;
+    let object = holding(&[String::from_utf8(RESCANNED.to_vec()).unwrap()]);
+
+    let whole = scanned(&object, Matching::FirstMatch, None);
+    let within = scanned(
+        &object,
+        Matching::FirstMatch,
+        Some(ROOM_FOR_A_DETECTION_AND_SOME_RESCANS),
+    );
+
+    assert_eq!(whole.reported.len(), 1);
+    assert_eq!(within.reported, whole.reported);
+    assert!(names_its_results_as_not_all_listed(&within));
+}
+
+fn least_room_that_lists(names_told: usize, image: &[u8], parts: &[String]) -> u64 {
+    let object = holding(parts);
+    (0..60_000)
+        .step_by(200)
+        .find(|room| {
+            let report = scanned_against(image, &object, Matching::EveryMatch, Some(*room));
+            let distinct: BTreeSet<&str> = names(&report)
+                .into_iter()
+                .filter(|name| name.starts_with("Test.Unwanted"))
+                .collect();
+            distinct.len() == names_told
+        })
+        .unwrap()
+}
+
+#[test]
+fn what_signatures_ask_for_takes_of_the_room_for_the_names_listed_meanwhile() {
+    let image = image(&[]);
+    let mut parts: Vec<String> = (0..SIGNATURES_OF_EACH_INDICATOR)
+        .map(unwanted_body)
+        .collect();
+    let without_rescans = least_room_that_lists(SIGNATURES_OF_EACH_INDICATOR, &image, &parts);
+    parts.push(String::from_utf8(RESCANNED.to_vec()).unwrap());
+
+    let beside_rescans = least_room_that_lists(SIGNATURES_OF_EACH_INDICATOR, &image, &parts);
+
+    assert!(
+        beside_rescans > without_rescans + 1_000,
+        "{beside_rescans} and {without_rescans}"
+    );
+}
+
+#[test]
+fn what_one_pass_keeps_for_another_takes_of_the_room_for_the_names_listed_meanwhile() {
+    const KEPT: usize = 60;
+    let mut builder = image_builder();
+    let kept_body = |number| format!("KEPTBODY{number:04}");
+    let second_body = |number| format!("SECONDPASS{number:04}");
+    let signatures = (0..KEPT)
+        .map(|number| (GENERIC, kept_body(number), Indicator::Weak))
+        .chain((0..SIGNATURES_OF_EACH_INDICATOR).map(|number| {
+            (
+                MATCHED_AGAIN,
+                second_body(number),
+                Indicator::PotentiallyUnwanted,
+            )
+        }));
+    for (group, body, indicator) in signatures {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exactly(body.as_bytes()),
+                outcome: PatternOutcome::Detection {
+                    name: &format!("Test.Unwanted-{body}"),
+                    indicator,
+                },
+            })
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let mut parts: Vec<String> = (0..SIGNATURES_OF_EACH_INDICATOR).map(second_body).collect();
+    let nothing_kept = least_room_that_lists(SIGNATURES_OF_EACH_INDICATOR, &image, &parts);
+    parts.extend((0..KEPT).map(kept_body));
+
+    let beside_what_is_kept = least_room_that_lists(SIGNATURES_OF_EACH_INDICATOR, &image, &parts);
+
+    assert!(
+        beside_what_is_kept > nothing_kept + 1_000,
+        "{beside_what_is_kept} and {nothing_kept}"
+    );
 }

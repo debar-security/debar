@@ -5,6 +5,7 @@ use debar_platform::terminal::acted_on_by_a_terminal;
 
 use crate::detection_name::DetectionName;
 use crate::evidence::{Alerting, Repeats};
+use crate::limits_reached::{LIMIT_REACHED_BYTES, LimitsReached};
 use crate::not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::report::{LayerId, LimitEvent, MadeOrder, ObjectFact, OmittedContent, Reported};
@@ -24,7 +25,7 @@ const ESCAPED_TERMINAL_CHARACTER_BYTES: u64 = 12;
 const ESCAPED_QUOTE_OR_BACKSLASH_BYTES: u64 = 2;
 const FINDING_IN_THE_RESULT_BYTES: u64 = 512;
 const LIMIT_LISTED_BYTES: u64 =
-    ROOM_A_GROWN_LIST_TAKES * widened(size_of::<LimitEvent>()) + FINDING_IN_THE_RESULT_BYTES;
+    LIMIT_REACHED_BYTES + BESIDE_AN_ALLOCATION_BYTES + FINDING_IN_THE_RESULT_BYTES;
 const NOT_SCANNED_LISTED_BYTES: u64 =
     ROOM_A_GROWN_LIST_TAKES * widened(size_of::<ContentNotScanned>()) + FINDING_IN_THE_RESULT_BYTES;
 const NAMED_ONCE_WHILE_WRITTEN_BYTES: u64 = ROOM_A_GROWN_LIST_TAKES * widened(size_of::<&str>());
@@ -70,7 +71,7 @@ pub(crate) struct ResultsHeld {
     potentially_unwanted: Vec<Reported>,
     names: BTreeSet<DetectionName>,
     made_since_the_pass: BTreeMap<LayerId, MadeSinceThePass>,
-    limits: Vec<LimitEvent>,
+    limits: LimitsReached,
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
     some_content_was_not_scanned: bool,
@@ -102,7 +103,7 @@ impl ResultsHeld {
             potentially_unwanted: Vec::new(),
             names: BTreeSet::new(),
             made_since_the_pass: BTreeMap::new(),
-            limits: Vec::new(),
+            limits: LimitsReached::default(),
             facts: Vec::new(),
             not_scanned: Vec::new(),
             some_content_was_not_scanned: false,
@@ -123,8 +124,8 @@ impl ResultsHeld {
         room.grown_by(bytes).then_some(room)
     }
 
-    pub(crate) const fn limits(&self) -> &[LimitEvent] {
-        self.limits.as_slice()
+    pub(crate) const fn limits(&self) -> &LimitsReached {
+        &self.limits
     }
 
     pub(crate) const fn some_content_was_not_scanned(&self) -> bool {
@@ -297,18 +298,14 @@ impl ResultsHeld {
     }
 
     pub(crate) fn list_a_limit(&mut self, reached: LimitEvent) {
-        let mut first_of_its_kind = true;
-        for listed in &self.limits {
-            if *listed == reached {
-                return;
-            }
-            first_of_its_kind &= !listed.tells_the_same_as(&reached);
+        if self.limits.holds(reached) {
+            return;
         }
-        let has_room = first_of_its_kind
+        let has_room = !self.limits.holds_one_telling_the_same_as(reached)
             || (self.a_repeat_has_room(LIMIT_LISTED_BYTES)
                 && self.room.grown_by(LIMIT_LISTED_BYTES));
         if has_room {
-            self.limits.push(reached);
+            self.limits.add(reached);
         } else {
             self.some_found_no_room = true;
         }
@@ -354,7 +351,7 @@ impl ResultsHeld {
     }
 
     pub(crate) fn told(self) -> Results {
-        let mut limits = self.limits;
+        let mut limits = self.limits.in_the_order_reached();
         if self.some_found_no_room {
             limits.push(LimitEvent {
                 limit: Limit::ResultsMemory,
@@ -388,4 +385,41 @@ fn name_bytes(name: &str) -> u64 {
         .saturating_add(2 * NAME_IN_A_SET_BYTES)
         .saturating_add(NAMED_ONCE_WHILE_WRITTEN_BYTES)
         .saturating_add(PLACES_OF_THE_WRITTEN_RESULT.saturating_mul(written))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LAYER: LayerId = LayerId(3);
+    const NAME: &str = "Test.Section";
+
+    fn told_again(results: &mut ResultsHeld) {
+        let at = MadeAt {
+            layer: LAYER,
+            object: LAYER,
+            made: MadeOrder(0),
+        };
+        results.list_a_detection(NAME, Alerting::Strong, Repeats::OnceUntilTheNextPass, at);
+    }
+
+    #[test]
+    fn a_name_told_once_in_a_pass_is_told_again_in_the_next_and_its_room_is_given_back() {
+        const ROOM: u64 = 10_000;
+        let mut results = ResultsHeld::within(Some(ROOM), Matching::EveryMatch);
+
+        told_again(&mut results);
+        told_again(&mut results);
+        assert_eq!(results.strong.len(), 1);
+
+        let while_the_name_is_held = results.room_left().unwrap();
+        results.next_pass_of(LAYER);
+        assert_eq!(
+            results.room_left().unwrap(),
+            while_the_name_is_held.saturating_add(NAME_IN_A_SET_BYTES)
+        );
+
+        told_again(&mut results);
+        assert_eq!(results.strong.len(), 2);
+    }
 }

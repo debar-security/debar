@@ -6338,8 +6338,9 @@ const ICONS_OF_THE_PROGRAM: usize = 60;
 const ROOM_FOR_THE_DETECTIONS_AND_NOT_THE_ICONS: &str = "8KiB";
 
 #[test]
-fn memory_results_bounds_what_one_scan_lists_and_never_its_verdict() {
-    const REQUIREMENT: &str = "memory.results Bounds What One Scan Lists And Never Its Verdict";
+fn memory_results_bounds_what_one_scan_lists_and_never_turns_a_detection_into_clean() {
+    const REQUIREMENT: &str =
+        "memory.results Bounds What One Scan Lists And Never Turns A Detection Into Clean";
     const SIGNATURES: usize = 30;
     const MEMBERS: usize = 8;
     const ROOM_FOR_EVERY_NAME: &str = "40KiB";
@@ -6471,9 +6472,12 @@ fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
         .unwrap()
         .icons
         .swap_remove(0);
-    for outcome in [
-        LogicalOutcome::Detection,
-        LogicalOutcome::RunProgram(SignatureProgramId(0)),
+    for (outcome, verdict_with_room) in [
+        (LogicalOutcome::Detection, Verdict::StrongIndicator),
+        (
+            LogicalOutcome::RunProgram(SignatureProgramId(0)),
+            Verdict::NothingFound,
+        ),
     ] {
         let image = icon_image_with(icon_signature_of(&icon), b"G1", outcome, None, &[]);
         let image = Image::open(&image).unwrap();
@@ -6503,6 +6507,7 @@ fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
             Verdict::NotWhollyScanned,
             "{requirement}"
         );
+        assert_eq!(with_room.verdict, verdict_with_room, "{requirement}");
         assert!(!named(&with_room), "{requirement}: {with_room:?}");
         assert!(!names_the_results_bound(&with_room), "{requirement}");
     }

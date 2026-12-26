@@ -12,6 +12,7 @@ mod finds_kept;
 mod format_modules;
 mod layers;
 mod ledger;
+mod limits_reached;
 mod matched_content;
 mod names_held_back;
 mod not_scanned;

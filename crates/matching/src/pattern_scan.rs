@@ -1810,6 +1810,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     found: Vec<Found>,
     room_for_finds: RoomForFinds,
     unlisted: DetectionsLeftUnlisted,
+    first_strong_left_unlisted: Option<ReportOrder>,
     matched_before: Vec<(usize, LogicalFindings)>,
     types_found: TypesFound,
     types_found_at_every_offset: bool,
@@ -1991,6 +1992,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             found,
             room_for_finds,
             unlisted: DetectionsLeftUnlisted::default(),
+            first_strong_left_unlisted: None,
             matched_before: logical_before,
             types_found: TypesFound::for_settings(request.selection.kind(), &request.settings),
             types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
@@ -2287,6 +2289,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         for found in &self.found {
             detections.push(found.detection);
             if found.detection.indicator == Indicator::Strong && !self.settings.every_match {
+                self.unlisted.strong = self
+                    .first_strong_left_unlisted
+                    .is_some_and(|unlisted| unlisted < found.order);
                 break;
             }
         }
@@ -4082,6 +4087,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .takes_a_detection(HELD_PER_SIGNATURE_FOUND)
                 {
                     self.unlisted.note(indicator);
+                    if indicator == Indicator::Strong {
+                        self.first_strong_left_unlisted = Some(
+                            self.first_strong_left_unlisted
+                                .map_or(order, |earlier| earlier.min(order)),
+                        );
+                    }
                     return Ok(());
                 }
                 self.found.push(Found {
