@@ -11,12 +11,12 @@ use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
     where_certificates_at_the_end_start,
 };
+use crate::gaps::{Gaps, holds_unlike_bytes, what_follows};
 use crate::install_shield::cabinet_sets::a_file_hides_behind_the_tables;
 use crate::install_shield::cabinet_tables::{CabinetTables, Generation};
 use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, TablesRead, Volume};
 use crate::install_shield::chunks::{ChunkInflater, SetFile};
 use crate::install_shield::encoded_files::is_opened_by_the_reference_at;
-use crate::install_shield::gaps::{Gaps, holds_unlike_bytes, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
@@ -112,7 +112,7 @@ fn where_the_reference_reads_records(layout: &PackingLayout, length: u64) -> Opt
 
 enum Step<'o> {
     Records(Records<'o>),
-    SetFiles(Items<'o>, Box<ChunkInflater<'o>>),
+    SetFiles(Items<'o>),
     TheHeaderWhole,
     CabinetsWhole { next: usize },
     TheWholeChainByTheFormat,
@@ -176,7 +176,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                         None => None,
                     }
                 }
-                Step::SetFiles(..) => self.next_file_of_the_set(context)?,
+                Step::SetFiles(_) => self.next_file_of_the_set(context)?,
                 Step::TheHeaderWhole => {
                     self.step = Step::CabinetsWhole { next: 0 };
                     self.data_of_the_record = self.header.and_then(of_a_set);
@@ -317,7 +317,7 @@ impl<'o> Carried<'o> {
         self.left_to_the_format |=
             Generation::of_the_version(items.version()) == Generation::PointedAt;
         self.cabinets.put_in_order_of_their_numbers();
-        self.step = Step::SetFiles(items, Box::new(ChunkInflater::of(self.object.clone())));
+        self.step = Step::SetFiles(items);
         self.position = 0;
         Ok(())
     }
@@ -354,7 +354,7 @@ impl<'o> Carried<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let Step::SetFiles(items, inflater) = &mut self.step else {
+        let Step::SetFiles(items) = &mut self.step else {
             return Ok(None);
         };
         let item = items.next(&self.cabinets)?;
@@ -400,6 +400,7 @@ impl<'o> Carried<'o> {
             return Ok(None);
         }
         let mut production = context.produce()?;
+        let mut inflater = ChunkInflater::of(self.object.clone());
         match inflater.set_file(data, production.as_mut(), context)? {
             SetFile::Whole => {}
             SetFile::Failed => {

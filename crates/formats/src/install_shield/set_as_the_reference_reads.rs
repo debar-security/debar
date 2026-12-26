@@ -2,10 +2,10 @@ use debar_platform::input::InputError;
 
 use crate::install_shield::cabinet_tables::NAME_AT_IN_A_RECORD;
 use crate::install_shield::kept_cabinets::KeptCabinets;
-use crate::install_shield::read_ahead::ReadAhead;
 use crate::little_endian::Fields;
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::read_ahead::ReadAhead;
 
 const HEADER_BYTES: u64 = 16;
 const MAGIC: u32 = 0x2863_5349;

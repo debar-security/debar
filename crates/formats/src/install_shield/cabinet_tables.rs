@@ -1,9 +1,9 @@
 use debar_platform::input::InputError;
 
-use crate::install_shield::read_ahead::ReadAhead;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::read_ahead::ReadAhead;
 
 pub const CABINET_MARK: &[u8] = b"ISc(";
 pub const COMMON_HEADER_BYTES: u64 = 20;
@@ -25,7 +25,8 @@ pub const NAME_AT_IN_A_RECORD: usize = 58;
 const POINTER_BYTES: u64 = 4;
 const POINTED_AT_BYTES: u64 = 0x3a;
 const RECORD_BYTES: u64 = 0x57;
-const READ_AT_ONCE: u64 = 8192;
+const POINTERS_READ_AT_ONCE: u64 = 2048;
+const RECORDS_READ_AT_ONCE: u64 = 4096;
 const UNITS_FOR_A_FILE: u64 = 24;
 const SPLIT: u16 = 1;
 const SCRAMBLED: u16 = 2;
@@ -229,7 +230,7 @@ impl<'o> CabinetTables<'o> {
         object: &Object<'o>,
         header: ObjectWindow,
     ) -> Result<Option<Self>, InputError> {
-        let mut records = ReadAhead::of(object.clone(), READ_AT_ONCE);
+        let mut records = ReadAhead::of(object.clone(), RECORDS_READ_AT_ONCE);
         if header.length < COMMON_HEADER_BYTES {
             return Ok(None);
         }
@@ -265,7 +266,7 @@ impl<'o> CabinetTables<'o> {
         };
         let count = fields.u32_at(FILE_COUNT_AT);
         Ok(Some(Self {
-            pointers: ReadAhead::of(object.clone(), READ_AT_ONCE),
+            pointers: ReadAhead::of(object.clone(), POINTERS_READ_AT_ONCE),
             linked: ReadAhead::of(object.clone(), RECORD_BYTES),
             records,
             header,

@@ -49,7 +49,9 @@ impl FormatModule for BinHexFiles {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(match context.content_being_scanned() {
-            ContentBeingScanned::Required => Box::new(StreamAsTheReferenceReads::opened(object)?),
+            ContentBeingScanned::Required => {
+                Box::new(StreamAsTheReferenceReads::opened(object, context)?)
+            }
             ContentBeingScanned::Extra => {
                 Box::new(StreamsAsTheFormatDefines::opened(object, context)?)
             }

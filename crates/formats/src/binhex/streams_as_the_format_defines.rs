@@ -16,7 +16,7 @@ use crate::module::{
 };
 use crate::object::Object;
 
-const DECODED_AT_ONCE: usize = 4096;
+const DECODED_AT_ONCE: usize = 2048;
 const UNITS_FOR_AN_OPENING_TRIED: u64 = 27;
 const UNITS_FOR_A_STREAM_WITHOUT_A_HEADER: u64 = 60;
 
@@ -271,7 +271,7 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
                 Reading::AsTheFormatDefines,
             ),
             starts_at,
-            block: Vec::new(),
+            block: Vec::with_capacity(DECODED_AT_ONCE.saturating_add(usize::from(u8::MAX))),
             stopped: Stop::EnoughDecoded,
         };
         self.object

@@ -1,13 +1,14 @@
 use debar_platform::input::InputError;
 
 use crate::install_shield::cabinet_tables::starts_like_a_cabinet;
-use crate::install_shield::read_ahead::ReadAhead;
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::read_ahead::ReadAhead;
 
 const STRINGS: usize = 4;
 const STRING_LOOKED_FOR_WITHIN: usize = 2048;
-const READ_AT_ONCE: u64 = 8192;
+const READ_AT_ONCE: u64 = 4096;
+const READ_FOR_LONG_STRINGS: u64 = 8192;
 const UNITS_FOR_A_RECORD: u64 = 16;
 const STRING_BYTES_FOR_A_UNIT: usize = 2;
 const NUMBERED_NAME_STARTS: &[u8] = b"data";
@@ -221,9 +222,12 @@ impl<'o> Records<'o> {
             return Ok(None);
         }
         let mut looked = strings_in(self.ahead.as_much_as_is_held(at));
-        if looked.is_err() {
-            self.charge_looking_at(looked.map_or_else(|scanned| scanned, |_| 0))?;
-            self.ahead.refill(at)?;
+        for read in [READ_AT_ONCE, READ_FOR_LONG_STRINGS] {
+            let Err(scanned) = looked else {
+                break;
+            };
+            self.charge_looking_at(scanned)?;
+            self.ahead.refill_with(read, at)?;
             looked = strings_in(self.ahead.as_much_as_is_held(at));
         }
         let strings = match looked {
@@ -265,7 +269,7 @@ impl<'o> Records<'o> {
                 LooksLike::AFileWithAPath
             };
         self.next_at = at.saturating_add(end);
-        Ok(Some(Record {
+        let record = Record {
             named_as: named_as(&name),
             name_is_plain: is_plain(&name),
             looks_like,
@@ -279,7 +283,9 @@ impl<'o> Records<'o> {
                 offset: at.saturating_add(strings_length),
                 length,
             },
-        }))
+        };
+        self.ahead.let_go_of_more_than_it_reads_at_once();
+        Ok(Some(record))
     }
 }
 

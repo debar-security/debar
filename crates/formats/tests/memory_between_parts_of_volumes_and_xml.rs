@@ -25,6 +25,9 @@ mod prefix_code_lengths;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
+#[path = "modules/walked_between_parts.rs"]
+#[allow(dead_code)]
+mod walked_between_parts;
 #[path = "../../../acceptance/src/xar_archive.rs"]
 #[allow(dead_code)]
 mod xar_archive;
@@ -35,24 +38,13 @@ mod xml_document;
 #[allow(dead_code)]
 mod xz_files;
 
-use std::alloc::System;
-use std::cell::Cell;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
-use cap::Cap;
 use debar_formats::{
-    BoundedMemory, ByteStore, CharacterReferences, ContextOfTheObject,
-    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, EXCEL_XML_DOCUMENTS, FormatModule,
-    HANGUL_XML_DOCUMENTS, HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, ModuleContext, ModuleOutput,
-    Object, PartBytes, PartOutcome, ProducedBytesHeld, Production, Reached, Regenerable, Room,
-    Settlement, StoreError, StoreFault, UDF_IMAGES, WORD_XML_DOCUMENTS, WorkBeyondTheReference,
-    XAR_ARCHIVES, XML_DATA_PACKAGES, links_in,
+    BoundedMemory, CharacterReferences, EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS,
+    HFS_PLUS_VOLUMES, ISO_9660_IMAGES, Limit, UDF_IMAGES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
+    XML_DATA_PACKAGES, links_in,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
 use hfs_plus_volume::{
     File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
     hfs_plus_volume,
@@ -60,308 +52,17 @@ use hfs_plus_volume::{
 use iso_9660_image::{OrderOnTheDisc, a_disc_of};
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use udf_image::{Form, UdfFile, UdfNode, Volume, udf_image};
+use walked_between_parts::{
+    ALLOCATOR, HELD_OUTSIDE_EVERY_BOUND, Module, PartSeen, Walked, measured_alone, walked_within,
+};
 use xml_document::{LANGUAGES, Language, base64};
 
-#[global_allocator]
-static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
-static MEASURED_ALONE: Mutex<()> = Mutex::new(());
-
-const HELD_OUTSIDE_EVERY_BOUND: usize = 4096;
 const DEFAULT_READING: u64 = 40 * 1024 * 1024;
 const DEFAULT_EXTRA_CONTENT: u64 = 4 * 1024 * 1024;
 const LEVELS_NESTED: u64 = 17;
 const NO_ROOM: Limit = Limit::RegeneratedReadingMemory;
-const MOST_PARTS: usize = 50_000;
-const MOST_LIMITS: usize = 64;
 const MARK_OF_A_DISC: Option<u64> = Some(32_768);
 const LINKS_ARE_SOUGHT_IN: usize = 100 * 1024;
-
-struct KeepingStore(Rc<Cell<usize>>);
-
-struct Kept {
-    bytes: Vec<u8>,
-    held: Rc<Cell<usize>>,
-}
-
-const HELD_FOR_A_UNIT: usize = size_of::<Kept>() + 2 * size_of::<usize>();
-
-impl ByteStore for KeepingStore {
-    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        Ok(Box::new(Kept {
-            bytes: Vec::new(),
-            held: self.0.clone(),
-        }))
-    }
-
-    fn memory_it_can_give_back(&self) -> u64 {
-        0
-    }
-
-    fn give_back_memory(&self, _bytes: u64) {}
-}
-
-impl Production for Kept {
-    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn length(&self) -> u64 {
-        self.bytes.as_slice().length()
-    }
-
-    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.bytes.as_slice().read_at(offset, into)
-    }
-
-    fn kept_whole(&self) -> Result<(), &StoreFault> {
-        Ok(())
-    }
-
-    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
-        let bytes = self.bytes.into_boxed_slice().into_vec();
-        self.held
-            .set(self.held.get() + bytes.capacity() + HELD_FOR_A_UNIT);
-        Rc::new(KeptUnit {
-            bytes,
-            held: self.held,
-        })
-    }
-}
-
-struct KeptUnit {
-    bytes: Vec<u8>,
-    held: Rc<Cell<usize>>,
-}
-
-impl Drop for KeptUnit {
-    fn drop(&mut self) {
-        self.held
-            .set(self.held.get() - self.bytes.capacity() - HELD_FOR_A_UNIT);
-    }
-}
-
-impl ObjectBytes for KeptUnit {
-    fn length(&self) -> u64 {
-        self.bytes.as_slice().length()
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.bytes.as_slice().read_at(offset, into)
-    }
-}
-
-struct Beyond(WorkMeter);
-
-impl WorkBeyondTheReference for Beyond {
-    fn meter(&self) -> WorkMeter {
-        self.0.clone()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct PartSeen {
-    length: usize,
-    digest: u64,
-}
-
-impl PartSeen {
-    fn of(bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        Self {
-            length: bytes.len(),
-            digest: hasher.finish(),
-        }
-    }
-}
-
-type Module = (&'static dyn FormatModule, ObjectKind, Option<u64>);
-
-struct Walked {
-    most_uncharged: usize,
-    most_charged_to_the_reading: u64,
-    most_charged_to_the_extra: u64,
-    parts: Vec<PartSeen>,
-    limits: Vec<Limit>,
-    most_state_beyond_what_was_stated: usize,
-}
-
-impl Walked {
-    fn named(&mut self, refusals: Vec<Reached>) {
-        for refusal in refusals {
-            let limit = match refusal {
-                Reached::Alerting(limit)
-                | Reached::Silently(limit)
-                | Reached::CuttingShort(limit)
-                | Reached::BeyondTheReference(limit)
-                | Reached::ByTheReferenceAlone(limit)
-                | Reached::DecliningTrust(limit) => limit,
-            };
-            if !self.limits.contains(&limit) {
-                self.limits.push(limit);
-            }
-        }
-    }
-
-    fn holds_only_what_it_charges(&self, name: &str) {
-        assert!(
-            self.most_uncharged <= HELD_OUTSIDE_EVERY_BOUND,
-            "{name}: {} bytes held between two parts are in no bound",
-            self.most_uncharged,
-        );
-        assert_eq!(self.most_state_beyond_what_was_stated, 0, "{name}");
-    }
-
-    fn holds(&self, contents: &[u8]) -> bool {
-        self.parts.contains(&PartSeen::of(contents))
-    }
-}
-
-fn measured_alone() -> MutexGuard<'static, ()> {
-    MEASURED_ALONE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-fn opened_alone(kind: ObjectKind) -> ContextOfTheObject {
-    ContextOfTheObject {
-        room: Room {
-            scan_time_spent: false,
-            largest_file: None,
-            scan_bytes_left: None,
-            files_left: None,
-        },
-        room_to_produce: u64::MAX,
-        most_files: None,
-        deepest_level: 16,
-        most_decoded_script_bytes: None,
-        largest_page_normalised: None,
-        largest_page_without_tags: None,
-        largest_text_normalised: None,
-        largest_vba_module: None,
-        deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-        largest_decoder_history: 1 << 30,
-        found_inside_another: false,
-        facts_wanted: false,
-        records_wanted: false,
-        current_kind: kind,
-        text_normalised_in_pieces_of: None,
-    }
-}
-
-fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
-    let unread = ALLOCATOR.allocated();
-    let half = part.length() / 2;
-    let mut some = [0u8; 16];
-    let wanted = usize::try_from(part.length() - half)
-        .unwrap()
-        .min(some.len());
-    part.read_at(half, &mut some[..wanted]).unwrap();
-    let state = ALLOCATOR.allocated().saturating_sub(unread);
-    state.saturating_sub(usize::try_from(part.most_reading_state_bytes()).unwrap())
-}
-
-fn walked_within(module: Module, file: Vec<u8>, most: Option<u64>) -> Walked {
-    walked_within_apart(module, file, most, most)
-}
-
-fn walked_within_apart(
-    (module, kind, mark): Module,
-    file: Vec<u8>,
-    most_reading: Option<u64>,
-    most_extra: Option<u64>,
-) -> Walked {
-    let work = WorkMeter::unlimited();
-    let beyond = Beyond(WorkMeter::unlimited());
-    let kept = Rc::new(Cell::new(0));
-    let store = KeepingStore(kept.clone());
-    let decoders = DecoderHistoryHeld::default();
-    let reading = BoundedMemory::bounded_by(most_reading);
-    let extra = BoundedMemory::bounded_by(most_extra);
-    let held = ProducedBytesHeld::default();
-    let context = |last_part: Option<PartOutcome>| {
-        ModuleContext::new(
-            opened_alone(kind),
-            last_part,
-            work.clone(),
-            &held,
-            &decoders,
-            &reading,
-        )
-        .keeping_produced_bytes_in(&store)
-        .keeping_bytes_beyond_the_reference_in(&store)
-        .reading_beyond_the_reference_within(extra.clone())
-        .metering_work_beyond_the_reference_by(&beyond)
-    };
-    let stored = file.clone();
-    let mut object = Object::held(file, work.clone());
-    object.note_the_mark_it_was_recognised_by(mark);
-    let mut walked = Walked {
-        most_uncharged: 0,
-        most_charged_to_the_reading: 0,
-        most_charged_to_the_extra: 0,
-        parts: Vec::with_capacity(MOST_PARTS),
-        limits: Vec::with_capacity(MOST_LIMITS),
-        most_state_beyond_what_was_stated: 0,
-    };
-    let before = ALLOCATOR.allocated();
-    let mut opening = context(None);
-    let mut source = module.open(object, &mut opening).unwrap();
-    walked.named(opening.into_refusals());
-    loop {
-        let last_part = (!walked.parts.is_empty()).then_some(PartOutcome::Scanned);
-        let mut asked = context(last_part);
-        let output = source.next(&mut asked).unwrap();
-        walked.named(asked.into_refusals());
-        let charged = reading.held() + decoders.bytes() + held.bytes() + extra.held();
-        let accounted = before + usize::try_from(charged).unwrap() + kept.get();
-        let live = ALLOCATOR.allocated();
-        let part = match output {
-            None => break,
-            Some(
-                ModuleOutput::Part(part)
-                | ModuleOutput::Settling {
-                    settlement: Settlement::Part(part),
-                    ..
-                },
-            ) => part,
-            Some(_) => continue,
-        };
-        walked.most_uncharged = walked.most_uncharged.max(live.saturating_sub(accounted));
-        walked.most_charged_to_the_reading = walked.most_charged_to_the_reading.max(reading.held());
-        walked.most_charged_to_the_extra = walked.most_charged_to_the_extra.max(extra.held());
-        walked.parts.push(match part.bytes {
-            PartBytes::Window { offset, length } => {
-                let start = usize::try_from(offset).unwrap();
-                let end = start + usize::try_from(length).unwrap();
-                PartSeen::of(&stored[start..end])
-            }
-            PartBytes::Produced(bytes) => PartSeen::of(&bytes),
-            PartBytes::HeldElsewhere {
-                bytes,
-                offset,
-                length,
-            } => seen_in(&*bytes, offset, length),
-            PartBytes::Regenerable(part) => {
-                walked.most_state_beyond_what_was_stated = walked
-                    .most_state_beyond_what_was_stated
-                    .max(state_beyond_what_is_stated(&*part));
-                seen_in(&*part, 0, part.length())
-            }
-            PartBytes::Kept(kept)
-            | PartBytes::Decoded { kept, .. }
-            | PartBytes::KeptCopy { kept, .. } => seen_in(&*kept, 0, kept.length()),
-        });
-    }
-    walked
-}
-
-fn seen_in(bytes: &(impl ObjectBytes + ?Sized), offset: u64, length: u64) -> PartSeen {
-    let mut whole = vec![0u8; usize::try_from(length).unwrap()];
-    bytes.read_at(offset, &mut whole).unwrap();
-    PartSeen::of(&whole)
-}
 
 fn text(name: usize, length: usize) -> Vec<u8> {
     (0u32..)
