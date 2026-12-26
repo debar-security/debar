@@ -85,7 +85,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## A Stream Whose Modules No Text And No Cache Gives Is Named
 
 - A cache that names no module, in a storage holding a stream that neither its `dir` stream nor a cache gave as a module, names `damaged-structure`. It makes no difference that a `dir` stream is there: one that is empty, damaged or names other modules excuses nothing.
-- Where the project's text is itself named as not read, for the names of its modules or for its code page, that one finding stands for its modules too.
+- Where the project's text is itself named as not read, whatever the reason, that one finding stands for its modules too.
 - The project's own streams, `dir`, `_VBA_PROJECT` and those whose names start with `__SRP_`, need no reading as modules.
 
 ## A Project Or Word Document No Storage Leads To Is Named

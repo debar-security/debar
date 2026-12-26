@@ -284,6 +284,7 @@ pub fn project_text_of<'o>(
             ProjectRecords::LeftOutUnder(limit) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             ProjectRecords::Unread(unread) => {
@@ -308,6 +309,7 @@ pub fn project_text_of<'o>(
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             noted => losses = losses.and(noted?).and(sources.losses()),
@@ -418,9 +420,12 @@ fn name_an_unread_project(
 ) {
     let owed = context.content_owed();
     match unread {
-        ProjectUnread::Damaged => context
-            .left_out_under(Limit::DamagedStructure)
-            .settles(owed),
+        ProjectUnread::Damaged => {
+            context
+                .left_out_under(Limit::DamagedStructure)
+                .settles(owed);
+            modules.are_named_unread();
+        }
         ProjectUnread::WithoutUnicodeModuleNames => {
             if context.records_wanted() || context.facts_wanted() {
                 pending.push_back(owed.named_by(Fact::Unsupported(
