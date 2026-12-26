@@ -20,6 +20,17 @@ pub struct CompressedHeader {
     pub uncompressed_header: [u8; 8],
 }
 
+pub fn uncompressed_length(object: &Object<'_>) -> Result<Option<u64>, InputError> {
+    if object.length() < HEADER_BYTES {
+        return Ok(None);
+    }
+    let mut header = [0u8; 8];
+    object.read_at(0, &mut header)?;
+    let [m0, m1, m2, _, l0, l1, l2, l3] = header;
+    Ok(([m0, m1, m2] == UNCOMPRESSED_MAGIC)
+        .then(|| u64::from(u32::from_le_bytes([l0, l1, l2, l3]))))
+}
+
 pub fn compressed_header(object: &Object<'_>) -> Result<Option<CompressedHeader>, InputError> {
     if object.length() < HEADER_BYTES {
         return Ok(None);

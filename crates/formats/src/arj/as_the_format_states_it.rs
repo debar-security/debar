@@ -4,6 +4,7 @@ use crate::arj::header_search::a_header_that_holds_is;
 use crate::arj::headers::{
     Read, Stated, a_header_without_its_size_stands_at, read_as_the_format_states_it,
 };
+use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -29,7 +30,7 @@ impl Place {
 pub enum Stands {
     AnArchive(Stated),
     AMember(Stated),
-    TheEnd,
+    TheEnd { ends_at: u64 },
     Damage,
 }
 
@@ -55,7 +56,7 @@ pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
                 return Ok(damage);
             }
             return Ok(Step {
-                stands: Stands::TheEnd,
+                stands: Stands::TheEnd { ends_at },
                 next,
             });
         }
@@ -77,6 +78,20 @@ pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
             stands: Stands::AMember(stated),
         },
     })
+}
+
+pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    let mut place = Place::THE_START;
+    loop {
+        let step = step_at(archive, place)?;
+        match (step.stands, step.next) {
+            (Stands::Damage, _) | (Stands::AnArchive(_) | Stands::AMember(_), None) => {
+                return Ok(Vec::new());
+            }
+            (Stands::TheEnd { ends_at }, None) => return Ok(vec![ends_at]),
+            (_, Some(next)) => place = next,
+        }
+    }
 }
 
 fn a_header_holds_from(archive: &Object<'_>, from: u64) -> Result<bool, InputError> {

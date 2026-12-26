@@ -38,6 +38,9 @@ pub enum InputError {
         reason: io::Error,
     },
     ChangedWhileScanned(FileChange),
+    LongerThanStated {
+        stated: u64,
+    },
     StateUnreadable {
         reason: io::Error,
     },
@@ -66,6 +69,7 @@ impl InputError {
             | Self::StreamLongerThanAnnounced { .. }
             | Self::Unreadable { .. }
             | Self::ChangedWhileScanned { .. }
+            | Self::LongerThanStated { .. }
             | Self::StateUnreadable { .. }
             | Self::AllowanceSpent { .. }
             | Self::WorkSpent
@@ -143,9 +147,13 @@ impl fmt::Display for InputError {
                 formatter,
                 "the scanned file changed while it was scanned: a part produced from it was {measured} bytes when first read and {produced_again} bytes when produced again"
             ),
+            Self::LongerThanStated { stated } => write!(
+                formatter,
+                "the scanned file holds more than the {stated} bytes it stated when it was opened, and what lies past them was not scanned"
+            ),
             Self::StateUnreadable { reason } => write!(
                 formatter,
-                "cannot read the scanned file's state to check that it is unchanged: {reason}"
+                "cannot check that the scanned file is unchanged and ends at the size it stated: {reason}"
             ),
             Self::BeyondTheEnd {
                 offset,
@@ -231,6 +239,23 @@ impl FileState {
         }
     }
 
+    fn still_so_once<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, InputError>,
+        file: &File,
+    ) -> Result<T, InputError> {
+        let read = read()?;
+        let now = file
+            .metadata()
+            .map_err(|reason| InputError::StateUnreadable { reason })?;
+        match self.first_difference_from(&Self::of(&now)) {
+            Some(part) => Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                part,
+            ))),
+            None => Ok(read),
+        }
+    }
+
     fn first_difference_from(&self, now: &Self) -> Option<PartOfTheFileState> {
         [
             (self.size != now.size, PartOfTheFileState::Size),
@@ -273,7 +298,7 @@ pub trait ObjectBytes {
         None
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
         Ok(())
     }
 }
@@ -331,8 +356,8 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
         T::bytes_in_memory(self)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
-        T::unchanged_since_opened(self)
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
+        T::as_stated_when_opened(self)
     }
 }
 
@@ -349,15 +374,19 @@ impl ObjectBytes for ScannedFile {
         ScannedFile::read_again_at(self, offset, into)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
-        ScannedFile::unchanged_since_opened(self)
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
+        ScannedFile::as_stated_when_opened(self)
     }
 }
 
 pub const LARGEST_STREAM_HELD: u64 = 16 * 1024 * 1024;
 
 enum Content {
-    File { file: File, opened_as: FileState },
+    File {
+        file: File,
+        opened_as: FileState,
+        ends_as_stated: Cell<bool>,
+    },
     HeldStream(Vec<u8>),
 }
 
@@ -459,7 +488,12 @@ impl ScannedFile {
         }
         let (content, length) = if metadata.is_file() {
             let opened_as = FileState::of(&metadata);
-            (Content::File { file, opened_as }, metadata.len())
+            let content = Content::File {
+                file,
+                opened_as,
+                ends_as_stated: Cell::new(false),
+            };
+            (content, metadata.len())
         } else {
             let largest = allowance.min(LARGEST_STREAM_HELD);
             let held = held_stream(&mut file, largest, None, 0)?;
@@ -511,19 +545,33 @@ impl ScannedFile {
         self.bytes_read_again.get()
     }
 
-    pub fn unchanged_since_opened(&self) -> Result<(), InputError> {
-        let Content::File { file, opened_as } = &self.content else {
+    pub fn as_stated_when_opened(&self) -> Result<(), InputError> {
+        let Content::File {
+            file,
+            opened_as,
+            ends_as_stated,
+        } = &self.content
+        else {
             return Ok(());
         };
-        let metadata = file
-            .metadata()
-            .map_err(|reason| InputError::StateUnreadable { reason })?;
-        match opened_as.first_difference_from(&FileState::of(&metadata)) {
-            None => Ok(()),
-            Some(part) => Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
-                part,
-            ))),
+        let ends = opened_as.still_so_once(
+            || Ok(ends_as_stated.get() || self.gives_no_byte_past_its_length(file)?),
+            file,
+        )?;
+        ends_as_stated.set(ends);
+        if ends {
+            Ok(())
+        } else {
+            Err(InputError::LongerThanStated {
+                stated: self.length,
+            })
         }
+    }
+
+    fn gives_no_byte_past_its_length(&self, file: &File) -> Result<bool, InputError> {
+        read_through_interruptions(file, self.length, &mut [0])
+            .map(|read| read == 0)
+            .map_err(|reason| InputError::StateUnreadable { reason })
     }
 
     fn within_the_length(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
@@ -559,7 +607,7 @@ impl ScannedFile {
         let mut filled = 0usize;
         while let Some(unfilled) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let position = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            match file.read_at(unfilled, position) {
+            match read_through_interruptions(file, position, unfilled) {
                 Ok(0) => {
                     return Err(InputError::ChangedWhileScanned(
                         FileChange::EndedBeforeItsLength {
@@ -569,7 +617,6 @@ impl ScannedFile {
                     ));
                 }
                 Ok(read) => filled = filled.saturating_add(read),
-                Err(reason) if reason.kind() == io::ErrorKind::Interrupted => {}
                 Err(reason) => {
                     return Err(InputError::Unreadable {
                         offset: position,
@@ -579,6 +626,15 @@ impl ScannedFile {
             }
         }
         Ok(())
+    }
+}
+
+fn read_through_interruptions(file: &File, position: u64, into: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match file.read_at(into, position) {
+            Err(reason) if reason.kind() == io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
     }
 }
 
@@ -758,12 +814,99 @@ fn length_of(bytes: &[u8]) -> u64 {
 #[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use std::cell::Cell;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write as _};
+    use std::path::Path;
 
     use super::{
-        InputError, MOST_INTERRUPTED_READS_IN_A_ROW, STREAM_READ_CHUNK,
-        exactly_the_announced_bytes, held_stream,
+        Content, FileChange, FileState, InputError, MOST_INTERRUPTED_READS_IN_A_ROW,
+        PartOfTheFileState, STREAM_READ_CHUNK, ScannedFile, exactly_the_announced_bytes,
+        held_stream,
     };
+
+    fn stating(name: &str, contents: &[u8], stated: u64) -> ScannedFile {
+        let directory = std::env::temp_dir().join(format!("debar-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("scanned");
+        std::fs::write(&path, contents).unwrap();
+        let mut file = ScannedFile::open(&path, u64::MAX).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        if let Content::File {
+            file, opened_as, ..
+        } = &mut file.content
+        {
+            *opened_as = FileState::of(&file.metadata().unwrap());
+        }
+        file.length = stated;
+        file
+    }
+
+    #[test]
+    fn a_file_giving_a_byte_past_the_size_it_stated_is_longer_than_stated_whatever_that_size() {
+        for stated in [0, 1, 9] {
+            let file = stating("longer-than-stated", b"0123456789", stated);
+            for _ in 0..2 {
+                assert!(
+                    matches!(
+                        file.as_stated_when_opened(),
+                        Err(InputError::LongerThanStated { stated: named }) if named == stated
+                    ),
+                    "{stated}"
+                );
+            }
+        }
+        let exact = stating("as-long-as-stated", b"0123456789", 10);
+        assert!(exact.as_stated_when_opened().is_ok());
+        assert_eq!(exact.bytes_read(), 0);
+        assert!(stating("empty", b"", 0).as_stated_when_opened().is_ok());
+    }
+
+    #[test]
+    fn a_file_that_grew_is_changed_and_not_longer_than_stated() {
+        let path = std::env::temp_dir().join(format!("debar-grew-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let opened = ScannedFile::open(Path::new(&path), u64::MAX).unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"more")
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            opened.as_stated_when_opened(),
+            Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::Size
+            )))
+        ));
+    }
+
+    #[test]
+    fn a_file_that_grows_after_its_end_was_read_is_changed_and_not_as_stated() {
+        let path = std::env::temp_dir().join(format!("debar-grows-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let opened = ScannedFile::open(&path, u64::MAX).unwrap();
+        let Content::File {
+            file, opened_as, ..
+        } = &opened.content
+        else {
+            panic!("a regular file is not held as a stream");
+        };
+        let ends_then_grows = || {
+            let ends = opened.gives_no_byte_past_its_length(file)?;
+            std::fs::write(&path, b"more").unwrap();
+            Ok(ends)
+        };
+
+        let judged = opened_as.still_so_once(ends_then_grows, file);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            judged,
+            Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::Size
+            )))
+        ));
+    }
 
     const HOLD: u64 = 2 * 64 * 1024 + 1000;
 

@@ -23,12 +23,13 @@ use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    AsciiInTheText, Compressed, CompressedAs, InflatedUpTo, NotWhole, child, file_of_the_package,
-    found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
+    AsciiInTheText, Compressed, CompressedAs, InflatedUpTo, ListedFor, NotWhole, WorkbookListed,
+    child, file_of_the_package, found_by_debar_alone, inflated_stream, listing_and_pictures_of,
+    project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, RawStreamsInflated, ReadByTheReference, StoragesHandedOver,
-    StreamsHandedOver, StreamsLeftOut,
+    StreamsHandedOver, StreamsLeftOut, WorkbooksLeft,
 };
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 
@@ -64,6 +65,7 @@ struct FolderPass<'o> {
     findings: Findings,
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
     storages_handed_over: Option<StoragesHandedOver>,
+    workbooks_left: Option<WorkbooksLeft>,
     a_project_leaves_a_stream_out: bool,
     a_projects_ascii_reads_otherwise: bool,
     scan: FolderScan,
@@ -140,6 +142,7 @@ impl<'o> DocumentStreams<'o> {
                     self.report_encryption(pass.findings, context);
                     let read = ReadByTheReference {
                         storages: pass.storages_handed_over,
+                        workbooks_left: pass.workbooks_left,
                         a_project_leaves_a_stream_out: pass.a_project_leaves_a_stream_out,
                         a_projects_ascii_reads_otherwise: pass.a_projects_ascii_reads_otherwise,
                         ..ReadByTheReference::with(pass.findings, handed_over)
@@ -393,6 +396,7 @@ impl<'o> Pass<'o> {
             findings: self.findings,
             storages: None,
             storages_handed_over,
+            workbooks_left: None,
             a_project_leaves_a_stream_out: false,
             a_projects_ascii_reads_otherwise: false,
             scan: folders.scan_order(FolderSteps {
@@ -600,7 +604,15 @@ impl<'o> FolderPass<'o> {
                 }
                 FolderOutput::Workbook(chain) => {
                     if let Some(workbook) = self.measured(chain)? {
-                        listing_and_pictures_of(&workbook, context, pending)?;
+                        let listed = listing_and_pictures_of(
+                            &workbook,
+                            ListedFor::TheReference,
+                            context,
+                            pending,
+                        )?;
+                        if listed == WorkbookListed::LeftToDebarAlone {
+                            self.leave_to_debar_alone(chain, context);
+                        }
                     }
                 }
                 FolderOutput::ProjectText { dir, folder } => {
@@ -626,6 +638,19 @@ impl<'o> FolderPass<'o> {
             }
         }
         Ok(false)
+    }
+
+    fn leave_to_debar_alone(&mut self, workbook: StreamChain, context: &ModuleContext) {
+        let Some(beyond) = context.beyond_the_reference() else {
+            return;
+        };
+        if !self
+            .workbooks_left
+            .get_or_insert_with(|| WorkbooksLeft::within(beyond.regenerated_reading()))
+            .noted(workbook)
+        {
+            self.sectors.note_reading_refused();
+        }
     }
 
     fn measured(&self, chain: StreamChain) -> Result<Option<ChainedStream<'o>>, InputError> {

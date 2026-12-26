@@ -68,6 +68,16 @@ pub const OUTSIDE_THE_WORKSPACE: [&str; 1] = ["debar-fuzz"];
 const OUTSIDE_THE_PRODUCT_EXEMPTIONS: &[ExemptLint] = &[
     ExemptLint {
         tool: "clippy",
+        lint: "print_stdout",
+        level: "allow",
+    },
+    ExemptLint {
+        tool: "clippy",
+        lint: "print_stderr",
+        level: "allow",
+    },
+    ExemptLint {
+        tool: "clippy",
         lint: "disallowed_methods",
         level: "allow",
     },

@@ -3,7 +3,7 @@ use acceptance::seven_zip_archive::{
 };
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -21,13 +21,13 @@ pub const FORMAT: Format = Format {
     holds_multiples_of: 1,
     names_what_it_holds: false,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::Unread,
+        what_follows: WhatFollows::ReadWhereItStarts,
         unread_behind_another: None,
         read_only_at_the_end: None,
         pairs: &[Pair {
             first: "seven_zip",
             second: "seven_zip",
-            unread: Some(BEHIND_THE_END_OF_ANOTHER),
+            unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         }],
     },
 };

@@ -9,7 +9,7 @@ use autoit_script::{
 };
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -31,14 +31,41 @@ pub const FORMAT: Format = Format {
     holds_multiples_of: 1,
     names_what_it_holds: false,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::Unread,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        what_follows: WhatFollows::ReadWhereItStarts,
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "autoit",
-            second: "autoit",
-            unread: None,
-        }],
+        pairs: &[
+            Pair {
+                first: "autoit",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "cabinet",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "help_file",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "onenote",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "tar",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "xar_archive",
+                second: "autoit",
+                unread: None,
+            },
+        ],
     },
 };
 

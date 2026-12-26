@@ -5,15 +5,15 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
     ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
+    ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -239,30 +239,6 @@ fn wwpack_packed(stream: &[u8], shape: u8) -> Vec<u8> {
     );
     file
 }
-struct Bounds {
-    deepest_level: u32,
-    most_files: u64,
-    finished: u64,
-}
-
-impl ObjectObserver for Bounds {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        assert!(
-            object.depth <= self.deepest_level,
-            "an object at depth {} is beyond the deepest level {}",
-            object.depth,
-            self.deepest_level
-        );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
-    }
-}
-
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -296,6 +272,10 @@ fn fuzzed(input: &[u8]) {
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
+        extra_content: ExtraContentLimits {
+            most_files,
+            ..ExtraContentLimits::default()
+        },
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         largest_decoder_history: DECODER_STEP
             .saturating_mul(u64::from(decoder_steps).saturating_add(1)),
@@ -313,11 +293,7 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
-    let mut bounds = Bounds {
-        deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
-    };
+    let mut bounds = ObjectsWithinTheLimits::of(&limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,

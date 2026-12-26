@@ -1,4 +1,5 @@
 use debar::Outcome;
+use debar::for_the_debar_program::RESULTS_UNWRITABLE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanEnd {
@@ -12,7 +13,6 @@ const SCANNED_ALL_CLEAN: u8 = 0;
 const SCANNED_DETECTED: u8 = 1;
 const SCANNED_INCOMPLETE: u8 = 2;
 const SCANNED_WITH_ERRORS: u8 = 3;
-const RESULTS_UNWRITABLE: u8 = 5;
 
 #[must_use]
 pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
