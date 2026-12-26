@@ -5,6 +5,7 @@ mod caught_panics;
 mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
+mod gif_frames;
 mod gif_pictures;
 mod jpeg_clear_stretch;
 mod jpeg_entropy;
@@ -158,10 +159,8 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     match format {
         PictureFormat::Png => caught(|| png_pictures::png_fingerprint(reader, memory, pay))
             .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
-        PictureFormat::Gif => {
-            caught(|| gif_pictures::gif_fingerprint(reader, object_length, memory, pay))
-                .unwrap_or(Err(NoFingerprint::DecoderPanicked))
-        }
+        PictureFormat::Gif => caught(|| gif_pictures::gif_fingerprint(reader, memory, pay))
+            .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
         PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
         PictureFormat::Bmp => bmp_pictures::bmp_fingerprint(reader, object_length, memory, pay),
         PictureFormat::Tiff => tiff_pictures::tiff_fingerprint(reader, object_length, memory, pay),
