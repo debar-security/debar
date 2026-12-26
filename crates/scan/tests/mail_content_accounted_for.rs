@@ -2346,7 +2346,13 @@ fn a_part_is_found_behind_a_delimiter_whatever_a_reader_takes_for_the_boundary()
     );
 }
 
-const BOUNDARIES_FAR_FROM_THEIR_DELIMITER: [(&str, &str); 9] = [
+const BOUNDARIES_FAR_FROM_THEIR_DELIMITER: [(&str, &str); 15] = [
+    ("boundary=----_=_NextPart_001_01C4", "----_"),
+    ("boundary=_=_swift_v4_123_=_", "_"),
+    ("boundary=~=_Part", "~"),
+    ("boundary=\"_----=_Part_1\"", "_----"),
+    ("boundary=\"_/ab\"", "_"),
+    ("boundary=\"<_/ab>\"", "_"),
     ("boundary*1=\"cd\"; boundary*0=\"ab\"", "abcd"),
     ("boundary*2=e; boundary*0=\"ab\\\"\"; boundary*1=cd", "ab"),
     ("boundary=_\"", "_"),
@@ -2436,6 +2442,7 @@ fn a_part_is_found_behind_the_dashes_an_unquoted_boundary_begins_with() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
     let mut wrong = Vec::new();
+    let a_line_read_in_pieces = format!("X-Id: {}\n", "a".repeat(2_100));
     for before in [
         "",
         "words\n\n",
@@ -2443,7 +2450,10 @@ fn a_part_is_found_behind_the_dashes_an_unquoted_boundary_begins_with() {
         "------=_Part_1\nContent-Transfer-Encoding: base64\n\nd29yZHM=\n",
         "------\nContent-Type: text/plain\n\nwords\n",
     ] {
-        for fields in HEADERS_ABOVE_AN_ENCODING {
+        for fields in HEADERS_ABOVE_AN_ENCODING
+            .into_iter()
+            .chain([a_line_read_in_pieces.as_str()])
+        {
             for first in [
                 "X-Odd: 1\n",
                 "From: a@b.test\n",
@@ -2707,4 +2717,97 @@ impl ObjectObserver for LengthsScanned {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         self.0.push(object.bytes.length());
     }
+}
+
+const DASHES: &str = "------\n";
+
+fn parts_that_may_stand_above() -> Vec<String> {
+    let alternative = "Content-Type: multipart/alternative; boundary=\"zz\"\n\n--zz\n";
+    let attached = "Content-Type: message/rfc822\n";
+    let in_quoted_printable = "Content-Transfer-Encoding: quoted-printable\n";
+    [
+        "Content-Type: text/plain\n\nwords\n".to_owned(),
+        format!("{alternative}Content-Type: text/plain\n\nwords\n"),
+        format!("{alternative}\nwords\n"),
+        "Content-Type: multipart/mixed; boundary=\"--\"\n\n".to_owned(),
+        format!("{alternative}\nwords\n--zz--\nwords\n"),
+        "Content-Type: multipart/mixed; boundary=\"yy\"\n\nwords\n".to_owned(),
+        format!("{attached}\nX-In: 1\n\nwords\n"),
+        format!("{attached}{in_quoted_printable}\nX-In: 1\n\nwo=72ds\n"),
+        format!("{in_quoted_printable}\nwo=72ds\n"),
+        "Content-Transfer-Encoding: base64\n\nd29yZHMgYW5kIG1vcmUgd29yZHM=\n".to_owned(),
+    ]
+    .map(|part| format!("{DASHES}{part}"))
+    .to_vec()
+}
+
+fn every_order_of_up_to(most: usize, parts: &[String]) -> Vec<String> {
+    let mut longest = vec![String::new()];
+    let mut every = longest.clone();
+    for _ in 0..most {
+        longest = longest
+            .iter()
+            .flat_map(|above| parts.iter().map(move |part| format!("{above}{part}")))
+            .collect();
+        every.extend_from_slice(&longest);
+    }
+    every
+}
+
+fn clean_among(image: &Image<'_>, messages: impl Iterator<Item = String>) -> Vec<String> {
+    messages
+        .filter(|message| found_in(image, message.as_bytes()) == Found::Clean)
+        .collect()
+}
+
+#[test]
+fn an_encoded_part_is_never_passed_over_in_silence_whatever_stands_open_above_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let encoded = format!("Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n");
+    let clean = clean_among(
+        &image,
+        every_order_of_up_to(3, &parts_that_may_stand_above())
+            .iter()
+            .flat_map(|above| {
+                [DASHES, "--qq\n"].map(|before| {
+                    format!(
+                        "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\n\
+{above}{before}X-Id: 1\n{encoded}"
+                    )
+                })
+            }),
+    );
+    assert!(
+        clean.is_empty(),
+        "{} clean: {:#?}",
+        clean.len(),
+        &clean[..clean.len().min(9)]
+    );
+}
+
+#[test]
+fn an_encoded_part_a_content_field_interrupts_is_never_cut_in_silence() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let interrupted = format!(
+        "Content-Transfer-Encoding: base64\n\nd29y\nContent-Type: ab/cd\n\n{MARKER_IN_BASE64}\n"
+    );
+    let clean = clean_among(
+        &image,
+        every_order_of_up_to(3, &parts_that_may_stand_above())
+            .iter()
+            .map(|above| {
+                format!(
+                    "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\n\
+{above}{DASHES}{interrupted}"
+                )
+            }),
+    );
+    assert!(
+        clean.is_empty(),
+        "{} clean: {:#?}",
+        clean.len(),
+        &clean[..clean.len().min(9)]
+    );
 }

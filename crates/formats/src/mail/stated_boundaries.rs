@@ -136,15 +136,19 @@ impl Boundaries {
         {
             self.dashes_they_may_be_cut_to.insert(dashes);
         }
-        let from_its_first_letter = from_the_first_letter(written);
-        self.add_what_may_be_cut(from_its_first_letter.clone());
-        if from_its_first_letter
-            .iter()
-            .any(|byte| is_taken_out_by_readers(*byte))
-        {
-            let mut without_marks = from_its_first_letter;
-            without_marks.retain(|byte| !is_taken_out_by_readers(*byte));
-            self.add_what_may_be_cut(without_marks);
+        for start in [from_the_first_letter(written), from_the_first_mark(written)] {
+            let without_marks = start
+                .iter()
+                .any(|byte| is_taken_out_by_readers(*byte))
+                .then(|| {
+                    let mut without_marks = start.clone();
+                    without_marks.retain(|byte| !is_taken_out_by_readers(*byte));
+                    without_marks
+                });
+            self.add_what_may_be_cut(start);
+            if let Some(without_marks) = without_marks {
+                self.add_what_may_be_cut(without_marks);
+            }
         }
     }
 
@@ -167,17 +171,12 @@ impl Boundaries {
     }
 
     pub fn a_reader_may_cut_one_to_dashes(&self, dashes: usize) -> bool {
+        self.compares(1, 0);
         self.dashes_they_may_be_cut_to.contains(&dashes)
     }
 
-    pub fn a_reader_may_cut_one_to(&self, named: &[u8]) -> bool {
-        if self.as_the_header_writes_them.is_empty()
-            || named.first().is_none_or(u8::is_ascii_whitespace)
-        {
-            return false;
-        }
-        let cut = from_the_first_letter(named);
-        if cut.iter().all(|byte| *byte == b'-') {
+    pub fn a_reader_may_cut_one_to(&self, CutBoundary(cut): &CutBoundary) -> bool {
+        if self.as_the_header_writes_them.is_empty() {
             return false;
         }
         let mut from = cut.clone();
@@ -305,16 +304,31 @@ impl Boundaries {
     }
 }
 
+pub struct CutBoundary(Vec<u8>);
+
+impl CutBoundary {
+    pub fn named_by(named: &[u8]) -> Option<Self> {
+        if named.first().is_none_or(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let cut = from_the_first_letter(named);
+        cut.iter().any(|byte| *byte != b'-').then_some(Self(cut))
+    }
+}
+
 fn from_the_first_letter(text: &[u8]) -> Vec<u8> {
-    let first = text
-        .iter()
+    text.iter()
         .position(u8::is_ascii_alphanumeric)
-        .or_else(|| {
-            text.iter()
-                .position(|byte| !may_stand_before_a_boundary(*byte))
-        })
-        .unwrap_or(text.len());
-    text.get(first..).unwrap_or_default().to_ascii_lowercase()
+        .and_then(|first| text.get(first..))
+        .map_or_else(|| from_the_first_mark(text), <[u8]>::to_ascii_lowercase)
+}
+
+fn from_the_first_mark(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .position(|byte| !may_stand_before_a_boundary(*byte))
+        .and_then(|first| text.get(first..))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 fn may_stand_before_a_boundary(byte: u8) -> bool {

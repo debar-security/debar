@@ -4,7 +4,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::without_comments;
 use crate::mail::lines::{RawLine, charge_work_on};
-use crate::mail::stated_boundaries::Boundaries;
+use crate::mail::stated_boundaries::{Boundaries, CutBoundary};
 use crate::object::Object;
 
 const COMPARISONS_WITH_A_BOUNDARY: usize = 4;
@@ -187,13 +187,28 @@ impl OpenSections {
             })
     }
 
-    pub fn may_be_cut_to_the_dashes_of(&self, named: &[u8]) -> bool {
-        named.iter().all(|byte| *byte == b'-')
-            && self.sections.iter().any(|section| {
-                section
-                    .boundaries
-                    .a_reader_may_cut_one_to_dashes(named.len())
-            })
+    pub fn may_be_cut_to_the_dashes_of(
+        &self,
+        named: &[u8],
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        if named.iter().any(|byte| *byte != b'-') {
+            return Ok(false);
+        }
+        let may_be_cut_so = self.sections.iter().any(|section| {
+            section
+                .boundaries
+                .a_reader_may_cut_one_to_dashes(named.len())
+        });
+        charge_work_on(object, self.take_work_in_bytes())?;
+        Ok(may_be_cut_so)
+    }
+
+    fn take_work_in_bytes(&self) -> usize {
+        self.sections
+            .iter()
+            .map(|section| section.boundaries.take_work_in_bytes())
+            .fold(0, usize::saturating_add)
     }
 
     pub fn delimiter(
@@ -246,9 +261,7 @@ impl OpenSections {
             for text in [Some(written), cleaned].into_iter().flatten() {
                 best = best.max(self.as_a_reader_may_cut_it(text));
             }
-            for section in &self.sections {
-                work = work.saturating_add(section.boundaries.take_work_in_bytes());
-            }
+            work = work.saturating_add(self.take_work_in_bytes());
         }
         charge_work_on(object, work)?;
         Ok(best)
@@ -257,9 +270,10 @@ impl OpenSections {
     fn as_a_reader_may_cut_it(&self, text: &[u8]) -> Option<Delimiter> {
         let named = text.strip_prefix(b"--")?;
         let section_of = |named: &[u8]| {
+            let cut = CutBoundary::named_by(named)?;
             self.sections
                 .iter()
-                .rposition(|section| section.boundaries.a_reader_may_cut_one_to(named))
+                .rposition(|section| section.boundaries.a_reader_may_cut_one_to(&cut))
         };
         let (named, kind, section) = if let Some(section) = section_of(named) {
             (named, DelimiterKind::StartsAPart, section)
@@ -420,7 +434,12 @@ mod tests {
     use super::{DelimiterKind, delimiter_of, is_exactly_as_stated, trimmed};
     use crate::held_bytes::BoundedMemory;
     use crate::mail::lines::RawLine;
-    use crate::mail::stated_boundaries::Boundaries;
+    use crate::mail::stated_boundaries::{Boundaries, CutBoundary};
+
+    fn may_be_cut_to(boundaries: &Boundaries, named: &str) -> bool {
+        CutBoundary::named_by(named.as_bytes())
+            .is_some_and(|cut| boundaries.a_reader_may_cut_one_to(&cut))
+    }
 
     #[test]
     fn a_boundary_is_cut_only_at_its_start_and_where_a_word_may_end() {
@@ -432,7 +451,11 @@ mod tests {
             ("ab=cd", "AB", true),
             ("----=_a", "a", true),
             ("ab", "\"ab", true),
+            ("----_=_a", "----_", true),
+            ("<_/a>", "_", true),
+            ("_-=a", "_-", true),
             ("abc", "ab", false),
+            ("_a", "_", false),
             ("ab-c", "ab", false),
             ("ab_c", "ab", false),
             ("ab=cd", "cd", false),
@@ -445,10 +468,10 @@ mod tests {
             for nearly in ["ab0", "abz", "ab~", "b", "zz"] {
                 boundaries.add_as_the_header_writes_it(nearly.as_bytes());
             }
-            assert!(!boundaries.a_reader_may_cut_one_to(b"ab"));
+            assert!(!may_be_cut_to(&boundaries, "ab"));
             boundaries.add_as_the_header_writes_it(written.as_bytes());
             assert_eq!(
-                boundaries.a_reader_may_cut_one_to(named.as_bytes()),
+                may_be_cut_to(&boundaries, named),
                 cut,
                 "{named:?} from {written:?}"
             );

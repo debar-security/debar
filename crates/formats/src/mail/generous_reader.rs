@@ -74,7 +74,7 @@ pub struct GenerousReader<'o> {
     opened_for: OpenedFor,
     manner: Manner,
     written: WrittenEncodings,
-    around: Option<ContentAround>,
+    around: Vec<ContentAround>,
     is_mail: IsMail,
     ways_to_read_it: WaysToReadIt,
     undeclared: Option<UndeclaredDelimiter>,
@@ -89,6 +89,7 @@ enum Manner {
 struct ContentAround {
     content: Content,
     sections_open: usize,
+    encodings_from_here_out: Encodings,
 }
 
 struct UndeclaredDelimiter {
@@ -278,7 +279,7 @@ impl<'o> GenerousReader<'o> {
             opened_for,
             manner,
             written: WrittenEncodings::default(),
-            around: None,
+            around: Vec::new(),
             is_mail: match manner {
                 Manner::EveryMailMessage => IsMail::Shown,
                 Manner::OnlyWhatIsFound => IsMail::NotShownYet,
@@ -427,7 +428,7 @@ impl<'o> GenerousReader<'o> {
         let Some(line) = self.lines.next_line()? else {
             let end = self.object.length();
             self.end_what_is_open(end, end, context)?;
-            self.content_around_ended(end, context)?;
+            self.contents_around_ended(end, context)?;
             let closed = self.sections.close_every_one();
             self.name_the_sections_never_read(&closed);
             if self.handed_on.left_out.any_was_never_read() {
@@ -481,6 +482,7 @@ impl<'o> GenerousReader<'o> {
 
     fn goes_on(&mut self, line: &RawLine) {
         self.blocks.goes_on(line);
+        self.a_line_goes_on_below_the_dashes(line);
         match &mut self.at {
             At::Headers(headers) => {
                 headers.read.goes_on(&line.text);
@@ -569,7 +571,7 @@ impl<'o> GenerousReader<'o> {
             self.may_be_read_in_another_way();
             return self.part_behind(delimiter, line, context);
         }
-        self.note_an_undeclared_delimiter_on(line);
+        self.note_an_undeclared_delimiter_on(line)?;
         if self.first_line != FirstLine::OfAMessage && line.text.starts_with(MAILBOX_SEPARATOR) {
             let in_headers = matches!(self.at, At::Start | At::Headers(_));
             let here = PossibleMessage {
@@ -593,37 +595,40 @@ impl<'o> GenerousReader<'o> {
             return;
         };
         if self.manner == Manner::EveryMailMessage
-            || self.around.is_some()
+            || !self.has_room_for_another_around()
             || content.stands != Stands::BehindADelimiter
             || content.first_text.is_none()
         {
             return;
         }
         let from = self.read_up_to;
+        let content = content.clone();
         let holds = Content {
             from,
             first_text: None,
             ..content.clone()
         };
-        self.around = Some(ContentAround {
-            content: content.clone(),
-            sections_open: self.sections.how_many_are_open(),
-        });
+        self.goes_on_around(content);
         self.at = At::Content(holds);
         self.written.a_body_starts_at(from);
     }
 
-    fn note_an_undeclared_delimiter_on(&mut self, line: &RawLine) {
+    fn note_an_undeclared_delimiter_on(&mut self, line: &RawLine) -> Result<(), InputError> {
         if line.text.starts_with(b"--") {
-            self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends).map(|delimiter| {
-                UndeclaredDelimiter {
-                    may_be_cut_from_a_boundary: self
-                        .sections
-                        .may_be_cut_to_the_dashes_of(&delimiter.boundary),
-                    ..delimiter
-                }
-            });
-        } else if let Some(delimiter) = &mut self.undeclared
+            self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends);
+            if let Some(delimiter) = &mut self.undeclared {
+                delimiter.may_be_cut_from_a_boundary = self
+                    .sections
+                    .may_be_cut_to_the_dashes_of(&delimiter.boundary, &self.object)?;
+            }
+        } else {
+            self.a_line_goes_on_below_the_dashes(line);
+        }
+        Ok(())
+    }
+
+    fn a_line_goes_on_below_the_dashes(&mut self, line: &RawLine) {
+        if let Some(delimiter) = &mut self.undeclared
             && delimiter.may_be_cut_from_a_boundary
             && delimiter.ends == line.start
         {
@@ -653,7 +658,7 @@ impl<'o> GenerousReader<'o> {
 
     fn how_boundaries_are_taken(&self) -> BoundaryTaken {
         let a_header_within_the_part_is_read_beside_it = self.manner == Manner::OnlyWhatIsFound
-            && self.around.is_none()
+            && self.has_room_for_another_around()
             && matches!(&self.at, At::Content(_));
         if a_header_within_the_part_is_read_beside_it {
             BoundaryTaken::AsStated
@@ -715,7 +720,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         self.end_what_is_open(message.starts, message.content_before_it_ends, context)?;
-        self.content_around_ended(message.content_before_it_ends, context)?;
+        self.contents_around_ended(message.content_before_it_ends, context)?;
         let closed = self.sections.another_message();
         self.name_the_sections_never_read(&closed);
         self.at = At::Headers(self.headers(HeadersOf::TheFile, 0, message.starts));
@@ -1012,9 +1017,7 @@ impl<'o> GenerousReader<'o> {
         }
         self.written.a_body_starts_at(from);
         let stands = match of {
-            HeadersOf::AnAttachedMessage
-                if self.around.is_none() && self.sections.how_many_are_open() > 0 =>
-            {
+            HeadersOf::AnAttachedMessage if self.sections.how_many_are_open() > 0 => {
                 Stands::BehindADelimiter
             }
             HeadersOf::TheFile | HeadersOf::AnAttachedMessage => Stands::InTheTextOfTheObject,
@@ -1086,8 +1089,7 @@ impl<'o> GenerousReader<'o> {
         line: &RawLine,
         context: &mut ModuleContext,
     ) -> Result<Option<Box<Headers>>, InputError> {
-        let is_a_part = open.stands == Stands::BehindADelimiter;
-        if self.manner == Manner::EveryMailMessage || is_a_part && self.around.is_some() {
+        if self.manner == Manner::EveryMailMessage {
             return Ok(None);
         }
         let is_the_message_as_written =
@@ -1095,13 +1097,9 @@ impl<'o> GenerousReader<'o> {
         if !is_the_message_as_written && !states_a_type_or_an_encoding(&line.text) {
             return Ok(None);
         }
-        if (open.encodings.is_encoded() || is_a_part) && self.around.is_none() {
-            let mut around = open.clone();
-            around.first_text.get_or_insert(line.start);
-            self.around = Some(ContentAround {
-                content: around,
-                sections_open: self.sections.how_many_are_open(),
-            });
+        let is_read_whole = open.encodings.is_encoded() || open.stands == Stands::BehindADelimiter;
+        if is_read_whole {
+            self.interrupted_by(open.clone(), line, context)?;
         } else {
             self.content_ended(open, line.start.min(self.previous_ends), context)?;
         }
@@ -1113,22 +1111,74 @@ impl<'o> GenerousReader<'o> {
         )))
     }
 
-    fn content_around_ended(
+    fn interrupted_by(
+        &mut self,
+        mut interrupted: Content,
+        line: &RawLine,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        if self.has_room_for_another_around() {
+            interrupted.first_text.get_or_insert(line.start);
+            self.goes_on_around(interrupted);
+            Ok(())
+        } else {
+            self.may_be_read_in_another_way();
+            self.content_ended(&interrupted, line.start.min(self.previous_ends), context)
+        }
+    }
+
+    fn has_room_for_another_around(&self) -> bool {
+        u32::try_from(self.around.len()).is_ok_and(|around| around < self.deepest_level)
+    }
+
+    fn goes_on_around(&mut self, content: Content) {
+        let further_out = self.encodings_around();
+        self.around.push(ContentAround {
+            sections_open: self.sections.how_many_are_open(),
+            encodings_from_here_out: Encodings {
+                as_written: further_out.as_written || content.encodings.as_written,
+                base64: further_out.base64 || content.encodings.base64,
+                quoted_printable: further_out.quoted_printable
+                    || content.encodings.quoted_printable,
+            },
+            content,
+        });
+    }
+
+    fn contents_around_ended_by(
+        &mut self,
+        delimiter: Delimiter,
+        to: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        while let Some(around) = self
+            .around
+            .pop_if(|around| delimiter.is_of_one_of_the_first(around.sections_open))
+        {
+            self.content_ended(&around.content, to, context)?;
+        }
+        Ok(())
+    }
+
+    fn contents_around_ended(
         &mut self,
         to: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        match self.around.take() {
-            Some(around) => self.content_ended(&around.content, to, context),
-            None => Ok(()),
+        while let Some(around) = self.around.pop() {
+            self.content_ended(&around.content, to, context)?;
         }
+        Ok(())
     }
 
-    const fn is_decoded_around(&self) -> bool {
-        match &self.around {
-            Some(around) => around.content.encodings.quoted_printable,
-            None => false,
-        }
+    fn encodings_around(&self) -> Encodings {
+        self.around
+            .last()
+            .map_or_default(|around| around.encodings_from_here_out)
+    }
+
+    fn is_decoded_around(&self) -> bool {
+        self.encodings_around().quoted_printable
     }
 
     fn judge(&mut self, line: &RawLine, goes_on: bool) -> Result<(), InputError> {
@@ -1149,11 +1199,8 @@ impl<'o> GenerousReader<'o> {
             | At::LeftUntilTheNextDelimiter
             | At::TheEnd => None,
         };
-        let mut sought = Encodings::default();
-        for content in open
-            .into_iter()
-            .chain(self.around.as_ref().map(|around| &around.content))
-        {
+        let mut sought = self.encodings_around();
+        if let Some(content) = open {
             sought.base64 |= content.encodings.base64;
             sought.quoted_printable |= content.encodings.quoted_printable;
         }
@@ -1252,13 +1299,7 @@ impl<'o> GenerousReader<'o> {
             context.a_part_ends_at_its_delimiter(part.from, content_ends);
         }
         self.end_what_is_open(starts, content_ends, context)?;
-        if self
-            .around
-            .as_ref()
-            .is_some_and(|around| delimiter.is_of_one_of_the_first(around.sections_open))
-        {
-            self.content_around_ended(content_ends, context)?;
-        }
+        self.contents_around_ended_by(delimiter, content_ends, context)?;
         let cut_in_two_ways = self.sections.is_cut_in_another_way_by(delimiter);
         self.binhex_file_follows &= !every_reader_ends_it_here;
         let closed = self.sections.reached(delimiter);
