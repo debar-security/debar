@@ -1,0 +1,7 @@
+# Recordings and databases typed as never scanned are matched as data
+
+- **Debar reports**: the detections in the bytes of a file the databases type as never scanned, which the published ones do for an MP3 that begins with an ID3 tag, an Ogg or RealMedia recording, an SQLite database with its journal and write-ahead log, and a few others: those of its hash, of the signatures for files of any type and of the signatures for data of no other type. They are reported on that file, whose type stays as it is, on its own and inside an archive. It counts as extra content (`specs/extra-content.lazyspec.md`): where one detection is asked for, it is reported only when nothing else in the scanned file gives one. The signatures for one type of file, such as those for Windows programs, are not matched against it, and nothing in it is opened that was not opened before.
+- **The reference scanner reports**: nothing in such a file, whose bytes it does not match.
+- **Settings that matter**: `limits.extra-content-objects`, which counts each such file, and `limits.extra-content-work`. Each is named when it leaves such a file out, and the file is then not wholly scanned.
+- **Proved by**: `specs/file-typing.lazyspec.md`, "A File Typed As Never Scanned Is Matched As Data And Not Opened".
+- **Never a false positive because**: each detection is one the reference scanner makes on the same bytes, under the same name, when it is told that they are binary data.

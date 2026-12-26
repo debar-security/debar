@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::report::{LayerId, MadeOrder, Verdict};
+use crate::report::{LayerId, MadeOrder, Reported, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Alerting {
@@ -169,5 +169,26 @@ impl AlertsHeldUntilTheNextPass {
         if let Some(by_layer) = &mut self.by_layer {
             by_layer.names.remove(&layer);
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AlertsWaitingForRequiredContent {
+    evidence: Evidence,
+    reported: Vec<Reported>,
+}
+
+impl AlertsWaitingForRequiredContent {
+    pub(crate) fn add(&mut self, evidence: Evidence, reported: Vec<Reported>) {
+        self.evidence.merge(evidence);
+        self.reported.extend(reported);
+    }
+
+    pub(crate) const fn hold_a_detection(&self) -> bool {
+        !self.reported.is_empty()
+    }
+
+    pub(crate) fn made_known(self) -> (Evidence, Vec<Reported>) {
+        (self.evidence, self.reported)
     }
 }
