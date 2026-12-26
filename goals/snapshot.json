@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T21:56:42Z",
+ "generatedAt": "2026-12-26T22:25:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -894,7 +894,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 13,
+    "open": 14,
     "closed14d": 13,
     "active": 9,
     "waiting": 0
@@ -977,6 +977,16 @@
      "number": 1118,
      "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
      "url": "https://github.com/debar-security/debar/issues/1118",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1127,
+     "title": "Three rare forms of signatures are counted or accepted differently from the reference",
+     "url": "https://github.com/debar-security/debar/issues/1127",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1168,9 +1178,9 @@
      "title": "Detect Windows programs by the hash of their import table",
      "url": "https://github.com/debar-security/debar/pull/1097",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -1220,7 +1230,7 @@
    "counts": {
     "open": 17,
     "closed14d": 40,
-    "active": 5,
+    "active": 6,
     "waiting": 0
    },
    "measurement": null,
@@ -1355,9 +1365,20 @@
      "url": "https://github.com/debar-security/debar/issues/1091",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1126,
+      "title": "Name encrypted PDFs whose settings the format reads otherwise",
+      "url": "https://github.com/debar-security/debar/pull/1126",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1104,
