@@ -11,7 +11,7 @@ use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::ChargedRoom;
 use crate::limits::{Extent, Limit};
-use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
+use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, ViewOf};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::{Decoding, Losses};
 use crate::ole2::compressed_container::{
@@ -552,6 +552,7 @@ fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
         },
         role: PartRole::View {
             matched_as: ObjectKind::Script,
+            of: ViewOf::ContentTheObjectHolds,
         },
     }
 }
@@ -573,7 +574,7 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         role: PartRole::Child {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as } => Some(matched_as),
+                PartRole::View { matched_as, .. } => Some(matched_as),
                 PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. } => None,

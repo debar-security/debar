@@ -11,10 +11,11 @@ use debar_formats::{
     ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
     ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
     StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons,
+    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -999,6 +1000,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_view(
         &mut self,
         matched_as: ObjectKind,
+        view_of: ViewOf,
         bytes: Object<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
@@ -1010,7 +1012,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
-        self.layers.push(Arrival::View, bytes, self.ledger.work());
+        self.layers
+            .push(Arrival::View(view_of), bytes, self.ledger.work());
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
@@ -2894,8 +2897,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     reading_of_other_parts: None,
                 },
             ),
-            PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, bytes, room);
+            PartRole::View { matched_as, of } => {
+                let child = self.scan_view(matched_as, of, bytes, room);
                 drop(held);
                 child
             }

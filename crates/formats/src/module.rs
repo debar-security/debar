@@ -372,7 +372,14 @@ pub enum PartRole {
     NormalisedChild,
     View {
         matched_as: ObjectKind,
+        of: ViewOf,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewOf {
+    TheObject,
+    ContentTheObjectHolds,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
