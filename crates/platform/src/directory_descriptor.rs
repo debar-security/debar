@@ -299,7 +299,11 @@ pub(crate) fn reopened_for_reading(reached: &File) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOCTTY | NOT_WAITING_ON_A_PIPE)
-        .open(format!("/proc/self/fd/{}", reached.as_raw_fd()))
+        .open(path_of_the_open(reached))
+}
+
+pub(crate) fn path_of_the_open(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(test)]

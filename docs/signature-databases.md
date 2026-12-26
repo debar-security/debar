@@ -82,6 +82,8 @@ The scanner the format was written for loads some signatures it then never repor
 
 Give a folder that holds the database files themselves, and nothing else but other files. A symbolic link, a subfolder or a socket is refused by name, by `debar-compiler` and `debar update` alike: a link's target lies outside the folder whose owner and permissions are checked, and signatures in a subfolder would be left out without a word. A container platform that mounts configuration as links, as Kubernetes does for a ConfigMap, needs the files copied into a plain folder first.
 
+In a container that maps users, `debar update` run as 65534 (`nobody`) takes every such user's update folder and credentials file for its own: run it as a user with a number of its own ([why](serverless.md#which-user-debar-runs-as)).
+
 A database is read by the extension its name ends with. A name that holds one of those extensions elsewhere, such as `own.ndb.txt`, `own.ndb.gz`, `own.ndb.bak` or `own.ndb` followed by a space, is refused by name: it is almost surely a database that would go unread, and its signatures would never detect. To put a database out of use, move it out of the folder. Any other file, such as a `README.txt` or one with no extension, is left unread, and both `debar-compiler` and the `debar update` that publishes name it.
 
 ## A source that lacks one of the publisher's databases

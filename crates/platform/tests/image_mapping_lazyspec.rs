@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use debar_platform::filesystem::publish_read_only_file;
 use debar_platform::mapped_file::{
@@ -219,6 +221,134 @@ fn an_image_is_mapped_in_place_from_a_local_filesystem_and_otherwise_from_a_priv
         contents.as_slice(),
         "{requirement}: the image shortened after it is copied"
     );
+}
+
+const CONFIRMED_OWNER: &str =
+    "An Image Shown As Owned By The User Debar Runs As Is Used Only When The Kernel Confirms It";
+const ADMINISTRATOR: u32 = 0;
+const THIS_USER: u32 = 54_321;
+const ANOTHER_USER: u32 = 54_322;
+const SHOWN_FOR_USERS_WITHOUT_A_NUMBER: u32 = 65_534;
+const ACTING_AS_ANY_OWNER: [&str; 2] = ["--inh-caps=+fowner", "--ambient-caps=+fowner"];
+const NOT_CONFIRMED: &str = "65534 can stand for every user without a number there; make root there the owner of the image, or run Debar as the user who owns it, under a number of its own";
+const UNSHARED: &str = "unshared\n";
+const ONCE_USERS_ARE_MAPPED: &str = "echo unshared; read -r mapped; exec \"$@\"";
+
+fn as_user(user: u32, capabilities: &[&str], image_folder: &Path) -> Vec<String> {
+    let mut words: Vec<String> = ["setpriv", "--clear-groups"]
+        .iter()
+        .chain(capabilities)
+        .map(ToString::to_string)
+        .collect();
+    words.extend([
+        format!("--reuid={user}"),
+        format!("--regid={user}"),
+        env!("CARGO_BIN_EXE_process-gate-probe").to_owned(),
+        "image-opened-again-while-confined".to_owned(),
+        image_folder.to_str().unwrap().to_owned(),
+    ]);
+    words
+}
+
+fn run(words: &[String]) -> Output {
+    let (program, arguments) = words.split_first().unwrap();
+    Command::new(program).args(arguments).output().unwrap()
+}
+
+fn run_where_only_root_and_this_user_have_a_number(words: &[String]) -> Output {
+    let mut inside = Command::new("unshare")
+        .args(["--user", "--keep-caps", "sh", "-c"])
+        .args([ONCE_USERS_ARE_MAPPED, "sh"])
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut unshared = [0; UNSHARED.len()];
+    let output = inside.stdout.as_mut().unwrap();
+    output.read_exact(&mut unshared).unwrap();
+    for map in ["uid_map", "gid_map"] {
+        std::fs::write(
+            format!("/proc/{}/{map}", inside.id()),
+            format!("0 0 1\n{SHOWN_FOR_USERS_WITHOUT_A_NUMBER} {THIS_USER} 1\n"),
+        )
+        .unwrap();
+    }
+    inside.stdin.take().unwrap().write_all(b"mapped\n").unwrap();
+    inside.wait_with_output().unwrap()
+}
+
+fn user_namespaces_can_be_made() -> bool {
+    Command::new("unshare")
+        .args(["--user", "true"])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|ended| ended.success())
+}
+
+fn image_owned_by(owner: u32) -> PathBuf {
+    let image = an_image(b"an image", &format!("owned-by-{owner}"));
+    std::os::unix::fs::chown(&image, Some(owner), Some(owner)).unwrap();
+    image.parent().unwrap().to_path_buf()
+}
+
+fn assert_used_before_and_after_confinement_unless(refused_as: Option<&str>, probed: &Output) {
+    assert!(probed.status.success(), "{CONFIRMED_OWNER}: {probed:?}");
+    let told: Vec<String> = [&probed.stdout, &probed.stderr]
+        .iter()
+        .flat_map(|output| {
+            String::from_utf8_lossy(output)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|line| Some(line.strip_prefix("image: ")?.to_owned()))
+        .collect();
+    assert_eq!(told.len(), 2, "{CONFIRMED_OWNER}: {probed:?}");
+    for told in told {
+        let as_expected = match (refused_as, told.strip_prefix("refused: ")) {
+            (Some(said), Some(refusal)) => refusal.contains(said),
+            (None, None) => told == "used",
+            _ => false,
+        };
+        assert!(as_expected, "{CONFIRMED_OWNER}: {told}, not {refused_as:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn an_image_shown_as_owned_by_the_user_debar_runs_as_is_used_only_when_the_kernel_confirms_it() {
+    let folders = [ADMINISTRATOR, THIS_USER, ANOTHER_USER].map(image_owned_by);
+    let namespaces = user_namespaces_can_be_made();
+    for capabilities in [&[][..], &ACTING_AS_ANY_OWNER] {
+        for (folder, refused_as) in folders
+            .iter()
+            .zip([None, None, Some("is owned by user 54322")])
+        {
+            let probed = run(&as_user(THIS_USER, capabilities, folder));
+            assert_used_before_and_after_confinement_unless(refused_as, &probed);
+        }
+        if !namespaces {
+            continue;
+        }
+        for (folder, refused_as) in folders.iter().zip([None, None, Some(NOT_CONFIRMED)]) {
+            let probed = run_where_only_root_and_this_user_have_a_number(&as_user(
+                SHOWN_FOR_USERS_WITHOUT_A_NUMBER,
+                capabilities,
+                folder,
+            ));
+            assert_used_before_and_after_confinement_unless(refused_as, &probed);
+        }
+    }
+    for folder in folders {
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    if !namespaces {
+        eprintln!(
+            "{CONFIRMED_OWNER}: skipped in part, no user namespace can be made here, so an owner without a number cannot be observed; that Debar believes only the kernel about its own files is proved without one"
+        );
+    }
 }
 
 const VOUCHED_OVERLAY: &str =

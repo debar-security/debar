@@ -14,7 +14,7 @@ use memmap2::{Advice, Mmap};
 use crate::directory_descriptor::{
     DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault, reopened_for_reading,
 };
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{ADMINISTRATOR, EffectiveUser, ask_the_kernel_whether_this_user_owns};
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
@@ -245,6 +245,11 @@ pub enum MappingError {
         path: PathBuf,
         owner: u32,
     },
+    OwnerNotConfirmed {
+        path: PathBuf,
+        owner: u32,
+        reason: io::Error,
+    },
     Map {
         path: PathBuf,
         reason: io::Error,
@@ -368,6 +373,15 @@ impl fmt::Display for MappingError {
                 "{} is owned by user {owner}, who could make it writable while in use; only a file owned by this user or the administrator is mapped",
                 path.display()
             ),
+            Self::OwnerNotConfirmed {
+                path,
+                owner,
+                reason,
+            } => write!(
+                formatter,
+                "{} is shown as owned by user {owner}, whom Debar runs as, but the kernel does not confirm it ({reason}): where users are mapped, as in a container, {owner} can stand for every user without a number there; make root there the owner of the image, or run Debar as the user who owns it, under a number of its own",
+                path.display()
+            ),
             Self::Map { path, reason } => {
                 write!(
                     formatter,
@@ -486,8 +500,9 @@ impl MappedFile {
             });
         }
         // SAFETY: a Mappable is one of four. A regular file opened read-only, whose mode gave no
-        // one write permission when it was opened and whose owner is this process's user or
-        // root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM: only that owner or root,
+        // one write permission when it was opened and whose owner is root or, by the
+        // kernel's own word, this process's user, on a filesystem whose type is on
+        // MAPPED_IN_PLACE_FROM: only that owner or root,
         // the operator Debar trusts, can make it writable and change or shorten it while it is
         // mapped. A copy only this process holds, on such a filesystem or in an overlay's own
         // upper layer: made unnamed with O_TMPFILE, or, where the directory refuses that with
@@ -691,13 +706,23 @@ impl UnchangeableFile {
     }
 
     fn owned_by_a_trusted_user(self, path: &Path) -> Result<Self, MappingError> {
-        if EffectiveUser::of_this_process().trusts_files_owned_by(self.owner) {
-            Ok(self)
-        } else {
-            Err(MappingError::OwnedByAnotherUser {
+        let owner = self.owner;
+        if owner == ADMINISTRATOR {
+            return Ok(self);
+        }
+        if !EffectiveUser::of_this_process().is(owner) {
+            return Err(MappingError::OwnedByAnotherUser {
                 path: path.to_path_buf(),
-                owner: self.owner,
-            })
+                owner,
+            });
+        }
+        match ask_the_kernel_whether_this_user_owns(&self.file) {
+            Ok(()) => Ok(self),
+            Err(reason) => Err(MappingError::OwnerNotConfirmed {
+                path: path.to_path_buf(),
+                owner,
+                reason,
+            }),
         }
     }
 }
@@ -991,6 +1016,9 @@ mod tests {
     const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
     const COPIED_AS_ANOTHER_USER: &str =
         "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
+    const IMAGES_SHOWN_AS_OWN: &str = "DEBAR_TEST_IMAGES_SHOWN_AS_OWN";
+    const JUDGED_AS_ANOTHER_USER: &str =
+        "mapped_file::tests::judges_the_images_it_is_handed_as_if_shown_as_its_own";
 
     fn open_unlinked_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
         directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
@@ -1109,6 +1137,78 @@ mod tests {
             "{report}{}",
             String::from_utf8_lossy(&copied.stderr)
         );
+        assert!(
+            report.contains("test result: ok. 1 passed;"),
+            "the child ran exactly one test: {report}"
+        );
+    }
+
+    #[test]
+    #[ignore = "run only by an_image_shown_as_this_user_s_is_refused_unless_the_kernel_confirms_it"]
+    fn judges_the_images_it_is_handed_as_if_shown_as_its_own() {
+        let folder = PathBuf::from(std::env::var_os(IMAGES_SHOWN_AS_OWN).unwrap());
+        let judged = |name: &str, flags, owner| {
+            let path = folder.join(name);
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(flags)
+                .open(&path)
+                .unwrap();
+            UnchangeableFile {
+                file,
+                length: 0,
+                owner,
+            }
+            .owned_by_a_trusted_user(&path)
+            .map(drop)
+        };
+        for flags in [0, libc::O_PATH] {
+            assert!(judged("own", flags, ANOTHER_USER).is_ok(), "{flags:#o}");
+            assert!(judged("third", flags, ADMINISTRATOR).is_ok(), "{flags:#o}");
+        }
+        for (name, flags, expected) in [
+            ("third", 0, libc::EPERM),
+            ("third", libc::O_PATH, libc::EPERM),
+            ("unreadable", libc::O_PATH, libc::EACCES),
+        ] {
+            let refused = judged(name, flags, ANOTHER_USER).unwrap_err();
+            let MappingError::OwnerNotConfirmed { reason, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(reason.raw_os_error(), Some(expected), "{name}");
+            assert!(refused.to_string().ends_with("54321 can stand for every user without a number there; make root there the owner of the image, or run Debar as the user who owns it, under a number of its own"), "{refused}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn an_image_shown_as_this_user_s_is_refused_unless_the_kernel_confirms_it() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        let folder =
+            std::env::temp_dir().join(format!("debar-images-shown-as-own-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        for (name, owner, mode) in [
+            ("own", ANOTHER_USER, 0o444),
+            ("third", ANOTHER_USER + 1, 0o444),
+            ("unreadable", ANOTHER_USER + 1, 0),
+        ] {
+            let image = folder.join(name);
+            std::fs::write(&image, b"an image").unwrap();
+            std::fs::set_permissions(&image, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::os::unix::fs::chown(&image, Some(owner), None).unwrap();
+        }
+        let judged = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", JUDGED_AS_ANOTHER_USER, "--ignored"])
+            .env(IMAGES_SHOWN_AS_OWN, &folder)
+            .uid(ANOTHER_USER)
+            .gid(ANOTHER_USER)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let report = String::from_utf8_lossy(&judged.stdout);
         assert!(
             report.contains("test result: ok. 1 passed;"),
             "the child ran exactly one test: {report}"
