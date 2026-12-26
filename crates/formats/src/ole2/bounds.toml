@@ -57,3 +57,8 @@ observed = "knowledge/format-modules-ole2.md"
 path = "crates/formats/src/ole2/sectors.rs"
 name = "LARGEST_OFFSET"
 observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/picture_records.rs"
+name = "LARGEST_WINDOW_NUMBER"
+format = "zlib's header (RFC 1950) states a window of at most 32 KiB, written as 7"
