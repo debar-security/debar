@@ -3,17 +3,18 @@ use std::rc::Rc;
 
 use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2_iter, memmem};
 
 use crate::context::ModuleContext;
 use crate::object::{Object, ReadingCharged};
 use crate::pdf::encryption::EncryptKeyWatch;
+use crate::pdf::filters::flate::KeptInflater;
+use crate::pdf::keyword_finders::finder_of;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
 const PART_OF_THE_ROOM_LEFT_FOR_PAGES: u64 = 4;
-const FINDERS_KEPT: usize = 16;
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -21,15 +22,13 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
-    pages: RefCell<Vec<Page>>,
-    most_pages_kept: usize,
-    held_for_the_pages: Option<ReadingCharged>,
+    pages: Rc<RefCell<PagesKept>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
-    finders: RefCell<Vec<memmem::Finder<'static>>>,
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
+    kept_inflater: KeptInflater,
 }
 
 pub struct RoomForPages {
@@ -57,6 +56,53 @@ impl RoomForPages {
     }
 }
 
+struct PagesKept {
+    pages: Vec<Page>,
+    most: usize,
+    _held: Option<ReadingCharged>,
+}
+
+impl PagesKept {
+    fn uncharged() -> Self {
+        Self {
+            pages: Vec::with_capacity(PAGES_KEPT),
+            most: PAGES_KEPT,
+            _held: None,
+        }
+    }
+
+    fn within(room: RoomForPages) -> Self {
+        Self {
+            pages: Vec::with_capacity(room.pages),
+            most: room.pages,
+            _held: Some(room.held),
+        }
+    }
+
+    fn latest(&self) -> Option<&Page> {
+        self.pages.last()
+    }
+
+    fn bytes_of(&mut self, number: u64) -> Option<Rc<[u8]>> {
+        let index = self.pages.iter().position(|page| page.number == number)?;
+        let page = self.pages.remove(index);
+        let bytes = Rc::clone(&page.bytes);
+        self.pages.push(page);
+        Some(bytes)
+    }
+
+    fn let_go(&mut self) {
+        self.pages.clear();
+    }
+
+    fn keep(&mut self, page: Page) {
+        if self.pages.len() >= self.most {
+            self.pages.remove(0);
+        }
+        self.pages.push(page);
+    }
+}
+
 struct Page {
     number: u64,
     bytes: Rc<[u8]>,
@@ -64,27 +110,40 @@ struct Page {
 
 impl<'o> DocumentBytes<'o> {
     pub fn new(document: Object<'o>) -> Self {
+        Self::keeping(
+            Rc::new(RefCell::new(PagesKept::uncharged())),
+            KeptInflater::for_a_document(),
+            document,
+        )
+    }
+
+    fn keeping(
+        pages: Rc<RefCell<PagesKept>>,
+        kept_inflater: KeptInflater,
+        document: Object<'o>,
+    ) -> Self {
         Self {
             document,
-            pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
-            most_pages_kept: PAGES_KEPT,
-            held_for_the_pages: None,
+            pages,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
-            finders: RefCell::new(Vec::new()),
             bytes_examined_uncharged: Cell::new(0),
             reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
+            kept_inflater,
         }
     }
 
     pub fn keep_its_pages_in(&mut self, room: RoomForPages) {
-        self.most_pages_kept = room.pages;
-        self.held_for_the_pages = Some(room.held);
+        self.pages = Rc::new(RefCell::new(PagesKept::within(room)));
     }
 
     pub fn watch_for_an_encrypt_key(&mut self) {
         self.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
+    }
+
+    pub fn read_beside(&self, document: Object<'o>) -> Self {
+        Self::keeping(Rc::clone(&self.pages), self.kept_inflater.clone(), document)
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -95,6 +154,10 @@ impl<'o> DocumentBytes<'o> {
         self.encrypt_key_watch
             .as_ref()
             .is_some_and(|watch| watch.borrow().seen())
+    }
+
+    pub fn kept_inflater(&self) -> KeptInflater {
+        self.kept_inflater.clone()
     }
 
     pub fn object(&self) -> &Object<'o> {
@@ -113,15 +176,12 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         let mut pages = self.pages.borrow_mut();
-        if let Some(latest) = pages.last()
+        if let Some(latest) = pages.latest()
             && latest.number == number
         {
             return Some(Rc::clone(&latest.bytes));
         }
-        if let Some(index) = pages.iter().position(|page| page.number == number) {
-            let page = pages.remove(index);
-            let bytes = Rc::clone(&page.bytes);
-            pages.push(page);
+        if let Some(bytes) = pages.bytes_of(number) {
             return Some(bytes);
         }
         let start = number.checked_mul(PAGE_BYTES)?;
@@ -129,12 +189,13 @@ impl<'o> DocumentBytes<'o> {
         if length == 0 {
             return None;
         }
-        let mut bytes = vec![0u8; usize::try_from(length).ok()?];
+        let mut bytes: Rc<[u8]> = std::iter::repeat_n(0u8, usize::try_from(length).ok()?).collect();
+        let unshared = Rc::get_mut(&mut bytes)?;
         let read = if number >= self.first_unread_page.get() {
             self.first_unread_page.set(number.saturating_add(1));
-            self.document.read_at(start, &mut bytes)
+            self.document.read_at(start, unshared)
         } else {
-            self.document.read_again_at(start, &mut bytes)
+            self.document.read_again_at(start, unshared)
         };
         if let Err(failure) = read {
             drop(pages);
@@ -142,13 +203,13 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         if let Some(watch) = &self.encrypt_key_watch {
-            watch.borrow_mut().read(number, &bytes);
+            if length == self.document.length() {
+                watch.borrow_mut().read_whole(&bytes);
+            } else {
+                watch.borrow_mut().read(number, &bytes);
+            }
         }
-        if pages.len() >= self.most_pages_kept {
-            pages.remove(0);
-        }
-        let bytes: Rc<[u8]> = Rc::from(bytes);
-        pages.push(Page {
+        pages.keep(Page {
             number,
             bytes: Rc::clone(&bytes),
         });
@@ -170,12 +231,12 @@ impl Searchable for DocumentBytes<'_> {
     fn byte(&self, at: u64) -> Option<u8> {
         self.count_bytes_examined(1);
         let (number, within) = Self::page_of(at);
-        if let Some(latest) = self.pages.borrow().last()
+        if let Some(latest) = self.pages.borrow().latest()
             && latest.number == number
         {
             return latest.bytes.get(within).copied();
         }
-        self.page(number)?.get(within).copied()
+        self.byte_of_another_page(number, within)
     }
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
@@ -228,13 +289,17 @@ impl Searchable for DocumentBytes<'_> {
 }
 
 impl DocumentBytes<'_> {
+    #[cold]
+    #[inline(never)]
+    fn byte_of_another_page(&self, number: u64, within: usize) -> Option<u8> {
+        self.page(number)?.get(within).copied()
+    }
+
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
         let mut at = from;
-        let kept = self.kept_finder(needle);
-        let finders = self.finders.borrow();
         let built;
-        let finder = if let Some(finder) = kept.and_then(|index| finders.get(index)) {
+        let finder = if let Some(finder) = finder_of(needle) {
             finder
         } else {
             built = memmem::Finder::new(needle);
@@ -261,16 +326,30 @@ impl DocumentBytes<'_> {
         None
     }
 
-    fn kept_finder(&self, needle: &[u8]) -> Option<usize> {
-        let mut finders = self.finders.borrow_mut();
-        if let Some(index) = finders.iter().position(|finder| finder.needle() == needle) {
-            return Some(index);
+    pub fn find_either(&self, pairs: [[u8; 2]; 2], from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
+        let [first, second] = pairs;
+        let [[_, first_ends], [_, second_ends]] = pairs;
+        let mut at = from;
+        let mut found = None;
+        while at < end {
+            let searched = self.search_page(at, end, |bytes| {
+                memchr2_iter(first_ends, second_ends, bytes).find(|ends| {
+                    let pair = ends
+                        .checked_sub(1)
+                        .and_then(|starts| bytes.get(starts..=*ends));
+                    pair.is_none_or(|pair| pair == first || pair == second)
+                })
+            });
+            let Some(searched) = searched else { break };
+            if searched.found.is_some() {
+                found = searched.found;
+                break;
+            }
+            at = searched.page_end;
         }
-        if finders.len() >= FINDERS_KEPT {
-            return None;
-        }
-        finders.push(memmem::Finder::new(needle).into_owned());
-        Some(finders.len().saturating_sub(1))
+        self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
+        found
     }
 
     fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
@@ -302,7 +381,7 @@ impl DocumentBytes<'_> {
             };
             Some(PageSearched { found, page_end })
         };
-        if let Some(latest) = self.pages.borrow().last()
+        if let Some(latest) = self.pages.borrow().latest()
             && latest.number == number
         {
             return searched(&latest.bytes);
@@ -346,7 +425,7 @@ impl DocumentBytes<'_> {
     }
 
     fn refuse(&self, refusal: InputError) {
-        self.pages.borrow_mut().clear();
+        self.pages.borrow_mut().let_go();
         let mut failure = self.failure.borrow_mut();
         if failure.is_none() {
             *failure = Some(refusal);

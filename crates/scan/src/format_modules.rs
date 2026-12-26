@@ -128,6 +128,19 @@ impl<'r> FormatModules<'r> {
         Ok(false)
     }
 
+    pub(crate) fn open_the_whole_object_beyond_the_reference(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        for module in self.claiming(kind) {
+            if module.ends_with_an_archive_found_beyond_the_reference(object)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn refined_kind(
         self,
         typed_as: ObjectKind,
