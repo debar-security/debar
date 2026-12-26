@@ -13,7 +13,7 @@ const UNITS_TO_BEGIN_A_PART: u64 = 2_000;
 
 pub struct CarriedFiles<'o> {
     file: Object<'o>,
-    tags: Option<Tags>,
+    tags: Option<Tags<'o>>,
 }
 
 impl<'o> CarriedFiles<'o> {
@@ -32,7 +32,7 @@ impl<'o> CarriedFiles<'o> {
         let Some(tags) = &mut self.tags else {
             return Ok(None);
         };
-        let carried = tags.next_carried(&self.file)?;
+        let carried = tags.next_carried()?;
         if carried.is_some() {
             self.file
                 .work()

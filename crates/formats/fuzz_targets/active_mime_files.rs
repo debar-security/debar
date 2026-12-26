@@ -28,7 +28,9 @@ const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
-const HEADER: &[u8] = b"ActiveMime\0\0\x01\xf0\x04\0\0\0\xff\xff\xff\xff\0\0\x07\xf0\0\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+const BEFORE_THE_MACROS_LENGTH: &[u8] =
+    b"ActiveMime\0\0\x01\xf0\x04\0\0\0\xff\xff\xff\xff\0\0\x07\xf0";
+const BEFORE_THE_DATA: &[u8] = b"\x04\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -104,10 +106,23 @@ fn zlib_compressed(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn file_of_macros(data: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(BEFORE_THE_DATA.len().saturating_add(data.len()))
+        .unwrap_or(u32::MAX)
+        .to_le_bytes();
+    [
+        BEFORE_THE_MACROS_LENGTH,
+        length.as_slice(),
+        BEFORE_THE_DATA,
+        data,
+    ]
+    .concat()
+}
+
 fn wrapped(flags: u8, contents: &[u8]) -> Vec<u8> {
     match flags & 3 {
-        1 => [HEADER, &zlib_compressed(contents)].concat(),
-        2 => [HEADER, contents].concat(),
+        1 => file_of_macros(&zlib_compressed(contents)),
+        2 => file_of_macros(contents),
         _ => contents.to_vec(),
     }
 }

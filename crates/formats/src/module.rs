@@ -348,18 +348,20 @@ impl ObjectWindow {
     }
 
     #[must_use]
-    pub const fn behind(&self, bytes: u64) -> Self {
+    pub fn behind(&self, bytes: u64) -> Self {
+        let passed_over = bytes.min(self.length);
         Self {
-            offset: self.offset.saturating_add(bytes),
-            length: self.length.saturating_sub(bytes),
+            offset: self.offset.saturating_add(passed_over),
+            length: self.length.saturating_sub(passed_over),
         }
     }
 
     #[must_use]
     pub fn up_to(&self, end: u64) -> Self {
+        let offset = self.offset.min(end);
         Self {
-            offset: self.offset,
-            length: end.min(self.end()).saturating_sub(self.offset),
+            offset,
+            length: end.min(self.end()).saturating_sub(offset),
         }
     }
 }

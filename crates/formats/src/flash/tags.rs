@@ -4,6 +4,7 @@ use crate::flash::header::{HEADER_BYTES, UNCOMPRESSED_MAGIC};
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::read_ahead::ReadAhead;
 
 const FRAME_SIZE_AT: u64 = HEADER_BYTES;
 const BITS_BEFORE_THE_FRAME_SIZE: u64 = 5;
@@ -17,6 +18,8 @@ const DEFINE_SPRITE: u16 = 39;
 const DEFINE_BINARY_DATA: u16 = 87;
 const BYTES_BEFORE_THE_TAGS_OF_A_SPRITE: u64 = 4;
 const BYTES_BEFORE_BINARY_DATA: u64 = 6;
+const READ_AT_ONCE: u64 = 4 * 1024;
+const UNITS_FOR_A_TAG: u64 = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Carried {
@@ -30,14 +33,22 @@ struct Tag {
     contents: ObjectWindow,
 }
 
-pub struct Tags {
+#[derive(Debug, Clone, Copy)]
+struct OpenSprites {
+    count: u64,
+    end_of_the_first: u64,
+}
+
+pub struct Tags<'o> {
+    ahead: ReadAhead<'o>,
+    file_length: u64,
     at: u64,
-    end_of_the_sprite: Option<u64>,
+    sprites: Option<OpenSprites>,
     ended: bool,
 }
 
-impl Tags {
-    pub fn of(file: &Object<'_>) -> Result<Option<Self>, InputError> {
+impl<'o> Tags<'o> {
+    pub fn of(file: &Object<'o>) -> Result<Option<Self>, InputError> {
         let start = read_within(file, 0, UNCOMPRESSED_MAGIC.as_slice().length())?;
         if start.is_none_or(|start| start != UNCOMPRESSED_MAGIC) {
             return Ok(None);
@@ -51,77 +62,101 @@ impl Tags {
             .saturating_add(BITS_BEFORE_THE_FRAME_SIZE)
             .div_ceil(8);
         Ok(Some(Self {
+            ahead: ReadAhead::of(file.clone(), READ_AT_ONCE),
+            file_length: file.length(),
             at: FRAME_SIZE_AT
                 .saturating_add(frame_size_bytes)
                 .saturating_add(FRAME_RATE_AND_COUNT_BYTES),
-            end_of_the_sprite: None,
+            sprites: None,
             ended: false,
         }))
     }
 
-    pub fn next_carried(&mut self, file: &Object<'_>) -> Result<Option<Carried>, InputError> {
+    pub fn next_carried(&mut self) -> Result<Option<Carried>, InputError> {
         while !self.ended {
-            if self.end_of_the_sprite.is_some_and(|end| self.at >= end) {
-                self.leave_the_sprite_or_end();
+            if self
+                .sprites
+                .is_some_and(|sprites| self.at >= sprites.end_of_the_first)
+            {
+                self.leave_every_sprite_or_end();
             }
-            let Some(tag) = tag_at(self.at, file)? else {
-                self.leave_the_sprite_or_end();
+            let Some(tag) = self.tag()? else {
+                self.leave_every_sprite_or_end();
                 continue;
             };
+            self.at = tag.contents.end();
             match tag.code {
-                END => self.leave_the_sprite_or_end(),
+                END => self.leave_a_sprite_or_end(),
                 DEFINE_BINARY_DATA => {
-                    self.at = tag.contents.end();
                     return Ok(Some(Carried {
                         lies: tag
                             .contents
-                            .up_to(file.length())
+                            .up_to(self.file_length)
                             .behind(BYTES_BEFORE_BINARY_DATA),
-                        is_cut_short: tag.contents.end() > file.length(),
+                        is_cut_short: tag.contents.end() > self.file_length,
                     }));
                 }
-                DEFINE_SPRITE if self.end_of_the_sprite.is_none() => {
+                DEFINE_SPRITE => {
                     self.at = tag
                         .contents
                         .offset
                         .saturating_add(BYTES_BEFORE_THE_TAGS_OF_A_SPRITE);
-                    self.end_of_the_sprite = Some(tag.contents.end());
+                    self.sprites = Some(self.sprites.map_or(
+                        OpenSprites {
+                            count: 1,
+                            end_of_the_first: tag.contents.end(),
+                        },
+                        |outer| OpenSprites {
+                            count: outer.count.saturating_add(1),
+                            ..outer
+                        },
+                    ));
                 }
-                _ => self.at = tag.contents.end(),
+                _ => {}
             }
         }
         Ok(None)
     }
 
-    const fn leave_the_sprite_or_end(&mut self) {
-        match self.end_of_the_sprite.take() {
-            Some(end) => self.at = end,
+    const fn leave_a_sprite_or_end(&mut self) {
+        match &mut self.sprites {
+            Some(sprites) if sprites.count > 1 => {
+                sprites.count = sprites.count.saturating_sub(1);
+            }
+            _ => self.leave_every_sprite_or_end(),
+        }
+    }
+
+    const fn leave_every_sprite_or_end(&mut self) {
+        match self.sprites.take() {
+            Some(sprites) => self.at = sprites.end_of_the_first,
             None => self.ended = true,
         }
     }
-}
 
-fn tag_at(at: u64, file: &Object<'_>) -> Result<Option<Tag>, InputError> {
-    let left = file.length().saturating_sub(at);
-    let Some(header) = read_within(file, at, left.min(LONG_HEADER_BYTES))? else {
-        return Ok(None);
-    };
-    if left < SHORT_HEADER_BYTES {
-        return Ok(None);
+    fn tag(&mut self) -> Result<Option<Tag>, InputError> {
+        self.ahead.charge(UNITS_FOR_A_TAG)?;
+        let left = self.file_length.saturating_sub(self.at);
+        if left < SHORT_HEADER_BYTES {
+            return Ok(None);
+        }
+        if self.ahead.as_much_as_is_held(self.at).length() < left.min(LONG_HEADER_BYTES) {
+            self.ahead.refill(self.at)?;
+        }
+        let fields = Fields::of(self.ahead.as_much_as_is_held(self.at));
+        let code_and_length = fields.u16_at(0);
+        let short_length = code_and_length & LENGTH_STANDS_BEHIND;
+        let (header_bytes, length) = if short_length == LENGTH_STANDS_BEHIND {
+            (LONG_HEADER_BYTES, u64::from(fields.u32_at(2)))
+        } else {
+            (SHORT_HEADER_BYTES, u64::from(short_length))
+        };
+        Ok(Some(Tag {
+            code: code_and_length >> 6,
+            contents: ObjectWindow {
+                offset: self.at.saturating_add(header_bytes),
+                length,
+            },
+        }))
     }
-    let fields = Fields::of(&header);
-    let code_and_length = fields.u16_at(0);
-    let short_length = code_and_length & LENGTH_STANDS_BEHIND;
-    let (header_bytes, length) = if short_length == LENGTH_STANDS_BEHIND {
-        (LONG_HEADER_BYTES, u64::from(fields.u32_at(2)))
-    } else {
-        (SHORT_HEADER_BYTES, u64::from(short_length))
-    };
-    Ok(Some(Tag {
-        code: code_and_length >> 6,
-        contents: ObjectWindow {
-            offset: at.saturating_add(header_bytes),
-            length,
-        },
-    }))
 }

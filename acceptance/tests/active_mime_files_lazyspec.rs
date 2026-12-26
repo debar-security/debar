@@ -9,8 +9,9 @@ use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::active_mime_file::{
-    WHERE_EXCEL_STARTS_THE_DATA, WHERE_WORD_STARTS_THE_DATA, active_mime_file,
-    active_mime_file_starting_its_data_at, header_saying_the_data_starts_at,
+    MACROS, WHERE_EXCEL_STARTS_THE_DATA, WHERE_WORD_STARTS_THE_DATA, active_mime_file,
+    active_mime_file_of, active_mime_file_starting_its_data_at, keys_and_commands, macros, record,
+    zlib,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
@@ -130,26 +131,21 @@ fn objects(directory: &Path, image: &Path, file: &[u8], options: &[&str]) -> Vec
     comparison_report_objects(image, &options, &input, directory).unwrap()
 }
 
-#[test]
-fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_lies() {
-    const REQUIREMENT: &str =
-        "What An ActiveMime File Packs Is Scanned In Native Mode, Wherever The File Lies";
-    let (directory, compiled) = databases("active-mime", SIGNATURES.as_bytes());
-    let alone = active_mime_file(BODY).unwrap();
-    let elsewhere = 0x5c3;
-    let mut said_wrongly = active_mime_file_starting_its_data_at(elsewhere, BODY).unwrap();
-    said_wrongly[0x1e] = 1;
-    let decoy = [
-        header_saying_the_data_starts_at(elsewhere, 0).unwrap(),
-        active_mime_file(BODY).unwrap()[WHERE_WORD_STARTS_THE_DATA..].to_vec(),
-    ]
-    .concat();
-    let mut decoyed = decoy;
-    let harmless = active_mime_file(b"harmless words").unwrap();
-    let harmless = &harmless[WHERE_WORD_STARTS_THE_DATA..];
-    decoyed[WHERE_WORD_STARTS_THE_DATA..][..harmless.len()].copy_from_slice(harmless);
+fn certificate() -> Vec<u8> {
+    [0x30, 0x82].repeat(400)
+}
 
-    for (case, file) in [
+fn signed(signature: &[u8]) -> Vec<u8> {
+    let packed = macros(b"", signature, &zlib(BODY).unwrap()).unwrap();
+    active_mime_file_of(&[packed, keys_and_commands().unwrap()]).unwrap()
+}
+
+fn files_packing_the_body() -> Vec<(&'static str, Vec<u8>)> {
+    let alone = active_mime_file(BODY).unwrap();
+    let data = zlib(BODY).unwrap();
+    let harmless = zlib(b"harmless words").unwrap();
+    let certificate = certificate();
+    vec![
         ("alone", alone.clone()),
         ("a part of a page archive", page_archive_holding(&alone)),
         (
@@ -168,8 +164,29 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
             "started where only its header says",
             active_mime_file_starting_its_data_at(9_000, BODY).unwrap(),
         ),
-        ("started elsewhere than its header says", said_wrongly),
-        ("with other data where Word starts it", decoyed),
+        (
+            "with other data where Word starts it",
+            active_mime_file_of(&[macros(&harmless, b"", &data).unwrap()]).unwrap(),
+        ),
+        ("signed", signed(&certificate)),
+        ("signed at length", signed(&certificate.repeat(7))),
+        (
+            "with what looks like packed data in its signature",
+            signed(&[&certificate, b"\x78\x01".as_slice(), &certificate].concat()),
+        ),
+        (
+            "with packed data in its signature",
+            signed(&[&certificate, harmless.as_slice(), &certificate].concat()),
+        ),
+        (
+            "packing it behind keys and commands and other macros",
+            active_mime_file_of(&[
+                keys_and_commands().unwrap(),
+                macros(b"", b"", &harmless).unwrap(),
+                macros(b"", b"", &data).unwrap(),
+            ])
+            .unwrap(),
+        ),
         (
             "packing a file that is packed itself",
             active_mime_file(&gzipped(BODY)).unwrap(),
@@ -179,10 +196,27 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
             active_mime_file(&alone).unwrap(),
         ),
         (
+            "with a file behind its keys and commands",
+            [
+                active_mime_file_of(&[keys_and_commands().unwrap()]).unwrap(),
+                gzipped(BODY),
+            ]
+            .concat(),
+        ),
+        (
             "with a file behind its data",
             [active_mime_file(b"harmless words").unwrap(), gzipped(BODY)].concat(),
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_lies() {
+    const REQUIREMENT: &str =
+        "What An ActiveMime File Packs Is Scanned In Native Mode, Wherever The File Lies";
+    let (directory, compiled) = databases("active-mime", SIGNATURES.as_bytes());
+    let alone = active_mime_file(BODY).unwrap();
+    for (case, file) in files_packing_the_body() {
         assert!(
             !file.windows(MARK.len()).any(|bytes| bytes == MARK),
             "{case}"
@@ -195,6 +229,29 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
             "{REQUIREMENT}: {case}: {:?}",
             seen.limits
         );
+    }
+
+    let mut elsewhere = active_mime_file_starting_its_data_at(0x5c3, BODY).unwrap();
+    elsewhere[0x1e] = 1;
+    let harmless = zlib(b"harmless words").unwrap();
+    let mut signed_and_elsewhere = signed(&[certificate().repeat(7), harmless.clone()].concat());
+    signed_and_elsewhere[0x1e] = 1;
+    for (case, file, limits) in [
+        ("elsewhere than its header says", elsewhere, &[DAMAGED][..]),
+        (
+            "behind a signature, elsewhere than its header says",
+            signed_and_elsewhere,
+            &[DAMAGED],
+        ),
+        (
+            "both where its header says and where Word starts it",
+            active_mime_file_of(&[macros(&zlib(BODY).unwrap(), b"", &harmless).unwrap()]).unwrap(),
+            &[],
+        ),
+    ] {
+        let seen = scanned(&directory, &compiled.image, &file);
+        assert_eq!(seen.detections, [FOUND, OWN_BYTES], "{REQUIREMENT}: {case}");
+        assert_eq!(seen.limits, limits, "{REQUIREMENT}: {case}");
     }
 
     let of_macros = active_mime_file(&document_with_a_macro()).unwrap();
@@ -218,12 +275,16 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
     assert_eq!(every[1]["parent"], every[0]["id"], "{REQUIREMENT}");
     assert_eq!(every[1]["size"], BODY.len(), "{REQUIREMENT}");
 
+    what_a_limit_leaves_out_is_named(REQUIREMENT);
+}
+
+fn what_a_limit_leaves_out_is_named(requirement: &str) {
     let (directory, compiled) = databases("active-mime-limits", UNRELATED);
     let long = active_mime_file(&vec![b'a'; 20_000]).unwrap();
     assert_eq!(
         scanned(&directory, &compiled.image, &long).verdict,
         "clean",
-        "{REQUIREMENT}"
+        "{requirement}"
     );
     for (setting, limit) in [
         ("--limits.file-size=10KiB", "file-size"),
@@ -232,8 +293,92 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
         ("--limits.depth=0", "depth"),
     ] {
         let seen = scanned_with(&directory, &compiled.image, &long, &[setting]);
-        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {setting}");
-        assert_eq!(seen.limits, [limit], "{REQUIREMENT}: {setting}");
+        assert_eq!(seen.verdict, "incomplete", "{requirement}: {setting}");
+        assert_eq!(seen.limits, [limit], "{requirement}: {setting}");
+    }
+}
+
+fn damaged_files(words: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let whole = active_mime_file(words).unwrap();
+    let mut damaged = whole.clone();
+    let middle = whole.len() / 2;
+    damaged[middle..middle + 40].fill(0xff);
+    let without_its_data = |contents: &[u8]| {
+        active_mime_file_of(&[
+            keys_and_commands().unwrap(),
+            record(MACROS, contents).unwrap(),
+        ])
+        .unwrap()
+    };
+    let header = &whole[..WHERE_WORD_STARTS_THE_DATA];
+    let data = zlib(words).unwrap();
+    let harmless = zlib(b"harmless words").unwrap();
+    let hidden = [&[0x30; 5_000], data.as_slice(), &[0; 8]].concat();
+    let mut signed_wrongly = active_mime_file_of(&[macros(b"", &hidden, &data).unwrap()]).unwrap();
+    signed_wrongly[0x26] ^= 1;
+    let mut hidden_by_other_data =
+        active_mime_file_of(&[
+            macros(b"", &[harmless.as_slice(), &hidden].concat(), &data).unwrap()
+        ])
+        .unwrap();
+    hidden_by_other_data[0x26] ^= 1;
+    let of_another_kind = active_mime_file_of(&[record(0xf002, b"other data").unwrap()]).unwrap();
+    vec![
+        ("damaged", damaged.clone()),
+        ("damaged in a page archive", page_archive_holding(&damaged)),
+        ("cut short", whole[..middle].to_vec()),
+        ("cut before its data", header.to_vec()),
+        ("cut before its records", header[..11].to_vec()),
+        ("cut behind its first record", header[..22].to_vec()),
+        ("without its data", without_its_data(b"")),
+        (
+            "packed in another way",
+            without_its_data(&[&header[0x1e..], b"\x01\x02\x03\x04 other data"].concat()),
+        ),
+        ("signed with another length", signed_wrongly),
+        (
+            "signed with another length and holding other data",
+            hidden_by_other_data,
+        ),
+        ("holding a record of another kind", of_another_kind),
+    ]
+}
+
+fn what_unpacks_before_the_damage_is_scanned(requirement: &str, words: &[u8]) {
+    let (directory, compiled) = databases("active-mime-cut", SIGNATURES.as_bytes());
+    let mut packed = zlib(&[BODY, words].concat()).unwrap();
+    let length = packed.len();
+    packed[length - 1] ^= 1;
+    let wrong_checksum = active_mime_file_of(&[macros(b"", b"", &packed).unwrap()]).unwrap();
+    let cut = wrong_checksum[..wrong_checksum.len() - 1_000].to_vec();
+    let with_another_mark = |file: &[u8]| {
+        let mut file = file.to_vec();
+        file[10] = 1;
+        file
+    };
+    for (case, file) in [
+        ("cut short", cut.clone()),
+        (
+            "cut short, another byte behind its mark",
+            with_another_mark(&cut),
+        ),
+        (
+            "with a wrong checksum, another byte behind its mark",
+            with_another_mark(&wrong_checksum),
+        ),
+    ] {
+        for (place, file) in [
+            ("alone", file.clone()),
+            ("in XML", Language::Word.document_holding(&[&file])),
+        ] {
+            let seen = scanned(&directory, &compiled.image, &file);
+            assert_eq!(
+                seen.detections,
+                [FOUND, OWN_BYTES],
+                "{requirement}: {case} {place}"
+            );
+            assert_eq!(seen.limits, [DAMAGED], "{requirement}: {case} {place}");
+        }
     }
 }
 
@@ -246,34 +391,33 @@ fn an_active_mime_file_that_is_damaged_or_packed_in_another_way_is_incomplete() 
         .flat_map(|number| format!("{} ", number.wrapping_mul(0x9e37_79b1)).into_bytes())
         .collect();
     let whole = active_mime_file(&words).unwrap();
-    let mut damaged = whole.clone();
-    let middle = whole.len() / 2;
-    damaged[middle..middle + 40].fill(0xff);
-    let header = header_saying_the_data_starts_at(WHERE_WORD_STARTS_THE_DATA, 0).unwrap();
-    let page = page_archive_holding(&damaged);
-    for (case, file) in [
-        ("damaged", &damaged),
-        ("damaged in a page archive", &page),
-        ("cut short", &whole[..middle].to_vec()),
-        ("cut before its data", &header),
-        (
-            "packed in another way",
-            &[header.clone(), b"\x01\x02\x03\x04 other data".to_vec()].concat(),
-        ),
-    ] {
-        let seen = scanned(&directory, &compiled.image, file);
+    for (case, file) in damaged_files(&words) {
+        let seen = scanned(&directory, &compiled.image, &file);
         assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {case}");
         assert_eq!(seen.limits, [DAMAGED], "{REQUIREMENT}: {case}");
     }
 
+    let only_keys = active_mime_file_of(&[keys_and_commands().unwrap()]).unwrap();
+    let looks_like_data =
+        active_mime_file_of(&[record(0xf00d, b"\x78\x01\xff\xff").unwrap()]).unwrap();
     let text = "ActiveMime files hold what hC and x and hb pack, as a text may say. ".repeat(100);
     for (case, file) in [
-        ("whole", whole),
+        ("whole", whole.clone()),
         (
             "whole in a page archive",
-            page_archive_holding(&header[..10]),
+            page_archive_holding(&whole[..10]),
         ),
         ("a text", text.into_bytes()),
+        ("only keys and commands", only_keys.clone()),
+        (
+            "only keys and commands in a page archive",
+            page_archive_holding(&only_keys),
+        ),
+        (
+            "only keys and commands, a byte behind them",
+            [&only_keys, b"\0".as_slice()].concat(),
+        ),
+        ("keys that look like packed data", looks_like_data),
     ] {
         let seen = scanned(&directory, &compiled.image, &file);
         assert_eq!(
@@ -283,13 +427,5 @@ fn an_active_mime_file_that_is_damaged_or_packed_in_another_way_is_incomplete() 
         );
     }
 
-    let (directory, compiled) = databases("active-mime-cut", SIGNATURES.as_bytes());
-    let started = active_mime_file(&[BODY, &words].concat()).unwrap();
-    let seen = scanned(
-        &directory,
-        &compiled.image,
-        &started[..started.len() - 1_000],
-    );
-    assert_eq!(seen.detections, [FOUND, OWN_BYTES], "{REQUIREMENT}");
-    assert_eq!(seen.limits, [DAMAGED], "{REQUIREMENT}");
+    what_unpacks_before_the_damage_is_scanned(REQUIREMENT, &words);
 }

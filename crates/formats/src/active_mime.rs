@@ -1,4 +1,5 @@
 mod packed_data;
+mod records;
 
 use std::collections::VecDeque;
 
@@ -7,14 +8,17 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::active_mime::packed_data::unpack_into;
-use crate::beyond_the_reference::{hand_on_beyond_the_reference, refused};
+use crate::active_mime::records::{Place, PlacesOfPackedData};
+use crate::beyond_the_reference::{
+    contained_beyond_the_reference, hand_on_beyond_the_reference, read_beyond_the_reference,
+};
 use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes,
-    PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, OpenedByAMarkAlone, Part, PartBytes, PartRole,
+    PartSource, Stage,
 };
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
@@ -31,6 +35,7 @@ pub const FORMAT: Format = Format {
 };
 
 const MARK: &[u8; 10] = b"ActiveMime";
+const UNITS_TO_BEGIN_A_PART: u64 = 2_000;
 
 impl FormatModule for ActiveMimeFiles {
     fn kinds(&self) -> &[ObjectKind] {
@@ -48,11 +53,18 @@ impl FormatModule for ActiveMimeFiles {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let file = read_beyond_the_reference(&object, context);
+        let places = if context.content_the_reference_passes_over_is_scanned() {
+            let read = PlacesOfPackedData::of(&file, MARK.length()).map_err(ModuleError::Input);
+            contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?
+        } else {
+            None
+        };
         Ok(Box::new(WhatAFilePacks {
-            file: object,
-            next: Next::ItsPackedData,
+            file,
+            places,
             ready: VecDeque::new(),
         }))
     }
@@ -69,15 +81,9 @@ impl OpenedByAMarkAlone for ActiveMimeFiles {
     }
 }
 
-enum Next {
-    ItsPackedData,
-    WhatFollows(ObjectWindow),
-    Nothing,
-}
-
 struct WhatAFilePacks<'o> {
     file: Object<'o>,
-    next: Next,
+    places: Option<PlacesOfPackedData>,
     ready: VecDeque<ModuleOutput<'o>>,
 }
 
@@ -90,18 +96,16 @@ impl<'o> PartSource<'o> for WhatAFilePacks<'o> {
             if let Some(output) = self.ready.pop_front() {
                 return Ok(Some(output));
             }
-            match std::mem::replace(&mut self.next, Next::Nothing) {
-                Next::ItsPackedData => self.unpack(context)?,
-                Next::WhatFollows(window) => self.hand_on(context, |_| {
-                    Ok(Some(Part {
-                        bytes: PartBytes::Window {
-                            offset: window.offset,
-                            length: window.length,
-                        },
-                        role: FOUND_BY_DEBAR_ALONE,
-                    }))
-                })?,
-                Next::Nothing => return Ok(None),
+            let Some(mut places) = self.places.take() else {
+                return Ok(None);
+            };
+            let read = places.next(&self.file).map_err(ModuleError::Input);
+            match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?.flatten() {
+                Some(place) => {
+                    self.unpack(&place, &mut places, context)?;
+                    self.places = Some(places);
+                }
+                None => self.end(&places, context)?,
             }
         }
     }
@@ -112,77 +116,71 @@ const FOUND_BY_DEBAR_ALONE: PartRole = PartRole::Child {
     found_by: FoundBy::DebarAlone,
 };
 
-impl<'o> WhatAFilePacks<'o> {
-    fn unpack(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
-        let file = self.file.clone();
-        let mut what_follows = None;
-        self.hand_on(context, |beyond| {
-            let (part, behind_it) = unpacked(file, beyond)?;
-            what_follows = behind_it;
-            Ok(part)
-        })?;
-        if let Some(window) = what_follows {
-            self.next = Next::WhatFollows(window);
-        }
-        Ok(())
-    }
-
-    fn hand_on(
+impl WhatAFilePacks<'_> {
+    fn unpack(
         &mut self,
+        place: &Place,
+        places: &mut PlacesOfPackedData,
         context: &mut ModuleContext,
-        read: impl FnOnce(&mut ModuleContext) -> Result<Option<Part<'o>>, ModuleError>,
     ) -> Result<(), ModuleError> {
-        let it_is_a_text = |owed: ContentOwed| {
-            owed.was_never_of_this_format("a text that starts with the word ActiveMime");
+        let file = self.file.clone();
+        hand_on_beyond_the_reference(context, &mut self.ready, it_is_no_packed_data, |beyond| {
+            file.work()
+                .charge_within_the_budget(UNITS_TO_BEGIN_A_PART)?;
+            let mut production = beyond.produce()?;
+            let packed = unpack_into(
+                &file,
+                place.starts_at,
+                beyond.largest_file(),
+                production.as_mut(),
+            )?;
+            let is_sound = packed.ended == UnpackingEnd::AsTheFormatEndsIt;
+            places.unpacked(place, packed.lies, is_sound);
+            if place.is_said_by_a_record || packed.ended == UnpackingEnd::PastTheMostWritten {
+                name_the_end(packed.ended, beyond);
+            } else if production.length() == 0 {
+                released_unfinished(production);
+                return Ok(None);
+            }
+            let mut lies = WhereItLies::noted_in(beyond.accounts());
+            lies.read_on_from(packed.lies);
+            Ok(Some(Part {
+                bytes: PartBytes::Decoded {
+                    kept: production.finished(),
+                    from: ReadFrom::TheObject(Box::new(lies)),
+                    ended: DecodingEnd::WhereTheFormatEndsIt,
+                },
+                role: FOUND_BY_DEBAR_ALONE,
+            }))
+        })
+    }
+
+    fn end(
+        &mut self,
+        places: &PlacesOfPackedData,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if places.leave_something_unread() {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        let Some(window) = places
+            .bytes_of_no_record(&self.file)
+            .filter(|window| window.length > LARGEST_OBJECT_LEFT_UNSCANNED)
+        else {
+            return Ok(());
         };
-        hand_on_beyond_the_reference(context, &mut self.ready, it_is_a_text, read)
+        hand_on_beyond_the_reference(context, &mut self.ready, it_is_no_packed_data, |_| {
+            Ok(Some(Part {
+                bytes: PartBytes::Window {
+                    offset: window.offset,
+                    length: window.length,
+                },
+                role: FOUND_BY_DEBAR_ALONE,
+            }))
+        })
     }
 }
 
-type Unpacked<'o> = (Option<Part<'o>>, Option<ObjectWindow>);
-
-fn unpacked<'o>(file: Object<'o>, beyond: &mut ModuleContext) -> Result<Unpacked<'o>, ModuleError> {
-    let file = file.read_again_and_metered_by(beyond.work());
-    let may_be_a_text = goes_on_as_a_text(&file)?;
-    let mut production = beyond.produce()?;
-    let packed = unpack_into(&file, beyond.largest_file(), production.as_mut())?;
-    let Some(packed) = packed.filter(|packed| !may_be_a_text || is_sound(packed.ended)) else {
-        released_unfinished(production);
-        return if may_be_a_text {
-            Ok((None, None))
-        } else {
-            Err(refused(Limit::DamagedStructure))
-        };
-    };
-    name_the_end(packed.ended, beyond);
-    let mut lies = WhereItLies::noted_in(beyond.accounts());
-    lies.read_on_from(packed.lies);
-    let part = Part {
-        bytes: PartBytes::Decoded {
-            kept: production.finished(),
-            from: ReadFrom::TheObject(Box::new(lies)),
-            ended: DecodingEnd::WhereTheFormatEndsIt,
-        },
-        role: FOUND_BY_DEBAR_ALONE,
-    };
-    let behind_it = ObjectWindow {
-        offset: packed.lies.end(),
-        length: file.length().saturating_sub(packed.lies.end()),
-    };
-    let is_scanned = packed.ended == UnpackingEnd::AsTheFormatEndsIt
-        && behind_it.length > LARGEST_OBJECT_LEFT_UNSCANNED;
-    Ok((Some(part), is_scanned.then_some(behind_it)))
-}
-
-fn is_sound(ended: UnpackingEnd) -> bool {
-    match ended {
-        UnpackingEnd::AsTheFormatEndsIt | UnpackingEnd::PastTheMostWritten => true,
-        UnpackingEnd::Damaged | UnpackingEnd::InputRanOut => false,
-    }
-}
-
-fn goes_on_as_a_text(file: &Object<'_>) -> Result<bool, InputError> {
-    let mut behind_the_mark = [0u8; 1];
-    file.read_at(MARK.length(), &mut behind_the_mark)?;
-    Ok(behind_the_mark != [0])
+fn it_is_no_packed_data(owed: ContentOwed) {
+    owed.was_never_of_this_format("bytes that only look like the start of packed data");
 }

@@ -56,8 +56,8 @@ What a scan finds inside a Flash (SWF) file, as a user of the supported signatur
 ## A File Another Flash File Carries Is Scanned As An Object Of Its Own In Native Mode
 
 - The data of each `DefineBinaryData` tag, which a Flash program loads or reads when it runs, is an object one level below the uncompressed Flash file holding the tag, typed from its bytes: another Flash file, compressed or not, a document, a program or an archive is opened as any other.
-- The tag is found wherever it stands among the file's tags, those within a `DefineSprite` tag included, and a file carried in a carried file is found at any depth `limits.depth` allows.
+- The tag is found wherever it stands among the file's tags, those within a `DefineSprite` tag, or within one in another, included, and a file carried in a carried file is found at any depth `limits.depth` allows.
 - The bytes of the file holding the tag are matched as before.
 - What a tag carries is extra content (`specs/extra-content.lazyspec.md`): a limit that leaves it out is named, and a comparison report leaves it out unless given `--unproved-extra-content`.
-- A tag whose data the end of the file cuts gives what is there and names `damaged-structure`; any other tag reaching past the end of the file ends the search and names nothing, for no reader of the format finds a tag behind it.
+- A tag whose data the end of the file cuts gives what is there, which may be nothing, and names `damaged-structure`; one too short to carry a file carries none; any other tag reaching past the end of the file ends the search and names nothing, for no reader of the format finds a tag behind it.
 - With a switch line turning Flash reading off, an uncompressed Flash file that carries a file names `files-in-flash-file` as not scanned.

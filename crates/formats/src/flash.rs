@@ -48,7 +48,7 @@ fn flash_file_left_unopened(object: &Object<'_>) -> Result<Option<LeftByASwitch>
         return Ok(None);
     };
     Ok(tags
-        .next_carried(object)?
+        .next_carried()?
         .map(|_| LeftByASwitch::FilesInFlashFile))
 }
 

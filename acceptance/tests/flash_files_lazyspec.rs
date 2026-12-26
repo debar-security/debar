@@ -1980,6 +1980,16 @@ fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_nativ
         ]
         .concat(),
     );
+    let sprite_in_a_sprite = tag(
+        DEFINE_SPRITE,
+        &[
+            vec![2, 0, 1, 0],
+            tag(DEFINE_SPRITE, &[3, 0, 1, 0, 0, 0]),
+            sprite.clone(),
+            vec![0, 0],
+        ]
+        .concat(),
+    );
     let broken_sprite = tag(
         DEFINE_SPRITE,
         &[2, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
@@ -2009,6 +2019,10 @@ fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_nativ
             uncompressed_of(&[carrying(b"harmless words"), carrying(&inner)]),
         ),
         ("in a sprite", uncompressed_of(&[sprite])),
+        (
+            "in a sprite within a sprite",
+            uncompressed_of(&[sprite_in_a_sprite]),
+        ),
         (
             "behind a sprite whose tags reach past it",
             uncompressed_of(&[broken_sprite, carrying(&inner)]),
@@ -2048,6 +2062,17 @@ fn what_is_left_of_carried_files_is_named(requirement: &str, nested: &[u8], carr
     let harmless = uncompressed_of(&[tag(DO_ABC, &[7; 400]), carrying(&[b'a'; 300])]);
     let cut_at = |length: usize| harmless[..length].to_vec();
     let in_the_file_carried = harmless.len() - 100;
+    let end_of_the_file_carried = harmless.len() - tag(SHOW_FRAME, b"").len() - 2;
+    let carried_starts_at = end_of_the_file_carried - 300;
+    let without_a_file = |bytes: u8| {
+        let body = [
+            &FRAME_SIZE[..],
+            &FRAME_RATE_AND_COUNT,
+            &tag(DEFINE_BINARY_DATA, &vec![0; usize::from(bytes)]),
+        ]
+        .concat();
+        uncompressed(declared_for(&body), &body)
+    };
     for (case, file, settings, limits) in [
         ("whole", harmless.clone(), &[][..], vec![]),
         ("nested", nested.to_vec(), &[], vec![]),
@@ -2058,6 +2083,39 @@ fn what_is_left_of_carried_files_is_named(requirement: &str, nested: &[u8], carr
             vec!["damaged-structure"],
         ),
         ("within another tag", cut_at(300), &[], vec![]),
+        (
+            "behind the file carried",
+            cut_at(end_of_the_file_carried),
+            &[],
+            vec![],
+        ),
+        (
+            "before the file carried",
+            cut_at(carried_starts_at),
+            &[],
+            vec!["damaged-structure"],
+        ),
+        (
+            "within what stands before the file carried",
+            cut_at(carried_starts_at - 3),
+            &[],
+            vec!["damaged-structure"],
+        ),
+        (
+            "behind the tag's header",
+            cut_at(carried_starts_at - 6),
+            &[],
+            vec!["damaged-structure"],
+        ),
+        (
+            "within the tag's header",
+            cut_at(carried_starts_at - 9),
+            &[],
+            vec!["damaged-structure"],
+        ),
+        ("an empty tag", without_a_file(0), &[], vec![]),
+        ("a tag of five bytes", without_a_file(5), &[], vec![]),
+        ("a tag of six bytes", without_a_file(6), &[], vec![]),
         (
             "objects",
             harmless.clone(),

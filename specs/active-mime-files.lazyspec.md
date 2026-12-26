@@ -12,13 +12,16 @@ What a scan finds in an ActiveMime file, the packed form in which Word, Excel an
 
 - An ActiveMime file is known by its first ten bytes, `ActiveMime`, whatever its name and whatever holds it: scanned alone, a part of a mail message or of a page archive (`.mht`), a member of an archive, or inside a document that is XML.
 - What it packs is an object one level below it, typed from its bytes, so the macros of an OLE2 document packed there are scanned as those of any other.
-- The packed data starts where the file's header says; where no zlib data starts there, where Word or Excel puts it, and else at the first place in the file's first 4 KiB where zlib data starts.
-- Bytes behind the packed data are an object as well.
+- The file is a list of records, and the packed data of each record that holds some starts where that record says, behind the signature of signed macros, whatever the length of that signature and whatever it holds.
+- Where no zlib data starts at the place a record of macros says, the first that starts in the 4 KiB behind the signature is unpacked.
+- What starts as zlib data where Word or Excel usually puts it, or else at the first such place in the file's first 4 KiB, is unpacked as well where no record's packed data covers it.
+- Bytes behind the packed data or behind the last record that belong to no record are an object as well.
 - The file's own bytes are matched as before, and a detection in them is reported whatever the file packs.
 - What it packs is extra content (`specs/extra-content.lazyspec.md`): a limit that leaves it out is named, and a comparison report leaves it out unless given `--unproved-extra-content`.
 
 ## An ActiveMime File That Is Damaged Or Packed In Another Way Is Incomplete
 
 - Packed data that is damaged or cut short is scanned as far as it unpacks, and `damaged-structure` is named among the limits reached.
-- A file that starts `ActiveMime` with a zero byte behind it and holds no zlib data names `damaged-structure`.
-- A text that starts with the word `ActiveMime` names nothing.
+- A file whose records do not lead to its packed data names `damaged-structure`, whatever is found in it elsewhere: one whose records are cut short, of a kind that is not known, or say that the data starts where no zlib data does.
+- A file that holds only keys and commands, as Word writes it for a document with its own shortcuts and no macros, packs nothing and names nothing.
+- A text that starts with the word `ActiveMime` names nothing, for its first 4 KiB hold no zero byte.
