@@ -520,6 +520,8 @@ mod on_linux {
     use std::io;
     use std::path::Path;
 
+    use crate::effective_user::keep_the_numbering_for_a_confined_process;
+
     use super::super::ProcessError;
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
@@ -624,6 +626,7 @@ mod on_linux {
         if threads != 1 {
             return Err(ProcessError::ConfinementNeedsOneThread { threads });
         }
+        keep_the_numbering_for_a_confined_process();
         let ruleset = match LandlockRuleset::handling_every_access()
             .map_err(failed("create the filesystem rules"))?
         {

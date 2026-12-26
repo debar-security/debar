@@ -31,6 +31,7 @@ const SHORT_WAIT: Duration = Duration::from_millis(300);
 const ENOUGH_TIME: Duration = Duration::from_secs(30);
 const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
 const ANOTHER_USER: u32 = 54_321;
+const LONGER_THAN_AN_ADDRESS: usize = 150;
 
 fn scratch_directory(test: &str) -> PathBuf {
     let directory = std::env::temp_dir()
@@ -613,17 +614,40 @@ fn a_descriptor_is_received_with_exactly_one_byte_and_no_other_descriptor_sent_i
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
 fn a_descriptor_is_sent_only_to_a_socket_this_user_or_the_administrator_answers() {
+    a_socket_another_user_answers_is_refused_whoever_owns_its_folder("theirs", |_| {});
+    a_socket_another_user_answers_is_refused_whoever_owns_its_folder("taken-back", |folder| {
+        std::os::unix::fs::chown(folder, Some(effective_user()), None).unwrap();
+    });
+    a_socket_is_reached_through_the_folder_held_and_not_by_a_path_too_long_for_an_address();
+}
+
+fn effective_user() -> u32 {
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+fn a_socket_is_reached_through_the_folder_held_and_not_by_a_path_too_long_for_an_address() {
+    let folder = scratch_directory("held-folder").join("f".repeat(LONGER_THAN_AN_ADDRESS));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = folder.join("socket");
+    let _listening = local_listener(&path);
+    if let Err(refused) = LocalClient::connect(&path) {
+        panic!("a socket in a folder with a long path was not reached: {refused}");
+    }
+}
+
+fn a_socket_another_user_answers_is_refused_whoever_owns_its_folder(
+    name: &str,
+    once_answering: impl Fn(&Path),
+) {
     let requirement =
         "A Descriptor Is Sent Only To A Socket This User Or The Administrator Answers";
     let directory = scratch_directory("answered-by-another");
-    let theirs = directory.join("theirs");
+    let theirs = directory.join(name);
     std::fs::create_dir(&theirs).unwrap();
     std::os::unix::fs::chown(&theirs, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
-    let probe = directory.join("probe");
-    std::fs::copy(env!("CARGO_BIN_EXE_listener-gate-probe"), &probe).unwrap();
-    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let socket = theirs.join("socket");
-    let mut server = Command::new(&probe)
+    let mut server = Command::new(env!("CARGO_BIN_EXE_listener-gate-probe"))
         .args(["accept-one-on", socket.to_str().unwrap()])
         .uid(ANOTHER_USER)
         .gid(ANOTHER_USER)
@@ -634,6 +658,7 @@ fn a_descriptor_is_sent_only_to_a_socket_this_user_or_the_administrator_answers(
     let mut listening = String::new();
     reports.read_line(&mut listening).unwrap();
     assert_eq!(listening, "listening\n");
+    once_answering(&theirs);
     match LocalClient::connect(&socket) {
         Err(LocalClientError::AnsweredByAnotherUser { user }) => {
             assert_eq!(user, ANOTHER_USER, "{requirement}");

@@ -22,6 +22,7 @@ pub use spill_file::{Slot, SpillFile, SpillReadError, SpillWriteError};
 use private_directory::PrivateDirectory;
 use spill_file::is_a_shortage_of_disk;
 
+use crate::effective_user::RefusedOwner;
 use crate::process::making_directories_refused;
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
 use crate::walk::ScansOwnDirectory;
@@ -421,7 +422,8 @@ impl fmt::Display for SpillSetupError {
                 match because {
                     NotTrustedBecause::OwnedBy(owner) => write!(
                         formatter,
-                        "is owned by user {owner}, who could rename or remove what Debar makes in it; choose a spill.directory owned by the user Debar runs as or by the administrator"
+                        "is owned by {}, who could rename or remove what Debar makes in it; choose a spill.directory owned by the user Debar runs as or by the administrator",
+                        RefusedOwner(*owner)
                     ),
                     NotTrustedBecause::WritableByOthersWithoutStickyBit => write!(
                         formatter,

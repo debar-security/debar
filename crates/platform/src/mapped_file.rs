@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::ops::Range;
@@ -14,7 +14,7 @@ use memmap2::{Advice, Mmap};
 use crate::directory_descriptor::{
     DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault, reopened_for_reading,
 };
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown, WhyNotToldApart};
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
@@ -192,21 +192,21 @@ pub enum SharedFolderRefusal {
     WritableByOthers { mode: u32 },
 }
 
-pub fn vouch_for_a_shared_folder(
-    image_owner: u32,
-    folder: &Metadata,
-) -> Result<(), SharedFolderRefusal> {
-    if folder.uid() != image_owner {
-        return Err(SharedFolderRefusal::OwnedByAnotherUser {
-            folder_owner: folder.uid(),
-            image_owner,
-        });
+pub fn why_a_shared_folder_is_refused(
+    image: &File,
+    folder: &File,
+) -> io::Result<Option<SharedFolderRefusal>> {
+    let image_owner = UserShown::owning(image)?;
+    let folder_owner = UserShown::owning(folder)?;
+    if !image_owner.is_the_same_as(folder_owner) {
+        return Ok(Some(SharedFolderRefusal::OwnedByAnotherUser {
+            folder_owner: folder_owner.number(),
+            image_owner: image_owner.number(),
+        }));
     }
-    let mode = folder.mode() & PERMISSION_BITS;
-    if mode & WRITE_PERMISSION_FOR_GROUP_OR_OTHERS != 0 {
-        return Err(SharedFolderRefusal::WritableByOthers { mode });
-    }
-    Ok(())
+    let mode = folder.metadata()?.mode() & PERMISSION_BITS;
+    Ok((mode & WRITE_PERMISSION_FOR_GROUP_OR_OTHERS != 0)
+        .then_some(SharedFolderRefusal::WritableByOthers { mode }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,8 +365,9 @@ impl fmt::Display for MappingError {
             ),
             Self::OwnedByAnotherUser { path, owner } => write!(
                 formatter,
-                "{} is owned by user {owner}, who could make it writable while in use; only a file owned by this user or the administrator is mapped",
-                path.display()
+                "{} is owned by {}, who could make it writable while in use; only a file owned by this user or the administrator is mapped",
+                path.display(),
+                RefusedOwner(*owner)
             ),
             Self::Map { path, reason } => {
                 write!(
@@ -391,6 +392,15 @@ impl fmt::Display for MappingError {
                 refusal,
             } => refusal.describe(path, copy_directory, formatter),
             Self::SharedFolderRefused { path, refusal } => match refusal {
+                SharedFolderRefusal::OwnedByAnotherUser {
+                    folder_owner,
+                    image_owner,
+                } if folder_owner == image_owner => write!(
+                    formatter,
+                    "the owners of {} and of its folder cannot be told apart ({}); in a shared folder written only by the updater, the image and its folder must have one owner",
+                    path.display(),
+                    WhyNotToldApart(*image_owner)
+                ),
                 SharedFolderRefusal::OwnedByAnotherUser {
                     folder_owner,
                     image_owner,
@@ -424,13 +434,14 @@ impl std::error::Error for MappingError {}
 impl MappedFile {
     pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
-        let folder = || DirectoryDescriptor::open(folder_of(path))?.metadata();
+        let folder =
+            || DirectoryDescriptor::open(folder_of(path)).map(DirectoryDescriptor::into_held);
         Self::map(Mappable::placed(source, path, rules, &folder)?, path)
     }
 
     pub fn open_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open_in(place)?;
-        let folder = || place.folder.metadata();
+        let folder = || place.folder.held_again();
         Self::map(
             Mappable::placed(source, &place.path, rules, &folder)?,
             &place.path,
@@ -487,7 +498,8 @@ impl MappedFile {
         }
         // SAFETY: a Mappable is one of four. A regular file opened read-only, whose mode gave no
         // one write permission when it was opened and whose owner is this process's user or
-        // root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM: only that owner or root,
+        // root, by the kernel's own word where the owner's number is one it shows for users
+        // without one here, on a filesystem whose type is on MAPPED_IN_PLACE_FROM: only that owner or root,
         // the operator Debar trusts, can make it writable and change or shorten it while it is
         // mapped. A copy only this process holds, on such a filesystem or in an overlay's own
         // upper layer: made unnamed with O_TMPFILE, or, where the directory refuses that with
@@ -618,7 +630,6 @@ impl MappingPlace {
 struct UnchangeableFile {
     file: File,
     length: u64,
-    owner: u32,
 }
 
 impl UnchangeableFile {
@@ -668,22 +679,23 @@ impl UnchangeableFile {
         Ok(Self {
             file,
             length: metadata.len(),
-            owner: metadata.uid(),
         })
     }
 
     fn alone_in_its_folder(
         self,
         path: &Path,
-        folder: &dyn Fn() -> io::Result<Metadata>,
+        folder: &dyn Fn() -> io::Result<File>,
     ) -> Result<Self, MappingError> {
-        let folder = folder().map_err(|reason| MappingError::Open {
-            path: folder_of(path).to_path_buf(),
-            reason,
-        })?;
-        match vouch_for_a_shared_folder(self.owner, &folder) {
-            Ok(()) => Ok(self),
-            Err(refusal) => Err(MappingError::SharedFolderRefused {
+        let refused = folder()
+            .and_then(|folder| why_a_shared_folder_is_refused(&self.file, &folder))
+            .map_err(|reason| MappingError::Open {
+                path: folder_of(path).to_path_buf(),
+                reason,
+            })?;
+        match refused {
+            None => Ok(self),
+            Some(refusal) => Err(MappingError::SharedFolderRefused {
                 path: path.to_path_buf(),
                 refusal,
             }),
@@ -691,12 +703,16 @@ impl UnchangeableFile {
     }
 
     fn owned_by_a_trusted_user(self, path: &Path) -> Result<Self, MappingError> {
-        if EffectiveUser::of_this_process().trusts_files_owned_by(self.owner) {
+        let owner = UserShown::owning(&self.file).map_err(|reason| MappingError::Open {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        if EffectiveUser::of_this_process().trusts_files_owned_by(owner) {
             Ok(self)
         } else {
             Err(MappingError::OwnedByAnotherUser {
                 path: path.to_path_buf(),
-                owner: self.owner,
+                owner: owner.number(),
             })
         }
     }
@@ -732,7 +748,7 @@ impl Mappable {
         source: UnchangeableFile,
         path: &Path,
         rules: &MappingRules<'_>,
-        folder: &dyn Fn() -> io::Result<Metadata>,
+        folder: &dyn Fn() -> io::Result<File>,
     ) -> Result<Self, MappingError> {
         if source.length == 0 {
             let source = source.owned_by_a_trusted_user(path)?;
@@ -921,13 +937,15 @@ fn sweep_leftover_copies_among_the_first(
         if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
             continue;
         }
-        let found = match directory.child_identity(&name) {
-            Ok(found) => found,
+        let left = match directory.open_child_node(&name) {
+            Ok(left) => left,
             Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
             Err(reason) => return Err(reason),
         };
-        let left_by_a_crash =
-            found.file_type().is_file() && found.len() == 0 && this_user.is(found.uid());
+        let found = left.metadata()?;
+        let left_by_a_crash = found.file_type().is_file()
+            && found.len() == 0
+            && this_user.is(UserShown::owning(&left)?);
         if left_by_a_crash {
             match directory.remove_child(&name, false) {
                 Ok(()) => {}
@@ -988,6 +1006,8 @@ mod tests {
 
     const ANOTHER_USER: u32 = 54_321;
     const IMAGE_TO_COPY: &str = "DEBAR_TEST_IMAGE_TO_COPY";
+    const SWEPT_WITH_A_SHARED_NUMBER: &str =
+        "mapped_file::tests::sweeps_the_directory_it_is_handed_as_a_user_whose_number_is_shared";
     const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
     const COPIED_AS_ANOTHER_USER: &str =
         "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
@@ -1082,9 +1102,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let test_binary = base.join("tests");
-        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
-        std::fs::set_permissions(&test_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let image = base.join("image");
         std::fs::write(&image, declaring_its_length(4096)).unwrap();
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -1093,7 +1110,7 @@ mod tests {
         std::os::unix::fs::chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
         std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o333)).unwrap();
 
-        let copied = std::process::Command::new(&test_binary)
+        let copied = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", COPIED_AS_ANOTHER_USER, "--ignored"])
             .env(IMAGE_TO_COPY, &image)
             .env(COPY_DIRECTORY_TO_USE, &copy_directory)
@@ -1310,6 +1327,51 @@ mod tests {
 
         assert_eq!(kept, [false, true, true]);
         assert!(link_kept, "a link is never followed or removed");
+    }
+
+    #[test]
+    #[ignore = "run only by a_copy_only_looking_like_this_user_s_is_not_swept"]
+    fn sweeps_the_directory_it_is_handed_as_a_user_whose_number_is_shared() {
+        let copy_directory = PathBuf::from(std::env::var_os(COPY_DIRECTORY_TO_USE).unwrap());
+        crate::effective_user::share_this_user_s_number();
+        sweep_leftover_copies(&DirectoryDescriptor::open(&copy_directory).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn a_copy_only_looking_like_this_user_s_is_not_swept() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        use std::os::unix::process::CommandExt;
+
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&copy_directory);
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let known = copy_directory.join(format!("{COPY_NAME_PREFIX}known"));
+        let cannot_be_asked = copy_directory.join(format!("{COPY_NAME_PREFIX}cannot-be-asked"));
+        for (left, mode) in [(&known, 0o600), (&cannot_be_asked, 0o000)] {
+            std::fs::write(left, b"").unwrap();
+            std::fs::set_permissions(left, std::fs::Permissions::from_mode(mode)).unwrap();
+            chown(left, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+        }
+        chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+
+        let swept = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", SWEPT_WITH_A_SHARED_NUMBER, "--ignored"])
+            .env(COPY_DIRECTORY_TO_USE, &copy_directory)
+            .uid(ANOTHER_USER)
+            .gid(ANOTHER_USER)
+            .output()
+            .unwrap();
+        let kept = [&known, &cannot_be_asked].map(|left| left.exists());
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        let report = String::from_utf8_lossy(&swept.stdout);
+        assert!(
+            report.contains("test result: ok. 1 passed;"),
+            "the child ran exactly one test: {report}"
+        );
+        assert_eq!(kept, [false, true]);
     }
 
     #[test]

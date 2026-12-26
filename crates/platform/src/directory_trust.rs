@@ -1,10 +1,9 @@
-use std::fs::Metadata;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::directory_descriptor::DirectoryDescriptor;
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{EffectiveUser, UserShown};
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const STICKY: u32 = 0o1000;
@@ -106,8 +105,7 @@ fn trusted_as_reached(
     directory: &DirectoryDescriptor,
     reached: &Path,
 ) -> Result<(), DirectoryRefusal> {
-    let found = directory.metadata().map_err(DirectoryRefusal::Failed)?;
-    match why_not_trusted(&found) {
+    match why_not_trusted(directory).map_err(DirectoryRefusal::Failed)? {
         None => Ok(()),
         Some(because) => Err(DirectoryRefusal::NotTrusted {
             at: reached.to_path_buf(),
@@ -116,21 +114,33 @@ fn trusted_as_reached(
     }
 }
 
-fn why_not_trusted(directory: &Metadata) -> Option<NotTrustedBecause> {
-    if !EffectiveUser::of_this_process().trusts_files_owned_by(directory.uid()) {
-        return Some(NotTrustedBecause::OwnedBy(directory.uid()));
+fn why_not_trusted(directory: &DirectoryDescriptor) -> io::Result<Option<NotTrustedBecause>> {
+    let owner = UserShown::owning(directory.held())?;
+    if !EffectiveUser::of_this_process().trusts_files_owned_by(owner) {
+        return Ok(Some(NotTrustedBecause::OwnedBy(owner.number())));
     }
-    let others_may_write = directory.mode() & WRITABLE_BY_GROUP_OR_OTHERS != 0;
-    let only_owners_rename = directory.mode() & STICKY != 0;
-    (others_may_write && !only_owners_rename)
-        .then_some(NotTrustedBecause::WritableByOthersWithoutStickyBit)
+    let mode = directory.metadata()?.mode();
+    let others_may_write = mode & WRITABLE_BY_GROUP_OR_OTHERS != 0;
+    let only_owners_rename = mode & STICKY != 0;
+    Ok((others_may_write && !only_owners_rename)
+        .then_some(NotTrustedBecause::WritableByOthersWithoutStickyBit))
+}
+
+pub(crate) fn only_this_user_makes_names_in(directory: &DirectoryDescriptor) -> io::Result<bool> {
+    Ok(
+        EffectiveUser::of_this_process().is(UserShown::owning(directory.held())?)
+            && directory.metadata()?.mode() & WRITABLE_BY_GROUP_OR_OTHERS == 0,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{DirectoryRefusal, NotTrustedBecause, TrustedAlong, open_trusted_directory};
+    use super::{
+        DirectoryDescriptor, DirectoryRefusal, NotTrustedBecause, TrustedAlong,
+        only_this_user_makes_names_in, open_trusted_directory,
+    };
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -165,6 +175,34 @@ mod tests {
         ));
     }
 
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or tell the effective user"
+    )]
+    fn only_a_folder_no_one_else_may_write_holds_only_names_this_user_makes() {
+        let folder =
+            std::env::temp_dir().join(format!("debar-names-made-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        for (mode, only_this_user) in [
+            (0o755, true),
+            (0o700, true),
+            (0o775, false),
+            (0o757, false),
+            (0o1777, false),
+        ] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            let held = DirectoryDescriptor::open(&folder).unwrap();
+            assert_eq!(
+                only_this_user_makes_names_in(&held).unwrap(),
+                only_this_user,
+                "{mode:o}"
+            );
+        }
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
     const ANOTHER_USER: u32 = 54_321;
     const PATH_TO_OPEN: &str = "DEBAR_TEST_PATH_TO_OPEN_WITHOUT_LINKS";
     const OPENED_AS_ANOTHER_USER: &str =
@@ -184,10 +222,7 @@ mod tests {
 
         let base = std::env::temp_dir().join(format!("debar-search-only-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let test_binary = base.join("tests");
         std::fs::create_dir_all(&base).unwrap();
-        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
-        std::fs::set_permissions(&test_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         for (ancestor_mode, case) in [(0o711, "search only"), (0o755, "readable")] {
             let ancestor = base.join(format!("ancestor-{ancestor_mode:o}"));
             let spill = ancestor.join("spill");
@@ -196,7 +231,7 @@ mod tests {
                 .unwrap();
             std::os::unix::fs::chown(&spill, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
 
-            let opened = std::process::Command::new(&test_binary)
+            let opened = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", OPENED_AS_ANOTHER_USER, "--ignored"])
                 .env(PATH_TO_OPEN, &spill)
                 .uid(ANOTHER_USER)
