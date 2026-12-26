@@ -320,6 +320,17 @@ impl Generation {
         }
         Ok(true)
     }
+
+    pub(crate) fn own_databases_absent_from(
+        &self,
+        own: &OwnDatabases,
+    ) -> Result<Vec<String>, UpdateError> {
+        Ok(text_names_in(&self.own_databases_folder())?
+            .into_iter()
+            .filter(|held| named_as(held) == NamedAs::ADatabase)
+            .filter(|held| !own.files.iter().any(|(name, _)| name == held))
+            .collect())
+    }
 }
 
 fn still_in_use_on_a_shared_folder(
@@ -405,10 +416,21 @@ impl OwnDatabases {
         }
     }
 
+    pub(crate) fn refuse_a_folder_without_any(
+        settings: &UpdateSettings,
+    ) -> Result<(), UpdateError> {
+        match &settings.own_databases {
+            Some(folder) => {
+                own_names_in(folder, &mut Intake::of_one_source(settings)).map(|_names| ())
+            }
+            None => Ok(()),
+        }
+    }
+
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
         let mut intake = Intake::of_one_source(settings);
         let mut files = Vec::new();
-        for name in intake.names_in(folder)? {
+        for name in own_names_in(folder, &mut intake)? {
             let contents = intake.read(&folder.join(&name))?;
             files.push((name, contents));
         }
@@ -429,6 +451,24 @@ impl OwnDatabases {
             .iter()
             .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
             .fold(0, u64::saturating_add)
+    }
+}
+
+fn own_names_in(folder: &Path, intake: &mut Intake<'_>) -> Result<Vec<String>, UpdateError> {
+    let names = intake.names_in(folder)?;
+    if names.iter().any(|name| is_meant_as_a_database(name)) {
+        Ok(names)
+    } else {
+        Err(UpdateError::NoOwnDatabases {
+            folder: folder.to_path_buf(),
+        })
+    }
+}
+
+fn is_meant_as_a_database(name: &str) -> bool {
+    match named_as(name) {
+        NamedAs::ADatabase | NamedAs::AMisnamedDatabase => true,
+        NamedAs::ADetachedSignature | NamedAs::NoDatabase => false,
     }
 }
 

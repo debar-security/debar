@@ -107,6 +107,12 @@ Several names are separated by commas. Any other name than those three, written 
 
 `debar update` always takes at least one of the publisher's databases. A file the publisher signed does not count as one of them when it lies in `update.own-databases`: put it in the folder or on the mirror the update takes from. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
 
+## Own databases that are gone
+
+The folder `update.own-databases` names must hold at least one database. When it is empty, or holds only files that are no database, such as notes, `debar update` is refused, naming the folder, and exits 1; the image in use stays. The files only your own signatures detect would otherwise scan clean because a volume was not mounted. When you have no databases of your own, leave the setting out.
+
+When only some of them are gone, the update is published without them, warns, naming each database the generation in use held and the new one does not, and exits 2. Leaving the setting out is told in the same way. It is told once: the next update compares with the image just published. If you did not take the file out, put it back and run `debar update` again. A renamed file is named too, so keep a file's name when you change what it holds: changed contents are taken without a warning. An update that publishes nothing, because it was refused or every mirror asked to be retried later, leaves the image in use with the databases it has.
+
 ## A folder with no signature
 
 A folder that is empty, or in which nothing detects, is refused, naming the folder and what it holds: every file would otherwise scan clean, and a wrong path or a failed copy would look like a healthy scanner. An image that holds no signature is refused in the same way when a scan opens it.

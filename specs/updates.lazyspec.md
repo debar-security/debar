@@ -129,6 +129,17 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update that publishes prints one line for each switch a `.cfg` file in `update.own-databases` turns off that makes Debar scan less or match differently, naming the switch, the file and the line, and exits 0.
 - An update that finds nothing new compiles nothing again because of them.
 
+## An Update Whose update.own-databases Folder Holds No Database Is Refused
+
+- A folder `update.own-databases` names that is empty, or holds only files that are no database, such as notes or a detached signature, refuses the update before a mirror is asked for anything, and `image.path` keeps the image it had: the same file, or none.
+- The refusal names the folder, and says to leave the setting out when there are no own databases.
+
+## An Update That Publishes Without An Own Database The Generation In Use Held Warns Once
+
+- An update that publishes an image without a database the generation in use holds a copy of from `update.own-databases` names it in a warning and exits 2, whether the file was taken out, renamed or missing, or the setting was left out.
+- The next update that finds nothing new exits 0 and does not say it again.
+- Changed contents under the same name, a file that is no database gone, and the same files in another folder are not warned of.
+
 ## A Link Or A Folder In update.own-databases Refuses The Update
 
 - The refusal names it, and `image.path` keeps the image it had.

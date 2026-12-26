@@ -44,6 +44,9 @@ pub enum UpdateError {
         floor_from: FloorSource,
     },
     NoDatabases,
+    NoOwnDatabases {
+        folder: PathBuf,
+    },
     MissingDatabases {
         missing: Vec<&'static str>,
     },
@@ -123,6 +126,7 @@ impl UpdateError {
             | Self::Filesystem(_)
             | Self::SourceRead(_)
             | Self::FileNameNotText(_)
+            | Self::NoOwnDatabases { .. }
             | Self::Clock(_)
             | Self::NoRoom { .. }
             | Self::Randomness(_)
@@ -183,6 +187,11 @@ impl fmt::Display for UpdateError {
             Self::NoDatabases => write!(
                 formatter,
                 "the source holds no whole signed database and there is no current generation"
+            ),
+            Self::NoOwnDatabases { folder } => write!(
+                formatter,
+                "the folder of update.own-databases, {}, holds no signature database, so files only your own signatures detect would scan clean; put them back, or the volume that holds them, or leave the setting out when there are none",
+                folder.display()
             ),
             Self::MissingDatabases { missing } => write!(
                 formatter,

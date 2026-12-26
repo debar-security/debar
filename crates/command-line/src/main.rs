@@ -69,9 +69,10 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
   Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
   was, 2 when it finished with warnings: it published the new image but a step after the\n\
-  publishing rename failed, or a mirror failed and a later one served the update (the image is\n\
-  published or found current; each warning names what failed), 3 when every mirror asked to\n\
-  be retried later (nothing is taken and the current image stays; each mirror is left alone\n\
+  publishing rename failed, a mirror failed and a later one served the update, or the new image\n\
+  lacks an own database the one before it had (the image is published or found current; each\n\
+  warning says what happened), 3 when every mirror asked to be retried later (nothing is taken\n\
+  and the current image stays; each mirror is left alone\n\
   until the time it named), and 4 when the options or settings are refused.";
 
 const UPDATE_REFUSED: u8 = 1;

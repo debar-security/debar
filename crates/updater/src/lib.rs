@@ -91,6 +91,7 @@ pub enum AfterPublishing {
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
     PublishersSignaturesLeftOut(Vec<SignaturesLeftOut>),
+    WithoutOwnDatabasesHeldBefore(Vec<String>),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -120,6 +121,11 @@ impl fmt::Display for AfterPublishing {
                 formatter,
                 "the image was compiled without signatures its publisher signed that Debar does not support, which every scan result names: {}",
                 first_and_how_many_more(files, MOST_FILES_NAMED)
+            ),
+            Self::WithoutOwnDatabasesHeldBefore(names) => write!(
+                formatter,
+                "the image was published without own databases the generation before it held: {}; files only they detect now scan clean, so unless they were taken out or renamed on purpose, put them back in update.own-databases and update again",
+                first_and_how_many_more(names, MOST_FILES_NAMED)
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -212,6 +218,7 @@ pub fn update_from(
         generations.remove_those_no_longer_kept(current.name(), None, settings, now)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
+    generations::OwnDatabases::refuse_a_folder_without_any(settings)?;
     let staging = Staging::start(generations.root(), dates_rule(settings, validity_moment))?;
     let outcome = update_through(
         settings,
@@ -273,10 +280,7 @@ fn update_through(
     let own_unchanged = current.map_or(Ok(false), |current| {
         current.own_databases_match(&own_databases)
     })?;
-    let held = match current {
-        Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
-        None => HeldImage::ToBeCompiled,
-    };
+    let held = held_image(current, settings, check_image_as_a_scanner_would);
     if let HeldImage::AsTheSettingsAsk(left_out) = &held
         && let Some(current) = current
         && !set.takes_anything()
@@ -288,6 +292,7 @@ fn update_through(
             warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
+    let own_databases_gone = own_databases_gone(current, &own_databases)?;
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
     let building = BuildingGeneration::start(generations, staging.dates())?;
     let finished = building.complete(
@@ -317,6 +322,7 @@ fn update_through(
             });
         }
     }
+    warnings.extend(own_databases_gone);
     if let Err(error) = binding.complete_the_pending_record() {
         warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
             UpdateError::Filesystem(error),
@@ -362,6 +368,17 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn own_databases_gone(
+    current: Option<&generations::Generation>,
+    own_databases: &generations::OwnDatabases,
+) -> Result<Option<AfterPublishing>, UpdateError> {
+    let names = match current {
+        Some(current) => current.own_databases_absent_from(own_databases)?,
+        None => Vec::new(),
+    };
+    Ok((!names.is_empty()).then_some(AfterPublishing::WithoutOwnDatabasesHeldBefore(names)))
 }
 
 fn allowed_out_of_date_in(
@@ -512,10 +529,13 @@ impl HeldImage {
 }
 
 fn held_image(
-    current: &generations::Generation,
+    current: Option<&generations::Generation>,
     settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> HeldImage {
+    let Some(current) = current else {
+        return HeldImage::ToBeCompiled;
+    };
     HeldImage::judged(
         check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT),
         settings.skip_unsupported_signatures,
