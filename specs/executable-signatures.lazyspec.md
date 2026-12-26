@@ -60,7 +60,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - They read the scanned file outside `limits.reads-per-scanned-byte`.
 - Once `limits.certificate-trust-work` is spent, the executable is untrusted and scanned as any other, and no limit is named.
 - Once `limits.certificate-trust-work` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
-- The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
+- The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, and an executable trusted by its signature leaves the rest of its share to what follows it, so whatever is blocked or detected outside such an executable with it off is blocked or detected with it on.
 - A file holding no executable trusted by its signature gives the same verdict, detections, limits reached and completion with `matching.certificate-trust` on and off, but for `memory.certificate-trust`, named with it on when a judgement did not fit, and `spill-space`, named with it on when the spill could not keep the copy of a certificate table the judgement reads.
 - An executable whose bytes would have to be produced again to be read once more, such as one in an OLE2 stream, is never judged for trust and is scanned as with `matching.certificate-trust` off.
 - An executable in a PDF stream is judged for trust whether `memory.produced-bytes` holds the stream or the spill keeps it.
