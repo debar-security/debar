@@ -21,7 +21,8 @@ pub const FULL_STOP_LEAD: u8 = 0xa1;
 const BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD: [u8; 3] = *b"CDO";
 const LARGEST_SINGLE_BYTE_ENTITY: u64 = 0xfe;
 const ENTITY_VALUE_MASK: u64 = 0xffff;
-const LARGEST_REFERENCE: i64 = i64::MAX;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT: i64 = i64::MAX / 10;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT: i64 = i64::MAX / 16;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
@@ -111,12 +112,12 @@ impl Radix {
     }
 
     const fn multiplier_after(self, value: i64) -> Option<i64> {
-        let hexadecimal = Self::Hexadecimal.base();
-        let decimal = Self::Decimal.base();
-        if matches!(self, Self::Hexadecimal) && value < LARGEST_REFERENCE / hexadecimal {
-            Some(hexadecimal)
-        } else if value < LARGEST_REFERENCE / decimal {
-            Some(decimal)
+        if matches!(self, Self::Hexadecimal)
+            && value < FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT
+        {
+            Some(Self::Hexadecimal.base())
+        } else if value < FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT {
+            Some(Self::Decimal.base())
         } else {
             None
         }

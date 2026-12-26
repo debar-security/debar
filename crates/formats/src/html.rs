@@ -1361,7 +1361,9 @@ mod tests {
         assert!(without_comments.ends_with(b"</style>"));
     }
 
-    fn assert_views(pages: &[(&[u8], &[u8], &[u8], &[u8])]) {
+    type PageWithItsViews<'a> = (&'a [u8], &'a [u8], &'a [u8], &'a [u8]);
+
+    fn assert_views(pages: &[PageWithItsViews<'_>]) {
         for (page, without_comments, without_tags, scripts) in pages {
             let views =
                 every_view_in_one_pass(&Object::held(page.to_vec(), WorkMeter::unlimited()));
