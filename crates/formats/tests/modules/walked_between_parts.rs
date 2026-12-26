@@ -133,6 +133,7 @@ pub struct Walked {
     pub parts: Vec<PartSeen>,
     pub limits: Vec<Limit>,
     pub most_state_beyond_what_was_stated: usize,
+    pub times_the_module_went_back: u64,
 }
 
 impl Walked {
@@ -216,7 +217,53 @@ fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
 }
 
 pub fn walked_within(module: Module, file: Vec<u8>, most: Option<u64>) -> Walked {
-    walked(module, file, [most; 2], ContentBeingScanned::Required, None)
+    walked(
+        module,
+        file,
+        Object::held,
+        &Cell::new(0),
+        [most; 2],
+        ContentBeingScanned::Required,
+        None,
+    )
+}
+
+struct ReadsCounted {
+    bytes: Vec<u8>,
+    stands_at: Cell<u64>,
+    times_gone_back: Rc<Cell<u64>>,
+}
+
+impl ObjectBytes for ReadsCounted {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset < self.stands_at.get() {
+            self.times_gone_back.set(self.times_gone_back.get() + 1);
+        }
+        self.stands_at.set(offset + into.as_ref().length());
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
+pub fn walked_counting_the_times_it_goes_back(module: Module, file: Vec<u8>) -> Walked {
+    let times_gone_back = Rc::new(Cell::new(0));
+    let counted = ReadsCounted {
+        bytes: file.clone(),
+        stands_at: Cell::new(0),
+        times_gone_back: times_gone_back.clone(),
+    };
+    walked(
+        module,
+        file,
+        |_, work| Object::kept(Rc::new(counted), work),
+        &times_gone_back,
+        [None; 2],
+        ContentBeingScanned::Required,
+        None,
+    )
 }
 
 pub fn walked_with_its_accounts_within(
@@ -235,12 +282,22 @@ pub fn walked_with_its_accounts_within_each(
     being_scanned: ContentBeingScanned,
 ) -> Walked {
     let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::unlimited());
-    walked(module, file, most, being_scanned, Some(&accounts))
+    walked(
+        module,
+        file,
+        Object::held,
+        &Cell::new(0),
+        most,
+        being_scanned,
+        Some(&accounts),
+    )
 }
 
 fn walked(
     (module, kind, mark): Module,
     file: Vec<u8>,
+    as_an_object: impl FnOnce(Vec<u8>, WorkMeter) -> Object<'static>,
+    times_gone_back: &Cell<u64>,
     [most_reading, most_extra]: [Option<u64>; 2],
     being_scanned: ContentBeingScanned,
     accounts: Option<&Accounts>,
@@ -270,7 +327,7 @@ fn walked(
         .scanning(being_scanned)
     };
     let stored = file.clone();
-    let mut object = Object::held(file, work.clone());
+    let mut object = as_an_object(file, work.clone());
     object.note_the_mark_it_was_recognised_by(mark);
     let mut walked = Walked {
         most_uncharged: 0,
@@ -279,6 +336,7 @@ fn walked(
         parts: Vec::with_capacity(MOST_PARTS),
         limits: Vec::with_capacity(MOST_LIMITS),
         most_state_beyond_what_was_stated: 0,
+        times_the_module_went_back: 0,
     };
     let accounted_for = || accounts.map_or(0, |accounts| accounts.memory().held());
     let before = ALLOCATOR.allocated();
@@ -288,7 +346,9 @@ fn walked(
     loop {
         let last_part = (!walked.parts.is_empty()).then_some(PartOutcome::Scanned);
         let mut asked = context(last_part);
+        let went_back_before = times_gone_back.get();
         let output = source.next(&mut asked).unwrap();
+        walked.times_the_module_went_back += times_gone_back.get() - went_back_before;
         walked.named(asked.into_refusals());
         let charged =
             reading.held() + decoders.bytes() + held.bytes() + extra.held() + accounted_for();
