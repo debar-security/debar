@@ -24,6 +24,7 @@ What a scan finds inside an installer made with NSIS, the Nullsoft Scriptable In
 
 - That is each file compressed by LZMA behind NSIS's filter for x86 programs, or with a dictionary that is neither the usual 8 MiB nor a multiple of 16 MiB, and files that end within the last bytes of data compressed as one.
 - Where zlib data is stored and not compressed, versions of NSIS write it in two ways, and each file is scanned as both read it.
+- An installer that starts an object, but has the mark of another format behind its first header that makes the file types take the object for that format, is opened as an installer as well.
 - A comparison report leaves all of it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
 ## A File Only The Script Of An NSIS Installer Leads To Is Scanned In Native Mode As Extra Content

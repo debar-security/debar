@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_matching::{Link, LinkFoundIn, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::{FULL_STOP_LEAD, View, is_a_full_stop, makes_a_full_stop};
@@ -46,10 +46,11 @@ pub enum OpenedElement {
 pub fn links_in(
     text: Vec<u8>,
     references: CharacterReferences,
+    content: ContentBeingScanned,
     work: &WorkMeter,
 ) -> Result<Vec<Link>, InputError> {
     let page = Object::held(text, work.clone());
-    let mut chunks = PageInChunks::for_its_links(page.clone(), references);
+    let mut chunks = PageInChunks::for_its_links(page.clone(), references, content);
     let mut collected = LinkCollector::default();
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
@@ -299,6 +300,7 @@ mod tests {
         links_in(
             text.to_vec(),
             CharacterReferences::NamedAndNumeric,
+            ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
         )
         .unwrap()

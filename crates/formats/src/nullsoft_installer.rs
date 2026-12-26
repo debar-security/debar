@@ -25,6 +25,7 @@ use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::context::ModuleContext;
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage,
@@ -40,15 +41,36 @@ use crate::nullsoft_installer::length_words::LengthWords;
 use crate::nullsoft_installer::one_stream::{OneStream, ReadBy, StreamWalk};
 use crate::nullsoft_installer::parts::{HeaderBlock, Ready};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub const FORMAT: Format = Format {
     name: "nullsoft_installer",
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&NULLSOFT_INSTALLERS],
+    ends: WhereItEnds::WhereItsStructureEnds(end_the_first_header_states),
+    marked_away_from_its_first_byte: Some(kind_of_an_installer),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::NullsoftInstaller];
+
+fn kind_of_an_installer(object: &Object<'_>) -> Result<Option<ObjectKind>, InputError> {
+    Ok(starts_with_a_first_header(object)?.then_some(ObjectKind::NullsoftInstaller))
+}
+
+fn end_the_first_header_states(
+    object: &Object<'_>,
+    _: &BoundedMemory,
+) -> Result<Vec<u64>, InputError> {
+    if !starts_with_a_first_header(object)? {
+        return Ok(Vec::new());
+    }
+    Ok(FirstHeader::read(object)?
+        .filter(|header| header.may_state_blocks() && !header.is_cut_short())
+        .map(|header| header.end())
+        .into_iter()
+        .collect())
+}
 
 pub struct NullsoftInstallers;
 

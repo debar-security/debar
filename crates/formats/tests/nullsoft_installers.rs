@@ -128,6 +128,7 @@ fn read_behind(program: &[u8], file: &[u8]) -> Read {
         .into_iter()
         .filter_map(|reached| match reached {
             Reached::Alerting(limit)
+            | Reached::InTheLinesAt { limit, .. }
             | Reached::Silently(limit)
             | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit) => Some(limit),

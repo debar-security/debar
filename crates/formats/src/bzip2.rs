@@ -9,6 +9,7 @@ use crate::decoded_child::DecodedChild;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct Bzip2Files;
 
@@ -19,6 +20,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&BZIP2_FILES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Bzip2];

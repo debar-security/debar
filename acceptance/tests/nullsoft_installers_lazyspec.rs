@@ -252,6 +252,36 @@ fn what_else_an_nsis_installer_holds_is_scanned_in_native_mode_as_extra_content(
     let scan = scanned(&directory, &compiled.image, &file);
     assert_eq!(scan.detections, [MEMBER], "{REQUIREMENT}: a large file");
     assert_eq!(scan.limits_named, [""; 0], "{REQUIREMENT}: a large file");
+    an_installer_taken_for_another_format_is_opened(REQUIREMENT);
+}
+
+fn an_installer_taken_for_another_format_is_opened(requirement: &str) {
+    let official = acceptance::official_image().unwrap();
+    let directory = scratch_directory("nsis-taken-for-another").unwrap();
+    let file = installer(&[SCRIPT, HOLDING], Method::Deflate).unwrap();
+    let program = [b"MZ".as_slice(), &[0; 62], b"PE\0\0"].concat();
+    for (by, mark) in [
+        ("7z", &b"7z\xbc\xaf\x27\x1c"[..]),
+        ("xdp", b"<xdp:xdp"),
+        ("program", &program),
+    ] {
+        let hidden = [&file, [0; 32].as_slice(), mark, &[0; 600]].concat();
+        let every = objects(&directory, &official.image, &hidden, &[UNPROVED]);
+        assert_ne!(every[0]["type"], "CL_TYPE_NULSFT", "{requirement}: {by}");
+        assert!(
+            every
+                .iter()
+                .any(|object| object["sha256"] == digests(&[HOLDING])[0]),
+            "{requirement}: hidden by {by}: {every:?}"
+        );
+        let proved = objects(&directory, &official.image, &hidden, &[]);
+        assert!(
+            proved
+                .iter()
+                .all(|object| object["sha256"] != digests(&[HOLDING])[0]),
+            "{requirement}: hidden by {by}: {proved:?}"
+        );
+    }
 }
 
 fn behind_a_script(entries: &[Entry], blocks: &[u8], method: Method, is_solid: bool) -> Vec<u8> {
