@@ -37,6 +37,7 @@ use debar_platform::input::InputError;
 
 use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::formats::Format;
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
@@ -165,7 +166,12 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     let output = match planned {
                         Planned::Output(output) => output,
                         Planned::UuencodedBlocks(blocks) => {
-                            let Some(from) = next_uuencoded_block(&self.object, blocks, finding)?
+                            let Some(from) = next_uuencoded_block(
+                                &self.object,
+                                blocks,
+                                finding,
+                                context.regenerated_reading(),
+                            )?
                             else {
                                 continue;
                             };
@@ -265,11 +271,13 @@ fn next_uuencoded_block<'o>(
     object: &Object<'o>,
     blocks: UuencodedBlocks,
     finding: &mut Option<Box<StoredLines<'o>>>,
+    memory: &BoundedMemory,
 ) -> Result<Option<u64>, ModuleError> {
-    let lines = finding
-        .get_or_insert_with(|| Box::new(StoredLines::new(object, blocks.lines, Reading::Again)));
+    let lines = finding.get_or_insert_with(|| {
+        let lines = StoredLines::new(object, blocks.lines, Reading::Again);
+        Box::new(lines.reading_ahead_within(memory))
+    });
     let found = lines.next_uuencoded_block()?;
-    lines.let_go_of_what_was_read_ahead();
     if found.is_none_or(|from| from >= blocks.last) {
         *finding = None;
     }

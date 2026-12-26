@@ -4,7 +4,7 @@ use debar_image::{
     PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TopLevelDomain,
     TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule,
 };
-use debar_scan::Verdict;
+use debar_scan::{FinishedObject, ObjectObserver, Verdict, scan};
 
 use crate::binhex::{BinHexFile, NOTICE};
 use crate::hfs_plus_volume::{
@@ -17,8 +17,8 @@ use crate::udf_image::{
 };
 use crate::xml_document::{DECLARATION, Language, base64};
 use crate::{
-    IN_A_MEMBER, MAIL_MAGIC, RAW, add_body, detected_inside, exact, regenerated_reading_named,
-    scanned_reading_within, xar_archive, zip_archive,
+    Held, IN_A_MEMBER, MAIL_MAGIC, RAW, add_body, detected_inside, exact,
+    regenerated_reading_named, scanned_reading_within, settings, xar_archive, zip_archive,
 };
 
 const RECOGNITION: SignatureGroup = SignatureGroup(7);
@@ -209,6 +209,29 @@ fn mail_of_links(links: usize, last: &[u8]) -> Vec<u8> {
     message
 }
 
+const MAIL_OF_PARTS: &str = "From: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\n";
+const BLOCK: &str = "begin 644 x\n#0V%T\n`\nend\n";
+
+fn archive_in_a_mail_behind_a_long_text(last: &[u8]) -> Vec<u8> {
+    let long_text = "words of a text\n".repeat(80_000);
+    let archive = base64(&zip_behind_other_bytes(40, last));
+    format!(
+        "{MAIL_OF_PARTS}\n{BLOCK}{long_text}{BLOCK}--b\n\
+         Content-Transfer-Encoding: base64\n\n{archive}\n--b--\n"
+    )
+    .into_bytes()
+}
+
+fn mail_of_one_message_repeated(times: usize) -> Vec<u8> {
+    let message = base64(format!("From: a\nContent-Type: text/plain\n\n{BLOCK}").as_bytes());
+    let part = format!(
+        "Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{message}\n--b\n"
+    );
+    [MAIL_OF_PARTS.to_owned(), part.repeat(times)]
+        .concat()
+        .into_bytes()
+}
+
 const SECTOR: usize = 2048;
 const ANCHOR: usize = 256;
 const SEQUENCE: usize = 128;
@@ -332,7 +355,7 @@ struct Container {
     last_content: LastContent,
 }
 
-const CONTAINERS: [Container; 11] = [
+const CONTAINERS: [Container; 12] = [
     Container {
         name: "a BinHex file",
         little_reading: "2KiB",
@@ -399,6 +422,12 @@ const CONTAINERS: [Container; 11] = [
         holding: |last| mail_of_links(1_000, last),
         last_content: LastContent::IsFoundInAnotherWay,
     },
+    Container {
+        name: "an archive in a mail behind a long text whose places are counted",
+        little_reading: "9KiB",
+        holding: archive_in_a_mail_behind_a_long_text,
+        last_content: LastContent::IsFoundInAnotherWay,
+    },
 ];
 
 fn is_refused_in(image: &Image, name: &str, file: &[u8], little: &str, requirement: &str) {
@@ -443,6 +472,31 @@ pub fn what_volumes_documents_and_archives_keep_is_held(requirement: &str) {
         );
     }
     what_the_structures_of_a_disc_take_is_held(&image, requirement);
+    messages_opened_are_remembered_in_it(&image, requirement);
+}
+
+struct ObjectsCounted(usize);
+
+impl ObjectObserver for ObjectsCounted {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {
+        self.0 += 1;
+    }
+}
+
+fn messages_opened_are_remembered_in_it(image: &Image, requirement: &str) {
+    const MESSAGES: usize = 20;
+    let mail = mail_of_one_message_repeated(MESSAGES);
+    let objects_within = |given: &[(&str, String)]| {
+        let mut objects = ObjectsCounted(0);
+        scan(image, &Held(&mail), &settings(given), &mut objects);
+        objects.0
+    };
+    let no_reading = ("memory.container-reading", "0B".to_owned());
+    assert_eq!(
+        (objects_within(&[]), objects_within(&[no_reading])),
+        (1 + MESSAGES, 1 + 2 * MESSAGES),
+        "{requirement}: a message with no room to be remembered is opened again"
+    );
 }
 
 fn what_the_structures_of_a_disc_take_is_held(image: &Image, requirement: &str) {

@@ -206,7 +206,8 @@ impl<'o> GenerousReader<'o> {
             OpenedFor::WhatItStates
         };
         Self {
-            lines: LineReader::new(&object, 0, object.length(), Pass::Again),
+            lines: LineReader::new(&object, 0, object.length(), Pass::Again)
+                .reading_ahead_within(context.regenerated_reading()),
             object,
             handed_on,
             memory,
@@ -252,7 +253,6 @@ impl<'o> GenerousReader<'o> {
             }
             if let Some(content) = self.left.pop_front() {
                 if let Some(part) = self.handed_on(content, context)? {
-                    self.lines.let_go_of_what_was_read_ahead();
                     return Ok(Some(ModuleOutput::Part(part)));
                 }
                 continue;

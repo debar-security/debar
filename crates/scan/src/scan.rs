@@ -272,8 +272,9 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
     let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
-    let messages_opened =
-        MessagesOpened::within(&extra_content_memory(settings, &held_beyond_the_reference));
+    let regenerated_reading =
+        BoundedMemory::bounded_by(settings.limits.most_regenerated_reading_memory);
+    let messages_opened = MessagesOpened::within(&regenerated_reading);
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
@@ -332,9 +333,7 @@ fn scan_stopped_by(
         held_by_modules,
         held_beyond_the_reference,
         decoder_history_held: DecoderHistoryHeld::default(),
-        regenerated_reading: BoundedMemory::bounded_by(
-            settings.limits.most_regenerated_reading_memory,
-        ),
+        regenerated_reading,
         solid_blocks_kept: &solid_blocks_kept,
         auxiliary_content_kept: &auxiliary_content_kept,
         messages_opened: &messages_opened,

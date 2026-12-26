@@ -295,6 +295,32 @@ mod tests {
     }
 
     #[test]
+    fn places_are_told_alike_in_any_room_and_are_thinned_out_where_they_do_not_fit() {
+        const PLACES_ASKED: u64 = 64;
+        let object = Object::held(b"a b=43=\r\n c=4".repeat(200_000), WorkMeter::unlimited());
+        let length = object.length();
+        let asked = |index: u64| length / PLACES_ASKED * (index % 2 * 32 + index / 2 % 32);
+        let told_within = |most: Option<u64>| {
+            let memory = BoundedMemory::bounded_by(most);
+            let mut places = PlacesOnceDecoded::within(&memory);
+            let told: Vec<_> = (0..PLACES_ASKED)
+                .map(|index| places.bytes_before(asked(index), &object).unwrap())
+                .collect();
+            (told, memory.held(), places.kept.as_slice().to_vec())
+        };
+
+        let (told, held, _) = told_within(None);
+        assert_eq!(held, 16 * 1024);
+        for most in [0, 64, 1024, 8 * 1024, held - 1] {
+            let (told_there, held_there, kept) = told_within(Some(most));
+            assert_eq!(told_there, told, "{most}");
+            assert!(held_there <= most, "{most}");
+            let last = kept.last().map_or(0, |kept| kept.up_to);
+            assert!(most < 256 || last > length / 2, "{most}: {last}");
+        }
+    }
+
+    #[test]
     fn base64_is_the_same_once_decoded_when_only_its_padding_and_blanks_are_escaped() {
         for (text, is_the_same) in [
             ("QUJD\r\nREVG\r\n", true),
