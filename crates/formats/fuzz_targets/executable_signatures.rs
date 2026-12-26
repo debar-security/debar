@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged, TrustMemory,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
+    Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged, TrustMemory,
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
