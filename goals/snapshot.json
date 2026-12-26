@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T22:41:57Z",
+ "generatedAt": "2026-12-26T23:01:12Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -985,7 +985,7 @@
     },
     {
      "number": 1127,
-     "title": "Three rare forms of signatures are counted or accepted differently from the reference",
+     "title": "Four rare forms of signatures are counted or accepted differently from the reference",
      "url": "https://github.com/debar-security/debar/issues/1127",
      "state": "open",
      "closedAt": null,
@@ -1228,9 +1228,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 17,
+    "open": 18,
     "closed14d": 40,
-    "active": 6,
+    "active": 8,
     "waiting": 0
    },
    "measurement": null,
@@ -1295,9 +1295,20 @@
      "url": "https://github.com/debar-security/debar/issues/859",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1128,
+      "title": "Scan the compressed pictures of Excel workbooks and Word documents",
+      "url": "https://github.com/debar-security/debar/pull/1128",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 904,
@@ -1384,6 +1395,27 @@
      "number": 1104,
      "title": "Name or read the objects of a PDF behind the last one Debar lists",
      "url": "https://github.com/debar-security/debar/issues/1104",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1129,
+      "title": "Read every object of a PDF, however many it has",
+      "url": "https://github.com/debar-security/debar/pull/1129",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
+    },
+    {
+     "number": 1130,
+     "title": "Compressed pictures in PowerPoint presentations are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/1130",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1809,7 +1841,7 @@
      "title": "Scan what an ActiveMime file packs and a Flash file carries",
      "url": "https://github.com/debar-security/debar/pull/1103",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -2507,9 +2539,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "7f75f51d95b901a7797da1a9f24c949617b841e6",
-     "committedAt": "2026-12-26T20:01:09Z",
-     "commitsBehindMain": 0,
+     "sha": "206cc3f98fd72d935ea652fa08c19d2c646b0943",
+     "committedAt": "2026-12-26T02:58:16Z",
+     "commitsBehindMain": 1,
      "mainHead": "7f75f51d95b901a7797da1a9f24c949617b841e6"
     },
     "checks": {
