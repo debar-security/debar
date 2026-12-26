@@ -263,4 +263,98 @@ mod tests {
             "a 33-bit exponent"
         );
     }
+
+    const DIGEST: [u8; 32] = [7; 32];
+    const MODULUS: [u8; 64] = [
+        0xb4, 0xf6, 0x1a, 0x49, 0xcc, 0x35, 0x0c, 0x15, 0xb3, 0x58, 0x25, 0xb4, 0x83, 0xf9, 0xb1,
+        0x89, 0x89, 0x36, 0x73, 0xf0, 0x8d, 0xe1, 0x69, 0x96, 0xad, 0x76, 0x31, 0xb2, 0x87, 0xa7,
+        0xd1, 0xf8, 0x06, 0xe1, 0x8a, 0x22, 0x94, 0x72, 0x5e, 0x03, 0x8d, 0x6b, 0x50, 0x4a, 0x09,
+        0xd7, 0x72, 0xdb, 0xd0, 0x0b, 0xc8, 0x03, 0xb4, 0x00, 0x9d, 0x20, 0xa3, 0xe2, 0x7b, 0xb7,
+        0x98, 0x29, 0x3e, 0x23,
+    ];
+    const SIGNATURE_OF_THE_DIGEST: [u8; 64] = [
+        0x69, 0xd7, 0xc3, 0x15, 0x2c, 0x45, 0x06, 0x6a, 0x37, 0x9c, 0x20, 0x9d, 0xca, 0x78, 0xb8,
+        0x16, 0xc8, 0xe5, 0x98, 0xfd, 0x75, 0x33, 0x10, 0x5a, 0xbf, 0x8e, 0x54, 0x47, 0xb1, 0xf5,
+        0x7b, 0x1b, 0xdc, 0xee, 0x4d, 0xd0, 0x56, 0x47, 0xd1, 0xab, 0x69, 0xcc, 0x8e, 0x1c, 0x8c,
+        0x2e, 0x13, 0xcc, 0xb2, 0xdd, 0x8b, 0xce, 0x2f, 0xf9, 0x07, 0x33, 0xc9, 0x23, 0x66, 0xb7,
+        0xc6, 0x81, 0x41, 0x70,
+    ];
+
+    #[test]
+    fn a_check_remembered_answers_no_check_that_differs_in_anything() {
+        let memory = TrustMemory::bounded_by(None);
+        let verifies =
+            |modulus: &[u8], exponent: &[u8], signature: &[u8], algorithm, digest: &[u8]| {
+                signature_verifies(
+                    &PublicKey { modulus, exponent },
+                    signature,
+                    algorithm,
+                    digest,
+                    &WorkMeter::unlimited(),
+                    &memory,
+                )
+                .unwrap()
+            };
+        let (exponent, sha256) = (&[0x01, 0x00, 0x01], DigestAlgorithm::Sha256);
+        let mut other_modulus = MODULUS;
+        other_modulus[32] ^= 1;
+        let mut other_signature = SIGNATURE_OF_THE_DIGEST;
+        other_signature[32] ^= 1;
+        for _ in 0..2 {
+            assert!(verifies(
+                &MODULUS,
+                exponent,
+                &SIGNATURE_OF_THE_DIGEST,
+                sha256,
+                &DIGEST
+            ));
+            for (modulus, exponent, signature, algorithm, digest, other) in [
+                (
+                    &other_modulus,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &DIGEST,
+                    "modulus",
+                ),
+                (
+                    &MODULUS,
+                    &[0x01, 0x00, 0x03],
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &DIGEST,
+                    "exponent",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &other_signature,
+                    sha256,
+                    &DIGEST,
+                    "signature",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    DigestAlgorithm::Sha512,
+                    &DIGEST,
+                    "algorithm",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &[8; 32],
+                    "digest",
+                ),
+            ] {
+                assert!(
+                    !verifies(modulus, exponent, signature, algorithm, digest),
+                    "another {other}"
+                );
+            }
+        }
+    }
 }

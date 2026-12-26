@@ -550,3 +550,45 @@ impl DisplayedText {
             .unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+
+    const LEAST_UNITS_FOR_A_STATE: u64 = 30;
+
+    #[test]
+    fn every_state_an_address_expression_compiles_to_is_charged() {
+        let units_to_compile = |text: &str| {
+            let meter = WorkMeter::unlimited();
+            CompiledText::of(text, &meter).unwrap();
+            meter.spent()
+        };
+        let (fewer, more) = (
+            units_to_compile("(abcd){100}"),
+            units_to_compile("(abcd){200}"),
+        );
+        assert!(
+            more >= fewer + 4 * 100 * LEAST_UNITS_FOR_A_STATE,
+            "{fewer} units, and {more} for 400 states more"
+        );
+    }
+
+    #[test]
+    fn an_address_like_one_looked_up_before_costs_less_to_look_up() {
+        let text = format!("[ab]*a[ab]{{12}}bank{}", "[ab]".repeat(8));
+        let expression = CompiledText::of(&text, &WorkMeter::unlimited()).unwrap();
+        let address = b"abbaabab".repeat(100);
+        let looked_up = || {
+            let meter = WorkMeter::unlimited();
+            assert!(!expression.matches(&address, &meter).unwrap());
+            meter.spent()
+        };
+        let (first, again) = (looked_up(), looked_up());
+        assert!(
+            2 * again < first,
+            "{again} units after {first} units for the same address"
+        );
+    }
+}

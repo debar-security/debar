@@ -78,3 +78,29 @@ impl<'c> BlockBits<'c> {
         })
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+
+    const FIELDS_READ: u64 = 32_000;
+
+    #[test]
+    fn every_field_of_a_block_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let copy = vec![0x55; usize::try_from(FIELDS_READ / 8).unwrap() + REGISTER_BYTES];
+        let mut bits = BlockBits::over(&copy);
+        for _ in 0..FIELDS_READ {
+            bits.wide(1).unwrap();
+        }
+        bits.charged_to(&mut image).unwrap();
+        image.settled().unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= FIELDS_READ, "{spent} units");
+    }
+}

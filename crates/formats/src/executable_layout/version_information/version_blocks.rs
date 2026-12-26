@@ -203,3 +203,129 @@ fn key_end(string: &[u8]) -> u64 {
 const fn aligned_to_blocks(length: u64) -> u64 {
     length.saturating_add(BLOCK_ALIGNMENT - 1) & !(BLOCK_ALIGNMENT - 1)
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const PLACES_FOR_A_STRING: usize = 40;
+    const ROOM_PAST_THE_LAST_PLACE: usize = 64;
+    const LAYOUTS: usize = 300;
+    const STRINGS_IN_A_ROW: usize = 400;
+    const WALKS_OVER_A_LAYOUT: usize = 40;
+
+    struct Picked(u64);
+
+    impl Picked {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
+        }
+    }
+
+    fn strings_laid_over_one_another(picked: &mut Picked) -> Vec<u8> {
+        let mut bytes = vec![0; 4 * PLACES_FOR_A_STRING + ROOM_PAST_THE_LAST_PLACE];
+        for place in 0..PLACES_FOR_A_STRING {
+            let length = match picked.below(16) {
+                0 => 12,
+                shorter => u8::try_from(17 + shorter % 8).unwrap(),
+            };
+            bytes[4 * place] = length;
+        }
+        bytes
+    }
+
+    fn walked_on_its_own(bytes: &[u8], first: usize, end: usize, keys: &mut BTreeSet<u64>) -> bool {
+        let mut string = first;
+        while end - string > 6 {
+            let length = usize::from(bytes[string]).next_multiple_of(4);
+            if length <= 16 || length > end - string {
+                return false;
+            }
+            keys.insert(u64::try_from(string + 6).unwrap());
+            string += length;
+        }
+        true
+    }
+
+    #[test]
+    fn a_walk_over_strings_read_before_costs_less_than_reading_one_of_them() {
+        let bytes = [&[20, 0, 0, 0][..], &[0; 16]]
+            .concat()
+            .repeat(STRINGS_IN_A_ROW);
+        let object: &[u8] = &bytes;
+        let work = WorkMeter::unlimited();
+        let mut pages = ResourcePages::new(&object, &work);
+        let mut blocks = VersionBlocks::new(&mut pages);
+        let mut units_to_walk = |first: usize, end: usize| {
+            let before = work.spent();
+            let walked = blocks
+                .strings(
+                    u64::try_from(first).unwrap(),
+                    u64::try_from(end - first).unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(walked, Walked::Finished));
+            work.spent() - before
+        };
+        let reading = units_to_walk(20, bytes.len());
+        let one_before_them = units_to_walk(0, bytes.len());
+        assert!(
+            one_before_them * u64::try_from(STRINGS_IN_A_ROW).unwrap() < 3 * reading,
+            "{one_before_them} units to read one string before them, {reading} to read them"
+        );
+        for (first, end, walked) in [
+            (0, bytes.len(), "all of them"),
+            (0, bytes.len() - 20, "all but the last"),
+            (20, bytes.len(), "all but the first"),
+        ] {
+            let again = units_to_walk(first, end);
+            assert!(
+                again * u64::try_from(STRINGS_IN_A_ROW).unwrap() < reading,
+                "{again} units to walk {walked} again, {reading} to read them"
+            );
+        }
+    }
+
+    #[test]
+    fn strings_walked_before_end_a_walk_where_walking_them_alone_does() {
+        let mut picked = Picked(0x9e37_79b9_7f4a_7c15);
+        let mut outcomes = [0usize; 2];
+        for _ in 0..LAYOUTS {
+            let bytes = strings_laid_over_one_another(&mut picked);
+            let object: &[u8] = &bytes;
+            let work = WorkMeter::unlimited();
+            let mut pages = ResourcePages::new(&object, &work);
+            let mut blocks = VersionBlocks::new(&mut pages);
+            let mut keys = BTreeSet::new();
+            for _ in 0..WALKS_OVER_A_LAYOUT {
+                let first = 4 * picked.below(PLACES_FOR_A_STRING);
+                let length = picked.below(bytes.len() - first);
+                let walked = blocks
+                    .strings(
+                        u64::try_from(first).unwrap(),
+                        u64::try_from(length).unwrap(),
+                    )
+                    .unwrap();
+                let finished = walked_on_its_own(&bytes, first, first + length, &mut keys);
+                assert_eq!(
+                    matches!(walked, Walked::Finished),
+                    finished,
+                    "{length} bytes of strings from {first} of {bytes:?}"
+                );
+                outcomes[usize::from(finished)] += 1;
+            }
+            assert_eq!(blocks.into_keys(), keys.into_iter().collect::<Vec<_>>());
+        }
+        assert!(outcomes.iter().all(|count| *count > 1_000), "{outcomes:?}");
+    }
+}

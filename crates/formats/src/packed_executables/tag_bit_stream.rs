@@ -197,3 +197,28 @@ pub fn decompressed(
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+
+    const TAG_BYTES: usize = 4_000;
+    const LEAST_UNITS_FOR_A_TAG_BYTE: usize = 3;
+
+    #[test]
+    fn every_byte_of_tags_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let bytes = vec![0x55; TAG_BYTES + 1];
+        let mut stream = Stream::starting_at(Input::Apart(&bytes), 0);
+        while stream.tag_bit(&mut image).is_some() {}
+        image.settled().unwrap();
+        let least = u64::try_from(TAG_BYTES * LEAST_UNITS_FOR_A_TAG_BYTE).unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= least, "{spent} units");
+    }
+}

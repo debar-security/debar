@@ -73,7 +73,28 @@ impl<'s> StreamBits<'s> {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::StreamBits;
+    use crate::object::Object;
+    use crate::packed_executables::working_image::WorkingImage;
+
+    const FIELDS_READ: u64 = 32_000;
+
+    #[test]
+    fn every_field_of_a_stream_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let input = vec![0x55; usize::try_from(FIELDS_READ / 8 + 4).unwrap()];
+        let mut bits = StreamBits::new(&input).unwrap();
+        for _ in 0..FIELDS_READ {
+            bits.bit().unwrap();
+        }
+        bits.charged_to(&mut image).unwrap();
+        image.settled().unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= FIELDS_READ, "{spent} units");
+    }
 
     #[test]
     fn words_are_read_most_significant_bit_first_with_literal_bytes_between() {

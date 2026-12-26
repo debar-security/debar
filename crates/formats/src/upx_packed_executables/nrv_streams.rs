@@ -225,3 +225,34 @@ impl Bits<'_> {
         Some(byte)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+
+    const BITS_READ: u64 = 32_000;
+
+    #[test]
+    fn every_bit_of_a_stream_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let packed = vec![0x55; usize::try_from(BITS_READ / 8).unwrap()];
+        let mut bits = Bits {
+            packed: &packed,
+            at: 0,
+            register: TOP_BIT,
+            uncharged: 0,
+        };
+        for _ in 0..BITS_READ {
+            bits.next().unwrap();
+        }
+        bits.charged_to(&mut image).unwrap();
+        image.settled().unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= BITS_READ / 2, "{spent} units");
+    }
+}
