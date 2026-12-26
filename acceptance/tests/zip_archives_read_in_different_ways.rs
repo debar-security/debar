@@ -285,7 +285,7 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "in an extra field, not listed beside it",
                 in_a_file(&inside_the_extra_field_of_another(&second(), false)),
-                &[SECOND_SCANNED],
+                &[IN_USE, SECOND_SCANNED],
             ),
             case(
                 "in an extra field, listed beside it",
@@ -961,7 +961,7 @@ fn an_archive_whose_directory_is_wrong_about_one_member_is_named() {
                         .whose(|member| member.local.extra.push(member.data.remove(0))),
                     second(),
                 ])),
-                &[DAMAGED, SECOND_SCANNED],
+                &[IN_USE, DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "a streamed member's data moved on over the next member",
@@ -974,7 +974,7 @@ fn an_archive_whose_directory_is_wrong_about_one_member_is_named() {
                         }),
                     second().streamed(&[]),
                 ])),
-                &[DAMAGED, SECOND_SCANNED],
+                &[IN_USE, DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "a streamed member listed past the end",
@@ -1735,7 +1735,7 @@ fn a_streamed_archive_behind_other_bytes_is_scanned_whole_and_names_nothing() {
             case(
                 "one member listed as half as long",
                 in_a_file(&one_listed_otherwise),
-                &[DAMAGED],
+                &[IN_USE, DAMAGED],
             ),
         ],
     );
@@ -1877,6 +1877,16 @@ fn what_lies_between_the_members_is_named_unless_the_format_puts_it_there() {
                 &[],
             ),
             case("a signing block", signed_in_a_block(0, b""), &[]),
+            case(
+                "a signing block, behind other bytes",
+                in_a_file(&signed_in_a_block(0, b"")),
+                &[],
+            ),
+            case(
+                "content before a signing block, behind other bytes",
+                in_a_file(&signed_in_a_block(0, &hidden())),
+                &[IN_USE],
+            ),
             case(
                 "a signing block after padding",
                 signed_in_a_block(0, &[0; 4096]),

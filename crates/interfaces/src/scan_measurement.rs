@@ -78,6 +78,7 @@ pub fn measure_scan(
     let mut bytes_read_again: u64 = 0;
     let mut detections: usize = 0;
     let mut work_units: u64 = 0;
+    let mut extra_content_work_units: u64 = 0;
     let mut cut_by_the_scan_time_limit: usize = 0;
     let mut detected = Vec::new();
     for (path, scanned) in files.iter().zip(scans) {
@@ -95,6 +96,8 @@ pub fn measure_scan(
         }
         detections = detections.saturating_add(report.reported.len());
         work_units = work_units.saturating_add(report.work_spent);
+        extra_content_work_units =
+            extra_content_work_units.saturating_add(report.work_spent_on_extra_content);
         if report
             .limits
             .iter()
@@ -132,6 +135,7 @@ pub fn measure_scan(
         "mebibytes_per_second": mebibytes / scanning.max(f64::EPSILON),
         "detections": detections,
         "work_units": work_units,
+        "extra_content_work_units": extra_content_work_units,
         "cut_by_the_scan_time_limit": cut_by_the_scan_time_limit,
         "detected": detected,
     }))

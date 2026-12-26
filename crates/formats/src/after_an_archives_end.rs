@@ -1,15 +1,17 @@
 use std::collections::VecDeque;
 
 use debar_image::ObjectKind;
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::charged_instructions::charge_instructions;
 use crate::little_endian::read_within;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const PIECE: u64 = 64 * 1024;
+const INSTRUCTIONS_FOR_A_PIECE: u64 = 600;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER: u64 = 12;
 const BYTES_OF_A_FIRST_MARK: u64 = 6;
 const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 5] = [
     (b"\x01CD001", 32_768),
@@ -110,19 +112,53 @@ impl HandedOn {
 }
 
 pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+    first_byte_where(object, from, |_, byte| byte != 0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BehindTheBlanks {
+    pub last_white_space_ends_at: Option<u64>,
+    pub first_other_byte_at: u64,
+}
+
+pub fn behind_the_blanks(
+    object: &Object<'_>,
+    from: u64,
+) -> Result<Option<BehindTheBlanks>, InputError> {
+    let mut last_white_space_ends_at = None;
+    let first_other = first_byte_where(object, from, |at, byte| {
+        let is_white_space = matches!(byte, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+        if is_white_space {
+            last_white_space_ends_at = Some(at.saturating_add(1));
+        }
+        !is_white_space && byte != 0
+    })?;
+    Ok(first_other.map(|first_other_byte_at| BehindTheBlanks {
+        last_white_space_ends_at,
+        first_other_byte_at,
+    }))
+}
+
+fn first_byte_where(
+    object: &Object<'_>,
+    from: u64,
+    mut is_sought: impl FnMut(u64, u8) -> bool,
+) -> Result<Option<u64>, InputError> {
     let mut at = from;
     let mut piece = Vec::new();
     while at < object.length() {
         let taken = object.length().saturating_sub(at).min(PIECE);
         piece.resize(usize::try_from(taken).unwrap_or(0), 0);
-        object
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Decoded, taken)?;
+        charge_instructions(
+            &object.work(),
+            INSTRUCTIONS_FOR_A_PIECE
+                .saturating_add(taken.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER)),
+        )?;
         object.read_at(at, &mut piece)?;
-        if let Some(found) = piece.iter().position(|byte| *byte != 0) {
-            return Ok(Some(
-                at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
-            ));
+        for (place, byte) in (at..).zip(&piece) {
+            if is_sought(place, *byte) {
+                return Ok(Some(place));
+            }
         }
         at = at.saturating_add(taken);
     }
@@ -152,14 +188,21 @@ pub fn what_follows_the_end(
     in_blocks_of: u64,
     accounts: &Accounts,
 ) -> Result<Option<ObjectWindow>, InputError> {
+    match what_stands_behind(&accounts.read_apart(archive), end, in_blocks_of) {
+        Err(InputError::WorkSpent) => Ok(None),
+        found => found,
+    }
+}
+
+pub fn what_stands_behind(
+    archive: &Object<'_>,
+    end: u64,
+    in_blocks_of: u64,
+) -> Result<Option<ObjectWindow>, InputError> {
     if end == 0 {
         return Ok(None);
     }
-    let found = match first_byte_not_zero(&accounts.read_apart(archive), end) {
-        Err(InputError::WorkSpent) => None,
-        found => found?,
-    };
-    let Some(found) = found else {
+    let Some(found) = first_byte_not_zero(archive, end)? else {
         return Ok(None);
     };
     let into_its_block = found
@@ -172,4 +215,30 @@ pub fn what_follows_the_end(
         offset,
         length: archive.length().saturating_sub(offset),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn white_space_and_zeros_are_passed_over_across_pieces() {
+        let of = |bytes: Vec<u8>, from: u64| {
+            let object = Object::held(bytes, WorkMeter::unlimited());
+            behind_the_blanks(&object, from)
+                .unwrap()
+                .map(|behind| (behind.last_white_space_ends_at, behind.first_other_byte_at))
+        };
+        assert_eq!(
+            of(b"end \0\t\x0c\r\n\0\0x".to_vec(), 3),
+            Some((Some(9), 11))
+        );
+        assert_eq!(of(b"end\0x".to_vec(), 3), Some((None, 4)));
+        assert_eq!(of(b"end \0".to_vec(), 3), None);
+        let piece = usize::try_from(PIECE).unwrap();
+        let long = [vec![0; piece], vec![b' '], vec![0; piece], vec![b'x']].concat();
+        assert_eq!(of(long, 0), Some((Some(PIECE + 1), PIECE * 2 + 1)));
+    }
 }
