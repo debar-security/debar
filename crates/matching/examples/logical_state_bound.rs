@@ -12,18 +12,19 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 fn main() -> ExitCode {
     let Some(path) = arguments().into_iter().next().map(PathBuf::from) else {
-        eprintln!(
-            "usage: logical_state_bound IMAGE\n  Prints the most per-scan logical state a scan can hold."
+        say_if_anyone_listens(
+            "usage: logical_state_bound IMAGE\n  Prints the most per-scan logical state a scan can hold.",
         );
         return ExitCode::from(2);
     };
     match bound(&path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("logical_state_bound: {reason}");
+            say_if_anyone_listens(&format!("logical_state_bound: {reason}"));
             ExitCode::FAILURE
         }
     }
@@ -47,10 +48,8 @@ fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let search = largest_armed_search_bytes(DEFAULT_SECOND_PASS_PROGRAMS);
     let matching_state = largest_matching_state_bytes(&image)?;
     let total = matching_state.saturating_add(search);
-    println!(
-        "largest per-scan logical state: {total} bytes ({} KiB), of which the search of a second pass is at most {search} bytes and the rest, {matching_state} bytes, is held within memory.matching-state",
-        total / 1024
-    );
+    standard_output().write(&format!("largest per-scan logical state: {total} bytes ({} KiB), of which the search of a second pass is at most {search} bytes and the rest, {matching_state} bytes, is held within memory.matching-state\n",
+        total / 1024))?;
     Ok(())
 }
 

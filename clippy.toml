@@ -2,6 +2,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
 
 disallowed-types = [
     { path = "std::fs::File", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
@@ -29,6 +30,8 @@ disallowed-types = [
 
 disallowed-methods = [
     { path = "std::io::stdin", reason = "standard input is scanned content, reached only through the platform layer's input gate (Constitution §9)" },
+    { path = "std::io::stdout", reason = "results are written through the platform layer's standard streams gate, which reports each one lost (Constitution §9, §15)" },
+    { path = "std::io::stderr", reason = "messages are written through the platform layer's standard streams gate, where one that cannot be written changes no result (Constitution §9)" },
     { path = "std::fs::read", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::read_to_string", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::write", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },

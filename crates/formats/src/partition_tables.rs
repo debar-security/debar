@@ -40,6 +40,7 @@ use crate::partition_tables::guid_table_walk::GuidTableWalk;
 pub use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
 pub use crate::partition_tables::tables_marked::tables_marked_and_not_left_by_a_switch;
 use crate::partition_tables::walk::WalkAsTheReferenceReads;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct DisksWithPartitionTables {
     kinds: &'static [ObjectKind],
@@ -107,6 +108,10 @@ pub const FORMAT: Format = Format {
         &GUID_PARTITION_TABLES_OF_LARGER_SECTORS,
         &APPLE_PARTITION_MAPS,
     ],
+    ends: WhereItEnds::NotTold {
+        because: "a volume or partition is as long as the bytes that hold it",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 impl Disks {

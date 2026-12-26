@@ -20,6 +20,10 @@ impl<'o> ZlibBody<'o> {
         }
     }
 
+    pub fn ends_at(&self) -> u64 {
+        self.input.taken()
+    }
+
     pub fn next_step(&mut self) -> Result<Step<'_>, InputError> {
         self.inflated.clear();
         let pending = self.input.pending()?;

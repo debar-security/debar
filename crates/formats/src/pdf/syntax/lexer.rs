@@ -82,6 +82,12 @@ pub enum Token {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndsInsideAToken;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Digits {
+    pub count: u64,
+    pub how_many: u64,
+}
+
 pub struct Lexer<'t, T: Searchable + ?Sized> {
     text: &'t T,
     at: u64,
@@ -145,6 +151,31 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
             _ => self.word_from(byte),
         };
         Ok(Some(token))
+    }
+
+    pub fn passes_white_space(&mut self) -> bool {
+        let from = self.at;
+        while self.peek().is_some_and(is_structure_space) {
+            self.step();
+        }
+        self.at > from
+    }
+
+    pub fn digits_alone(&mut self) -> Option<Digits> {
+        let mut digits = Digits::default();
+        while let Some(byte) = self.peek().filter(|byte| is_digit(*byte)) {
+            self.step();
+            digits.how_many = digits.how_many.saturating_add(1);
+            digits.count = digits
+                .count
+                .checked_mul(10)?
+                .checked_add(u64::from(byte.saturating_sub(b'0')))?;
+        }
+        (digits.how_many > 0 && self.a_word_ends_here()).then_some(digits)
+    }
+
+    pub fn a_word_ends_here(&mut self) -> bool {
+        !self.peek().is_some_and(is_regular)
     }
 
     pub fn skip_white_space_and_comments(&mut self) {

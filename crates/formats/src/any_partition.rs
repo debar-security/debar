@@ -12,6 +12,7 @@ use crate::module::{
     Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct PartitionsOfAnyKind;
 
@@ -22,6 +23,10 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&PARTITIONS_OF_ANY_KIND],
+    ends: WhereItEnds::NotTold {
+        because: "a volume or partition is as long as the bytes that hold it",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AnyPartition];

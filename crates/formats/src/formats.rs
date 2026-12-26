@@ -1,6 +1,11 @@
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
 use crate::module::FormatModule;
+use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
+
+pub type KindShownByItsMarks = fn(&Object<'_>) -> Result<Option<ObjectKind>, InputError>;
 
 #[derive(Clone, Copy)]
 pub struct Format {
@@ -8,6 +13,8 @@ pub struct Format {
     pub kinds: &'static [ObjectKind],
     pub found_inside: &'static [ObjectKind],
     pub opened_by: &'static [&'static dyn FormatModule],
+    pub ends: WhereItEnds,
+    pub marked_away_from_its_first_byte: Option<KindShownByItsMarks>,
 }
 
 pub const FORMATS: &[Format] = &[
@@ -59,6 +66,43 @@ pub const FORMATS: &[Format] = &[
     crate::plain_text::FORMAT,
     crate::windows_executables::FORMAT,
 ];
+
+type MarkedAway = (&'static [ObjectKind], KindShownByItsMarks);
+
+const MARKED_AWAY_FROM_THE_FIRST_BYTE: &[Option<MarkedAway>] = {
+    const HOW_MANY: usize = {
+        let mut formats = FORMATS;
+        let mut count = 0_usize;
+        while let [format, rest @ ..] = formats {
+            if format.marked_away_from_its_first_byte.is_some() {
+                count = count.saturating_add(1);
+            }
+            formats = rest;
+        }
+        count
+    };
+    const MARKED: [Option<MarkedAway>; HOW_MANY] = {
+        let mut marked: [Option<MarkedAway>; HOW_MANY] = [None; HOW_MANY];
+        let mut places: &mut [Option<MarkedAway>] = &mut marked;
+        let mut formats = FORMATS;
+        while let [format, rest @ ..] = formats {
+            if let Some(kind_shown_in) = format.marked_away_from_its_first_byte
+                && let [place, free @ ..] = places
+            {
+                *place = Some((format.kinds, kind_shown_in));
+                places = free;
+            }
+            formats = rest;
+        }
+        marked
+    };
+    &MARKED
+};
+
+pub fn formats_marked_away_from_the_first_byte()
+-> impl Iterator<Item = (&'static [ObjectKind], KindShownByItsMarks)> {
+    MARKED_AWAY_FROM_THE_FIRST_BYTE.iter().copied().flatten()
+}
 
 pub const BUILT_IN_MODULES: &[&dyn FormatModule] = {
     const HOW_MANY: usize = {

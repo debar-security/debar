@@ -583,7 +583,7 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: LARGE_PAGE_SIZING,
@@ -598,7 +598,7 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
                 sizing: LARGE_PAGE_SIZING,
@@ -613,7 +613,7 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
                 sizing: "a log of 100 MiB took 1.5 s to scan, 0.9 s without its normalised text, and text built to be slow 3.0 s; the scan held at most 22 MiB of memory of its own, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-work` bounds the work",
@@ -897,7 +897,7 @@ pub fn settings_table() -> [Setting; 87] {
                 default: DEFAULT_MOST_EXTRA_BYTES_HELD,
                 largest: MOST_EXTRA_BYTES_HELD_TAKEN,
             },
-            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for extra content",
                 sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.extra-content-work` bounds",

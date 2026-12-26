@@ -40,4 +40,5 @@ What a scan finds in a BinHex 4.0 file, as a user of the supported signature for
 
 - This holds for a file of one stream or several, with nothing between and around them but spaces, blank lines, zeros and the notice, and for a file that holds only the notice.
 - What is blank is not scanned a second time.
+- A mail message that holds nothing else to name is clean too when such a file is attached to it or is all of its text, in base64 or not, in a message forwarded or in a mailbox.
 - With BinHex files switched off in the database's configuration, the file is named `binhex-file` and is not opened.
