@@ -12,6 +12,7 @@ use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{CertificateUses, TrustingRule, WorkMeter};
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::read_file;
+use debar_platform::standard_streams::standard_output;
 use signature_judged_alone::{judged_in_a_scan, trust_through};
 
 const HEX: u32 = 16;
@@ -50,11 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map_err(|error| format!("{error:?}"))?
             .trusted;
     }
-    println!(
-        "{} units for listing, {} for trust, {}",
+    standard_output().write(&format!(
+        "{} units for listing, {} for trust, {}\n",
         listing_work.spent(),
         trust_work.spent(),
         if trusted { "trusted" } else { "not trusted" }
-    );
+    ))?;
     Ok(())
 }

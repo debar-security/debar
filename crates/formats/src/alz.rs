@@ -16,6 +16,7 @@ use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct AlzArchives;
 
@@ -26,6 +27,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&ALZ_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(walk::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Alz];

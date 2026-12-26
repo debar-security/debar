@@ -2,7 +2,7 @@ pub use acceptance::szdd_file::NO_LETTER;
 use acceptance::szdd_file::{self, literals, szdd_file};
 
 use super::ole2::planted_ole2_document;
-use super::{BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows};
+use super::{BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows};
 
 pub const FORMAT: Format = Format {
     name: "szdd",
@@ -18,7 +18,7 @@ pub const FORMAT: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadOrNamed,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
         pairs: &[],
     },
