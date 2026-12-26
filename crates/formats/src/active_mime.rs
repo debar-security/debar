@@ -22,6 +22,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct ActiveMimeFiles;
 
@@ -32,6 +33,8 @@ pub const FORMAT: Format = Format {
     kinds: &[],
     found_inside: &[],
     opened_by: &[&ACTIVE_MIME_FILES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const MARK: &[u8; 10] = b"ActiveMime";

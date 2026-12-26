@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, AfterTheWindow, BytesInUse};
 use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -40,20 +41,82 @@ pub fn bytes_in_use(
         .as_ref()
         .map_or(archive.length(), |its_end| its_end.at);
     let directory = its_end.and_then(|its_end| its_end.directory);
-    let Some(listed) = sizes_listed(archive, directory.as_ref(), accounts)? else {
+    let Some(listed) = sizes_listed(archive, directory.as_ref(), accounts.memory())? else {
         return Ok(BytesInUse::NotLearnedForWantOfRoom);
     };
     let signing_block = match &directory {
         Some(directory) => signing_block_before(archive, directory.starts_at)?,
         None => None,
     };
+    let walked = Walked {
+        directory: directory.as_ref(),
+        listed: &listed,
+        signing_block,
+        from: 0,
+        end,
+    };
+    each_stretch_with_content(archive, &walked, &mut |_, window| each(window))?;
+    Ok(BytesInUse::Stated)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldBy {
+    AMember,
+    NoStructure,
+}
+
+struct Walked<'a> {
+    directory: Option<&'a Directory>,
+    listed: &'a ListedSizes,
+    signing_block: Option<ObjectWindow>,
+    from: u64,
+    end: u64,
+}
+
+pub fn each_stretch_in_no_member(
+    archive: &Object<'_>,
+    directory: &Directory,
+    from: u64,
+    memory: &BoundedMemory,
+    each: &dyn Fn(ObjectWindow) -> AfterTheWindow,
+) -> Result<BytesInUse, InputError> {
+    let Some(listed) = sizes_listed(archive, Some(directory), memory)? else {
+        return Ok(BytesInUse::NotLearnedForWantOfRoom);
+    };
+    let first = listed.0.as_slice().first();
+    let walked = Walked {
+        directory: Some(directory),
+        listed: &listed,
+        signing_block: signing_block_before(archive, directory.starts_at)?,
+        from: first.map_or(directory.starts_at, |first| first.local_header_at.max(from)),
+        end: directory.starts_at,
+    };
+    each_stretch_with_content(archive, &walked, &mut |held_by, window| match held_by {
+        HeldBy::AMember => AfterTheWindow::GoOn,
+        HeldBy::NoStructure => each(window),
+    })?;
+    Ok(BytesInUse::Stated)
+}
+
+fn each_stretch_with_content(
+    archive: &Object<'_>,
+    walked: &Walked<'_>,
+    each: &mut dyn FnMut(HeldBy, ObjectWindow) -> AfterTheWindow,
+) -> Result<(), InputError> {
+    let Walked {
+        directory,
+        listed,
+        signing_block,
+        from,
+        end,
+    } = *walked;
     let mut walk = Walk {
         archive,
-        directory: directory.as_ref(),
+        directory,
         headers: ReadInPieces::of(archive),
     };
-    let mut at = 0u64;
-    let mut in_use = |from: u64, to: u64| {
+    let mut at = from;
+    let mut in_use = |held_by: HeldBy, from: u64, to: u64| {
         let window = ObjectWindow {
             offset: from,
             length: to.min(end).saturating_sub(from),
@@ -61,7 +124,7 @@ pub fn bytes_in_use(
         if window.length == 0 {
             AfterTheWindow::GoOn
         } else {
-            each(window)
+            each(held_by, window)
         }
     };
     while at < end {
@@ -70,7 +133,7 @@ pub fn bytes_in_use(
             at = block.end();
             continue;
         }
-        let (from, to) = match walk.structure_at(at)? {
+        let (held_by, from, to) = match walk.structure_at(at)? {
             Some(Structure::NoContent { length }) => {
                 at = at.saturating_add(length.max(1));
                 continue;
@@ -83,7 +146,7 @@ pub fn bytes_in_use(
                 };
                 let after = data.saturating_add(size);
                 at = after.saturating_add(walk.descriptor_at(after, size)?);
-                (data, after)
+                (HeldBy::AMember, data, after)
             }
             None => {
                 let from = at;
@@ -91,14 +154,14 @@ pub fn bytes_in_use(
                 if let Some(block) = signing_block.filter(|block| block.offset > from) {
                     at = at.min(block.offset);
                 }
-                (from, at)
+                (HeldBy::NoStructure, from, at)
             }
         };
-        if in_use(from, to) == AfterTheWindow::Stop {
+        if in_use(held_by, from, to) == AfterTheWindow::Stop {
             break;
         }
     }
-    Ok(BytesInUse::Stated)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -123,9 +186,9 @@ impl ListedSizes {
 fn sizes_listed(
     archive: &Object<'_>,
     directory: Option<&Directory>,
-    accounts: &Accounts,
+    memory: &BoundedMemory,
 ) -> Result<Option<ListedSizes>, InputError> {
-    let mut sizes = ChargedList::within(accounts.memory());
+    let mut sizes = ChargedList::within(memory);
     if let Some(directory) = directory {
         let mut records = ReadInPieces::of(archive);
         let mut at = directory.starts_at;

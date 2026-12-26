@@ -29,6 +29,7 @@ use crate::module::{
     PartSource, Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct ArjArchives;
 
@@ -39,6 +40,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::ArjSelfExtracting],
     opened_by: &[&ARJ_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(as_the_format_states_it::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Arj];

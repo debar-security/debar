@@ -14,25 +14,25 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 use debar_platform::stopwatch::Stopwatch;
 
 fn main() -> ExitCode {
     let mut paths = arguments().into_iter().map(PathBuf::from);
     let Some(image) = paths.next() else {
-        eprintln!(
-            "usage: pattern_scan_rate IMAGE FILE...\n  Scans each FILE as one object against the image's pattern signatures and reports the rate."
+        say_if_anyone_listens(
+            "usage: pattern_scan_rate IMAGE FILE...\n  Scans each FILE as one object against the image's pattern signatures and reports the rate.",
         );
         return ExitCode::from(2);
     };
     let files: Vec<PathBuf> = paths.collect();
-    match measure(&image, &files) {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
-        }
+    let printed = measure(&image, &files)
+        .and_then(|report| Ok(standard_output().write(&format!("{report}\n"))?));
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("pattern_scan_rate: {reason}");
+            say_if_anyone_listens(&format!("pattern_scan_rate: {reason}"));
             ExitCode::FAILURE
         }
     }

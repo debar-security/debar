@@ -5,6 +5,32 @@ const YENC_ESCAPED_SHIFT: u8 = 64;
 const YENC_END: &[u8] = b"=yend ";
 const LONGEST_UUENCODED_LINE: usize = 62;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decoding {
+    AsWritten,
+    QuotedPrintable,
+    Base64,
+    YEnc,
+}
+
+impl Decoding {
+    pub fn of_one_line(self, line: &[u8]) -> Vec<u8> {
+        let line = (!line.is_empty()).then_some(line);
+        let mut decoded = Vec::new();
+        match self {
+            Self::AsWritten => as_written(line, &mut decoded),
+            Self::QuotedPrintable => quoted_printable(line, &mut decoded),
+            Self::Base64 => {
+                let mut carry = Base64Carry::default();
+                base64(line, &mut carry, &mut decoded);
+                base64_flush(&mut carry, &mut decoded);
+            }
+            Self::YEnc => yenc(line, &mut decoded),
+        }
+        decoded
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Base64Carry {
     held: [u8; 3],
@@ -165,6 +191,24 @@ pub fn yenc(line: Option<&[u8]>, out: &mut Vec<u8>) {
     }
 }
 
+pub fn yenc_with_both_shifts(text: &[u8], starts_escaped: bool, out: &mut Vec<u8>) -> bool {
+    let mut escaped = starts_escaped;
+    for byte in text {
+        if escaped {
+            out.push(
+                byte.wrapping_sub(YENC_ESCAPED_SHIFT)
+                    .wrapping_sub(YENC_SHIFT),
+            );
+            escaped = false;
+        } else if *byte == b'=' {
+            escaped = true;
+        } else {
+            out.push(byte.wrapping_sub(YENC_SHIFT));
+        }
+    }
+    escaped
+}
+
 pub fn is_yenc_end(line: Option<&[u8]>) -> bool {
     line.is_some_and(|text| text.starts_with(YENC_END))
 }
@@ -192,6 +236,30 @@ pub fn uudecoded_line(line: &[u8], out: &mut Vec<u8>) -> bool {
     }
     out.resize(start.saturating_add(length), 0);
     true
+}
+
+pub fn is_exactly_one_uuencoded_line(line: &[u8]) -> bool {
+    line.len() == whole_length_of_a_uuencoded_line(line)
+        && line.iter().all(|byte| (b' '..=b'`').contains(byte))
+}
+
+pub fn lacks_blanks_at_its_end(uuencoded_line: &[u8]) -> bool {
+    uuencoded_line.len() < whole_length_of_a_uuencoded_line(uuencoded_line)
+}
+
+pub fn uudecoded_line_with_its_blanks(line: &[u8], out: &mut Vec<u8>) -> bool {
+    let mut whole = line.to_vec();
+    whole.resize(line.len().max(whole_length_of_a_uuencoded_line(line)), b' ');
+    uudecoded_line(&whole, out)
+}
+
+fn whole_length_of_a_uuencoded_line(line: &[u8]) -> usize {
+    line.first().map_or(0, |count| {
+        usize::from(count.wrapping_sub(b' '))
+            .div_ceil(3)
+            .saturating_mul(4)
+            .saturating_add(1)
+    })
 }
 
 fn write_group(first: u8, second: u8, third: u8, fourth: u8, out: &mut Vec<u8>) {

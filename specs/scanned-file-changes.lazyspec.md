@@ -6,7 +6,7 @@
 
 # Scanned file changes
 
-What a scan reports when the file it scans changes while it is scanned. Proved with a test-only file that reports a change after a chosen read, the way the input gate reports one.
+What a scan reports when the file it scans is not what it stated when it was opened: it changes while it is scanned, or holds more than its size. Proved with a test-only file that reports so after a chosen read, the way the input gate reports it.
 
 ## A File That Changes During Its Scan Fails The Scan, Never Trusted Or Clean
 
@@ -16,3 +16,10 @@ What a scan reports when the file it scans changes while it is scanned. Proved w
 - A change seen after another failure is the failure reported when nothing was detected.
 - Its verdict is never trusted and never nothing found.
 - A detection the scan made and did not trust before the change, or before the file's state could not be read, is still reported.
+
+## A File That Gives A Byte Past The Size It Stated Fails The Scan, Never Trusted Or Clean
+
+- Before any trust is granted, by hash or by signature, and when the scan ends, the input gate has read one byte at the size a regular file stated when it was opened.
+- A file that gives a byte there, its state unchanged, fails its scan with `longer-than-stated`, whatever its size, and one whose end cannot be read fails it with `unreadable`.
+- Its verdict is never trusted and never nothing found.
+- A detection the scan made and did not trust is still reported.
