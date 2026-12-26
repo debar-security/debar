@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
     BoundedReadError, FilesystemError, hard_link, identity_of, read_file_of_at_most, real_path_of,
-    remove_file, rename, sync_folder, write_new_read_only_file,
+    remove_file, replace_file, sync_folder, write_new_read_only_file,
 };
 
 use crate::AfterPublishing;
@@ -52,7 +52,7 @@ pub(crate) fn publish(
             UpdateError::Filesystem(error),
         )));
     }
-    if let Err(error) = sync_folder(folder).and_then(|()| rename(&partial, image_path)) {
+    if let Err(error) = sync_folder(folder).and_then(|()| replace_file(&partial, image_path)) {
         return Err(match remove_file(&partial) {
             Ok(()) => refused(UpdateError::Filesystem(error)),
             Err(removal) => PublicationRefused::LinkLeft {

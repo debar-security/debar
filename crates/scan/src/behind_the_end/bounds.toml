@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/scan/src/behind_the_end.rs"
+name = "MOST_BLANKS_A_FILE_STARTS_WITH"
+format = "a tar archive starts with a name field of 100 bytes, the longest start of any format marked away from its first byte that can be blank"

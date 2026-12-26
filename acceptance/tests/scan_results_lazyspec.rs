@@ -21,7 +21,7 @@ mod udf_image;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -47,8 +47,7 @@ use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::tnef_file;
 use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::windows_executable::{
-    WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
-    raw_data_resource,
+    program_resources_address, program_with_resources, raw_data_resource,
 };
 use acceptance::xml_document::{DECLARATION, Language};
 use acceptance::xz_files::{Check, crc32, xz_file};
@@ -56,6 +55,7 @@ use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing}
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
+use debar::{EffectiveSettings, GivenSettings, Image, Scanner, json_line};
 use flate2::Compression as GzipCompression;
 use flate2::write::GzEncoder;
 use md5::{Digest as _, Md5};
@@ -68,6 +68,7 @@ const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
 const BODY: &[u8] = b"BCDE";
+const CRYPTFF_FILE: &[u8] = b"\xb6\xb9\xac\xae\xfe\xff\xff\xffbytes of an encrypted file";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
 const EXPRESSION: &str = "Test.Expression;Target:0;0&1;4d41524b;0/abc/\n";
@@ -685,6 +686,105 @@ fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Ch
 }
 
 #[test]
+fn a_file_holding_more_than_the_size_it_stated_gets_an_error_record_and_is_never_clean()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A File Holding More Than The Size It Stated Gets An Error Record, And Is Never Clean";
+    let (scratch, compiled) = images("scan-results-longer-than-stated", None)?;
+    let empty = scratch.join("files").join("empty");
+    write_file(&empty, b"")?;
+    let mut holder = Command::new("sh")
+        .args([
+            "-c",
+            "echo started; read ended",
+            std::str::from_utf8(ANYWHERE)?,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut started = [0; 8];
+    holder
+        .stdout
+        .as_mut()
+        .ok_or("the holder has no standard output")?
+        .read_exact(&mut started)?;
+    let process = PathBuf::from(format!("/proc/{}", holder.id()));
+    let stating_nothing = process.join("cmdline");
+    let judged = (|| -> Checked<()> {
+        assert_eq!(std::fs::metadata(&stating_nothing)?.len(), 0);
+        assert_ne!(std::fs::read(&stating_nothing)?, Vec::<u8>::new());
+
+        let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&stating_nothing))?;
+        assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+        let named = record_for(&records, &stating_nothing)?;
+        let (_, met) = scanned(
+            debar_scan(&compiled.image)?
+                .arg("--walk.depth=1")
+                .arg(&process),
+        )?;
+        let met = record_for(&met, &stating_nothing)?;
+        let settings = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: Vec::new(),
+        })?;
+        let image = Image::open(&compiled.image, &settings)?;
+        let scanner = Scanner::new(&image, settings)?;
+        let (result, provenance) = scanner.per_scan_settings(&[])?.scan_opened_file(
+            std::fs::File::open(&stating_nothing)?.into(),
+            stating_nothing.clone(),
+        );
+        let opened: Value = serde_json::from_str(&json_line(&result, &provenance))?;
+        for record in [named, met, &opened] {
+            assert_eq!(
+                record["error"]["kind"], "longer-than-stated",
+                "{REQUIREMENT}: {record}"
+            );
+            assert_eq!(
+                record["error"]["retryable"], false,
+                "{REQUIREMENT}: {record}"
+            );
+            assert_eq!(record["verdict"], Value::Null, "{REQUIREMENT}: {record}");
+        }
+
+        let report = scratch.join("report");
+        let refused = output_within(
+            Command::new(&release_binaries()?.debar)
+                .arg("comparison-report")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(&stating_nothing)
+                .arg(&report),
+        )?;
+        assert_eq!(refused.status.code(), Some(1), "{REQUIREMENT}: {refused:?}");
+        assert!(!report.exists(), "{REQUIREMENT}");
+        Ok(())
+    })();
+    holder.kill()?;
+    holder.wait()?;
+    judged?;
+
+    let end_unreadable = Path::new("/proc/self/mem");
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(end_unreadable))?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    let record = record_for(&records, end_unreadable)?;
+    assert_eq!(
+        record["error"]["kind"], "unreadable",
+        "{REQUIREMENT}: {record}"
+    );
+    assert_eq!(record["verdict"], Value::Null, "{REQUIREMENT}: {record}");
+
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&empty))?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &empty)?["verdict"],
+        "clean",
+        "{REQUIREMENT}"
+    );
+    Ok(())
+}
+
+#[test]
 fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Exits With The Worst Outcome Of Its Files";
     let (scratch, compiled) = images("scan-results-exit-codes", None)?;
@@ -1146,12 +1246,210 @@ fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
         "{REQUIREMENT}"
     );
 
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg(format!(
+                "--walk.exclude=^/proc(/|$)|^{}(/|$)",
+                tree.join("kept-out").display()
+            ))
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(1), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &tree.join("kept-out"))?["skipped"]["reason"],
+        "excluded",
+        "{REQUIREMENT}: {records:?}"
+    );
+
     let refused = output_within(
         debar_scan(&compiled.image)?
             .arg("--walk.exclude=(unclosed")
             .arg(&tree),
     )?;
     assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+
+    for by_environment in [false, true] {
+        let mut command = debar_scan(&compiled.image)?;
+        if by_environment {
+            command.env("DEBAR_WALK__EXCLUDE", "");
+        } else {
+            command.arg("--walk.exclude=");
+        }
+        let refused = output_within(command.arg(&tree))?;
+        assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}: {refused:?}");
+        assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            error.contains("walk.exclude") && error.contains("write none"),
+            "{REQUIREMENT}: {error}"
+        );
+    }
+    Ok(())
+}
+
+const NO_FILE_LEFT: &str =
+    "A Walk That walk.exclude Leaves No File To Scan Never Ends As Nothing Found";
+
+fn walk_excluding(
+    image: &Path,
+    exclude: &str,
+    options: &[&str],
+    paths: &[&Path],
+) -> Checked<(Option<i32>, String, String)> {
+    let output = output_within(
+        debar_scan(image)?
+            .arg(format!("--walk.exclude={exclude}"))
+            .args(options)
+            .args(paths),
+    )?;
+    Ok((
+        output.status.code(),
+        String::from_utf8(output.stdout)?,
+        String::from_utf8(output.stderr)?,
+    ))
+}
+
+#[test]
+fn a_walk_that_walk_exclude_leaves_no_file_to_scan_never_ends_as_nothing_found() -> Checked<()> {
+    let (scratch, compiled) = images("scan-results-no-file-left", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    std::fs::create_dir_all(tree.join("inner"))?;
+    write_file(&tree.join("detected"), &detected_contents())?;
+    write_file(&tree.join("inner").join("detected"), &detected_contents())?;
+    std::os::unix::fs::symlink("detected", tree.join("link"))?;
+
+    for every_path in [
+        ".*", "x*", "^", "$", ".", "/", "/.", "..", "[^/]", ".+/.+", "^/proc/|", "/[a-z]+$",
+    ] {
+        for format in ["json-lines", "text"] {
+            let format = format!("--output.format={format}");
+            let (code, written, said) =
+                walk_excluding(&compiled.image, every_path, &[&format], &[&tree])?;
+            assert_eq!(code, Some(2), "{NO_FILE_LEFT}: {every_path}: {said}");
+            assert!(
+                said.contains("no file was scanned") && said.contains("walk.exclude"),
+                "{NO_FILE_LEFT}: {every_path}: {said}"
+            );
+            assert_eq!(
+                written.matches("excluded").count(),
+                3,
+                "{NO_FILE_LEFT}: {every_path}: {written}"
+            );
+        }
+    }
+
+    let (code, written, said) = walk_excluding(&compiled.image, "/detected$", &[], &[&tree])?;
+    assert_eq!(code, Some(2), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        written.contains(r#""reason":"link""#) && said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: a link is no file scanned: {written}{said}"
+    );
+
+    let missing = files.join("missing");
+    let (code, _, said) = walk_excluding(&compiled.image, ".", &[], &[&tree, &missing])?;
+    assert_eq!(code, Some(3), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        said.contains("no file was scanned") && said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: beside a path that does not exist: {said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_walk_that_walk_exclude_leaves_no_file_under_one_path_says_so_and_keeps_its_exit_code()
+-> Checked<()> {
+    let (scratch, compiled) = images("scan-results-no-file-left-under-one", None)?;
+    let files = scratch.join("files");
+    let [left_out, kept, empty, links] =
+        ["left-out", "kept", "empty", "links"].map(|name| files.join(name));
+    for directory in [&left_out, &kept, &empty, &links] {
+        std::fs::create_dir(directory)?;
+    }
+    write_file(&left_out.join("detected"), &detected_contents())?;
+    write_file(&kept.join("clean"), &clean_contents())?;
+    std::os::unix::fs::symlink("nowhere", links.join("link"))?;
+    let under = format!("^{}(/|$)", left_out.display());
+    let under_left_out = |said: &str| {
+        said.contains(&format!("no file under {} was scanned", left_out.display()))
+            && said.contains("walk.exclude")
+    };
+
+    for paths in [
+        [left_out.as_path(), kept.as_path()],
+        [kept.as_path(), left_out.as_path()],
+        [left_out.as_path(), &kept.join("clean")],
+    ] {
+        let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &paths)?;
+        assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+        assert!(under_left_out(&said), "{NO_FILE_LEFT}: {said}");
+        assert_eq!(
+            said.matches("walk.exclude").count(),
+            1,
+            "{NO_FILE_LEFT}: {said}"
+        );
+    }
+
+    write_file(
+        &kept.join("left-out-beside-a-file-scanned"),
+        &clean_contents(),
+    )?;
+    let (code, written, said) =
+        walk_excluding(&compiled.image, "beside-a-file-scanned", &[], &[&kept])?;
+    assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        written.contains("excluded") && !said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: a path with a file scanned is not named: {said}"
+    );
+
+    let named = left_out.join("detected");
+    for (paths, expected) in [
+        ([left_out.as_path(), named.as_path()], 1),
+        ([left_out.as_path(), kept.as_path()], 0),
+        ([left_out.as_path(), left_out.as_path()], 2),
+    ] {
+        let (without_a_reader, writer) = std::io::pipe()?;
+        drop(without_a_reader);
+        let output = debar_scan(&compiled.image)?
+            .arg(format!("--walk.exclude={under}"))
+            .args(paths)
+            .stderr(writer)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{NO_FILE_LEFT}: a message standard error does not take changes no exit code: {output:?}"
+        );
+    }
+
+    let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &[&left_out, &named])?;
+    assert_eq!(code, Some(1), "{NO_FILE_LEFT}: {said}");
+    assert!(under_left_out(&said), "{NO_FILE_LEFT}: {said}");
+
+    for nothing_left_out in [&empty, &links] {
+        let (code, _, said) = walk_excluding(&compiled.image, ".", &[], &[nothing_left_out])?;
+        let excluded = nothing_left_out == &links;
+        assert_eq!(
+            code,
+            Some(if excluded { 2 } else { 0 }),
+            "{NO_FILE_LEFT}: {said}"
+        );
+        assert_eq!(
+            said.contains("walk.exclude"),
+            excluded,
+            "{NO_FILE_LEFT}: {said}"
+        );
+
+        let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &[nothing_left_out])?;
+        assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+        assert!(!said.contains("walk.exclude"), "{NO_FILE_LEFT}: {said}");
+    }
+    let (code, _, _) = walk_excluding(&compiled.image, &under, &[], &[&empty, &left_out])?;
+    assert_eq!(
+        code,
+        Some(2),
+        "{NO_FILE_LEFT}: an empty directory is no file scanned"
+    );
     Ok(())
 }
 
@@ -1553,13 +1851,10 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 }
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
-    ("CL_TYPE_BINHEX", "binhex-file"),
-    ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
-    ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1567,6 +1862,7 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
 ];
 
 const CONTAINER_TYPES: &str = "\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
@@ -1614,11 +1910,12 @@ fn tagged(index: usize) -> Vec<u8> {
     contents
 }
 
-fn tagged_as(wanted: &str) -> Vec<u8> {
+fn tagged_as(wanted: &str) -> Checked<Vec<u8>> {
     let index = UNOPENED_TYPES
         .iter()
-        .position(|(type_name, _)| *type_name == wanted);
-    index.map_or_default(tagged)
+        .position(|(type_name, _)| *type_name == wanted)
+        .ok_or_else(|| format!("{wanted} is not a type Debar leaves unopened"))?;
+    Ok(tagged(index))
 }
 
 fn unopened_type_rules() -> Checked<String> {
@@ -1917,6 +2214,42 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     ])
 }
 
+fn mail_messages_left_unopened() -> [LeftUnopened; 4] {
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    [
+        left(
+            "binhex-file-in-a-mail-message",
+            mail(
+                "Content-Type: text/plain\n\nwords\n\
+(This file must be converted with BinHex 4.0)\n\n:#(0PF'0[FQP`Eh*TE#!:\n",
+            ),
+            "binhex-file",
+            "not-built",
+        ),
+        left(
+            "encrypted-part-of-a-mail-message",
+            mail(
+                "Content-Type: multipart/encrypted; boundary=b\n\n\
+--b\n\nwords\n--b\n\nwords\n--b--\n",
+            ),
+            "encrypted-mail-part",
+            "encrypted",
+        ),
+        left(
+            "s-mime-message",
+            mail("Content-Type: application/pkcs7-mime; name=smime.p7m\n\nwords\n"),
+            "s-mime-message",
+            "not-built",
+        ),
+        left(
+            "mail-message-fragment",
+            mail("Content-Type: message/partial; id=a; number=1; total=2\n\nwords\n"),
+            "mail-message-fragment",
+            "not-built",
+        ),
+    ]
+}
+
 fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>> {
     let text = text_that_compresses_to_several_sectors();
     let in_no_directory_entry = {
@@ -1966,14 +2299,15 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         };
         files.push(left(what, contents, what, "not-built"));
     }
+    files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_SIS")),
+        Member::stored("inner", &tagged_as("CL_TYPE_CRYPTFF")?),
     ]);
     files.push(left(
-        "sis-file-inside-a-zip",
+        "cryptff-file-inside-a-zip",
         inside,
-        "sis-file",
+        "cryptff-file",
         "not-built",
     ));
     files.push(left(
@@ -2133,58 +2467,11 @@ fn with_its_last_section_reaching_the_end(mut program: Vec<u8>, data: &[u8]) -> 
     Ok(program)
 }
 
-const CERTIFICATE_TABLE_AT: usize = 0x80 + 24 + 96 + 32;
-const DEBUG_DIRECTORY_AT: usize = CERTIFICATE_TABLE_AT + 16;
-
-fn section_of_a_program(virtual_address: u32, raw_pointer: u32, raw_size: u32) -> WindowsSection {
-    WindowsSection {
-        virtual_address,
-        virtual_size: raw_size,
-        raw_pointer,
-        raw_size,
-    }
-}
-
-fn program_of_sections(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
-    WindowsExecutable {
-        entry_point_address: 0x1010,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: 0x400,
-        sections,
-        length,
-    }
-    .bytes()
-}
-
-fn install_shield_installer_whose_last_section_holds_its_files() -> Checked<Vec<u8>> {
-    let sections = vec![
-        section_of_a_program(0x1000, 0x400, 0x200),
-        section_of_a_program(0x2000, 0x800, 0x400),
-    ];
-    let mut installer = program_of_sections(sections, 0xc00);
-    put(&mut installer, 0xa00, b"ISSetupStream\0\x01")?;
-    Ok(installer)
-}
-
-fn install_shield_installer_after(fields: &[(usize, [u32; 2])]) -> Checked<Vec<u8>> {
-    let section = section_of_a_program(0x1000, 0x400, 0x200);
-    let mut program = program_of_sections(vec![section], 0x600);
-    for (at, [first, second]) in fields {
-        put(&mut program, *at, &first.to_le_bytes())?;
-        put(&mut program, at.saturating_add(4), &second.to_le_bytes())?;
-    }
-    program.resize(0x630, 0);
-    Ok(followed_by(program, b"ISSetupStream\0\x01"))
-}
-
 fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let inno_setup = followed_by(
         program_with_an_inno_setup_table(&current_inno_setup_table()),
         b"zlb\x1a",
     );
-    let install_shield =
-        |mark: &[u8]| followed_by(program_with_resources(&[]), &[mark, &[1, 0, 0, 0]].concat());
     let places_named = |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"");
     let inno_setup_in_its_last_section = with_its_last_section_reaching_the_end(
         program_with_an_inno_setup_table(&current_inno_setup_table()),
@@ -2219,38 +2506,9 @@ fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
             "inno-setup-installer",
         ),
         (
-            "installshield-whose-last-section-holds-its-files",
-            install_shield_installer_whose_last_section_holds_its_files()?,
-            "installshield-installer",
-        ),
-        (
-            "installshield-after-a-certificate-table",
-            install_shield_installer_after(&[(CERTIFICATE_TABLE_AT, [0x600, 0x30])])?,
-            "installshield-installer",
-        ),
-        (
-            "installshield-after-debug-data",
-            install_shield_installer_after(&[
-                (DEBUG_DIRECTORY_AT, [0x1000, 28]),
-                (0x400 + 16, [0x30, 0]),
-                (0x400 + 24, [0x600, 0]),
-            ])?,
-            "installshield-installer",
-        ),
-        (
             "inno-setup-whose-header-points-at-its-table",
             inno_setup_installer_whose_header_points_at_its_table()?,
             "inno-setup-installer",
-        ),
-        (
-            "installshield-stream",
-            install_shield(b"ISSetupStream\0"),
-            "installshield-installer",
-        ),
-        (
-            "installshield-files",
-            install_shield(b"InstallShield\0"),
-            "installshield-installer",
         ),
     ]
     .into_iter()
@@ -2450,10 +2708,10 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
     Ok(host)
 }
 
-fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged_as("CL_TYPE_SIS");
+fn listed_as_a_false_positive() -> Checked<Vec<u8>> {
+    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
     contents.extend_from_slice(b" and listed as a false positive");
-    contents
+    Ok(contents)
 }
 
 const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
@@ -2700,8 +2958,8 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "sis-file-listed-as-a-false-positive",
-            listed_as_a_false_positive(),
+            "cryptff-file-listed-as-a-false-positive",
+            listed_as_a_false_positive()?,
         ),
     ];
     let clean: Vec<_> = clean
@@ -2790,8 +3048,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-sis-file");
-    let mut contents = tagged_as("CL_TYPE_SIS");
+    let detected_with_unopened_content = files.join("detected-cryptff-file");
+    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2807,7 +3065,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("sis-file".to_owned(), "not-built".to_owned())],
+            [("cryptff-file".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2847,10 +3105,7 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
     let record = record_for(&records, &both)?;
     assert_eq!(
         content_findings(record)?,
-        [
-            ("lha-archive".to_owned(), "not-built".to_owned()),
-            ("autoit-script".to_owned(), "database-switch".to_owned()),
-        ],
+        [("autoit-script".to_owned(), "database-switch".to_owned())],
         "{requirement}: {record}"
     );
     Ok(())
@@ -2865,7 +3120,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
-    let listed = listed_as_a_false_positive();
+    let listed = listed_as_a_false_positive()?;
     write_file(
         &databases.join("local.fp"),
         format!(
@@ -3124,7 +3379,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
     let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
     let before_bytes_that_are_no_text =
         |document: &str| [document.as_bytes(), b"MSCF\0\0\0\0abc"].concat();
-    let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
     let contents_of_a_notebook = disk_image(&[(
         0,
         b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
@@ -3177,7 +3431,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             before_bytes_that_are_no_text(WORKBOOK_ELEMENT),
             "excel-2003-xml-document",
         ),
-        ("sis-of-symbian-9", symbian.clone(), "sis-file"),
         (
             "onenote-contents",
             contents_of_a_notebook,
@@ -3192,11 +3445,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             "dmg-sparse",
             disk_image(&[(0, b"sprs\0\0\0\x03")]),
             "dmg-image",
-        ),
-        (
-            "sis-inside-a-zip",
-            zip_archive(&[Member::stored("installer", &symbian)]),
-            "sis-file",
         ),
     ] {
         let named = Some((what, NOT_BUILT));
@@ -3502,10 +3750,9 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
-    let behind_the_autoit_mark: [Marked<'_>; 6] = [
+    let behind_the_autoit_mark: [Marked<'_>; 4] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
         ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
-        ("sis-file", &[(0, b"\x7a\x1a\x20\x10")]),
         (
             "onenote-document",
             &[(
@@ -3514,7 +3761,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             )],
         ),
         ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
-        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
     ];
     let seven_zip = seven_zip_archive(&Archive::new(
         &[Folder::of(SevenZipMethod::Copy)],
@@ -3574,8 +3820,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-two-marks")?;
     let hidden = iso_9660_image::Node::file_with(
-        "HIDDEN.SIS;1",
-        b"\x7a\x1a\x20\x10\0\0\0\0words of an installer",
+        "HIDDEN.CFF;1",
+        CRYPTFF_FILE,
         iso_9660_image::Fields {
             flags: HIDDEN,
             ..iso_9660_image::Fields::default()
@@ -3606,7 +3852,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["hfs-plus-partition", "sis-file"].map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
+            ["cryptff-file", "hfs-plus-partition"]
+                .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
         assert_eq!(exit, Some(2), "{requirement}: {name}");
@@ -3703,20 +3950,19 @@ fn a_disk_is_named_whatever_format_the_file_starts_as(requirement: &str) -> Chec
 }
 
 fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
-    const INSTALLER: &[u8] = b"\x7a\x1a\x20\x10\0\0\0\0words of an installer";
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disc-behind-any-start")?;
     let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
-        primary: vec![iso_9660_image::Node::file("SETUP.SIS;1", INSTALLER)],
+        primary: vec![iso_9660_image::Node::file("SETUP.CFF;1", CRYPTFF_FILE)],
         ..iso_9660_image::Contents::default()
     });
     let udf = udf_image::udf_image(
         udf_image::Volume::default(),
-        &[udf_image::UdfNode::file("setup.sis", INSTALLER)],
+        &[udf_image::UdfNode::file("setup.cff", CRYPTFF_FILE)],
     );
     for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
         let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
-        assert_eq!(alone, ["sis-file"], "{requirement}: {what}");
+        assert_eq!(alone, ["cryptff-file"], "{requirement}: {what}");
         for (start, first_bytes) in STARTS_OF_FORMATS {
             let file = directory.join(format!("{what}-behind-{start}"));
             let named =
@@ -3724,7 +3970,7 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
             assert!(
                 named
                     .iter()
-                    .any(|named| named == what || named == "sis-file"),
+                    .any(|named| named == what || named == "cryptff-file"),
                 "{requirement}: {what} behind {start}: {named:?}"
             );
         }
@@ -4633,19 +4879,19 @@ fn with_an_end_record_comment(mut archive: Vec<u8>, comment: &[u8]) -> Checked<V
     Ok(archive)
 }
 
+fn zip_archive_whose_comment_reads_as_a_member_cut_short() -> Checked<Vec<u8>> {
+    let archive = zip_archive(&[Member::stored("a.txt", &clean_contents())]);
+    with_an_end_record_comment(archive, &[b"PK\x03\x04".as_slice(), &[b'a'; 60]].concat())
+}
+
 fn zip_archives_whose_names_and_comments_hold_a_members_mark() -> Checked<Vec<(String, Vec<u8>)>> {
     let mark = b"PK\x03\x04";
-    let as_a_whole_header = [mark.as_slice(), &[b'a'; 60]].concat();
     let archive = || zip_archive(&[Member::stored("a.txt", &clean_contents())]);
     let named_by_it = zip_archive(&[Member::stored("PK\u{3}\u{4}.txt", &clean_contents())]);
     Ok(vec![
         (
             "zip-whose-comment-is-a-members-mark".to_owned(),
             with_an_end_record_comment(archive(), mark)?,
-        ),
-        (
-            "zip-whose-comment-reads-as-a-members-header".to_owned(),
-            with_an_end_record_comment(archive(), &as_a_whole_header)?,
         ),
         (
             "zip-whose-member-is-named-by-a-members-mark".to_owned(),
@@ -5026,6 +5272,33 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn damaged_and_whole_mail_messages() -> [DamagedAndWhole; 3] {
+    const UUENCODED: &str = "Content-Type: text/plain\n\nbegin 644 a.bin\n#86)C\n#86)C\n`\nend\n";
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    let multipart = |stated: &str| {
+        mail(&format!(
+            "Content-Type: multipart/mixed{stated}\n\n--b\n\nwords\n--b--\n"
+        ))
+    };
+    [
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-is-not-stated",
+            damaged: multipart(""),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-never-appears",
+            damaged: multipart("; boundary=another"),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-with-a-damaged-uuencoded-block",
+            damaged: mail(&UUENCODED.replacen("#86)C", "zz", 1)),
+            whole: mail(UUENCODED),
+        },
+    ]
+}
+
 fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let files = scratch_directory("scan-results-encrypted-pdf")?;
@@ -5108,6 +5381,13 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             )?)),
         },
     ])
+}
+
+fn damaged_and_whole_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut documents = damaged_and_whole_pdfs()?;
+    documents.extend(damaged_and_whole_ole2_documents()?);
+    documents.extend(damaged_and_whole_mail_messages());
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -5242,6 +5522,35 @@ fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2]
     ]
 }
 
+fn text_naming_a_next_header_past_the_decoder_history() -> Checked<(String, Vec<u8>)> {
+    Ok((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    ))
+}
+
+fn a_member_cut_short_in_a_comment_is_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-whose-comment-reads-as-a-members-header");
+    write_file(
+        &path,
+        &zip_archive_whose_comment_reads_as_a_member_cut_short()?,
+    )?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&path))?;
+    assert_eq!(
+        record_for(&records, &path)?["findings"],
+        serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
+        "{requirement}: a member cut short in a comment"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure()
 -> Checked<()> {
@@ -5253,10 +5562,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
-        .chain(damaged_and_whole_pdfs()?)
+        .chain(damaged_and_whole_documents()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
-        .chain(damaged_and_whole_ole2_documents()?)
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
@@ -5279,13 +5587,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
         ),
     ));
-    let past_the_decoder_history = (
-        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
-        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
-            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
-            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
-        ),
-    );
+    let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
     for (name, contents) in damaged
         .iter()
@@ -5330,6 +5632,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             "{REQUIREMENT}: {name}: {reference}"
         );
     }
+    a_member_cut_short_in_a_comment_is_named(REQUIREMENT, &official.image, &files)?;
     let (name, _) = &past_the_decoder_history;
     let record = record_for(&records, &files.join(name))?;
     assert_eq!(

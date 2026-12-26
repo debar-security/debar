@@ -92,9 +92,9 @@ fn scratch_directory_on_overlay(test: &str) -> Option<PathBuf> {
 }
 
 fn no_overlay_to_test_on(requirement: &str) {
-    eprintln!(
+    debar_platform::standard_streams::say_if_anyone_listens(&format!(
         "{requirement}: skipped, no directory this user can write is on an overlay filesystem here, so the overlay placement cannot be observed; the table of which filesystems are mapped in place is proved without one"
-    );
+    ));
 }
 
 fn length_in_its_first_eight_bytes(prefix: &[u8]) -> Option<u64> {

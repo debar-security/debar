@@ -1,9 +1,11 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
     FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
-    OpenedByAMarkAlone, Settled, Stage, ToldInSeveralWays,
+    OpenedByAMarkAlone, Settled, Stage, StoreError, ToldInSeveralWays,
 };
 use debar_image::ObjectKind;
+
+use crate::report::ScanFailure;
 
 #[derive(Clone, Copy)]
 pub struct FormatModules<'r> {
@@ -123,6 +125,28 @@ impl<'r> FormatModules<'r> {
         for module in self.modules {
             if module.ends_with_an_archive_found_beyond_the_reference(object)? {
                 return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn starts_as(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+    ) -> Result<bool, ScanFailure> {
+        for module in self.claiming(kind) {
+            match module.ends_with_an_archive_found_beyond_the_reference(object) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(
+                    ModuleError::Damaged { .. }
+                    | ModuleError::Input(_)
+                    | ModuleError::Store(StoreError::Refused(_)),
+                ) => return Ok(false),
+                Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                    return Err(ScanFailure::Store(fault));
+                }
             }
         }
         Ok(false)

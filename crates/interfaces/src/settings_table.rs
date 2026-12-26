@@ -177,6 +177,7 @@ pub enum SettingId {
     UpdateDirectory,
     OwnDatabases,
     MinimumVersions,
+    OptionalDatabases,
     MaxAge,
     CompileMemory,
     CompileTime,
@@ -421,7 +422,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 86] {
+pub fn settings_table() -> [Setting; 87] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -524,7 +525,7 @@ pub fn settings_table() -> [Setting; 86] {
             does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. The runs of signature programs count against `limits.all-programs-work` instead, and the content they hand back counts here as any other. A scan that spends it stops where it is, keeps what it found and names `scan-work` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `memory.extra-content`) never counts against it but against `limits.extra-content-work`, so a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
-                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; the setting counts work, not the clock: 300 s of it are about 30 s on a fast processor and 45 to 75 s on a 2.1 GHz cloud server, and the default is that high because an ordinary 60 MB Windows installer of 5,118 files compressed with MSZIP needs about 150 s of it, most of it matching",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; the setting counts work, not the clock: 300 s of it are about 30 s on a fast processor and 45 to 75 s on a 2.1 GHz cloud server, and the default is that high because an ordinary 60 MB Windows installer of 5,118 files compressed with MSZIP needs about 150 s of it, most of it matching; at the default a scan of one 7z archive of Windows programs was cut from about 200 MiB of unpacked programs compressed by PPMd, 260 MiB by BCJ2 and 250 MiB as 7-Zip packs them by itself, by projection from scans on either side with the official databases",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -582,7 +583,7 @@ pub fn settings_table() -> [Setting; 86] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: LARGE_PAGE_SIZING,
@@ -597,7 +598,7 @@ pub fn settings_table() -> [Setting; 86] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
                 sizing: LARGE_PAGE_SIZING,
@@ -612,7 +613,7 @@ pub fn settings_table() -> [Setting; 86] {
             kind: Kind::Size {
                 default: Amount::Unbounded,
             },
-            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
                 sizing: "a log of 100 MiB took 1.5 s to scan, 0.9 s without its normalised text, and text built to be slow 3.0 s; the scan held at most 22 MiB of memory of its own, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-work` bounds the work",
@@ -896,7 +897,7 @@ pub fn settings_table() -> [Setting; 86] {
                 default: DEFAULT_MOST_EXTRA_BYTES_HELD,
                 largest: MOST_EXTRA_BYTES_HELD_TAKEN,
             },
-            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for extra content",
                 sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.extra-content-work` bounds",
@@ -1233,7 +1234,7 @@ pub fn settings_table() -> [Setting; 86] {
             scope: Scope::Walk,
             setting: "exclude",
             kind: Kind::ExcludedPaths,
-            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. An empty one is refused: `none` leaves out nothing. A path named on the command line is walked whatever it matches. When it leaves the whole run no file to scan, `debar scan` says so and exits 2, not 0; when it leaves none under one of several paths, `debar scan` names that path.",
             bound: Bound::Ceiling {
                 bounds: "the paths a walk reaches",
                 sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",
@@ -1331,6 +1332,19 @@ pub fn settings_table() -> [Setting; 86] {
             bound: Bound::Ceiling {
                 bounds: "how far back a source may take a database",
                 sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::OptionalDatabases,
+            scope: Scope::Update,
+            setting: "optional-databases",
+            kind: Kind::DatabaseNames,
+            does: "The publisher's databases `debar update` may publish an image without. It refuses a set lacking any other, naming it: one that neither the folder or mirror it takes from offers nor the current generation holds, since every file only that database detects would scan clean. A database named here is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the current generation holds is kept.",
+            bound: Bound::Ceiling {
+                bounds: "how many of the publisher's databases an image may lack",
+                sizing: "it costs nothing; an image without a database is smaller and detects less",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

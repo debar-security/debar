@@ -302,6 +302,13 @@ impl Outputs {
         }
     }
 
+    fn still_replaceable(&self) -> Result<(), CompileError> {
+        [&self.image, &self.account]
+            .into_iter()
+            .try_for_each(PreparedFile::refuse_unless_still_replaceable)
+            .map_err(CompileError::Filesystem)
+    }
+
     #[must_use]
     pub fn unfinished_files(&self) -> String {
         unfinished_list(&[
@@ -327,7 +334,8 @@ pub fn compile_to_files(
     most_file_bytes: Option<u64>,
     when: WhenUnfinished,
 ) -> Result<Compilation, CompileError> {
-    let compiled = compiled_within(databases, rules, &outputs, most_file_bytes);
+    let compiled = compiled_within(databases, rules, &outputs, most_file_bytes)
+        .and_then(|compiled| outputs.still_replaceable().map(|()| compiled));
     let (compilation, report) = match compiled {
         Ok(compiled) => compiled,
         Err(error) => return Err(outputs.end_unfinished(when, error)),

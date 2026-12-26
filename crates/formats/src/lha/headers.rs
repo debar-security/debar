@@ -252,6 +252,13 @@ pub fn header_that_measures_itself_at(
     header_at(archive, at, ReadAs::TheHeaderMeasuresItself, Some(digests))
 }
 
+pub fn starts_an_archive(object: &Object<'_>) -> Result<bool, InputError> {
+    Ok(match header_the_reference_reads_at(object, 0)? {
+        Read::Header(header) => matches!(header.method, [b'-', b'l' | b'p', .., b'-']),
+        Read::EndOfTheArchive | Read::Broken => false,
+    })
+}
+
 pub fn a_header_was_at(
     archive: &Object<'_>,
     at: u64,

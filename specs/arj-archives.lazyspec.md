@@ -54,7 +54,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 
 - The comment of the archive and of each file, and the extended headers, are scanned.
 - A file behind one whose data ends before its packed size, or behind an unreadable one, is scanned when its size and check hold.
-- Another archive behind the end mark is opened too. Where other bytes, however many, stand before a header whose check holds, the archive names `damaged-structure`; other bytes there leave no finding.
+- Another archive behind the end mark is opened too. Where other bytes, however many, stand before a header whose check holds, the archive names `damaged-structure`; other bytes there leave no finding, but what stands directly there in a format Debar knows is scanned or named (`specs/content-behind-an-end.lazyspec.md`).
 
 ## An ARJ File A Limit Refuses Is Named
 

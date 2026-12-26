@@ -31,7 +31,7 @@ pub struct Reported {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MadeOrder(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
@@ -39,7 +39,7 @@ pub struct LimitEvent {
     pub omitted: OmittedContent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OmittedContent {
     Required,
     Extra,
@@ -161,7 +161,11 @@ impl ScanFailure {
     pub(crate) const fn leaves_the_scanned_file_unconfirmed(&self) -> bool {
         matches!(
             self,
-            Self::Input(InputError::ChangedWhileScanned(_) | InputError::StateUnreadable { .. })
+            Self::Input(
+                InputError::ChangedWhileScanned(_)
+                    | InputError::LongerThanStated { .. }
+                    | InputError::StateUnreadable { .. }
+            )
         )
     }
 
@@ -277,6 +281,7 @@ pub struct ScanReport {
     pub facts: Vec<ObjectFact>,
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
+    pub work_spent_on_extra_content: u64,
     pub pages_opened_from_the_spill: u64,
     pub most_bytes_kept: u64,
     pub most_extra_bytes_held: u64,

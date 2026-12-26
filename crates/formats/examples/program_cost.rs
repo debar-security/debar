@@ -13,6 +13,7 @@ use debar_image::{
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::command_line::arguments;
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
@@ -33,22 +34,21 @@ fn main() -> ExitCode {
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
     let [kind, work] = given.as_slice() else {
-        eprintln!(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image."
+        say_if_anyone_listens(
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
     let Ok(work) = work.parse::<u64>() else {
-        eprintln!("program_cost: {work} is not a count of units");
+        say_if_anyone_listens(&format!("program_cost: {work} is not a count of units"));
         return ExitCode::from(2);
     };
-    match run(kind, work) {
-        Ok(done) => {
-            println!("{kind} work {done}");
-            ExitCode::SUCCESS
-        }
+    let printed = run(kind, work)
+        .and_then(|done| Ok(standard_output().write(&format!("{kind} work {done}\n"))?));
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("program_cost: {reason}");
+            say_if_anyone_listens(&format!("program_cost: {reason}"));
             ExitCode::FAILURE
         }
     }

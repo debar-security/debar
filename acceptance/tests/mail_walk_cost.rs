@@ -287,7 +287,12 @@ fn hostile_messages() -> Vec<(String, String)> {
     messages
 }
 
-fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+struct WorkUnits {
+    walking: u64,
+    reading_again: u64,
+}
+
+fn work_units_to_scan(image: &Path, input: &Path) -> WorkUnits {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
         .arg("--image")
@@ -295,7 +300,11 @@ fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
         .arg(input))
     .unwrap();
     let measured: Value = serde_json::from_slice(&measured).unwrap();
-    measured["work_units"].as_u64().unwrap()
+    let units = |of: &str| measured[of].as_u64().unwrap();
+    WorkUnits {
+        walking: units("work_units"),
+        reading_again: units("extra_content_work_units"),
+    }
 }
 
 fn instructions_to_scan(image: &Path, input: &Path, into: &Path) -> u64 {
@@ -330,7 +339,8 @@ fn walking_a_message_never_costs_more_than_twice_what_it_is_charged_at_any_depth
         write_file(&input, message.as_bytes()).unwrap();
         let spent =
             instructions_to_scan(&compiled.image, &input, &directory).saturating_sub(started);
-        let charged = work_units_to_scan(&compiled.image, &input);
+        let units = work_units_to_scan(&compiled.image, &input);
+        let charged = units.walking.saturating_add(units.reading_again);
         let paid_for = charged
             .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
             .saturating_mul(MOST_WORK_DONE_FOR_THE_WORK_CHARGED);
@@ -351,7 +361,7 @@ fn lines_that_delimit_nothing_are_not_read_again_for_each_section_around_them() 
     let charged_at = |depth: usize| {
         let message = format!("{}{}", sections("mixed", depth), "x\n".repeat(LINES));
         write_file(&input, message.as_bytes()).unwrap();
-        work_units_to_scan(&compiled.image, &input)
+        work_units_to_scan(&compiled.image, &input).walking
     };
     let in_one = charged_at(1);
     let in_many = charged_at(63);
