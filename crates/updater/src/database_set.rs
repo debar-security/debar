@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::Duration;
 
 use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS, mirrored_databases};
@@ -58,16 +57,9 @@ impl<'a> MinimumVersions<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldSignatureRefused {
-    pub database: String,
-    pub file: PathBuf,
-}
-
 pub(crate) struct DatabaseSet {
     kept: Vec<DatabaseRecord>,
     taken: Vec<TakenDatabase>,
-    done_without: Vec<HeldSignatureRefused>,
 }
 
 impl DatabaseSet {
@@ -107,36 +99,17 @@ impl DatabaseSet {
             let already_held = held.iter().any(|held| {
                 held.record.name == record.name
                     && held.record.version == record.version
-                    && held.refused_signature.is_none()
+                    && !held.signature_is_refused
             });
             if !already_held {
                 taken.push(database);
             }
         }
-        let mut kept = Vec::new();
-        let mut done_without = Vec::new();
-        for held in held {
-            let database = &held.record.name;
-            if taken.iter().any(|taken| taken.record.name == *database) {
-                continue;
-            }
-            match held.refused_signature {
-                None => kept.push(held.record),
-                Some(file) => {
-                    let refused = HeldSignatureRefused {
-                        database: database.clone(),
-                        file,
-                    };
-                    if !may_be_absent(database, settings) {
-                        return Err(UpdateError::HeldSignatureRefused {
-                            refused,
-                            setting_would_do_without_it: true,
-                        });
-                    }
-                    done_without.push(refused);
-                }
-            }
-        }
+        let kept: Vec<DatabaseRecord> = held
+            .into_iter()
+            .map(|held| held.record)
+            .filter(|record| !taken.iter().any(|taken| taken.record.name == record.name))
+            .collect();
         for record in &kept {
             refuse_unless_the_format_lists(record)?;
             refuse_below_a_floor(
@@ -151,19 +124,9 @@ impl DatabaseSet {
             )?;
         }
         if kept.is_empty() && taken.is_empty() {
-            return Err(match done_without.into_iter().next() {
-                Some(refused) => UpdateError::HeldSignatureRefused {
-                    refused,
-                    setting_would_do_without_it: false,
-                },
-                None => UpdateError::NoDatabases,
-            });
+            return Err(UpdateError::NoDatabases);
         }
-        let set = Self {
-            kept,
-            taken,
-            done_without,
-        };
+        let set = Self { kept, taken };
         set.refuse_without_a_required_database(settings)?;
         Ok(set)
     }
@@ -184,12 +147,8 @@ impl DatabaseSet {
         }
     }
 
-    pub(crate) fn differs_from_the_held_one(&self) -> bool {
-        !self.taken.is_empty() || !self.done_without.is_empty()
-    }
-
-    pub(crate) fn done_without(&self) -> &[HeldSignatureRefused] {
-        &self.done_without
+    pub(crate) fn takes_anything(&self) -> bool {
+        !self.taken.is_empty()
     }
 
     pub(crate) fn kept(&self) -> &[DatabaseRecord] {

@@ -263,7 +263,7 @@ impl Generations {
 
 pub(crate) struct HeldDatabase {
     pub(crate) record: DatabaseRecord,
-    pub(crate) refused_signature: Option<PathBuf>,
+    pub(crate) signature_is_refused: bool,
 }
 
 pub(crate) struct Generation {
@@ -319,12 +319,11 @@ impl Generation {
             .records(settings)?
             .into_iter()
             .map(|record| HeldDatabase {
-                refused_signature: record
+                signature_is_refused: record
                     .files
                     .iter()
                     .filter(|name| is_a_detached_signature_file(name))
-                    .map(|name| folder.join(name))
-                    .find(|signature| !holds_a_readable_signature(signature)),
+                    .any(|name| !holds_a_readable_signature(&folder.join(name))),
                 record,
             })
             .collect())
