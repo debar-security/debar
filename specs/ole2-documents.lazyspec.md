@@ -80,6 +80,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - A module the cache names whose source does not decompress, or whose last chunk is longer than what its stream holds of it, names `damaged-structure`, and a file in which nothing is detected is `incomplete`.
 - A cache that cannot be read whole, or that names a stream the document does not hold, names `damaged-structure` unless the storage's `dir` stream gave modules and every other stream of the storage was read as a module.
+- In a storage that holds nothing beside the project's own streams, a cache that still names a module taken out of the document names nothing.
 
 ## A Stream Whose Modules No Text And No Cache Gives Is Named
 
@@ -89,6 +90,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## A Project Or Word Document No Storage Leads To Is Named
 
 - A `_VBA_PROJECT` stream whose directory entry no storage leads to names `damaged-structure` where it names a module or cannot be read, unless the project's text gave every module beside it. So does a `WordDocument` stream that lists macros.
+- A cache that names a stream its storage does not hold names `damaged-structure` where the document holds a stream no storage leads to, whatever the project's text gave.
 
 ## The Macros Of A Word 6 Or 95 Document Are Matched Deciphered
 

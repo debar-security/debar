@@ -5012,6 +5012,11 @@ fn a_module_the_performance_cache_names_that_is_not_read_is_named() {
         "{REQUIREMENT}: a project of nothing but an empty cache"
     );
     assert_eq!(
+        limits(&named(&[("One", 0)]), &[]),
+        whole(),
+        "{REQUIREMENT}: a cache that still names a module taken out of the document"
+    );
+    assert_eq!(
         limits(&named(&[("One", 0), ("Two", 0)]), &[&directory, &one]),
         whole(),
         "{REQUIREMENT}: a cache naming a stream the document does not hold, beside a directory of its own"
@@ -5677,6 +5682,12 @@ fn a_project_or_word_document_no_storage_leads_to_is_named() {
         &compressed(&dir_stream_naming_streams_at(&[("One", 0)])),
     );
     let two = Node::stream("Two", &compressed(HARMLESS_SOURCE));
+    let both = [("One", 0), ("Two", 0)];
+    let cache_of_two = Node::stream(
+        "_VBA_PROJECT",
+        &vba_project_stream_caching(CacheNumbers::LittleEndian, &both),
+    );
+    let directory_of_two = Node::stream("dir", &compressed(&dir_stream_naming_streams_at(&both)));
     let empty = Node::stream("Two", &[]);
     let counting_none = Node::stream(
         "_VBA_PROJECT",
@@ -5707,6 +5718,30 @@ fn a_project_or_word_document_no_storage_leads_to_is_named() {
             "a project whose text gives its modules, beside an empty stream",
             project(&[&cache, &one, &empty, &directory]),
             "VBA",
+            false,
+        ),
+        (
+            "a module that its cache names",
+            project(&[&cache, &one]),
+            "One",
+            true,
+        ),
+        (
+            "a module that its cache and its text name",
+            project(&[&cache, &one, &directory]),
+            "One",
+            true,
+        ),
+        (
+            "one of the two modules that its cache and its text name",
+            project(&[&cache_of_two, &one, &two, &directory_of_two]),
+            "Two",
+            true,
+        ),
+        (
+            "a stream beside a project that was read whole",
+            project(&[&cache, &one, &two, &directory]),
+            "Two",
             false,
         ),
         ("a cache", project(&[&one, &cache]), "_VBA_PROJECT", true),

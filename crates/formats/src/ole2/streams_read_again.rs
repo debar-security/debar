@@ -8,7 +8,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain, UnitOfAStream};
 use crate::ole2::visited::Visited;
 
-const TIMES_A_STREAM_MAY_BE_READ: u64 = 32;
+const MOST_TIMES_A_STREAM_IS_READ: u64 = 32;
 const BYTES_WALKED_IN_THE_TIME_ONE_IS_READ: u64 = 4;
 const BYTES_READ_IN_THE_TIME_OF_A_STEP: u64 = 64;
 const BITMAPS: u64 = 2;
@@ -111,5 +111,5 @@ impl StreamsReadAgain {
 }
 
 const fn allowed_for(bytes: u64) -> u64 {
-    bytes.saturating_mul(TIMES_A_STREAM_MAY_BE_READ)
+    bytes.saturating_mul(MOST_TIMES_A_STREAM_IS_READ)
 }

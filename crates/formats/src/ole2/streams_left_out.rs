@@ -159,6 +159,7 @@ pub struct StreamsLeftOut<'o> {
     hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
     caches_out_of_reach: ChargedList<StreamChain>,
+    a_stream_is_out_of_reach: bool,
     holds_a_project_directory: bool,
     projects_wanted: ProjectsWanted,
     farthest_link: i32,
@@ -285,6 +286,7 @@ impl<'o> StreamsLeftOut<'o> {
             hangul_document: None,
             projects: None,
             caches_out_of_reach: ChargedList::within(memory),
+            a_stream_is_out_of_reach: false,
             holds_a_project_directory: false,
             projects_wanted,
             farthest_link: 0,
@@ -295,6 +297,10 @@ impl<'o> StreamsLeftOut<'o> {
 
     pub const fn findings(&self) -> (Findings, Findings) {
         (self.findings, self.by_the_reference.findings)
+    }
+
+    pub const fn a_stream_is_out_of_reach(&self) -> bool {
+        self.a_stream_is_out_of_reach
     }
 
     pub fn step(
@@ -530,6 +536,7 @@ impl<'o> StreamsLeftOut<'o> {
             self.note_the_current_edit(entry.chain)?;
         }
         let reached = !self.reached.first_visit(entry.index.0);
+        self.a_stream_is_out_of_reach |= !reached && entry.chain.declared_size > 0;
         let named_alike = entry.name.as_deref() == name;
         let inflated_as_raw = self.the_reference_inflates_as_raw(entry);
         let the_reference_inflated_it = inflated_as_raw

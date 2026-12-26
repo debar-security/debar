@@ -35,6 +35,7 @@ pub struct OfficeMacros<'o> {
     cache: Option<(StreamChain, Rc<PerformanceCache>)>,
     being_read: Option<MacrosBeingRead<'o>>,
     read_in_part: BTreeSet<FolderId>,
+    a_stream_is_out_of_reach: bool,
     held: GrowingRoom,
 }
 
@@ -84,8 +85,13 @@ impl<'o> OfficeMacros<'o> {
             cache: None,
             being_read: None,
             read_in_part: BTreeSet::new(),
+            a_stream_is_out_of_reach: false,
             held: memory.growing_room(),
         }))
+    }
+
+    pub const fn note_a_stream_out_of_reach(&mut self) {
+        self.a_stream_is_out_of_reach = true;
     }
 
     pub fn next(
@@ -125,7 +131,11 @@ impl<'o> OfficeMacros<'o> {
                 if let Some(MacrosBeingRead::Modules(modules)) = self.being_read.take()
                     && modules.a_module_was_not_found()
                 {
-                    self.note_read_in_part(modules.folder(), context);
+                    if self.a_stream_is_out_of_reach {
+                        context.reached_silently(Limit::DamagedStructure);
+                    } else {
+                        self.note_read_in_part(modules.folder(), context);
+                    }
                 }
             } else if let Some((chain, folder)) = self.projects.pop() {
                 self.being_read = self
