@@ -14,9 +14,13 @@ Please report a weakness that is not here privately, as [SECURITY.md](../SECURIT
 
 **The memory for judging a program's signature is bounded, but not counted exactly.** It counts against `memory.certificate-trust`, `256KiB` by default, but for a small record of what is set aside there. A signed program whose judgement does not fit is scanned like any other, and the result names that setting. Set very low, it is also named for signed programs that could never have been trusted, such as one whose certificate has expired. Keep the default. [#248](https://github.com/debar-security/debar/issues/248)
 
+**A picture can take more memory than `memory.picture-or-script` says.** With that setting at `unbounded`, a small picture can ask for more memory than the system gives. The whole scan then ends, without a result for any file it had not finished. Keep a size there if anyone can send you files. With a size set, what a PNG carries beside its pixels is held as well and not counted, up to about ten times its unpacked size. At the defaults the worst picture found held just under 1 GB, within the 2 GiB of the setting. If you raise `limits.file-size`, allow each scan that much more memory, or switch `matching.picture-hashes` off; files with pictures a loaded signature could test are then reported as not wholly scanned. [#912](https://github.com/debar-security/debar/issues/912)
+
 ## Databases and updates
 
 **A database's signature is read less strictly than established libraries read it.** The checks take a few encodings those libraries refuse. The digest and the trusted keys are checked in full, and no forged signature was found to pass. There is nothing to do. [#1029](https://github.com/debar-security/debar/issues/1029)
+
+**An own database that shrinks is taken without a word.** A file in `update.own-databases` that keeps its name but holds fewer signatures than before, or none, is taken without a warning, so files only the missing signatures detect scan clean. `debar update` warns only of a database whose name is gone. After you change such a file, scan something it should detect. [#1033](https://github.com/debar-security/debar/issues/1033)
 
 **An update says and bounds less than it could.** In none of these cases was `debar update` found to take a forged database. [#1033](https://github.com/debar-security/debar/issues/1033)
 
