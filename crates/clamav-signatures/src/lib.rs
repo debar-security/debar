@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod address_endings;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;
@@ -23,14 +24,25 @@ mod logical_lines;
 mod name_classes;
 mod numbers;
 mod parsed_program;
+mod posix_character_names;
 mod posix_expression_syntax;
 mod program_inertness;
 mod program_interface;
 mod program_lowering;
 mod program_text;
+mod regular_expression_class_reader;
 mod regular_expression_classes;
+mod regular_expression_escapes;
+mod regular_expression_groups;
+mod regular_expression_items;
+mod regular_expression_lookbehinds;
+mod regular_expression_numbers;
+mod regular_expression_options;
+mod regular_expression_reader;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
+mod regular_expression_translation;
+mod regular_expression_zero_width;
 mod top_level_domains;
 mod type_names;
 mod url_lines;

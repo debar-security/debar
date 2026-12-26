@@ -1466,3 +1466,71 @@ fn an_archive_found_inside_another_file_and_not_opened_is_named() {
         "{REQUIREMENT}: the comparison report"
     );
 }
+
+#[test]
+fn an_entry_name_expression_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str = "An Entry Name Expression Is Read As The Signature Format Reads It";
+    let cases = [
+        (r"evil\>", "evil.txt", "evils.txt"),
+        (r"\<evil", "dir/evil", "devil"),
+        ("evil)", "evil)", "evil"),
+        ("e()vil", "evil", "eil"),
+        ("e[[.hyphen.][=v=]]il", "e-il", "exil"),
+        ("e[%--]vil", "e)vil", "e.vil"),
+        ("ex{0}vil", "evil", "exvil"),
+    ];
+    let signatures = cases
+        .iter()
+        .enumerate()
+        .map(|(number, (expression, _, _))| {
+            format!("Test.Name{number}:CL_TYPE_ZIP:*:{expression}:*:*:*:*:*:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (directory, compiled) = databases("entry-name-expressions", &signatures);
+    for (number, (expression, matching, other)) in cases.iter().enumerate() {
+        for (name, expected) in [(matching, true), (other, false)] {
+            let archive = zip_archive(&[Member::stored(name, b"what the member holds\n")]);
+            let found = detections(&objects(&directory, &compiled.image, &archive, &[])[0]);
+            assert_eq!(
+                found.contains(&format!("Test.Name{number}.UNOFFICIAL")),
+                expected,
+                "{REQUIREMENT}: {expression} on {name}: {found:?}"
+            );
+        }
+    }
+
+    for (number, expression) in ["evil**", "^*evil", "[a-c-e]vil", "e{0}"]
+        .iter()
+        .enumerate()
+    {
+        let databases = directory.join(format!("refused-{number}"));
+        std::fs::create_dir(&databases).unwrap();
+        let line = format!("Test.Name:CL_TYPE_ZIP:*:{expression}:*:*:*:*:*:\n");
+        write_file(&databases.join("local.cdb"), line.as_bytes()).unwrap();
+        let refused = compile(&databases, &directory, "refused").err().unwrap().0;
+        assert!(
+            refused.contains("local.cdb line 1"),
+            "{REQUIREMENT}: {expression}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_name_is_matched_where_more_than_one_edge_is_asked_for_at_one_place() {
+    const REQUIREMENT: &str =
+        "An Entry Name Is Matched Where More Than One Edge Is Asked For At One Place";
+    let (directory, compiled) = databases(
+        "entry-name-edges",
+        "Test.Ending:CL_TYPE_ZIP:*:\\.exe\\>$:*:*:*:*:*:\n",
+    );
+    for (name, expected) in [("evil.exe", true), ("evil.exe.txt", false)] {
+        let archive = zip_archive(&[Member::stored(name, b"what the member holds\n")]);
+        let found = detections(&objects(&directory, &compiled.image, &archive, &[])[0]);
+        assert_eq!(
+            found.contains(&"Test.Ending.UNOFFICIAL".to_owned()),
+            expected,
+            "{REQUIREMENT}: {name}: {found:?}"
+        );
+    }
+}

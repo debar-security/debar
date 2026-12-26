@@ -221,6 +221,58 @@ Y:.+\\.agent\\.net:www\\.bank\\.test\\.com\n",
             "{REQUIREMENT}: {leads_to} shown as {shows}"
         );
     }
+
+    for (number, (allowed, reported)) in [
+        (r".*partner\.net:www\.bank\.test\.com", false),
+        (r"\<a\.partner.*:www\.bank\.test\.com", false),
+        (r".*[[:alpha:]]artner.*:www\.bank\.test\.com", false),
+        (r".*partner\.net:www\.bank\.test\.com\>", true),
+        (r".*partner\.net:www\.bank\.test\.[[:alpha:]]om", true),
+        (r".*partner\.net:www\.bank\.test\.[a-c]om", true),
+        (r".*partner\.net:www\.bank\.test\.[a-d]om", false),
+        (r".*partner\.net:www\.bank\.test\.c[a-o]m", true),
+        (r"^a\.partner\.net:www\.bank\.test\.com", false),
+        (r"^a\.partner.*:www\.bank\.test\.com", false),
+        (r"(?i).*:www\.BANK\.test\.com", true),
+        (r"(?i)www\.BANK.*com", false),
+        (r".*:ww+\.bank\.test\.com", true),
+        (r".*:www\.ban{1}k\.test\.com", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lists = Lists::of(
+            &format!("links-allowed-by-expression-{number}"),
+            &[
+                ("own.pdb", "H:bank.test.com\n"),
+                ("own.wdb", &format!("X:{allowed}\n")),
+            ],
+        );
+        assert_eq!(
+            lists.found_for("http://a.partner.net/x", "www.bank.test.com"),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: {allowed}"
+        );
+    }
+
+    for (partner, reported) in [("partne.net", true), ("partner.net", false)] {
+        let allowed = partner.replace('.', r"\.");
+        let lists = Lists::of(
+            &format!("links-allowed-from-their-start-{partner}"),
+            &[
+                ("own.pdb", "H:bank.test.com\n"),
+                (
+                    "own.wdb",
+                    &format!("X:^a\\.{allowed}:www\\.bank\\.test\\.com\n"),
+                ),
+            ],
+        );
+        assert_eq!(
+            lists.found_for(&format!("http://a.{partner}/x"), "www.bank.test.com"),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: a link of a.{partner}"
+        );
+    }
 }
 
 #[test]

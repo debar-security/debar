@@ -182,6 +182,19 @@ pub fn compile_text_for_one_search(text: &str) -> Result<hybrid::dfa::DFA, Autom
         .map_err(|_| AutomatonMalformed)
 }
 
+pub fn compile_text_read_backwards(text: &str) -> Result<hybrid::dfa::DFA, AutomatonMalformed> {
+    hybrid::dfa::Builder::new()
+        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .thompson(lazily_compiled().reverse(true))
+        .configure(
+            hybrid::dfa::Config::new()
+                .match_kind(MatchKind::All)
+                .skip_cache_capacity_check(true),
+        )
+        .build(text)
+        .map_err(|_| AutomatonMalformed)
+}
+
 pub type InPlaceAutomaton<'m> = dense::DFA<&'m [u32]>;
 
 pub fn automaton_in_place(bytes: &[u8]) -> Result<InPlaceAutomaton<'_>, AutomatonMalformed> {
@@ -201,6 +214,11 @@ pub fn build_search(hir: &Hir) -> Result<BuiltSearch, ExpressionNotCompiled> {
         text: expression_text(hir),
         automaton: dense_automaton(&nfa, false),
     })
+}
+
+pub fn build_text(hir: &Hir) -> Result<String, ExpressionNotCompiled> {
+    nfa_of(hir, true)?;
+    Ok(expression_text(hir))
 }
 
 pub struct BuiltNameSearch {
