@@ -29,8 +29,8 @@ use std::ops::Range;
 
 pub type Marks = [&'static [u8]; 5];
 
-pub const BEHIND_THE_END_OF_ANOTHER: &str =
-    "docs/not-scanned/not-yet/files-of-most-formats-behind-the-end-of-another.md";
+pub const BEHIND_OTHER_BYTES_AFTER_AN_END: &str =
+    "docs/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end.md";
 
 pub const FORMATS: &[&Format] = &[
     &alz::FORMAT,
