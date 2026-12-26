@@ -709,6 +709,79 @@ fn the_trust_digests_tested_for_an_object_are_recorded_with_that_object_even_whe
     );
 }
 
+#[test]
+fn only_the_digests_the_trust_tables_look_up_are_recorded_as_tested_for_trust() {
+    const REQUIREMENT: &str = "The Trust Digests Tested For An Object Are Recorded With That Object, Even When The Scan Then Ends";
+    let _shared = alongside_others();
+    let detected = b"DETECTEDBYITSMD5".as_slice();
+    let unlike_it = vec![b'u'; detected.len()];
+    let size = HashedSize::Exactly(u32::try_from(detected.len()).unwrap());
+    let md5 = ObjectDigests::of(
+        detected,
+        DigestNeed {
+            md5: true,
+            ..DigestNeed::default()
+        },
+    )
+    .md5
+    .unwrap();
+    let mut builder: ImageBuilder = test_container_image_builder().unwrap();
+    for (purpose, digest, name) in [
+        (
+            HashPurpose::WholeObjectDetection,
+            Digest::Md5(md5),
+            "Test.DetectedByItsMd5",
+        ),
+        (
+            HashPurpose::WholeObjectTrust,
+            Digest::Sha256(sha256(&unlike_it).unwrap()),
+            "Test.Trusted",
+        ),
+    ] {
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose,
+                category: Category::Malware,
+                size,
+                digest,
+                name,
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let seen = matched_content(|observer| {
+        scan_with_modules(
+            &image,
+            &Held(detected),
+            &first_match(),
+            FormatModules::new(MODULES),
+            observer,
+        )
+    });
+
+    assert_eq!(seen.verdict, Verdict::StrongIndicator, "{REQUIREMENT}");
+    let tested: Vec<ObjectDigests> = seen
+        .seen
+        .iter()
+        .filter_map(|sighting| match sighting.sight {
+            Sight::TrustTested(digests) => Some(digests),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tested,
+        [ObjectDigests {
+            md5: None,
+            sha1: None,
+            sha256: sha256(detected),
+        }],
+        "{REQUIREMENT}: the MD5 was computed only for detection"
+    );
+}
+
 const STRONG_ON_EVERY_ENTRY: &str = "Test.EveryEntry.Strong";
 const UNWANTED_ON_EVERY_ENTRY: &str = "Test.EveryEntry.Unwanted";
 const FEW_ENTRY_RUNS: u64 = 1;

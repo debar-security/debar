@@ -64,6 +64,7 @@ How the parts a format module finds in a container (an archive's members, a docu
 - When what a scan sees is recorded, each digest the trust check tests is recorded on the object it was computed from, with that object's parent.
 - A part's alert that ends a first-match scan still leaves the digest tested for its container recorded, on the container.
 - A digest already tested stays recorded when reading a containing object for the trust check then fails.
+- Only digests the image's trust tables look up are recorded as tested; one computed only for detection is not.
 - Recording them changes neither the verdict nor the names reported.
 
 ## A Container Holds Each Detection Once Between Passes Over Its Bytes, However Many Of Its Entries Match

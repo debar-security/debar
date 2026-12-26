@@ -295,7 +295,7 @@ impl<'o> Layer<'o> {
                 self.digests
                     .joined_with(digests_of(&self.bytes, missing, self.bytes.work())?);
         }
-        Ok(self.digests)
+        Ok(self.digests.limited_to(need))
     }
 
     pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
