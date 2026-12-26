@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T22:25:41Z",
+ "generatedAt": "2026-12-26T22:41:57Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -968,7 +968,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1833,7 +1833,7 @@
      "title": "Match files typed as never scanned as data",
      "url": "https://github.com/debar-security/debar/pull/1110",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1858,9 +1858,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 11,
     "closed14d": 20,
-    "active": 7,
+    "active": 6,
     "waiting": 0
    },
    "measurement": null,
@@ -1920,27 +1920,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 912,
-     "title": "With `memory.picture` at `unbounded`, one small TIFF can end the whole scan process",
-     "url": "https://github.com/debar-security/debar/issues/912",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": null,
-     "pr": {
-      "number": 1084,
-      "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
-      "url": "https://github.com/debar-security/debar/pull/1084",
-      "draft": true,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "none",
-       "harness": "none"
-      }
-     }
     },
     {
      "number": 1024,
@@ -3289,9 +3268,9 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 147,
+    "open": 148,
     "closed14d": 0,
-    "active": 3,
+    "active": 4,
     "waiting": 0
    },
    "measurement": null,
@@ -4295,6 +4274,27 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 912,
+     "title": "With `memory.picture` at `unbounded`, one small TIFF can end the whole scan process",
+     "url": "https://github.com/debar-security/debar/issues/912",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1084,
+      "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
+      "url": "https://github.com/debar-security/debar/pull/1084",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 915,
