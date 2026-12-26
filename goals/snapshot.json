@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T02:56:12Z",
+ "generatedAt": "2026-12-26T03:01:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -360,7 +360,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -907,7 +907,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 14,
+    "open": 15,
     "closed14d": 12,
     "active": 10,
     "waiting": 1
@@ -980,7 +980,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1006,6 +1006,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1118,
+     "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
+     "url": "https://github.com/debar-security/debar/issues/1118",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
@@ -1276,7 +1286,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1391,7 +1401,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1412,7 +1422,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1453,7 +1463,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -2969,7 +2979,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -3377,7 +3387,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 145,
+    "open": 146,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
@@ -4819,6 +4829,16 @@
      "number": 1117,
      "title": "A part behind a garbled boundary that only some mail readers repair can stay unnamed",
      "url": "https://github.com/debar-security/debar/issues/1117",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1119,
+     "title": "Ordinary files called damaged or incomplete with nothing of the reference's left out",
+     "url": "https://github.com/debar-security/debar/issues/1119",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
