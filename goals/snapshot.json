@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T23:56:10Z",
+ "generatedAt": "2026-12-26T23:57:37Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -762,9 +762,9 @@
    "label": "goal: Detection: pictures",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 2,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -821,7 +821,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1134,
+     "title": "Fingerprint every GIF whose rows end inside a code",
+     "url": "https://github.com/debar-security/debar/pull/1134",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-programs",
@@ -1228,7 +1241,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 19,
     "closed14d": 40,
     "active": 8,
     "waiting": 0
@@ -1416,6 +1429,16 @@
      "number": 1130,
      "title": "Compressed pictures in PowerPoint presentations are not scanned, and the result does not say so",
      "url": "https://github.com/debar-security/debar/issues/1130",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1135,
+     "title": "A part of a mail message with a damaged header can stay unnamed",
+     "url": "https://github.com/debar-security/debar/issues/1135",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
