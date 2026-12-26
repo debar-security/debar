@@ -601,6 +601,13 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     for (case, file, contents, holds, lines) in [
         ("yara", "own.yara", RULES, "YARA rules", 1),
         ("yar", "own.yar", RULES, "YARA rules", 1),
+        (
+            "encoding",
+            "own.ioc",
+            b"<?xml version='1.0' encoding='UTF-7'?><ioc/>\n",
+            "indicators of compromise in an encoding Debar does not read",
+            1,
+        ),
         ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
@@ -1414,6 +1421,344 @@ fn beside_an_sdb_file_what_is_found_inside_another_file_is_still_scanned() {
             names_found_by(&directory, case, &databases, &scanned),
             ["Own.Marker.UNOFFICIAL"],
             "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn indicators(items: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ioc xmlns=\"http://schemas.mandiant.com/2010/ioc\"><definition><Indicator operator=\"OR\">{items}</Indicator></definition></ioc>\n"
+    )
+}
+
+fn indicator(search: &str, kind: &str, content: &str) -> String {
+    format!(
+        "\n<IndicatorItem condition=\"is\"><Context document=\"FileItem\" search=\"FileItem/{search}\" type=\"mir\"/><Content type=\"{kind}\">{content}</Content></IndicatorItem>"
+    )
+}
+
+#[test]
+fn the_hashes_in_an_ioc_file_detect_the_files_they_name() {
+    const REQUIREMENT: &str = "The Hashes In An .ioc File Detect The Files They Name";
+    const OTHER_FILE: &[u8] = b"another file an indicator names\n";
+    let directory = scratch_directory("indicators-of-compromise").unwrap();
+    let written = format!(" {} ", hash_of(OWN_TEXT).to_uppercase());
+    let document = indicators(
+        &[
+            indicator("Sha256sum", "string", &written),
+            indicator("FileName", "string", "calc.exe"),
+            indicator("FileName", "string", &hash_of(OTHER_FILE)),
+        ]
+        .concat(),
+    );
+    let name = format!("own_list.ioc.{}.UNOFFICIAL", written.trim());
+    let ignored = format!("{name}\n");
+    for (case, databases) in [
+        ("alone", vec![("own list.ioc", document.as_bytes())]),
+        (
+            "ignored",
+            vec![
+                ("own list.ioc", document.as_bytes()),
+                ("own.ign2", ignored.as_bytes()),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, OWN_TEXT),
+            [name.as_str()],
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            names_found_by(
+                &directory,
+                &format!("{case}-another-file"),
+                &databases,
+                OTHER_FILE
+            )
+            .is_empty(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+
+    let without = indicators(&indicator("FileName", "string", "calc.exe"));
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let databases = folder_of(
+        &directory,
+        "without-a-hash",
+        &[good, ("own.ioc", without.as_bytes())],
+    );
+    let accepted = compiled_with(&[], &databases, &directory, "without-a-hash");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        accepted.status.success()
+            && said.contains("no hash of a file is read from own.ioc, so nothing there detects"),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    let alone = folder_of(&directory, "no-hash", &[("own.ioc", without.as_bytes())]);
+    let refused = compile(&alone, &directory, "no-hash").err().unwrap().0;
+    assert!(
+        refused.contains("own.ioc (indicators of compromise, none that detects)"),
+        "{REQUIREMENT}: {refused}"
+    );
+}
+
+fn detects_own_text(directory: &std::path::Path, case: &str, document: &[u8]) -> bool {
+    !names_found_by(directory, case, &[("own.ioc", document)], OWN_TEXT).is_empty()
+}
+
+#[test]
+fn an_ioc_file_is_read_in_every_encoding_that_extends_ascii() {
+    const REQUIREMENT: &str = "An .ioc File Is Read In Every Encoding That Extends ASCII";
+    let directory = scratch_directory("indicators-in-other-encodings").unwrap();
+    let stated = indicators(&indicator("Sha256sum", "string", &hash_of(OWN_TEXT)));
+    let declaring = |encoding: &str, before: &[u8]| -> Vec<u8> {
+        let document = stated.replace("utf-8", encoding);
+        let (start, end) = document.split_once("<definition>").unwrap();
+        [start.as_bytes(), before, b"<definition>", end.as_bytes()].concat()
+    };
+    let units: Vec<u8> = stated
+        .replace("utf-8", "utf-16")
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    assert!(
+        detects_own_text(&directory, "utf-16", &units),
+        "{REQUIREMENT}"
+    );
+    for (case, encoding, before) in [
+        ("code-page", "ibm437", b"<x>\x80</x>".as_slice()),
+        ("other-name", "csIsoLatin1", b"<x a='\xe9'/>"),
+        ("shift-jis", "Shift_JIS", b"<x>\x83\x5c</x>"),
+        ("big5", "Big5", b"<x>\xa4\x5c</x>"),
+        ("gbk", "GBK", b"<x>\x81\x5c</x>"),
+        ("gb-18030", "GB18030", b"<x>\x81\x30\x81\x30</x>"),
+        ("unified-hangul", "UHC", b"<x>\x81\x41</x>"),
+        ("johab", "JOHAB", b"<x a='\xd9<'>\xd9<</x>"),
+    ] {
+        assert!(
+            detects_own_text(&directory, case, &declaring(encoding, before)),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for encoding in ["UTF-7", "IBM037", "ISO-2022-JP"] {
+        let document = declaring(encoding, b"");
+        let databases = folder_of(&directory, encoding, &[("own.ioc", &document)]);
+        let refused = compile(&databases, &directory, encoding).err().unwrap().0;
+        assert!(
+            refused
+                .contains("own.ioc (indicators of compromise in an encoding Debar does not read"),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
+}
+
+fn defined(definition: &str, attributes: &str) -> String {
+    indicators(&format!(
+        "<IndicatorItem><Content{attributes}>{}</Content></IndicatorItem>",
+        hash_of(OWN_TEXT)
+    ))
+    .replace("<ioc ", &format!("<!DOCTYPE ioc [{definition}]><ioc "))
+}
+
+#[test]
+fn what_an_ioc_file_declares_in_its_document_type_definition_counts_and_nothing_outside_it_is_fetched()
+ {
+    const REQUIREMENT: &str = "What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched";
+    let directory = scratch_directory("indicators-with-definitions").unwrap();
+    let outside = directory.join("outside.dtd");
+    std::fs::write(&outside, "<!ENTITY kind 'sha256'>").unwrap();
+    let passed_over = format!(
+        "<!ENTITY % outside SYSTEM 'file://{}'> %outside;",
+        outside.display()
+    );
+    let kind = "<!ENTITY kind 'sha256'>";
+    for (case, document, detects) in [
+        ("entity", defined(kind, " type='&kind;'"), true),
+        (
+            "default",
+            defined("<!ATTLIST Content type CDATA 'sha256'>", ""),
+            true,
+        ),
+        (
+            "prefix",
+            defined("<!ATTLIST ioc xmlns:p CDATA 'u'>", " type='sha256'")
+                .replace("Content", "p:Content"),
+            true,
+        ),
+        (
+            "within",
+            defined(&format!("<!ENTITY % p \"{kind}\"> %p;"), " type='&kind;'"),
+            true,
+        ),
+        ("outside", defined(&passed_over, " type='&kind;'"), false),
+        (
+            "behind",
+            defined(&format!("{passed_over} {kind}"), " type='&kind;'"),
+            true,
+        ),
+    ] {
+        let other = indicator("Sha256sum", "string", &hash_of(b""));
+        let document = document.replace("</Indicator>", &format!("{other}</Indicator>"));
+        assert_eq!(
+            detects_own_text(&directory, case, document.as_bytes()),
+            detects,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
+    const REQUIREMENT: &str = "Entities In An .ioc File Are Expanded Within Fixed Bounds";
+    let directory = scratch_directory("indicators-with-entities").unwrap();
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let within_one_another = |count: usize, start: &str, reference: &str, last: &str| -> String {
+        let declared: String = (1..count)
+            .map(|entity| format!("<!ENTITY {start}e{entity} '{reference}e{};'>", entity + 1))
+            .collect();
+        format!("{declared}<!ENTITY {start}e{count} \"{last}\">")
+    };
+    let kind = "<!ENTITY kind 'sha256'>";
+    let twice = |bytes: usize| format!("<!ENTITY % s '{}'> %s; %s; {kind}", " ".repeat(bytes));
+    let spaces = "&#32;".repeat(300);
+    let token = "<!ATTLIST Content type NMTOKEN #IMPLIED>";
+    for (case, definition, attributes, detects, damage) in [
+        (
+            "40",
+            within_one_another(40, "", "&", "sha256"),
+            " type='&e1;'",
+            true,
+            None,
+        ),
+        (
+            "41",
+            within_one_another(41, "", "&", "sha256"),
+            " type='&e1;'",
+            false,
+            None,
+        ),
+        (
+            "parameter-40",
+            within_one_another(40, "% ", "&#37;", kind) + "%e1;",
+            " type='&kind;'",
+            true,
+            None,
+        ),
+        (
+            "parameter-41",
+            within_one_another(41, "% ", "&#37;", kind) + "%e1;",
+            " type='&kind;'",
+            false,
+            Some("own.ioc line 2: a parameter entity more than 40 deep"),
+        ),
+        (
+            "half-a-mebibyte",
+            twice(512 * 1024),
+            " type='&kind;'",
+            true,
+            None,
+        ),
+        (
+            "more",
+            twice(512 * 1024 + 1).replacen("%s;", "%s; %s;", 1),
+            " type='&kind;'",
+            false,
+            Some("parameter entities that add more text"),
+        ),
+        (
+            "spaces",
+            token.to_owned(),
+            &format!(" type='{spaces}sha256{spaces}'"),
+            true,
+            None,
+        ),
+        (
+            "long",
+            token.to_owned(),
+            &format!(" type='sha256{}'", "x".repeat(300)),
+            false,
+            None,
+        ),
+    ] {
+        let document = defined(&definition, attributes);
+        let databases = [good, ("own.ioc", document.as_bytes())];
+        let folder = folder_of(&directory, case, &databases);
+        let accepted = compiled_with(&[], &folder, &directory, case);
+        let said = String::from_utf8_lossy(&accepted.stderr);
+
+        assert!(accepted.status.success(), "{REQUIREMENT}: {case}: {said}");
+        assert_eq!(
+            !names_found_by(&directory, &format!("{case}-scanned"), &databases, OWN_TEXT)
+                .is_empty(),
+            detects,
+            "{REQUIREMENT}: {case}: {said}"
+        );
+        match damage {
+            Some(damage) => assert!(said.contains(damage), "{REQUIREMENT}: {case}: {said}"),
+            None => assert!(!said.contains(" line "), "{REQUIREMENT}: {case}: {said}"),
+        }
+    }
+}
+
+#[test]
+fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
+    const REQUIREMENT: &str =
+        "A Damaged .ioc File Is Read Up To The Damage And Every Result Says So";
+    let directory = scratch_directory("damaged-indicators").unwrap();
+    let whole = indicators(
+        &[
+            indicator("Sha256sum", "string", &hash_of(OWN_TEXT)),
+            indicator("Sha256sum", "string", &hash_of(b"")),
+        ]
+        .concat(),
+    );
+    let (before, _) = whole.rsplit_once("</Content>").unwrap();
+    let databases = folder_of(&directory, "cut", &[("own.ioc", before.as_bytes())]);
+    let accepted = compiled_with(&[], &databases, &directory, "cut");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        accepted.status.success()
+            && said.contains(
+                "own.ioc line 4: the document ends within an element; what follows is not read"
+            ),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+
+    let deep = whole.replace(
+        "</definition>",
+        &format!("{}{}</definition>", "<a>".repeat(256), "</a>".repeat(256)),
+    );
+    let databases = folder_of(&directory, "deep", &[("own.ioc", deep.as_bytes())]);
+    let accepted = compiled_with(&[], &databases, &directory, "deep");
+    assert!(
+        accepted.status.success()
+            && String::from_utf8_lossy(&accepted.stderr)
+                .contains("an element more than 257 deep; what follows is not read"),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+
+    let image = directory.join("cut.image");
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any indicator names\n").unwrap();
+    let named = directory.join("named.txt");
+    write_file(&named, OWN_TEXT).unwrap();
+    for (scanned, verdict) in [(&named, "detected"), (&clean, "clean")] {
+        let output = native_scan(&image, scanned);
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["signatures_left_out"]["first"],
+            serde_json::json!([{
+                "file": "own.ioc",
+                "holds": "indicators of compromise",
+                "lines": 1,
+                "cause": "damaged"
+            }]),
+            "{REQUIREMENT}: {record}"
         );
     }
 }

@@ -60,6 +60,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
                 "lines": left_out.lines,
                 "signed_by_the_publisher": left_out.signed_by_the_publisher,
                 "switched_off": left_out.because == LeftOutBecause::SwitchedOff,
+                "damaged": left_out.because == LeftOutBecause::Damaged,
             })
         })
         .collect();
@@ -98,9 +99,26 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         },
         "signatures_left_out": left_out,
         "switched_off": switched_off,
+        "damaged": damaged(account),
+        "without_a_hash": account.without_a_hash,
         "allowed_with_an_expired_certificate": allowed_out_of_date(account),
         "not_databases": account.not_databases,
     }))
+}
+
+fn damaged(account: &Account) -> Vec<Value> {
+    account
+        .damaged
+        .iter()
+        .map(|document| {
+            json!({
+                "file": document.file,
+                "member": document.member,
+                "line": document.line,
+                "damage": document.damage.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn allowed_out_of_date(account: &Account) -> Vec<Value> {
@@ -387,6 +405,7 @@ fn outcome_name(outcome: LineOutcome) -> &'static str {
         LineOutcome::ShadowedByDuplicate => "shadowed_by_duplicate",
         LineOutcome::NotYetCompiled => "not_yet_compiled",
         LineOutcome::SwitchedOff => "switched_off",
+        LineOutcome::PastDamage => "past_damage",
     }
 }
 

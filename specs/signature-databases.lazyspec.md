@@ -72,6 +72,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
 - Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
 - With it, databases that hold no other signature still fail the compile.
+- An `.ioc` file in an encoding Debar does not read is such a file.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.
 
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
@@ -132,6 +133,39 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## Beside An .sdb File What Is Found Inside Another File Is Still Scanned
 
 - With a signature of a `.sdb` file loaded, a ZIP behind plain text is opened and its member scanned, as it is without the file.
+
+## The Hashes In An .ioc File Detect The Files They Name
+
+- An `.ioc` file is an OpenIOC document. An indicator in it that states the MD5, SHA-1 or SHA-256 of a file, in its context or by the type of its content, detects each file with that hash, of any size.
+- The signature's name is the document's file name, with an underscore for each space and other character no name may hold, a dot and the hash as written.
+- Whether an indicator is negated or must hold together with others changes nothing, and an ignore list does not leave it out.
+- Indicators of any other kind are not loaded, and the account counts them.
+- The compiler names each document it reads no hash from. A folder that holds nothing else fails the compile.
+
+## An .ioc File Is Read In Every Encoding That Extends ASCII
+
+- Without a declaration it is read as UTF-8, UTF-16 or UTF-32, by its first bytes. One that declares an encoding whose bytes include those of ASCII is read in it, under each name the signature format knows for it, in any capitals.
+- A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one.
+- One that declares any other encoding, such as UTF-7, EBCDIC or ISO-2022-JP, is not supported, and the refusal names it.
+
+## What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched
+
+- Entities, defaults of attributes and defaults that declare a prefix are read, those a parameter entity of the document holds among them.
+- A parameter entity that stands outside the document is passed over, and what follows it is read.
+
+## Entities In An .ioc File Are Expanded Within Fixed Bounds
+
+- An entity more than 40 deep within others gives no value, and a parameter entity more than 40 deep ends the reading as damage does.
+- Parameter entities that add more text than the document is long, or more than 1 MiB to a shorter one, end it too.
+- An attribute whose value is longer than 256 bytes, each run of spaces counted as two at most, names no hash; no value that names one is longer than 18.
+- None of these bounds, nor the 257 elements, is a setting. The scanner the format was written for reads no document past 40 or 257, so a higher bound would find nothing more, and it would let a file of a few hundred bytes hold the compile's memory and time.
+
+## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
+
+- The hashes before the first damage detect, and the compile is not refused.
+- An element with 257 around it is such damage.
+- The compiler names the file, the line and the damage, and the account lists them in `damaged`.
+- Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 
 ## An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States
 

@@ -23,6 +23,7 @@ pub use debar_clamav_signatures::{
 pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+pub const INDICATORS_LINE_PREFIX: &str = "indicators: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
 pub const MOST_FILES_NAMED: usize = 10;
 

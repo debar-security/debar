@@ -13,7 +13,9 @@ use debar_platform::filesystem::{
 };
 
 use crate::certificate_dates::databases_allowed_out_of_date;
-use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
+use crate::compiler_child::{
+    CompileConfinement, CompileFailure, CompilerReport, compile_in_a_child,
+};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
@@ -439,7 +441,7 @@ pub(crate) struct BuildingGeneration<'a> {
 }
 
 struct Compiled {
-    confinement: CompileConfinement,
+    report: CompilerReport,
     checked: CheckedImage,
     allowed_out_of_date: Vec<String>,
 }
@@ -459,7 +461,11 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn confinement(&self) -> &CompileConfinement {
-        &self.compiled.confinement
+        &self.compiled.report.confinement
+    }
+
+    pub(crate) fn indicators_not_read(&self) -> &[String] {
+        &self.compiled.report.indicators_not_read
     }
 
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
@@ -563,7 +569,7 @@ impl<'a> BuildingGeneration<'a> {
         .map_err(UpdateError::Filesystem)?;
         let allowed_out_of_date = databases_allowed_out_of_date(&[&databases, &own], self.dates)?;
         let image = compiled.join(IMAGE_FILE);
-        let confinement = compile_in_a_child(
+        let report = compile_in_a_child(
             &[&databases, &own],
             &image,
             &compiled.join(ACCOUNT_FILE),
@@ -585,7 +591,7 @@ impl<'a> BuildingGeneration<'a> {
         }
         seal(&self.folder)?;
         Ok(Compiled {
-            confinement,
+            report,
             checked,
             allowed_out_of_date,
         })

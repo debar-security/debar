@@ -160,7 +160,7 @@ fn read_size(field: &[u8], lowest_level: Option<u32>) -> Result<HashedSize, Malf
         .ok_or(MalformedLine::SizeNotANumberInRange)
 }
 
-fn read_digest(field: &[u8]) -> Result<Digest, MalformedLine> {
+pub fn read_digest(field: &[u8]) -> Result<Digest, MalformedLine> {
     let bytes = field
         .chunks(2)
         .map(|pair| match pair {

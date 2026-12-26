@@ -518,6 +518,35 @@ fn an_unsigned_container_compiles_its_members_under_their_unofficial_names() {
 }
 
 #[test]
+fn an_ioc_file_in_an_unsigned_container_loads_as_one_beside_it_does() {
+    let digest = md5_hex(SAMPLE);
+    let document = format!(
+        "<ioc><Indicator><IndicatorItem><Content type=\"md5\">{digest}</Content></IndicatorItem></Indicator></ioc>"
+    );
+    let cud = unsigned_container(
+        "daily",
+        &[("daily.ioc", document.clone().into_bytes())],
+        true,
+    );
+    for files in [
+        [("daily.cud", cud.as_slice())],
+        [("daily.ioc", document.as_bytes())],
+    ] {
+        let compiled = compile_files(&files).unwrap();
+
+        assert_eq!(
+            found(
+                &compiled.image,
+                whole_object(DigestAlgorithm::Md5),
+                19,
+                &digest
+            ),
+            Some(format!("daily.ioc.{digest}.UNOFFICIAL"))
+        );
+    }
+}
+
+#[test]
 fn a_container_whose_payload_or_member_was_changed_is_refused() {
     let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
     let mut changed_payload = container("daily", &[("daily.hdb", line.clone())], true);

@@ -119,6 +119,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - With `update.allow-expired-database-certificates` on, the update publishes, and names each such database, as does each later update that finds nothing new.
 - With the setting on, a database whose signature does not verify is refused all the same.
 
+## An Update Names What It Did Not Read Of An Own .ioc File
+
+- An update that publishes with a damaged `.ioc` file in `update.own-databases` says its name, the line and the damage, in the compiler's words, and exits 0.
+- It names each such file it read no hash from in the same way.
+
 ## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
 
 - A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.

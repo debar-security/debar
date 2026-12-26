@@ -2,6 +2,7 @@
 
 mod account;
 mod archive_entry_lines;
+mod ascii_extensions;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;
@@ -10,6 +11,7 @@ mod container_lines;
 mod database_files;
 mod default_file_types;
 mod disassembled_instructions;
+mod document_text;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
@@ -18,6 +20,7 @@ mod hash_duplicates;
 mod hash_lines;
 mod icon_lines;
 mod ignore_list;
+mod indicator_documents;
 mod line_text;
 mod logical_expression;
 mod logical_lines;
@@ -35,9 +38,13 @@ mod regular_expression_syntax;
 mod top_level_domains;
 mod type_names;
 mod url_lines;
+mod xml_definitions;
+mod xml_markup;
+mod xml_type_definition;
 
 pub use account::{
-    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, DamagedDocument, FileAccount, LineOutcome, ProgramAccount, ProgramNeed,
+    ProgramReadiness,
 };
 pub use archive_entry_lines::{MalformedArchiveEntryLine, NumberField};
 pub use body_pattern::MalformedBody;
@@ -51,11 +58,13 @@ pub use debar_clamav_update_rules::{
     DetachedSignatureInvalid, ExpiredCertificates, FUNCTIONALITY_LEVEL, NamedAs,
     OutOfDateCertificate, named_as,
 };
+pub use document_text::TextDamage;
 pub use engine_switches::MalformedSwitchLine;
 pub use extended_lines::MalformedExtendedLine;
 pub use file_type_lines::MalformedFileTypeLine;
 pub use hash_lines::MalformedLine;
 pub use icon_lines::MalformedIconLine;
+pub use indicator_documents::DocumentDamage;
 pub use logical_expression::MalformedExpression;
 pub use logical_lines::{MalformedLogicalLine, MalformedSubsignature};
 pub use posix_expression_syntax::MalformedPosixExpression;
@@ -63,3 +72,4 @@ pub use program_text::MalformedProgram;
 pub use regular_expression_subsignatures::MalformedRegularExpressionSubsignature;
 pub use regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
 pub use url_lines::MalformedUrlLine;
+pub use xml_markup::MarkupDamage;
