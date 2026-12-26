@@ -1663,7 +1663,7 @@ fn program_with_four_imports() -> Vec<u8> {
 fn what_is_packed_beside_a_broken_import_table_is_still_scanned(requirement: &str) {
     const TABLE_WHOSE_LIBRARY_NAME_IS_THE_IMAGE_BASE: u32 = 0x98 + 28 - 12;
     const IMPORT_DIRECTORY_AT: usize = 0x98 + 96 + 8;
-    let packed_text = b"a text found nowhere else, ".repeat(24);
+    let packed_text = b"where it is found: nowhere else, ".repeat(24);
     let mut packed = upx_packed::UpxPacked {
         packed: upx_packed::nrv_compressed(upx_packed::NrvStream::TwoB, &packed_text),
         decompressor: upx_packed::Decompressor::Named(upx_packed::NrvStream::TwoB),
@@ -1684,6 +1684,8 @@ fn what_is_packed_beside_a_broken_import_table_is_still_scanned(requirement: &st
         let at = IMPORT_DIRECTORY_AT + at;
         packed[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
+    let stands_unpacked = |bytes: &[u8]| bytes.windows(7).any(|seven| seven == b"nowhere");
+    assert!(stands_unpacked(&packed_text) && !stands_unpacked(&packed));
     let nothing = format!("{}:*:Own.Nothing\n", lowercase_hex(&Md5::digest("")));
     let (directory, compiled) =
         import_hash_databases("executable-packed-broken-imports", &nothing, None);
@@ -1694,10 +1696,46 @@ fn what_is_packed_beside_a_broken_import_table_is_still_scanned(requirement: &st
     );
 }
 
+const IMPORTS_AT: usize = 0x400;
+const FIRST_FUNCTION_AT: usize = IMPORTS_AT + 2 * 20;
+const LIST_OF_TWO_FUNCTIONS_AT: usize = FIRST_FUNCTION_AT + 2 * 4 + "a.dll\0".len();
+
+fn functions_named_near_the_end_or_outside_the_file(
+    names: impl Fn(&[u8]) -> Vec<String>,
+    requirement: &str,
+) {
+    const FEWEST_BYTES_LEFT_FOR_A_FUNCTION: usize = 258;
+    let program = program_importing(&[("a.dll", &[Imported::Named("f"), Imported::Named("g")])]);
+    let ending_after_the_first = |bytes: usize| names(&program[..FIRST_FUNCTION_AT + bytes]);
+    assert_eq!(names(&program), ["Own.Both.UNOFFICIAL"], "{requirement}");
+    assert_eq!(
+        ending_after_the_first(FEWEST_BYTES_LEFT_FOR_A_FUNCTION),
+        ["Own.First.UNOFFICIAL"],
+        "{requirement}"
+    );
+    assert_eq!(
+        ending_after_the_first(FEWEST_BYTES_LEFT_FOR_A_FUNCTION - 1),
+        ["Own.Nothing.UNOFFICIAL"],
+        "{requirement}"
+    );
+
+    let mut outside = program;
+    let second = LIST_OF_TWO_FUNCTIONS_AT + 4;
+    outside[second..second + 4].copy_from_slice(&0x7fff_0000u32.to_le_bytes());
+    outside[2..5].copy_from_slice(b"\x90\0\x03");
+    assert!(names(&outside).is_empty(), "{requirement}");
+    outside[2..5].copy_from_slice(b"AB\0");
+    assert_eq!(
+        names(&outside),
+        ["Own.StartOfTheFile.UNOFFICIAL"],
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_32_bit_windows_program_whose_import_table_is_listed_by_its_hash_is_detected() {
     const OPTIONAL_HEADER_AT: usize = 0x98;
-    const FIRST_LIBRARYS_NAME_AT: usize = 0x400 + 12;
+    const FIRST_LIBRARYS_NAME_AT: usize = IMPORTS_AT + 12;
     const REQUIREMENT: &str =
         "A 32-Bit Windows Program Whose Import Table Is Listed By Its Hash Is Detected";
     let program = program_with_four_imports();
@@ -1723,6 +1761,9 @@ fn a_32_bit_windows_program_whose_import_table_is_listed_by_its_hash_is_detected
         format!("{}:*:Own.Nothing\n", lowercase_hex(&Md5::digest(""))),
         md5_line(&many(1024), "Own.Most"),
         md5_line(&format!("a.b.dll.{long},{long}.ord7"), "Own.Long"),
+        md5_line("a.f,a.g", "Own.Both"),
+        md5_line("a.f", "Own.First"),
+        md5_line("a.f,a.ab", "Own.StartOfTheFile"),
     ]
     .concat();
     let (directory, compiled) = import_hash_databases("executable-import-hashes", &lines, None);
@@ -1767,6 +1808,7 @@ fn a_32_bit_windows_program_whose_import_table_is_listed_by_its_hash_is_detected
     for broken in [&wide, &nameless, &decorated] {
         assert!(names(broken).is_empty(), "{REQUIREMENT}");
     }
+    functions_named_near_the_end_or_outside_the_file(names, REQUIREMENT);
     what_is_packed_beside_a_broken_import_table_is_still_scanned(REQUIREMENT);
 
     let (directory, compiled) =

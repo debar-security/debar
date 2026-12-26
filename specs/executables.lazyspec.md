@@ -76,6 +76,8 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A library's name loses what follows its first dot when that starts with `dll`, `ocx` or `sys`, in any case.
 - A function imported by its number is written by its name for `ws2_32.dll`, `wsock32.dll` and `oleaut32.dll`, where the name is known, and otherwise as `ord` and the number.
 - The first 1,024 libraries are read, each to the first entry of zero in its list of functions. A name is read to its first zero byte, or for 256 bytes.
+- A function's name follows two bytes at the address its list gives. Where fewer than 258 bytes of the file are left from that address on, the function is left out of the text.
+- A function's address that lies outside the file is taken as the start of the file, so the function's name is what stands from the file's third byte on. In most programs that is a byte no function's name may hold, and the table gives no hash.
 - A table that cannot be read whole gives no hash: one that lies outside the file, a library whose name or functions do, or a function with a character in its name other than a letter, a digit, `_` or `.`. The scan of the program goes on, so what is packed in it is still unpacked and scanned.
 - A table that lists no library has the hash of an empty text, which only a line for any length lists.
 - A 64-bit program is never detected by its import table, as the signature format defines it.

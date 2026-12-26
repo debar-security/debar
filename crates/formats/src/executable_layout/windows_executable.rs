@@ -60,7 +60,6 @@ struct Headers {
     file_alignment: u32,
     header_bytes: u32,
     is_library: bool,
-    import_directory: Option<(u32, u32)>,
     resource_directory: Option<ResourceDirectory>,
     certificate_table: CertificateTableEntry,
     data_directories: u32,
@@ -149,7 +148,7 @@ fn headers_as_stored(
 ) -> Result<Option<ExecutableHeaders>, InputError> {
     let file_header_at = u64::from(parsed.headers.new_header_at);
     let optional_header_at = file_header_at.saturating_add(FILE_HEADER_BYTES);
-    let directories_at = optional_header_at.saturating_add(PE32.fixed_bytes);
+    let directories_at = narrow_data_directories_at(&parsed.headers);
     let directories_bytes =
         DATA_DIRECTORY_BYTES.saturating_mul(u64::from(parsed.headers.data_directories));
     let (Some(file_header), Some(optional_header), Some(data_directories)) = (
@@ -268,9 +267,7 @@ pub fn import_table(object: &dyn ObjectBytes) -> Result<Option<ImportTable>, Inp
     if parsed.headers.is_wide {
         return Ok(None);
     }
-    Ok(parsed
-        .headers
-        .import_directory
+    Ok(import_directory(object, &parsed.headers)?
         .filter(|(address, bytes)| *address != 0 && *bytes != 0)
         .and_then(|(address, bytes)| {
             let at = u64::from(parsed.addresses.file_offset(address)?);
@@ -281,6 +278,25 @@ pub fn import_table(object: &dyn ObjectBytes) -> Result<Option<ImportTable>, Inp
                 addresses: parsed.addresses,
             })
         }))
+}
+
+fn import_directory(
+    object: &dyn ObjectBytes,
+    headers: &Headers,
+) -> Result<Option<(u32, u32)>, InputError> {
+    let (_, directory) = data_directory_numbered(
+        object,
+        narrow_data_directories_at(headers),
+        headers.data_directories,
+        IMPORT_DIRECTORY_INDEX,
+    )?;
+    Ok(directory)
+}
+
+fn narrow_data_directories_at(headers: &Headers) -> u64 {
+    u64::from(headers.new_header_at)
+        .saturating_add(FILE_HEADER_BYTES)
+        .saturating_add(PE32.fixed_bytes)
 }
 
 pub struct ProgramResources {
@@ -607,7 +623,6 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let data_directories_at = optional_header_at.saturating_add(shape.fixed_bytes);
     let directory_numbered =
         |index| data_directory_numbered(object, data_directories_at, data_directories, index);
-    let (_, import_directory) = directory_numbered(IMPORT_DIRECTORY_INDEX)?;
     let (_, resource_directory) = directory_numbered(RESOURCE_DIRECTORY_INDEX)?;
     let (_, debug_directory) = directory_numbered(DEBUG_DIRECTORY_INDEX)?;
     let (certificate_table_entry_at, entry) = directory_numbered(CERTIFICATE_TABLE_INDEX)?;
@@ -637,7 +652,6 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
         is_library,
-        import_directory,
         resource_directory: resource_directory
             .map(|(address, size)| ResourceDirectory { address, size }),
         certificate_table,

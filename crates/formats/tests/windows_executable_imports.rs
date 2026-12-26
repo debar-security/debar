@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+use std::cell::RefCell;
+use std::ops::Range;
+
 use debar_formats::{
     BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DEFAULT_MOST_EXECUTABLE_IMPORTS, DecoderHistoryHeld, ExecutableImports, FormatModule,
@@ -14,12 +17,13 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 const SECTION_ADDRESS: u32 = 0x1000;
 const SECTION_AT: usize = 0x200;
 const NEW_HEADER_AT: usize = 0x80;
 const OPTIONAL_HEADER_AT: usize = NEW_HEADER_AT + 24;
+const OPTIONAL_HEADER_BYTES: usize = 0xe0;
 const IMPORT_DIRECTORY_AT: usize = OPTIONAL_HEADER_AT + 96 + 8;
 const PE32: u16 = 0x10b;
 const PE32_PLUS: u16 = 0x20b;
@@ -127,6 +131,24 @@ impl Program {
         );
     }
 
+    fn widen_its_optional_header(&mut self) {
+        let section_header_at = OPTIONAL_HEADER_AT + OPTIONAL_HEADER_BYTES;
+        let widened = OPTIONAL_HEADER_BYTES + 16;
+        self.bytes.copy_within(
+            section_header_at..section_header_at + 40,
+            OPTIONAL_HEADER_AT + widened,
+        );
+        put(
+            &mut self.bytes,
+            NEW_HEADER_AT + 20,
+            &u16::try_from(widened).unwrap().to_le_bytes(),
+        );
+        self.bytes.copy_within(
+            IMPORT_DIRECTORY_AT..IMPORT_DIRECTORY_AT + 8,
+            IMPORT_DIRECTORY_AT + 16,
+        );
+    }
+
     fn library_field(&mut self, library: usize, at: usize, value: u32) {
         put(
             &mut self.bytes,
@@ -208,6 +230,8 @@ fn an_ordinal_of_a_winsock_or_ole_automation_library_is_named_and_any_other_numb
         (b"oleaut32.dll", 1, "oleaut32.ord1"),
         (b"mfc42.dll", 65535, "mfc42.ord65535"),
         (b"ws2_32", 1, "ws2_32.ord1"),
+        (b"ws2_32.dllx", 1, "ws2_32.accept"),
+        (b"oleaut32.dll.a", 2, "oleaut32.sysallocstring"),
     ] {
         assert_eq!(
             Program::importing(&[(library, &[Numbered(ordinal)])]).found(),
@@ -349,12 +373,36 @@ fn a_librarys_name_may_hold_any_byte() {
 #[test]
 fn a_64_bit_programs_imports_are_not_read() {
     let mut program = Program::importing(&[(b"a.dll", &[Named(b"f")])]);
+    program.widen_its_optional_header();
+    assert_eq!(program.found(), digested("a.f"));
+
     put(
         &mut program.bytes,
         OPTIONAL_HEADER_AT,
         &PE32_PLUS.to_le_bytes(),
     );
+    assert_eq!(program.found(), ExecutableImports::NoReadableTable);
+}
 
+#[test]
+fn a_section_that_starts_beyond_the_end_of_the_file_is_as_if_it_were_not_listed() {
+    let mut program = Program::importing(&[(b"a.dll", &[Named(b"f")])]);
+    let second_section_at = OPTIONAL_HEADER_AT + OPTIONAL_HEADER_BYTES + 40;
+    put(&mut program.bytes, NEW_HEADER_AT + 6, &2u16.to_le_bytes());
+    for (at, field) in [(12, 0x8000_0000), (16, 0x200), (20, 0x0100_0000)] {
+        put(
+            &mut program.bytes,
+            second_section_at + at,
+            &u32::to_le_bytes(field),
+        );
+    }
+    assert_eq!(program.found(), digested("a.f"));
+
+    put(
+        &mut program.bytes,
+        second_section_at + 20,
+        &0x200u32.to_le_bytes(),
+    );
     assert_eq!(program.found(), ExecutableImports::NoReadableTable);
 }
 
@@ -395,7 +443,7 @@ fn a_list_read_again_by_every_library_stops_when_the_work_is_spent() {
 }
 
 fn walked(
-    program: &[u8],
+    program: &dyn ObjectBytes,
     wanted: ImportsWanted,
     last_part: Option<PartOutcome>,
 ) -> (Vec<ImportsDigested>, Vec<Reached>) {
@@ -430,7 +478,7 @@ fn walked(
         &BoundedMemory::default(),
     )
     .digesting_imports(wanted);
-    let object = Object::borrowed(&program, WorkMeter::unlimited());
+    let object = Object::borrowed(program, WorkMeter::unlimited());
     let mut outputs = PACKED_EXECUTABLES.open(object, &mut context).unwrap();
     let mut found = Vec::new();
     while let Some(output) = outputs.next(&mut context).unwrap() {
@@ -439,6 +487,47 @@ fn walked(
         }
     }
     (found, context.into_refusals())
+}
+
+struct ReadsNoted<'b> {
+    bytes: &'b [u8],
+    reads: RefCell<Vec<Range<usize>>>,
+}
+
+impl ObjectBytes for ReadsNoted<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let start = usize::try_from(offset).unwrap();
+        self.reads.borrow_mut().push(start..start + into.len());
+        self.bytes.read_at(offset, into)
+    }
+}
+
+#[test]
+fn where_the_import_table_lies_is_read_only_when_imports_are_wanted() {
+    let program = Program::importing(&[(b"a.dll", &[Named(b"f")])]).bytes;
+    let reads_it = |digests: DigestNeed| {
+        let noted = ReadsNoted {
+            bytes: &program,
+            reads: RefCell::default(),
+        };
+        let wanted = ImportsWanted {
+            digests,
+            most_functions: DEFAULT_MOST_EXECUTABLE_IMPORTS,
+        };
+        walked(&noted, wanted, None);
+        noted
+            .reads
+            .take()
+            .iter()
+            .any(|read| read.contains(&IMPORT_DIRECTORY_AT))
+    };
+
+    assert!(reads_it(ALL));
+    assert!(!reads_it(DigestNeed::default()));
 }
 
 #[test]
@@ -452,18 +541,25 @@ fn the_walk_over_an_executable_gives_its_imports_once_when_they_are_wanted() {
         panic!("a text is digested");
     };
 
-    assert_eq!(walked(&program, wanted, None), (vec![imports], vec![]));
     assert_eq!(
-        walked(&program, ImportsWanted::NONE, None),
-        (vec![], vec![])
+        walked(&program.as_slice(), wanted, None),
+        (vec![imports], vec![])
     );
     assert_eq!(
-        walked(&program, wanted, Some(PartOutcome::StoppedByAProgram)),
+        walked(&program.as_slice(), ImportsWanted::NONE, None),
         (vec![], vec![])
     );
     assert_eq!(
         walked(
-            &program,
+            &program.as_slice(),
+            wanted,
+            Some(PartOutcome::StoppedByAProgram)
+        ),
+        (vec![], vec![])
+    );
+    assert_eq!(
+        walked(
+            &program.as_slice(),
             ImportsWanted {
                 most_functions: 1,
                 ..wanted

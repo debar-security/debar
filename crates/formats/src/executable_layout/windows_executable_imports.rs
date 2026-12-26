@@ -62,12 +62,12 @@ pub fn executable_imports(
     let Some(table) = import_table(object)? else {
         return Ok(ExecutableImports::NoReadableTable);
     };
-    let mut libraries = Window::of(object);
+    let mut libraries = Window::of(object, work);
     let mut imports = ImportsRead {
         addresses: &table.addresses,
         object_length: object.length(),
-        functions: Window::of(object),
-        names: Window::of(object),
+        functions: Window::of(object, work),
+        names: Window::of(object, work),
         work,
         functions_left: wanted.most_functions,
         text: ImportText::new(wanted.digests, work),
@@ -207,7 +207,7 @@ impl ImportsRead<'_, '_> {
 
 struct ImportText {
     digesting: DigestsInProgress,
-    digests_taken: u64,
+    need: DigestNeed,
     not_yet_digested: Vec<u8>,
     length: u64,
     work: WorkMeter,
@@ -217,10 +217,7 @@ impl ImportText {
     fn new(need: DigestNeed, work: &WorkMeter) -> Self {
         Self {
             digesting: DigestsInProgress::new(need, work.clone()),
-            digests_taken: [need.md5, need.sha1, need.sha256]
-                .into_iter()
-                .map(u64::from)
-                .sum(),
+            need,
             not_yet_digested: Vec::with_capacity(TEXT_DIGESTED_AT_ONCE),
             length: 0,
             work: work.clone(),
@@ -250,7 +247,7 @@ impl ImportText {
         self.work
             .charge_setup_within_the_budget(SetupWork::ImportText {
                 bytes: self.not_yet_digested.len(),
-                digests: self.digests_taken,
+                digests: self.need,
             })?;
         self.digesting.update(&self.not_yet_digested)?;
         self.not_yet_digested.clear();
@@ -268,16 +265,20 @@ impl ImportText {
 
 struct Window<'o> {
     object: &'o dyn ObjectBytes,
+    work: &'o WorkMeter,
     starts_at: u64,
-    contents: Vec<u8>,
+    filled: usize,
+    room: Vec<u8>,
 }
 
 impl<'o> Window<'o> {
-    const fn of(object: &'o dyn ObjectBytes) -> Self {
+    const fn of(object: &'o dyn ObjectBytes, work: &'o WorkMeter) -> Self {
         Self {
             object,
+            work,
             starts_at: 0,
-            contents: Vec::new(),
+            filled: 0,
+            room: Vec::new(),
         }
     }
 
@@ -287,21 +288,32 @@ impl<'o> Window<'o> {
             return Ok(None);
         }
         if self.range_of(at, length).is_none() {
-            let held = usize::try_from(there.min(WINDOW_BYTES.max(length))).unwrap_or(0);
-            self.contents.clear();
-            self.contents.resize(held, 0);
-            self.object.read_at(at, &mut self.contents)?;
-            self.starts_at = at;
+            self.fill_from(at, there.min(WINDOW_BYTES.max(length)))?;
         }
         Ok(self
             .range_of(at, length)
-            .and_then(|range| self.contents.get(range)))
+            .and_then(|range| self.room.get(range)))
+    }
+
+    fn fill_from(&mut self, at: u64, bytes: u64) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::ImportWindowFilled)?;
+        let filled = usize::try_from(bytes).unwrap_or(0);
+        if self.room.len() < filled {
+            self.room.resize(filled, 0);
+        }
+        if let Some(room) = self.room.get_mut(..filled) {
+            self.object.read_at(at, room)?;
+            self.starts_at = at;
+            self.filled = filled;
+        }
+        Ok(())
     }
 
     fn range_of(&self, at: u64, length: u64) -> Option<std::ops::Range<usize>> {
         let start = usize::try_from(at.checked_sub(self.starts_at)?).ok()?;
         let end = start.checked_add(usize::try_from(length).ok()?)?;
-        (end <= self.contents.len()).then_some(start..end)
+        (end <= self.filled).then_some(start..end)
     }
 }
 

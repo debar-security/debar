@@ -1,6 +1,7 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
 use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
+use crate::digests::DigestNeed;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_STEP_TO_THE_END_OF_BLOCK_CODE: u64 = 60;
@@ -52,9 +53,12 @@ const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
 const INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED: u64 = 30;
-const INSTRUCTIONS_FOR_AN_EXECUTABLE_IMPORT: u64 = 600;
+const INSTRUCTIONS_FOR_AN_EXECUTABLE_IMPORT: u64 = 500;
+const INSTRUCTIONS_FOR_AN_IMPORT_WINDOW: u64 = 400;
 const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE: u64 = 10;
-const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_DIGESTED: u64 = 25;
+const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_AN_MD5: u64 = 12;
+const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_A_SHA1: u64 = 25;
+const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_A_SHA256: u64 = 45;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupWork {
@@ -127,9 +131,10 @@ pub enum SetupWork {
         bytes: u64,
     },
     ExecutableImport,
+    ImportWindowFilled,
     ImportText {
         bytes: usize,
-        digests: u64,
+        digests: DigestNeed,
     },
     PageSteps {
         instructions: u64,
@@ -234,11 +239,10 @@ impl SetupWork {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
             }
             Self::ExecutableImport => INSTRUCTIONS_FOR_AN_EXECUTABLE_IMPORT,
-            Self::ImportText { bytes, digests } => as_count(bytes).saturating_mul(
-                digests
-                    .saturating_mul(INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_DIGESTED)
-                    .saturating_add(INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE),
-            ),
+            Self::ImportWindowFilled => INSTRUCTIONS_FOR_AN_IMPORT_WINDOW,
+            Self::ImportText { bytes, digests } => {
+                each(bytes, instructions_for_an_import_text_byte(digests))
+            }
             Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
@@ -257,6 +261,20 @@ impl SetupWork {
             ]),
         }
     }
+}
+
+fn instructions_for_an_import_text_byte(digests: DigestNeed) -> u64 {
+    [
+        (digests.md5, INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_AN_MD5),
+        (digests.sha1, INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_A_SHA1),
+        (
+            digests.sha256,
+            INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_IN_A_SHA256,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(taken, instructions)| taken.then_some(instructions))
+    .fold(INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE, u64::saturating_add)
 }
 
 const fn instructions_to_shrink_a_quantum_model(symbols: u64, sorted: bool) -> u64 {
