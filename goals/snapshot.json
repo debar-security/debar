@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T23:32:15Z",
+ "generatedAt": "2026-12-26T00:26:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -349,7 +349,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1172,9 +1172,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 20,
     "closed14d": 36,
-    "active": 6,
+    "active": 7,
     "waiting": 0
    },
    "measurement": null,
@@ -1380,6 +1380,16 @@
      "number": 1091,
      "title": "Name encrypted PDFs whose encryption settings the format reads otherwise than Debar",
      "url": "https://github.com/debar-security/debar/issues/1091",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1104,
+     "title": "Name or read the objects of a PDF behind the last one Debar lists",
+     "url": "https://github.com/debar-security/debar/issues/1104",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1756,7 +1766,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1769,6 +1779,18 @@
      "gates": {
       "ci": "pending",
       "review": "stale",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1103,
+     "title": "Scan what an ActiveMime file packs and a Flash file carries",
+     "url": "https://github.com/debar-security/debar/pull/1103",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
       "harness": "pending"
      }
     }
@@ -1790,9 +1812,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 9,
     "closed14d": 20,
-    "active": 5,
+    "active": 6,
     "waiting": 0
    },
    "measurement": null,
@@ -2117,7 +2139,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1096,
+     "title": "Charge 7z headers, RTF and LZW clear codes for what reading them costs",
+     "url": "https://github.com/debar-security/debar/pull/1096",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
+    }
+   ]
   },
   {
    "id": "confinement",
@@ -3175,9 +3210,9 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 140,
+    "open": 141,
     "closed14d": 0,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -4596,6 +4631,18 @@
       "review": "pending",
       "harness": "none"
      }
+    },
+    {
+     "number": 1102,
+     "title": "Refuse an update whose folders another user's symbolic link leads to",
+     "url": "https://github.com/debar-security/debar/pull/1102",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
     }
    ]
   }
@@ -4607,9 +4654,20 @@
    "url": "https://github.com/debar-security/debar/issues/881",
    "state": "open",
    "closedAt": null,
-   "progress": "Open",
+   "progress": "In Progress",
    "claim": null,
-   "pr": null
+   "pr": {
+    "number": 1094,
+    "title": "Read oddly spelled web pages as the supported format reads them",
+    "url": "https://github.com/debar-security/debar/pull/1094",
+    "draft": true,
+    "conflicts": false,
+    "gates": {
+     "ci": "pending",
+     "review": "pending",
+     "harness": "pending"
+    }
+   }
   },
   {
    "number": 949,
@@ -4633,20 +4691,7 @@
    }
   }
  ],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 1096,
-   "title": "Charge 7z headers, RTF and LZW clear codes for what reading them costs",
-   "url": "https://github.com/debar-security/debar/pull/1096",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "none"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
