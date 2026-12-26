@@ -64,6 +64,9 @@ fn collected(
         match records.next()? {
             NextRecord::Record { .. } => {}
             NextRecord::End => return Ok(Collected::Whole),
+            NextRecord::Damaged(_) if records.sheets_have_ended() => {
+                return Ok(Collected::Whole);
+            }
             NextRecord::Damaged(_) => return Ok(Collected::Damaged),
         }
         if !records.record_is_drawing_group() {

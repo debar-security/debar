@@ -82,6 +82,7 @@ fn limit_of(reached: Reached) -> String {
     | Reached::CuttingShort(limit)
     | Reached::Silently(limit)
     | Reached::BeyondTheReference(limit)
+    | Reached::InTheLinesAt { limit, .. }
     | Reached::ByTheReferenceAlone(limit)) = reached;
     format!("{limit:?} ")
 }

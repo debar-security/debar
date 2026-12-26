@@ -13,6 +13,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::plain_text::normalised_text::{PieceLength, made_again_from_places, normalise};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct PlainText;
 
@@ -33,6 +34,10 @@ pub const FORMAT: Format = Format {
     ],
     found_inside: &[],
     opened_by: &[&PLAIN_TEXT, &SCRIPT_TEXT],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const TEXT_KINDS: [ObjectKind; 4] = [

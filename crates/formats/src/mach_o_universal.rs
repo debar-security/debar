@@ -12,6 +12,7 @@ use crate::module::{
     Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct MachOUniversalBinaries;
 
@@ -22,6 +23,10 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&MACH_O_UNIVERSAL_BINARIES],
+    ends: WhereItEnds::NotTold {
+        because: "a program carries data of its own behind itself",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MachOUniversal];

@@ -6,6 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
+use crate::lines_read::LinesRead;
 use crate::places_handed_on::{PlaceOfAPart, PlacesHandedOn};
 
 pub trait Regenerable: ObjectBytes {
@@ -24,6 +25,10 @@ pub trait Regenerable: ObjectBytes {
 
     fn waits_holding_only_its_place(&self) -> bool {
         false
+    }
+
+    fn lines_read(&self) -> Option<LinesRead> {
+        None
     }
 
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
@@ -234,6 +239,11 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn is_read_from_the_scanned_input(&self) -> bool {
         self.source == Source::ScannedInput
+    }
+
+    #[must_use]
+    pub fn lines_read(&self) -> Option<LinesRead> {
+        self.its_own_producer.as_ref()?.lines_read()
     }
 
     #[must_use]

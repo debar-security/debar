@@ -46,6 +46,23 @@ pub fn bytes_in_use(
         .map(|told| told.map_or(BytesInUse::NotLearnedForWantOfRoom, |()| BytesInUse::Stated))
 }
 
+pub fn end_of_a_document(
+    document: &Object<'_>,
+    memory: &BoundedMemory,
+) -> Result<Vec<u64>, InputError> {
+    let Header::Holds(geometry) = header_of(document)? else {
+        return Ok(Vec::new());
+    };
+    let mut book = Tables {
+        document,
+        geometry: &geometry,
+        memory,
+        fat_sectors: ChargedList::within(memory),
+        read: None,
+    };
+    Ok(book.end_of_the_last_sector_in_use()?.into_iter().collect())
+}
+
 struct Tables<'t, 'o> {
     document: &'t Object<'o>,
     geometry: &'t Geometry,
@@ -481,6 +498,20 @@ impl Tables<'_, '_> {
             .checked_div(TABLE_ENTRY_BYTES)
             .unwrap_or(1)
             .max(1)
+    }
+
+    fn end_of_the_last_sector_in_use(&mut self) -> Result<Option<u64>, InputError> {
+        if self.find_the_fat_sectors()?.is_none() || !self.can_be_believed() {
+            return Ok(None);
+        }
+        for sector in (0..self.sectors_with_an_entry()).rev() {
+            if self.next_after(sector)? != FREE {
+                return Ok(self
+                    .window(sector, 0, self.geometry.sector_bytes())
+                    .map(|last| last.end()));
+            }
+        }
+        Ok(None)
     }
 
     fn sectors_with_an_entry(&self) -> u32 {
