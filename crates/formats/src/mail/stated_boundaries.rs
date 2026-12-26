@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
@@ -18,6 +18,7 @@ pub struct Boundaries {
     in_lower_case: BTreeMap<Vec<u8>, Place>,
     written_in_another_case: BTreeMap<Vec<u8>, Place>,
     after_their_dashes: BTreeMap<(Vec<u8>, usize), Place>,
+    as_the_header_writes_them: BTreeSet<Vec<u8>>,
     room: GrowingRoom,
     any_did_not_fit: bool,
     work_in_bytes: Cell<usize>,
@@ -30,6 +31,7 @@ impl Boundaries {
             in_lower_case: BTreeMap::new(),
             written_in_another_case: BTreeMap::new(),
             after_their_dashes: BTreeMap::new(),
+            as_the_header_writes_them: BTreeSet::new(),
             room: memory.growing_room(),
             any_did_not_fit: false,
             work_in_bytes: Cell::new(0),
@@ -114,6 +116,71 @@ impl Boundaries {
         }
         self.in_lower_case.insert(lower, place);
         self.stated.push(boundary);
+    }
+
+    pub fn add_as_the_header_writes_it(&mut self, written: &[u8]) {
+        let from_its_first_letter = from_the_first_letter(written);
+        self.add_what_may_be_cut(from_its_first_letter.clone());
+        if from_its_first_letter
+            .iter()
+            .any(|byte| is_taken_out_by_readers(*byte))
+        {
+            let mut without_marks = from_its_first_letter;
+            without_marks.retain(|byte| !is_taken_out_by_readers(*byte));
+            self.add_what_may_be_cut(without_marks);
+        }
+    }
+
+    fn add_what_may_be_cut(&mut self, written: Vec<u8>) {
+        if self.any_did_not_fit || written.is_empty() {
+            return;
+        }
+        self.looks_up(&written);
+        if self.as_the_header_writes_them.contains(&written) {
+            return;
+        }
+        let bytes = written
+            .capacity()
+            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY);
+        if !self.room.grown_by(u64::try_from(bytes).unwrap_or(u64::MAX)) {
+            self.any_did_not_fit = true;
+            return;
+        }
+        self.as_the_header_writes_them.insert(written);
+    }
+
+    pub fn a_reader_may_cut_one_to(&self, named: &[u8]) -> bool {
+        if self.as_the_header_writes_them.is_empty()
+            || named.first().is_none_or(u8::is_ascii_whitespace)
+        {
+            return false;
+        }
+        let cut = from_the_first_letter(named);
+        if cut.is_empty() {
+            return false;
+        }
+        let mut from = cut.clone();
+        loop {
+            self.looks_up(&from);
+            let Some(next) = self
+                .as_the_header_writes_them
+                .range::<[u8], _>((Bound::Included(from.as_slice()), Bound::Unbounded))
+                .next()
+            else {
+                return false;
+            };
+            let Some(rest) = next.strip_prefix(cut.as_slice()) else {
+                return false;
+            };
+            let Some(goes_on_with) = rest.first().copied() else {
+                return true;
+            };
+            if may_end_a_boundary(goes_on_with) {
+                return true;
+            }
+            from.truncate(cut.len());
+            from.push(goes_on_with.saturating_add(1));
+        }
     }
 
     pub fn that_may_delimit(&self, line: &[u8], cut: bool) -> impl Iterator<Item = Place> {
@@ -215,6 +282,22 @@ impl Boundaries {
             }
         }
     }
+}
+
+fn from_the_first_letter(text: &[u8]) -> Vec<u8> {
+    let first = text
+        .iter()
+        .position(u8::is_ascii_alphanumeric)
+        .unwrap_or(text.len());
+    text.get(first..).unwrap_or_default().to_ascii_lowercase()
+}
+
+const fn is_taken_out_by_readers(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\\')
+}
+
+fn may_end_a_boundary(byte: u8) -> bool {
+    !byte.is_ascii_graphic() || b"()<>@,;:\\\"/[]?=*'".contains(&byte)
 }
 
 fn dashes_at_the_start_of(text: &[u8]) -> usize {

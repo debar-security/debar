@@ -136,7 +136,53 @@ fn texts_that_state_encodings_again_and_again() -> Vec<(String, String)> {
                 format!("{before}{}\nsome words\n", unit.repeat(times)),
             )
         })
+        .chain(sections_whose_boundaries_nearly_match())
         .collect()
+}
+
+fn boundaries_that_go_on_from(start: &str) -> String {
+    (b'0'..=b'9')
+        .chain(b'a'..=b'z')
+        .chain(*b"!#$%&+-.^_`{|}~")
+        .map(char::from)
+        .map(|next| ["; boundary=", start, &next.to_string(), start].concat())
+        .collect()
+}
+
+fn sections_whose_boundaries_nearly_match() -> Vec<(String, String)> {
+    let long = "ab".repeat(400);
+    [
+        (
+            "short",
+            boundaries_that_go_on_from("ab"),
+            "--ab\n".to_owned(),
+        ),
+        (
+            "long",
+            boundaries_that_go_on_from(&long),
+            format!("--{long}\n"),
+        ),
+        (
+            "long above short lines",
+            boundaries_that_go_on_from(&long),
+            "--ab\n".to_owned(),
+        ),
+        (
+            "of marks",
+            format!("; boundary={}ab", "<\"".repeat(20_000)),
+            format!("--{}a\n", "<".repeat(60)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, stated, delimiter)| {
+        let times = STATED_LENGTH.div_ceil(delimiter.len());
+        let lines = delimiter.repeat(times);
+        (
+            format!("boundaries that nearly match, {name}"),
+            format!("X-Id: 1\nContent-Type: multipart/x{stated}\n\n{lines}"),
+        )
+    })
+    .collect()
 }
 
 #[test]

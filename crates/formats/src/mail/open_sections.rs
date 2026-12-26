@@ -8,6 +8,7 @@ use crate::mail::stated_boundaries::Boundaries;
 use crate::object::Object;
 
 const COMPARISONS_WITH_A_BOUNDARY: usize = 4;
+const NONE_AS_STATED: usize = usize::MAX;
 
 pub struct OpenSection {
     boundaries: Boundaries,
@@ -211,8 +212,37 @@ impl OpenSections {
             }
             work = work.saturating_add(section.boundaries.take_work_in_bytes());
         }
+        if best.is_none_or(|delimiter| !delimiter.certain) && !line.cut {
+            for text in [Some(written), cleaned].into_iter().flatten() {
+                best = best.max(self.as_a_reader_may_cut_it(text));
+            }
+            for section in &self.sections {
+                work = work.saturating_add(section.boundaries.take_work_in_bytes());
+            }
+        }
         charge_work_on(object, work)?;
         Ok(best)
+    }
+
+    fn as_a_reader_may_cut_it(&self, text: &[u8]) -> Option<Delimiter> {
+        let named = text.strip_prefix(b"--")?;
+        let (named, kind) = match named.strip_suffix(b"--") {
+            Some(closed) => (closed, DelimiterKind::Closes),
+            None => (named, DelimiterKind::StartsAPart),
+        };
+        let section = self
+            .sections
+            .iter()
+            .rposition(|section| section.boundaries.a_reader_may_cut_one_to(named))?;
+        Some(Delimiter {
+            certain: true,
+            exactly_as_stated: false,
+            open: self.sections.get(section)?.is_open(),
+            length: named.len(),
+            section,
+            boundary: NONE_AS_STATED,
+            kind,
+        })
     }
 
     pub fn read_by(&self, delimiter: Delimiter) -> ReadBy {
@@ -355,6 +385,39 @@ mod tests {
     use crate::held_bytes::BoundedMemory;
     use crate::mail::lines::RawLine;
     use crate::mail::stated_boundaries::Boundaries;
+
+    #[test]
+    fn a_boundary_is_cut_only_at_its_start_and_where_a_word_may_end() {
+        for (written, named, cut) in [
+            ("ab\"", "ab", true),
+            ("<ab>", "ab", true),
+            ("\"ab;c", "ab", true),
+            ("a\\b", "ab", true),
+            ("ab=cd", "AB", true),
+            ("----=_a", "a", true),
+            ("ab", "\"ab", true),
+            ("abc", "ab", false),
+            ("ab-c", "ab", false),
+            ("ab_c", "ab", false),
+            ("ab=cd", "cd", false),
+            ("ab=cd", "ab=c", false),
+            ("ab\"", " ab", false),
+            ("ab\"", "--", false),
+            ("--=x", "--", false),
+        ] {
+            let mut boundaries = Boundaries::within(&BoundedMemory::bounded_by(None));
+            for nearly in ["ab0", "abz", "ab~", "b", "zz"] {
+                boundaries.add_as_the_header_writes_it(nearly.as_bytes());
+            }
+            assert!(!boundaries.a_reader_may_cut_one_to(b"ab"));
+            boundaries.add_as_the_header_writes_it(written.as_bytes());
+            assert_eq!(
+                boundaries.a_reader_may_cut_one_to(named.as_bytes()),
+                cut,
+                "{named:?} from {written:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_delimiter_is_read_however_a_mail_program_writes_it() {

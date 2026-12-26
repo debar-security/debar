@@ -525,11 +525,18 @@ fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
         };
         let (value, after) = parameter_value(stated);
         rest = after;
+        let extended = marker.last() == Some(&b'*');
+        let written = as_written_up_to_the_next(stated, after);
+        if extended {
+            boundaries
+                .add_as_the_header_writes_it(&without_percent_signs(&without_its_charset(written)));
+        } else {
+            boundaries.add_as_the_header_writes_it(written);
+        }
         if marker.is_empty() {
             add_values(value, boundaries);
             continue;
         }
-        let extended = marker.last() == Some(&b'*') || marker == b"*";
         let segment = match value {
             Value::Quoted(text) => text,
             Value::Bare(text) => text.trim_ascii_end().to_vec(),
@@ -547,8 +554,26 @@ fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
         });
     }
     if let Some(joined) = segments {
+        boundaries.add_as_the_header_writes_it(&joined);
         boundaries.add(joined);
     }
+}
+
+fn as_written_up_to_the_next<'h>(stated: &'h [u8], after: &[u8]) -> &'h [u8] {
+    let next = after
+        .windows(BOUNDARY.len())
+        .position(|window| window.eq_ignore_ascii_case(BOUNDARY))
+        .unwrap_or(after.len());
+    let goes_on = after
+        .iter()
+        .take(next)
+        .position(|byte| *byte == b';')
+        .unwrap_or(next);
+    let length = stated
+        .len()
+        .saturating_sub(after.len())
+        .saturating_add(goes_on);
+    stated.get(..length).unwrap_or(stated)
 }
 
 enum Value {
