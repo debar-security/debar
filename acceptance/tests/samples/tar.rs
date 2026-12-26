@@ -3,7 +3,7 @@ use std::ops::Range;
 use acceptance::tar_archive;
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows,
     texts_starting_with_each_marker,
 };
 
@@ -15,13 +15,9 @@ pub const FORMAT: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadWhereItStarts,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "tar",
-            second: "autoit",
-            unread: None,
-        }],
+        pairs: &[],
     },
 };
 

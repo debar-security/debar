@@ -8,6 +8,7 @@ use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, KeyPages, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SealedSlot,
     SpilledContent,
 };
+use debar_platform::standard_streams::standard_output;
 use debar_platform::stopwatch::Stopwatch;
 
 const MEBIBYTE: usize = 1 << 20;
@@ -64,10 +65,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err(USAGE.into()),
     }
     let seconds = stopwatch.elapsed().as_secs_f64();
-    println!(
-        "{work} {mebibytes} MiB: {:.1} ms, {:.0} MiB/s",
+    standard_output().write(&format!(
+        "{work} {mebibytes} MiB: {:.1} ms, {:.0} MiB/s\n",
         seconds * MILLISECONDS_PER_SECOND,
         f64::from(mebibytes) / seconds
-    );
+    ))?;
     Ok(())
 }

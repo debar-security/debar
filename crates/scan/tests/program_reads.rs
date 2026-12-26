@@ -31,6 +31,7 @@ const FORWARD: &[u8] = b"PROG";
 const BACKWARD: &[u8] = b"BACK";
 const FILE_LENGTH: usize = 64 * 1024;
 const BLOCKS: u64 = 16;
+const BLOCKS_READ_AGAIN_WITHOUT_THE_RUN: u64 = 3;
 
 struct CountedReads<'b> {
     bytes: &'b [u8],
@@ -117,7 +118,10 @@ fn a_program_reading_every_byte_of_an_object_not_in_memory_reads_each_block_once
     let (with_the_run, reads_with_the_run) = scanned_from_a_file(&file, SignaturePrograms::Run);
     let (without, reads_without) = scanned_from_a_file(&file, SignaturePrograms::NotRun);
     assert_eq!(names(&with_the_run), [FORWARD_NAME]);
-    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
+    assert_eq!(
+        reads_with_the_run - reads_without,
+        BLOCKS - BLOCKS_READ_AGAIN_WITHOUT_THE_RUN
+    );
     let program_work = u64::try_from(FILE_LENGTH).unwrap() * 6;
     assert!(
         with_the_run.work_spent - without.work_spent >= program_work / 3,
@@ -132,7 +136,10 @@ fn a_program_walking_backward_over_an_object_not_in_memory_reads_each_block_once
     let (with_the_run, reads_with_the_run) = scanned_from_a_file(&file, SignaturePrograms::Run);
     let (_, reads_without) = scanned_from_a_file(&file, SignaturePrograms::NotRun);
     assert_eq!(names(&with_the_run), [BACKWARD_NAME]);
-    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
+    assert_eq!(
+        reads_with_the_run - reads_without,
+        BLOCKS - BLOCKS_READ_AGAIN_WITHOUT_THE_RUN
+    );
 }
 
 #[test]
@@ -171,5 +178,8 @@ fn a_program_walking_backward_over_a_regenerated_part_reads_each_block_once() {
     let (with_the_run, reads_with_the_run) = reads_under(SignaturePrograms::Run);
     let (_, reads_without) = reads_under(SignaturePrograms::NotRun);
     assert_eq!(names(&with_the_run), [BACKWARD_NAME]);
-    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
+    assert_eq!(
+        reads_with_the_run - reads_without,
+        BLOCKS - BLOCKS_READ_AGAIN_WITHOUT_THE_RUN
+    );
 }

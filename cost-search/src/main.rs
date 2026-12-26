@@ -23,6 +23,7 @@ use debar_platform::mapped_file::{
     Overlay, SharedFolder,
 };
 use debar_platform::processor_work::ProcessorWork;
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: cost-search formats --seeds DIRECTORY\n\
@@ -108,7 +109,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("cost-search: {error}");
+            say_if_anyone_listens(&format!("cost-search: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -132,12 +133,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 );
             }
             for format in formats {
-                println!("{format}");
+                standard_output().write(&format!("{format}\n"))?;
             }
             Ok(())
         }
         "counter" => {
-            println!("{:?}", ProcessorWork::most_exact_here().counted_in());
+            standard_output().write(&format!(
+                "{:?}\n",
+                ProcessorWork::most_exact_here().counted_in()
+            ))?;
             Ok(())
         }
         "search" => search(&options),
@@ -203,6 +207,7 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
     let mut announcer = LinesPrinted {
         format,
         each_measurement: options.given("--each-measurement") == Some("yes"),
+        lost: None,
     };
     let searched = Search::new(
         &mut meter,
@@ -213,10 +218,11 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
         donors,
     )
     .run(SearchFor::ATime(Duration::from_secs(seconds)))?;
-    println!(
-        "{}",
-        json!({"searched": searched_to_json(format, options.sought()?, seconds, random_seed, &counted_in, &searched)})
-    );
+    if let Some(reason) = announcer.lost {
+        return Err(reason.into());
+    }
+    standard_output().write(&format!("{}\n",
+        json!({"searched": searched_to_json(format, options.sought()?, seconds, random_seed, &counted_in, &searched)})))?;
     match searched.blind_because() {
         Some(reason) => Err(Refused(format!("{format} was not searched: {reason}")).into()),
         None => Ok(()),
@@ -226,23 +232,26 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
 struct LinesPrinted<'f> {
     format: &'f str,
     each_measurement: bool,
+    lost: Option<std::io::Error>,
+}
+
+impl LinesPrinted<'_> {
+    fn print(&mut self, line: &Value) {
+        if let Err(reason) = standard_output().write(&format!("{line}\n")) {
+            self.lost.get_or_insert(reason);
+        }
+    }
 }
 
 impl Announcer for LinesPrinted<'_> {
     fn about_to_measure(&mut self, recipe: &Recipe, scale: u32) {
         if self.each_measurement {
-            println!(
-                "{}",
-                json!({"measuring": {"recipe": recipe_to_json(recipe), "scale": scale}})
-            );
+            self.print(&json!({"measuring": {"recipe": recipe_to_json(recipe), "scale": scale}}));
         }
     }
 
     fn found(&mut self, finding: &Finding) {
-        println!(
-            "{}",
-            json!({"finding": finding_to_json(self.format, finding)})
-        );
+        self.print(&json!({"finding": finding_to_json(self.format, finding)}));
     }
 }
 
@@ -333,7 +342,7 @@ fn replay(options: &Options) -> Result<(), Box<dyn Error>> {
             Err(CostNotMeasured::TooLarge) => break,
             Err(error) => return Err(error.into()),
         };
-        println!("{}", replayed_to_json(scale, &cost, &small));
+        standard_output().write(&format!("{}\n", replayed_to_json(scale, &cost, &small)))?;
         last = Some(scale);
         if cost.instructions > WORK_ENOUGH_TO_SEE {
             break;
