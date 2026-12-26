@@ -1,0 +1,30 @@
+Third-party notices for debar-formats
+
+src/lha/pm1_decoder.rs holds the code trees of PMarc's first method as the
+decoder of lhasa writes them out (lib/pm1_decoder.c), and
+src/lha/pm2_decoder.rs the ranges of its second (lib/pm2_decoder.c), so that
+the files of such archives are decoded as that decoder decodes them. That work
+is under the ISC licence, whose notice follows.
+
+--------------------------------------------------------------------------
+
+lhasa
+https://github.com/fragglet/lhasa
+
+ISC License
+
+Copyright (c) 2011-2025, Simon Howard
+
+Permission to use, copy, modify, and/or distribute this software
+for any purpose with or without fee is hereby granted, provided
+that the above copyright notice and this permission notice appear
+in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
