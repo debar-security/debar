@@ -365,6 +365,10 @@ impl WorkMeter {
         self.charge_parts_within_the_budget(probed.parts())
     }
 
+    pub(crate) fn charge_candidates(&self, candidates: CandidateWork) {
+        self.charge_parts(candidates.parts());
+    }
+
     pub(crate) fn charge_candidates_within_the_budget(
         &self,
         candidates: CandidateWork,
