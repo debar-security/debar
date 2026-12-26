@@ -23,8 +23,10 @@ use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
     CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
 };
+use crate::ole2::project_text_reading::ReadAs;
 use crate::ole2::projects_left_out::{ProjectTexts, ProjectsLeftOut, StreamsToLookIn};
 use crate::ole2::sectors::Sectors;
+use crate::ole2::source_decompression::SourceReading;
 use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
@@ -32,6 +34,7 @@ use crate::ole2::stream_decoding::{
     AsciiInTheText, BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, Compressed, CompressedAs,
     InflatedUpTo, NotWhole, carries_the_compressed_stream_mark, child, child_owed,
     file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
+    project_texts_as_the_format_defines,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
@@ -350,23 +353,42 @@ impl<'o> StreamsLeftOut<'o> {
         let Some(folder) = projects.next_folder() else {
             return Ok(LeftOutStep::Ended);
         };
-        let mut text_decoded = |decoding| {
-            let mut beside_them = projects.modules_of(folder.folder, decoding, &self.sectors);
-            let ascii = project_text_of(
+        let mut text_read = |read_as| {
+            let mut beside_them = projects.modules_of(folder.folder, read_as, &self.sectors);
+            let read = project_text_of(
                 &self.sectors,
                 &folder.directories,
                 &mut beside_them,
-                decoding,
+                read_as,
                 context,
                 pending,
             )?;
             self.lost_something |= beside_them.lack_a_stream();
-            Ok::<_, ModuleError>(ascii)
+            Ok::<_, ModuleError>(read)
         };
-        if folder.texts == ProjectTexts::KeepingAscii
-            || text_decoded(Decoding::AsTheReference)? == AsciiInTheText::ReadOtherwise
-        {
-            text_decoded(Decoding::KeepingAscii)?;
+        let as_the_reference = |decoding| ReadAs {
+            decoding,
+            sources: SourceReading::AsTheReference,
+        };
+        let is_damaged = match folder.texts {
+            ProjectTexts::KeepingAscii => {
+                text_read(as_the_reference(Decoding::KeepingAscii))?;
+                false
+            }
+            ProjectTexts::Every => {
+                let read = text_read(as_the_reference(Decoding::AsTheReference))?;
+                if read.ascii == AsciiInTheText::ReadOtherwise {
+                    text_read(as_the_reference(Decoding::KeepingAscii))?;
+                }
+                if read.is_read_otherwise {
+                    project_texts_as_the_format_defines(&mut text_read)?.is_damaged
+                } else {
+                    read.is_damaged
+                }
+            }
+        };
+        if is_damaged {
+            context.reached_silently(Limit::DamagedStructure);
         }
         Ok(LeftOutStep::On)
     }
@@ -810,7 +832,7 @@ impl LeftToHandOver {
     }
 }
 
-fn bytes_that_may_be_read_again(sectors: &Sectors<'_>, memory: &BoundedMemory) -> u64 {
+pub fn bytes_that_may_be_read_again(sectors: &Sectors<'_>, memory: &BoundedMemory) -> u64 {
     sectors
         .document()
         .length()

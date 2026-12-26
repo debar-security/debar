@@ -15,16 +15,17 @@ use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::{Decoding, Losses};
 use crate::ole2::compressed_container::{
-    Records, StreamedContainer, decompressed, starts_as_a_container,
+    Records, RecordsRead, StreamedContainer, decompressed, starts_as_a_container,
 };
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::packaged_files::file_packaged_in;
 use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
-    LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
+    LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading, ReadAs,
 };
 use crate::ole2::sectors::Sectors;
+use crate::ole2::source_decompression::SourceReading;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
 use crate::ole2::stream_texts::SourceDamage;
 use crate::ole2::zlib_stream::{InflatedStream, Inflation, inflate};
@@ -247,33 +248,62 @@ pub fn file_of_the_package<'o>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AsciiInTheText {
+    #[default]
     AsWritten,
     ReadOtherwise,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectTextRead {
+    pub ascii: AsciiInTheText,
+    pub is_read_otherwise: bool,
+    pub is_damaged: bool,
+}
+
+pub fn project_texts_as_the_format_defines(
+    text_read: &mut dyn FnMut(ReadAs) -> Result<ProjectTextRead, ModuleError>,
+) -> Result<ProjectTextRead, ModuleError> {
+    let mut decoded = |decoding| {
+        text_read(ReadAs {
+            decoding,
+            sources: SourceReading::AsTheFormatDefines,
+        })
+    };
+    let read = decoded(Decoding::AsTheReference)?;
+    if read.ascii == AsciiInTheText::ReadOtherwise {
+        decoded(Decoding::KeepingAscii)?;
+    }
+    Ok(read)
 }
 
 pub fn project_text_of<'o>(
     sectors: &Rc<Sectors<'o>>,
     directories: &[StreamChain],
     beside_them: &mut dyn ModuleStreams,
-    decoding: Decoding,
+    read_as: ReadAs,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<AsciiInTheText, ModuleError> {
+) -> Result<ProjectTextRead, ModuleError> {
+    let decoding = read_as.decoding;
+    let mut read = ProjectTextRead::default();
     let mut losses = Losses::default();
     let mut written = None;
     let mut owed_for_the_text = None;
     let mut length = 0u64;
-    for directory in directories {
-        let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
+    for chain in directories {
+        let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *chain)? else {
             continue;
         };
-        if !beside_them.may_be_read(directory.length()) {
+        if !beside_them.may_be_read(*chain, directory.length(), read_as.sources) {
             context.reached_silently(Limit::ExtraSize);
             continue;
         }
-        let records = match records_of_a_project(directory, context)? {
+        let directory = directory_read(directory, read_as.sources, context)?;
+        read.is_read_otherwise |= directory.is_read_otherwise;
+        read.is_damaged |= directory.is_damaged;
+        let records = match directory.records {
             ProjectRecords::Read(records) => records,
             ProjectRecords::NotAProject => {
                 context
@@ -293,7 +323,7 @@ pub fn project_text_of<'o>(
         };
         let mut sources = ProjectSources::within(
             sectors,
-            decoding,
+            read_as,
             context.largest_vba_module(),
             context.work(),
             context.regenerated_reading(),
@@ -312,6 +342,8 @@ pub fn project_text_of<'o>(
             }
             noted => losses = losses.and(noted?).and(sources.losses()),
         }
+        read.is_read_otherwise |= sources.left_out().is_read_otherwise;
+        read.is_damaged |= is_named_damaged(sources.left_out().damage, context);
         name_what_is_left_out(sources.left_out(), context);
         let production = match &mut written {
             Some(production) => production,
@@ -330,11 +362,9 @@ pub fn project_text_of<'o>(
             fresh.clear();
         }
     }
-    let ascii = if losses.ascii_reads_otherwise {
-        AsciiInTheText::ReadOtherwise
-    } else {
-        AsciiInTheText::AsWritten
-    };
+    if losses.ascii_reads_otherwise {
+        read.ascii = AsciiInTheText::ReadOtherwise;
+    }
     match (written, owed_for_the_text) {
         (Some(production), Some(owed)) => {
             if let Err(limit) = context.admit_a_view(length) {
@@ -354,7 +384,7 @@ pub fn project_text_of<'o>(
             Unsupported::VbaProjectCodePage,
         )));
     }
-    Ok(ascii)
+    Ok(read)
 }
 
 fn every_source_noted(
@@ -392,15 +422,17 @@ fn unless_the_work_ran_out(work: &WorkMeter) -> Result<(), InputError> {
     Ok(())
 }
 
-fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
-    let is_named_damaged = match left_out.damage {
+const fn is_named_damaged(damage: SourceDamage, context: &ModuleContext) -> bool {
+    match damage {
         SourceDamage::None => false,
         SourceDamage::CopiesFromBeforeItsStart => context.records_wanted(),
         SourceDamage::LeavesSourceUnread => true,
-    };
+    }
+}
+
+fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
     for (is_left_out, limit) in [
         (left_out.cut_by_the_module_size, Limit::LargestVbaModule),
-        (is_named_damaged, Limit::DamagedStructure),
         (left_out.read_too_often, Limit::ExtraSize),
     ] {
         if is_left_out {
@@ -414,12 +446,10 @@ fn name_an_unread_project(
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'_>>,
 ) {
-    let owed = context.content_owed();
     match unread {
-        ProjectUnread::Damaged => context
-            .left_out_under(Limit::DamagedStructure)
-            .settles(owed),
+        ProjectUnread::Damaged => {}
         ProjectUnread::WithoutUnicodeModuleNames => {
+            let owed = context.content_owed();
             if context.records_wanted() || context.facts_wanted() {
                 pending.push_back(owed.named_by(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
@@ -441,35 +471,63 @@ enum ProjectRecords {
     Unread(ProjectUnread),
 }
 
-fn records_of_a_project(
+struct DirectoryRead {
+    records: ProjectRecords,
+    is_read_otherwise: bool,
+    is_damaged: bool,
+}
+
+fn directory_read(
     directory: ChainedStream<'_>,
+    reading: SourceReading,
     context: &mut ModuleContext,
-) -> Result<ProjectRecords, InputError> {
+) -> Result<DirectoryRead, InputError> {
     let work = context.work();
     let mut compressed = StreamedContainer::new(directory, Reading::First);
-    let damaged = if starts_as_a_container(&mut compressed)? {
-        ProjectRecords::Unread(ProjectUnread::Damaged)
-    } else {
-        ProjectRecords::NotAProject
-    };
+    let is_a_container = starts_as_a_container(&mut compressed)?;
     let mut charged = Vec::new();
-    let bytes = match decompressed(&mut compressed, work.clone(), &mut |bytes| {
+    let RecordsRead {
+        records,
+        are_read_otherwise,
+        are_damaged,
+    } = decompressed(reading, &mut compressed, work.clone(), &mut |bytes| {
         context
             .charge_or_name_the_limit(bytes)
             .map(|room| charged.push(room))
-    })? {
-        Records::Written(bytes) => bytes,
-        Records::Unreadable => return Ok(damaged),
-        Records::LeftOutUnder(limit) => return Ok(ProjectRecords::LeftOutUnder(limit)),
+    })?;
+    let records = match records {
+        Records::Written(bytes) => records_of_a_project(bytes, charged, &work)?,
+        Records::Unreadable => ProjectRecords::Unread(ProjectUnread::Damaged),
+        Records::LeftOutUnder(limit) => ProjectRecords::LeftOutUnder(limit),
     };
+    let is_unread = matches!(records, ProjectRecords::Unread(ProjectUnread::Damaged));
+    Ok(if is_unread && !is_a_container {
+        DirectoryRead {
+            records: ProjectRecords::NotAProject,
+            is_read_otherwise: false,
+            is_damaged: false,
+        }
+    } else {
+        DirectoryRead {
+            records,
+            is_read_otherwise: are_read_otherwise,
+            is_damaged: is_unread || are_damaged,
+        }
+    })
+}
+
+fn records_of_a_project(
+    bytes: Vec<u8>,
+    charged: Vec<ChargedRoom>,
+    work: &WorkMeter,
+) -> Result<ProjectRecords, InputError> {
     let mut text = ProjectText::of(&bytes, Decoding::AsTheReference, work.clone());
     loop {
         let segment = text.next_segment();
-        unless_the_work_ran_out(&work)?;
+        unless_the_work_ran_out(work)?;
         match segment {
             Ok(Some(_)) => {}
             Ok(None) => break,
-            Err(ProjectUnread::Damaged) => return Ok(damaged),
             Err(unread) => return Ok(ProjectRecords::Unread(unread)),
         }
     }
@@ -584,17 +642,20 @@ pub fn found_by_debar_alone(output: ModuleOutput<'_>) -> ModuleOutput<'_> {
 }
 
 fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
+    let child = |kind| PartRole::Child {
+        kind,
+        found_by: FoundBy::DebarAlone,
+    };
     Part {
         bytes,
-        role: PartRole::Child {
-            kind: match role {
-                PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as } | PartRole::ViewWithoutHashLookups { matched_as } => {
-                    Some(matched_as)
-                }
-                PartRole::NormalisedChild => None,
-            },
-            found_by: FoundBy::DebarAlone,
+        role: match role {
+            PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => child(kind),
+            PartRole::View { matched_as } => child(Some(matched_as)),
+            PartRole::NormalisedChild => child(None),
+            PartRole::ViewWithoutHashLookups { matched_as }
+            | PartRole::ViewFoundByDebarAlone { matched_as } => {
+                PartRole::ViewFoundByDebarAlone { matched_as }
+            }
         },
     }
 }

@@ -1,6 +1,7 @@
 {
   "have": [
-    "OLE2 streams and VBA project text"
+    "OLE2 streams and VBA project text",
+    "VBA module sources read whole, however they are compressed"
   ],
   "gaps": []
 }

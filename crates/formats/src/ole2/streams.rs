@@ -9,6 +9,7 @@ use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
+use crate::ole2::beside_the_reference::{BesideTheReference, DamageBeside, ModulesReadBeside};
 use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
@@ -21,12 +22,14 @@ use crate::ole2::macros_looked_for::MacrosLookedFor;
 use crate::ole2::modules_as_written::ModulesAsWritten;
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
-use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
+use crate::ole2::project_text_reading::{ModuleStreams, ReadAs, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
+use crate::ole2::source_decompression::SourceReading;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
     AsciiInTheText, Compressed, CompressedAs, InflatedUpTo, NotWhole, child, file_of_the_package,
     found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
+    project_texts_as_the_format_defines,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, RawStreamsInflated, ReadByTheReference, StoragesHandedOver,
@@ -65,6 +68,7 @@ struct Pass<'o> {
 struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
+    beside_the_reference: BesideTheReference<'o>,
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
     macros: Option<Macros<'o>>,
     macros_looked_for: Box<MacrosLookedFor>,
@@ -399,6 +403,7 @@ impl<'o> Pass<'o> {
             .beyond_the_reference()
             .map(|beyond| StoragesHandedOver::within(beyond.regenerated_reading()));
         Ok(Phase::Folders(FolderPass {
+            beside_the_reference: BesideTheReference::of(&self.sectors),
             macros_looked_for: Box::new(MacrosLookedFor::within(self.sectors.memory())),
             sectors: self.sectors,
             findings: self.findings,
@@ -574,7 +579,7 @@ impl ModuleStreams for ModulesOfAFolder<'_> {
         Ok(StreamsOfAModule::FirstThatConverts(streams))
     }
 
-    fn may_be_read(&mut self, _bytes: u64) -> bool {
+    fn may_be_read(&mut self, _chain: StreamChain, _bytes: u64, _sources: SourceReading) -> bool {
         true
     }
 }
@@ -649,21 +654,7 @@ impl<'o> FolderPass<'o> {
                     }
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    let mut beside_it = ModulesOfAFolder {
-                        scan: &self.scan,
-                        folder,
-                        a_stream_is_left_out: false,
-                    };
-                    let ascii = project_text_of(
-                        &self.sectors,
-                        &[dir],
-                        &mut beside_it,
-                        Decoding::AsTheReference,
-                        context,
-                        pending,
-                    )?;
-                    self.a_project_leaves_a_stream_out |= beside_it.a_stream_is_left_out;
-                    self.a_projects_ascii_reads_otherwise |= ascii == AsciiInTheText::ReadOtherwise;
+                    self.texts_of_a_project(dir, folder, context, pending)?;
                 }
             }
             if !pending.is_empty() {
@@ -671,6 +662,56 @@ impl<'o> FolderPass<'o> {
             }
         }
         Ok(false)
+    }
+
+    fn texts_of_a_project(
+        &mut self,
+        dir: StreamChain,
+        folder: FolderId,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<(), ModuleError> {
+        let mut beside_it = ModulesOfAFolder {
+            scan: &self.scan,
+            folder,
+            a_stream_is_left_out: false,
+        };
+        let read = project_text_of(
+            &self.sectors,
+            &[dir],
+            &mut beside_it,
+            ReadAs {
+                decoding: Decoding::AsTheReference,
+                sources: SourceReading::AsTheReference,
+            },
+            context,
+            pending,
+        )?;
+        if read.is_read_otherwise && BesideTheReference::takes_a_second_reading(context) {
+            let mut beside = DamageBeside::left_open_by(read.is_damaged, context);
+            self.beside_the_reference.read(
+                &self.sectors,
+                context,
+                pending,
+                |sectors, streams_read, beyond, found| {
+                    let mut beside_it = ModulesReadBeside {
+                        modules: &mut beside_it,
+                        streams_read,
+                    };
+                    let read = project_texts_as_the_format_defines(&mut |read_as| {
+                        project_text_of(sectors, &[dir], &mut beside_it, read_as, beyond, found)
+                    })?;
+                    beside.note(read.is_damaged, beyond);
+                    Ok(())
+                },
+            )?;
+            beside.settle(context);
+        } else if read.is_damaged {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        self.a_project_leaves_a_stream_out |= beside_it.a_stream_is_left_out;
+        self.a_projects_ascii_reads_otherwise |= read.ascii == AsciiInTheText::ReadOtherwise;
+        Ok(())
     }
 
     fn measured(&self, chain: StreamChain) -> Result<Option<ChainedStream<'o>>, InputError> {
@@ -700,19 +741,21 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<bool, ModuleError> {
-        let next = match &mut self.macros {
-            Some(Macros::OfACompiledProject(modules)) => {
-                modules.next(&self.scan, &mut self.macros_looked_for, context)?
-            }
-            Some(Macros::OfWordBasic(macros)) => macros.next(context)?,
-            None => None,
-        };
-        if next.is_none() {
+        match &mut self.macros {
+            Some(Macros::OfACompiledProject(modules)) => modules.next(
+                &self.scan,
+                &mut self.macros_looked_for,
+                &mut self.beside_the_reference,
+                context,
+                pending,
+            )?,
+            Some(Macros::OfWordBasic(macros)) => pending.extend(macros.next(context)?),
+            None => {}
+        }
+        if pending.is_empty() {
             self.macros = None;
         }
-        let is_handed_on = next.is_some();
-        pending.extend(next);
-        Ok(is_handed_on)
+        Ok(!pending.is_empty())
     }
 
     fn next_storage(

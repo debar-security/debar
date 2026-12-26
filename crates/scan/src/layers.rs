@@ -167,6 +167,10 @@ impl PlaceInTheTree {
     pub(crate) const fn parent(&self) -> LayerId {
         self.parent
     }
+
+    pub(crate) fn kind_of_the_parent(&self) -> Option<ObjectKind> {
+        self.kinds_above.first().copied()
+    }
 }
 
 #[derive(Clone)]

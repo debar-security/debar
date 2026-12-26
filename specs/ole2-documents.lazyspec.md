@@ -88,6 +88,19 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, whenever a module's source may be left unread: when it holds fewer modules than it declares, a record of a number the format does not give, or anything but its closing record and zero bytes after it at its end; when a stream of a module's name gives no source, for any reason but `limits.vba-module-size`, or does not decompress, whatever other stream of that name does; when its last chunk is longer than what the stream holds of it; and when a source copies text from before its own beginning.
 - What the rest of the project holds is matched as it is, and a comparison report does not change.
 
+## A VBA Module's Source Is Matched Whole In Native Mode, However It Is Compressed
+
+- The format compresses a source in chunks of 4,096 bytes, each on its own: a chunk may end on any token of its last group of eight, on a copy or a letter, or be stored as it is, and the last may hold 4,096 bytes too. The reference scanner reads some of these otherwise, and loses text after them.
+- Where the reading the format defines gives a module's source or a `dir` stream other bytes, native mode matches that reading as well, as extra content (`extra-content`), in every form in which the reference scanner's reading is matched: the project's text, that text with every ASCII byte as it is written, and the module as it is written. Text anywhere in the source is found.
+- A source both readings give the same bytes is matched once.
+- That second reading takes each stream once, and again only as far as what it reads again adds up to no more than the document's length and `memory.container-reading`, or `memory.extra-content` in a project the reference scanner reads nothing of. A module it then leaves out names `extra-content`; no other stream goes unread for it, and what the reference scanner's reading gives is matched whatever it takes.
+- A comparison report matches the reference scanner's reading alone.
+
+## A VBA Source Its Format Does Not Define Is Matched As Far As It Goes And Named
+
+- A module's source or a `dir` stream is read as far as its format defines it: to a chunk whose header the format does not give, a stored chunk that is not 4,096 bytes, a copy that reaches before its chunk's beginning or is cut by its end, a chunk of more than 4,096 bytes of text, one the stream cuts short, or anything but zero bytes where no chunk begins. What lies before is matched, `damaged-structure` is named, and a file in which nothing is detected is `incomplete`.
+- Zero bytes after the last chunk, a chunk before the last that holds less than 4,096 bytes of text, and a stream of nothing but zeros name nothing: what they hold is read whole.
+
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
 - One module stream is decompressed into at most 1 GiB for one module. The size is fixed, since it decides what a signature sees, and no setting changes it.
