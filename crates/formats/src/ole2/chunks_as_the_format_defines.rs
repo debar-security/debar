@@ -248,3 +248,103 @@ impl ChunksAsTheFormatDefines {
         u64::try_from(length).ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use debar_matching::WorkMeter;
+
+    use super::{ChunksAsTheFormatDefines, PADDING_LOOKED_THROUGH_AT_ONCE};
+    use crate::ole2::compressed_container::{Decompressed, HeldContainer};
+
+    const ONE_LETTER: [u8; 4] = [0x01, 0xb0, 0, b'a'];
+
+    fn read(chunks: &[u8]) -> (Vec<u8>, bool) {
+        let container = [&[1], chunks].concat();
+        let mut reading = ChunksAsTheFormatDefines::from(0, WorkMeter::unlimited());
+        let mut source = Vec::new();
+        while let Decompressed::Chunk(chunk) = reading.next(&mut HeldContainer(&container)).unwrap()
+        {
+            source.extend_from_slice(chunk);
+        }
+        (source, reading.is_damaged())
+    }
+
+    #[test]
+    fn a_source_is_read_up_to_the_first_chunk_its_format_does_not_allow() {
+        let after_a_letter = |chunks: &[u8]| read(&[&ONE_LETTER, chunks].concat());
+        for (case, chunks, text) in [
+            ("wrong signature", vec![0x01, 0xd0, 0, b'b'], "a"),
+            (
+                "a stored chunk that is not full",
+                vec![0x01, 0x30, 0, b'b'],
+                "a",
+            ),
+            ("a stored chunk cut", vec![0xff, 0x3f, b'b', b'c'], "abc"),
+            ("half a header", vec![0x01], "a"),
+            ("tokens cut", vec![0x04, 0xb0, 0, b'b'], "ab"),
+            ("no flags", vec![0x04, 0xb0], "a"),
+            ("a copy of nothing", vec![0x02, 0xb0, 1, 0, 0], "a"),
+            (
+                "a copy that takes its second byte from the next chunk",
+                [&[0x02, 0xb0, 0b10, b'b', 0][..], &ONE_LETTER].concat(),
+                "ab",
+            ),
+            (
+                "more than a chunk of text",
+                vec![0x03, 0xb0, 0b10, b'b', 0xfe, 0x0f],
+                "ab",
+            ),
+            ("text past zeros", vec![0, 0, 0, b'b'], "a"),
+        ] {
+            assert_eq!(
+                after_a_letter(&chunks),
+                (text.as_bytes().to_vec(), true),
+                "{case}"
+            );
+        }
+        assert_eq!(read(&[]), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_source_whose_every_chunk_its_format_allows_is_read_whole() {
+        let full = [&[0x03, 0xb0, 0b10, b'b'][..], &4092u16.to_le_bytes()].concat();
+        let stored = [&[0xff, 0x3f][..], &[b'c'; 4096]].concat();
+        for (case, chunks, length) in [
+            ("one chunk", ONE_LETTER.to_vec(), 1),
+            ("a full chunk last", full.clone(), 4096),
+            ("a stored chunk last", stored.clone(), 4096),
+            (
+                "short chunks first",
+                [&ONE_LETTER, full.as_slice(), &stored, &ONE_LETTER].concat(),
+                8194,
+            ),
+            ("a zero", [&ONE_LETTER[..], &[0]].concat(), 1),
+            ("zeros", [&ONE_LETTER[..], &[0; 9000]].concat(), 1),
+            ("nothing but zeros", vec![0; 9000], 0),
+        ] {
+            let (source, is_damaged) = read(&chunks);
+            assert_eq!((source.len(), is_damaged), (length, false), "{case}");
+        }
+    }
+
+    #[test]
+    fn readings_of_one_stretch_of_zeros_go_on_as_one() {
+        let container = [0; 3 * 4096];
+        let after_two_steps = |from: u64| {
+            let mut reading = ChunksAsTheFormatDefines::from(from, WorkMeter::unlimited());
+            for _ in 0..2 {
+                reading.next(&mut HeldContainer(&container)).unwrap();
+            }
+            reading
+        };
+        let reading = after_two_steps(0);
+        assert_eq!(reading.position(), PADDING_LOOKED_THROUGH_AT_ONCE);
+        assert!(reading.goes_on_as(&after_two_steps(1000)));
+    }
+}

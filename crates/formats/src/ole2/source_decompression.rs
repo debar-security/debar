@@ -225,4 +225,21 @@ mod tests {
         assert!(alike > 4_000, "{alike} alike");
         assert!(otherwise > 4_000, "{otherwise} otherwise");
     }
+
+    #[test]
+    fn a_chunk_that_holds_two_chunks_of_text_is_known_to_be_read_otherwise() {
+        const LONGEST_COPY: usize = 4098;
+        let longest = u16::try_from(LONGEST_COPY - 3).unwrap().to_le_bytes();
+        let rest = u16::try_from(2 * CHUNK_BYTES - 1 - LONGEST_COPY - 3)
+            .unwrap()
+            .to_le_bytes();
+        let two_chunks_of_text = [&[0x05, 0xb0, 0b110, b'a'][..], &longest, &rest].concat();
+        let container = [&[1][..], &two_chunks_of_text, &[0x01, 0xb0, 0, b'b']].concat();
+
+        let as_the_reference = read(SourceReading::AsTheReference, &container);
+        let as_the_format_defines = read(SourceReading::AsTheFormatDefines, &container);
+
+        assert!(as_the_reference.took_a_chunk_otherwise);
+        assert_eq!(as_the_format_defines.ending, Ending::Damaged);
+    }
 }
