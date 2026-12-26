@@ -19,12 +19,13 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 fn main() -> ExitCode {
     let given: Vec<PathBuf> = arguments().into_iter().map(PathBuf::from).collect();
     let [image, inputs] = given.as_slice() else {
-        eprintln!(
-            "usage: trigger_facts IMAGE INPUTS\n  Matches the object of every run recorded in INPUTS (PROGRAM.N.runs) against the\n  trigger of PROGRAM in IMAGE and compares the trigger facts matching gives, each\n  subsignature's count and first start, with the facts the run records."
+        say_if_anyone_listens(
+            "usage: trigger_facts IMAGE INPUTS\n  Matches the object of every run recorded in INPUTS (PROGRAM.N.runs) against the\n  trigger of PROGRAM in IMAGE and compares the trigger facts matching gives, each\n  subsignature's count and first start, with the facts the run records.",
         );
         return ExitCode::from(2);
     };
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(reason) => {
-            eprintln!("trigger_facts: {reason}");
+            say_if_anyone_listens(&format!("trigger_facts: {reason}"));
             ExitCode::FAILURE
         }
     }
@@ -218,10 +219,15 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             let skipped = u32::try_from(runs.len().max(1))?;
             runs_skipped = runs_skipped.saturating_add(skipped);
             if let Some(skip) = recorded {
-                println!("{stem}\tskipped, no trigger in this image: {}", skip.why);
+                standard_output().write(&format!(
+                    "{stem}\tskipped, no trigger in this image: {}\n",
+                    skip.why
+                ))?;
             } else {
                 skips_not_recorded = skips_not_recorded.saturating_add(skipped);
-                println!("{stem}\tSKIPPED: no trigger in this image, and no recorded exception");
+                standard_output().write(&format!(
+                    "{stem}\tSKIPPED: no trigger in this image, and no recorded exception\n"
+                ))?;
             }
             continue;
         };
@@ -232,14 +238,14 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             if !triggered {
                 inputs_never_triggered = inputs_never_triggered.saturating_add(1);
             }
-            println!(
-                "{stem} never run\tinput\t{}",
+            standard_output().write(&format!(
+                "{stem} never run\tinput\t{}\n",
                 if triggered {
                     "DIFFERENT: triggered"
                 } else {
                     "same"
                 }
-            );
+            ))?;
         }
         let ancestors: Vec<ObjectKind> = trigger.container.into_iter().collect();
         for (index, run) in runs.into_iter().enumerate() {
@@ -261,19 +267,17 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             if agrees {
                 runs_agreeing = runs_agreeing.saturating_add(1);
             }
-            println!(
-                "{stem} run {}\t{}\t{}\tmatched {}\trecorded {}",
+            standard_output().write(&format!(
+                "{stem} run {}\t{}\t{}\tmatched {}\trecorded {}\n",
                 index.saturating_add(1),
                 run.object,
                 if agrees { "same" } else { "DIFFERENT" },
                 matched.map_or_else(|| "no trigger".to_owned(), |facts| shown(&facts)),
-                shown(&recorded.iter().map(|(_, facts)| *facts).collect::<Vec<_>>()),
-            );
+                shown(&recorded.iter().map(|(_, facts)| *facts).collect::<Vec<_>>())
+            ))?;
         }
     }
-    println!(
-        "\n{runs_agreeing} of {runs_compared} recorded runs agree\n{inputs_never_triggered} of {inputs_never_run} inputs the program never ran on trigger nothing\n{runs_skipped} runs skipped, {skips_not_recorded} of them with no recorded exception"
-    );
+    standard_output().write(&format!("\n{runs_agreeing} of {runs_compared} recorded runs agree\n{inputs_never_triggered} of {inputs_never_run} inputs the program never ran on trigger nothing\n{runs_skipped} runs skipped, {skips_not_recorded} of them with no recorded exception\n"))?;
     Ok(runs_compared > 0
         && runs_agreeing == runs_compared
         && inputs_never_triggered == inputs_never_run

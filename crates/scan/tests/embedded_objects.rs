@@ -898,7 +898,7 @@ impl ObjectBytes for FailingAfterSomeReads<'_> {
         self.bytes.read_at(offset, into)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
         if self.reads_left.get() == 0 {
             return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
                 PartOfTheFileState::ModificationTime,

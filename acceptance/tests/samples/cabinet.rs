@@ -2,9 +2,7 @@ use acceptance::cabinet::{Compression, File, Folder as CabinetFolder, cabinet, c
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::quantum_compression::QuantumMatches;
 
-use super::{
-    BesideOthers, Format, Marks, Pair, Planted, WhatFollows, texts_starting_with_each_marker,
-};
+use super::{BesideOthers, Format, Marks, Planted, WhatFollows, texts_starting_with_each_marker};
 
 pub const FORMAT: Format = Format {
     name: "cabinet",
@@ -22,11 +20,7 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::ReadWhereItStarts,
         unread_behind_another: None,
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "cabinet",
-            second: "autoit",
-            unread: None,
-        }],
+        pairs: &[],
     },
 };
 

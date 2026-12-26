@@ -49,6 +49,7 @@ pub enum ScriptLanguage {
 pub enum EncryptedContent {
     Archive,
     Document,
+    MailPart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +143,10 @@ debar_image::listed_enum! {
         WebPageViewsAfterATrustedView,
         Zip64MemberSizes,
         VbaProjectWithoutUnicodeModuleNames,
+        SmimeMessage,
+        MailMessageFragment,
+        BinhexFile,
+        UuencodedText,
         VbaProjectCodePage,
         InnoSetupInstaller,
         InstallShieldInstaller,

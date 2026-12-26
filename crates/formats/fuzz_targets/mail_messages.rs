@@ -5,15 +5,18 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
+use debar_fuzz::{
+    MAIL_MARKER, MailShape, STARTS_OF_MAIL, mail_message_with_a_marker_from,
+    seen_alike_however_many_produced_bytes_are_held,
+};
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    Completion, DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits,
+    Matching, ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan_with_modules,
 };
 
 #[global_allocator]
@@ -23,9 +26,6 @@ const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 4 * 1024;
 const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
-const MAIL_HEADER: &[u8] = b"From: ";
-const MAILBOX_SEPARATOR: &[u8] = b"From ";
-const BOUNCE_START: &[u8] = b"To: ";
 const A_MAIL_START: &[u8] = b"From: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\n";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -73,29 +73,38 @@ fn compiled_image() -> &'static [u8] {
             recognition_group: Some(RECOGNITION),
             entries_beyond_the_reference: 0,
             recognition_beyond_the_reference: None,
-            text_bytes: ByteSet::of(0x20..=0x7e),
+            text_bytes: ByteSet::of((0x20..=0x7e).chain(*b"\t\n\r")),
             wide_text_retry: None,
             most_found_at_offsets: 10,
         });
-        builder.add_type_magic(MagicTable::Files, 0, MAIL_HEADER, ObjectKind::Mail);
-        builder.add_type_magic(MagicTable::Files, 0, MAILBOX_SEPARATOR, ObjectKind::Mail);
-        builder.add_type_magic(MagicTable::Files, 0, BOUNCE_START, ObjectKind::Mail);
-        for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::Mail] {
+        for start in STARTS_OF_MAIL {
+            builder.add_type_magic(MagicTable::Files, 0, start, ObjectKind::Mail);
+        }
+        for kind in [
+            ObjectKind::Text,
+            ObjectKind::TextUtf8,
+            ObjectKind::TextUtf16LittleEndian,
+            ObjectKind::TextUtf16BigEndian,
+            ObjectKind::BinaryData,
+            ObjectKind::Mail,
+        ] {
             describe(&mut builder, kind);
         }
-        builder
-            .add_pattern_signature(&PatternSignature {
-                group: GENERIC,
-                category: Category::Malware,
-                placement: Placement::Anywhere,
-                report_rank: 0,
-                pattern: &exact(b"BODY"),
-                outcome: PatternOutcome::Detection {
-                    name: "Test.Body",
-                    indicator: Indicator::Strong,
-                },
-            })
-            .unwrap();
+        for (name, text) in [("Test.Body", &b"BODY"[..]), ("Test.Marker", MAIL_MARKER)] {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: GENERIC,
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern: &exact(text),
+                    outcome: PatternOutcome::Detection {
+                        name,
+                        indicator: Indicator::Strong,
+                    },
+                })
+                .unwrap();
+        }
         builder.finish().unwrap()
     })
 }
@@ -139,6 +148,37 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
+fn the_marker_is_detected_or_the_message_is_not_clean(
+    image: &Image<'static>,
+    input: &[u8],
+    shape: MailShape,
+) {
+    let Some(message) = mail_message_with_a_marker_from(shape, input) else {
+        return;
+    };
+    let report = scan_with_modules(
+        image,
+        &message.as_slice(),
+        &ScanSettings::default(),
+        FormatModules::built_in(),
+        &mut Unobserved,
+    );
+    let accounted_for = match shape {
+        MailShape::WellFormed => report.verdict == Verdict::StrongIndicator,
+        MailShape::AnyDamage => {
+            matches!(
+                report.verdict,
+                Verdict::StrongIndicator | Verdict::NotWhollyScanned
+            ) && !matches!(report.completion, Completion::Incomplete(_))
+        }
+    };
+    assert!(
+        accounted_for,
+        "a message with a marker in it is {:?}, {:?}",
+        report.verdict, report.completion
+    );
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
@@ -157,6 +197,10 @@ fn fuzzed(input: &[u8]) {
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
+        extra_content: ExtraContentLimits {
+            most_files,
+            ..ExtraContentLimits::default()
+        },
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         ..Limits::default()
     };
@@ -174,9 +218,12 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
+        most_files: most_files.saturating_mul(2),
         finished: 0,
     };
+    for shape in [MailShape::WellFormed, MailShape::AnyDamage] {
+        the_marker_is_detected_or_the_message_is_not_clean(&image, input, shape);
+    }
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
