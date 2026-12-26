@@ -496,3 +496,50 @@ fn each_piece_an_interrupted_object_is_kept_in_is_charged_beside_its_place_in_th
     );
     Ok(())
 }
+
+#[test]
+fn the_text_read_at_once_and_what_it_decodes_to_are_both_held_while_a_child_is_out()
+-> Result<(), ModuleError> {
+    const TEXT_READ_AT_ONCE: u64 = 8192;
+    const MOST_IT_DECODES_TO: u64 = TEXT_READ_AT_ONCE / 2;
+    let reading = BoundedMemory::default();
+    let mut held = None;
+    pulled_within(
+        &reading,
+        prose_then_a_child(20_000),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |_, _, _| held = Some(reading.held()),
+    )?;
+    assert!(
+        held >= Some(TEXT_READ_AT_ONCE + MOST_IT_DECODES_TO),
+        "{held:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_object_cut_short_where_a_limit_ended_the_reading_names_that_limit_alone()
+-> Result<(), ModuleError> {
+    let mut object = ole1_object(b"Word\0", &[&[0xd0, 0xcf][..], &[0x41; 200]].concat());
+    object.truncate(object.len() - 100);
+    let rtf = format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}{}",
+        "{\\objdata ".repeat(4),
+        hex(&object)
+    );
+    let cut_by_the_end_of_the_file = pulled(rtf.clone(), &unbounded_room(), 4, &mut |_, _, _| {})?;
+    let cut_by_the_limit = pulled(rtf + "{x}", &unbounded_room(), 4, &mut |_, _, _| {})?;
+
+    assert_eq!(cut_by_the_end_of_the_file.children, [102]);
+    assert_eq!(
+        cut_by_the_end_of_the_file.reached,
+        [Reached::Silently(Limit::DamagedStructure)]
+    );
+    assert_eq!(cut_by_the_limit.children, [102]);
+    assert_eq!(
+        cut_by_the_limit.reached,
+        [Reached::Silently(Limit::RtfObjectDataDepth)]
+    );
+    Ok(())
+}

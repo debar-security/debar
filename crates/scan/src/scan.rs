@@ -514,6 +514,7 @@ struct MembersNotRead {
     listed: ChargedList<ListedMember>,
     starts_at: ChargedList<u64>,
     most: usize,
+    one_holds_something: bool,
     more_were_listed: bool,
     some_found_no_room: bool,
 }
@@ -524,26 +525,22 @@ impl MembersNotRead {
             listed: ChargedList::within(memory),
             starts_at: ChargedList::within(memory),
             most,
+            one_holds_something: false,
             more_were_listed: false,
             some_found_no_room: false,
         }
     }
 
     fn add(&mut self, member: ListedMember) {
+        self.one_holds_something |= !member.holds_nothing();
         if self.listed.len() >= self.most {
             self.more_were_listed = true;
-        } else if self.starts_at.room_for_one_more() && self.listed.pushed(member) {
-            self.some_found_no_room |= !self.starts_at.pushed(member.starts_at);
-        } else {
-            self.some_found_no_room = true;
+            return;
         }
-    }
-
-    fn hold_nothing(&self) -> bool {
-        self.listed
-            .as_slice()
-            .iter()
-            .all(ListedMember::holds_nothing)
+        let is_listed = self.starts_at.room_for_one_more()
+            && self.listed.pushed(member)
+            && self.starts_at.pushed(member.starts_at);
+        self.some_found_no_room |= !is_listed;
     }
 }
 
@@ -1485,7 +1482,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         if !unread_is_scanned {
-            if not_read.some_found_no_room || !not_read.hold_nothing() {
+            if not_read.one_holds_something {
                 self.damage_named_where_it_matters();
             }
             return Ok(());
