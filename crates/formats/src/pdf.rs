@@ -6,6 +6,7 @@ mod document_parts;
 #[cfg(test)]
 mod drawn_texts;
 mod encryption;
+mod encryption_settings;
 mod end;
 mod extraction;
 mod file_key;

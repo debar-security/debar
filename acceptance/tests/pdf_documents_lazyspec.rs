@@ -22,7 +22,8 @@ use sha2::{Digest as _, Sha256};
 mod encrypted_pdf;
 
 use encrypted_pdf::{
-    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, pdf_with_a_security_handler,
+    Ending, Handler, HandlerWritten, LastTrailer, Part, Stored, encrypted_pdf,
+    pdf_whose_security_handler_is_written, pdf_with_a_security_handler,
 };
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
@@ -603,12 +604,17 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
 
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
     saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
-    an_encryption_the_cross_reference_does_not_lead_to_is_told(
-        REQUIREMENT,
-        &directory,
-        &compiled.image,
-    );
-    an_encryption_other_programs_may_not_find_is_told(REQUIREMENT, &directory, &compiled.image);
+    an_encryption_programs_may_read_otherwise_is_told(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn an_encryption_programs_may_read_otherwise_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    an_encryption_the_cross_reference_does_not_lead_to_is_told(requirement, directory, image);
+    an_encryption_other_programs_may_not_find_is_told(requirement, directory, image);
+    settings_of_an_encryption_the_format_reads_otherwise_are_told(requirement, directory, image);
 }
 
 fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
@@ -800,6 +806,272 @@ fn an_encryption_other_programs_may_not_find_is_told(
         let case = format!("{requirement}: named {case}");
         finds_and_names(image, &input, &[], is_named, &case);
     }
+}
+
+const SETTINGS_READ_ALIKE: [(&str, Handler, &str, &str); 8] = [
+    (
+        "beside others",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/Contact (a \\(b\\)) /Kept [<< /Mine 5 0 R >> null -1.5] /V 4",
+    ),
+    (
+        "behind a comment",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "%of the format\n/V 4",
+    ),
+    (
+        "with the streams' filter for attached files",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 4 /EFF /StdCF",
+    ),
+    (
+        "with a second filter",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF << /Mine << /CFM /V2 >>",
+    ),
+    (
+        "without a filter of strings",
+        Handler::AesOfRevision4,
+        "/StrF /StdCF",
+        "",
+    ),
+    (
+        "without white space",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF /StrF",
+        "/StmF/StdCF/StrF",
+    ),
+    (
+        "with a number in other digits",
+        Handler::Rc4OfRevision3,
+        "/Length 128",
+        "/Length 0128",
+    ),
+    (
+        "with keys by reference that do not count",
+        Handler::AesOfRevision6,
+        "/Perms <",
+        "/Mine 5 0 R /Perms <",
+    ),
+];
+
+const SETTINGS_READ_OTHERWISE: [(&str, Handler, &str, &str); 27] = [
+    (
+        "a key with an escape",
+        Handler::AesOfRevision4,
+        "/StmF",
+        "/Stm#46",
+    ),
+    (
+        "a filter's name with an escape",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /St#64CF",
+    ),
+    (
+        "a method with an escape",
+        Handler::AesOfRevision4,
+        "/AESV2",
+        "/AES#562",
+    ),
+    (
+        "a key in a comment",
+        Handler::AesOfRevision4,
+        "/CF",
+        "%/StmF /Identity\n/CF",
+    ),
+    (
+        "a key in a string",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Contact (/StmF /Identity) /CF",
+    ),
+    (
+        "a key in another dictionary",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept << /StmF /Identity >> /CF",
+    ),
+    (
+        "a key as a value",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/SubFilter /StmF /Mine /Name /CF",
+    ),
+    (
+        "the start of a longer key",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/StmFs /Identity /CF",
+    ),
+    (
+        "a key given twice",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /StdCF /StmF /Identity",
+    ),
+    (
+        "a filter given twice",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF << /StdCF << /CFM /V2 >>",
+    ),
+    (
+        "a method given twice",
+        Handler::AesOfRevision4,
+        "/CFM /AESV2",
+        "/CFM /AESV2 /CFM /V2",
+    ),
+    (
+        "a filter by reference",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF 1 0 R",
+    ),
+    (
+        "permissions by reference",
+        Handler::Rc4OfRevision3,
+        "/P -4",
+        "/P -4 0 R",
+    ),
+    (
+        "the filters by reference",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF 1 0 R /Kept <<",
+    ),
+    (
+        "a line end of two bytes",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF\r\n/StdCF",
+    ),
+    (
+        "a byte only some programs take for white space",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF\0/StdCF",
+    ),
+    (
+        "another filter for attached files",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 4 /EFF /Identity",
+    ),
+    (
+        "a filter that is not there",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /Mine",
+    ),
+    (
+        "the filter of no cipher given one",
+        Handler::AesOfRevision4,
+        ">> >> /StmF /StdCF",
+        ">> /Identity << /CFM /AESV2 >> >> /StmF /Identity",
+    ),
+    (
+        "no method",
+        Handler::AesOfRevision4,
+        "/CFM /AESV2",
+        "/CFM /None",
+    ),
+    (
+        "the method of another version",
+        Handler::AesOfRevision6,
+        "/CFM /AESV3",
+        "/CFM /AESV2",
+    ),
+    (
+        "a version without filters",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 2",
+    ),
+    (
+        "a version with filters",
+        Handler::Rc4OfRevision3,
+        "/V 2",
+        "/V 4",
+    ),
+    (
+        "another handler",
+        Handler::Rc4OfRevision3,
+        "/Filter /Standard",
+        "/Filter /Mine /SubFilter /Standard",
+    ),
+    (
+        "an array closed as a dictionary",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept [ >> /CF",
+    ),
+    (
+        "a dictionary closed as an array",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/Kept << ] /StmF /StdCF /Kept [ >>",
+    ),
+    (
+        "a stray mark for a value",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept ) /CF",
+    ),
+];
+
+fn settings_of_an_encryption_the_format_reads_otherwise_are_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let read_alike = SETTINGS_READ_ALIKE.map(|case| (case, false));
+    let read_otherwise = SETTINGS_READ_OTHERWISE.map(|case| (case, true));
+    let written_in_their_own_way = read_alike.into_iter().chain(read_otherwise).map(
+        |((case, handler, from, to), is_named)| {
+            (case, handler, HandlerWritten::Changed(from, to), is_named)
+        },
+    );
+    let opened_to_two_keys = [Handler::AesOfRevision5, Handler::AesOfRevision6].map(|handler| {
+        let written = HandlerWritten::OpenedByAnEmptyOwnerPasswordToAnotherKey;
+        ("two keys", handler, written, true)
+    });
+    let as_usual =
+        EVERY_HANDLER.map(|handler| ("as usual", handler, HandlerWritten::AsUsual, false));
+    for (case, handler, written, is_named) in written_in_their_own_way
+        .chain(opened_to_two_keys)
+        .chain(as_usual)
+    {
+        let input = directory.join("settings-of-an-encryption.pdf");
+        write_file(&input, &pdf_holding_an_unfiltered_file(handler, written)).unwrap();
+        let case = format!("{requirement}: {handler:?} with {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
+        let verdict = native_verdict(image, &input).unwrap().verdict;
+        let expected = if is_named { "incomplete" } else { "clean" };
+        assert_eq!(verdict, expected, "{case}");
+    }
+}
+
+fn pdf_holding_an_unfiltered_file(handler: Handler, written: HandlerWritten<'_>) -> Vec<u8> {
+    let parts = [
+        Part::Plain(b"<< /Type /Catalog >>".as_slice()),
+        Part::Stream {
+            dictionary: "/Type /EmbeddedFile",
+            data: &text_holding(b"nothing to find", "a quiet file"),
+        },
+    ];
+    pdf_whose_security_handler_is_written(
+        handler,
+        written,
+        b"",
+        &parts,
+        Stored::Enciphered,
+        Ending::StartOfTheCrossReferenceAndEndOfFile,
+    )
 }
 
 fn quiet_encrypted_pdf(ending: Ending) -> Vec<u8> {

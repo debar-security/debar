@@ -157,7 +157,8 @@ fn open<'o>(
     document.stop_watching_for_an_encrypt_key();
     let mut opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
     if let Some(opened) = &mut opened_encryption {
-        opened.is_confirmed = header == 0
+        opened.is_confirmed = opened.is_confirmed
+            && header == 0
             && CrossReferences::of(&document).name_only_the_encryption_at(opened.handler_start)?;
     }
     document.take_failure()?;
