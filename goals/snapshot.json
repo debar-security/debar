@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T02:14:28Z",
+ "generatedAt": "2026-12-26T02:32:05Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -360,7 +360,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -980,7 +980,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -1137,7 +1137,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1194,7 +1194,7 @@
      "title": "Detect Windows programs by the hash of their import table",
      "url": "https://github.com/debar-security/debar/pull/1097",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "none",
       "review": "pending",
@@ -1218,7 +1218,7 @@
      "title": "Detect files by the hashes of OpenIOC documents",
      "url": "https://github.com/debar-security/debar/pull/1109",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "none",
       "review": "pending",
@@ -1276,7 +1276,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -1391,7 +1391,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -1412,7 +1412,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -1453,7 +1453,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -2969,7 +2969,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
