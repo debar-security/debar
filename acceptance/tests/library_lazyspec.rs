@@ -1636,6 +1636,41 @@ fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<
 }
 
 #[test]
+fn a_scan_paths_call_that_walk_exclude_leaves_no_file_ends_with_an_error() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "A scan_paths Call That walk.exclude Leaves No File Ends With An Error";
+    let (scratch, compiled) = image("library-no-file-left")?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let [left_out, kept] = ["left-out", "kept"].map(|name| scratch.join(name));
+    for directory in [&left_out, &kept] {
+        std::fs::create_dir(directory)?;
+        write_file(&directory.join("file"), DETECTED)?;
+    }
+    let scanner = Scanner::new(&opened_image, settings(&[("walk.exclude", "/left-out/")])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let walk_of =
+        |paths: Vec<PathBuf>| per_scan.scan_paths(paths, |_, _| Continue::Next, |_, _| {});
+
+    let nothing_left = walk_of(vec![left_out.clone()]);
+    assert!(
+        matches!(nothing_left, Err(PathsScanError::WalkExcludeLeftNoFile)),
+        "{REQUIREMENT}: {nothing_left:?}"
+    );
+    assert_eq!(
+        walk_of(vec![left_out.clone(), kept.clone()])?.walk_exclude_left_no_file_under,
+        [left_out],
+        "{REQUIREMENT}"
+    );
+    assert!(
+        walk_of(vec![kept])?
+            .walk_exclude_left_no_file_under
+            .is_empty(),
+        "{REQUIREMENT}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_following_a_link()
 -> Checked<()> {
     const REQUIREMENT: &str =
