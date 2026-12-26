@@ -898,6 +898,35 @@ fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
 }
 
 #[test]
+fn an_archive_a_pdf_attaches_is_judged_though_a_reading_of_it_ends_inside_the_end_record() {
+    let types = [FILE_TYPES, "0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n"].concat();
+    let archive = archive_of(&[second().whose(|member| {
+        member.local.method = 0;
+        member.local.real = member.local.compressed;
+    })]);
+    let attached = |stated: usize| {
+        let object = format!(
+            "%PDF-1.4\n1 0 obj\n<</Type/EmbeddedFile/Length {stated}/Desc (a streamendstream)>>stream\n\n"
+        );
+        [
+            object.as_bytes(),
+            &archive,
+            b"\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n",
+        ]
+        .concat()
+    };
+    let files: Vec<Vec<u8>> = (archive.len() - 24..=archive.len() + 1)
+        .map(attached)
+        .collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let named = named_with_types("zip-attached-to-a-pdf", &types, &files, EVERY_MATCH);
+    let silent: Vec<usize> = (0..named.len())
+        .filter(|index| named[*index].is_empty())
+        .collect();
+    assert!(silent.is_empty(), "{silent:?} of {named:#?}");
+}
+
+#[test]
 fn an_archive_whose_directory_is_wrong_about_one_member_is_named() {
     let listed = |change: fn(&mut AnyMember)| archive_of(&[first(), second().whose(change)]);
     let unmarked_and_listed_empty =

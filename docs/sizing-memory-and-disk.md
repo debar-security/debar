@@ -145,7 +145,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.scan-size`** stops the scan once the decoded objects scanned add up to it. Many members, or nesting, reach it first.
 - **`limits.depth`** stops nesting deeper than it.
 - **`limits.objects`** stops a scan once it has acted on that many objects.
-- **`limits.scan-work`** stops a scan that has spent its time.
+- **`limits.scan-work`** stops a scan that has spent its time. At the default of 300 s, scanning with the official databases, one 7z archive of Windows programs reaches it from about 200 MiB of unpacked programs compressed by PPMd, about 260 MiB by BCJ2, and about 250 MiB as 7-Zip packs programs by itself (LZMA2 behind the x86 filter). These sizes are projected from scans on either side of them; other programs and databases move them. What lies past that point is not matched: with nothing found, the file is reported `incomplete`, naming `scan-work`. A higher `limits.scan-work` scans more of it.
 - **`limits.all-programs-work`** ends the runs of signature programs for the rest of a scan, which goes on without them. Its work comes on top of `limits.scan-work`.
 - **`limits.decoded-solid-archive-size`** stops a solid folder that does not fit.
 - **`memory.picture-or-script`** leaves an oversized picture without a fingerprint.

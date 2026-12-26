@@ -27,6 +27,15 @@ who = "A Person <person@example.org>"
 criteria = "safe-to-deploy"
 version = "2.5.0"
 "#;
+const LOCKED: &str = r#"
+[[package]]
+name = "ring"
+version = "0.17.14"
+
+[[package]]
+name = "weezl"
+version = "0.1.10"
+"#;
 
 #[test]
 fn an_audit_and_an_exemption_that_say_why_pass() {
@@ -104,6 +113,30 @@ fn an_exemption_without_a_reason_is_refused() {
 }
 
 #[test]
+fn an_exemption_covers_no_version_but_its_own_even_where_the_change_is_audited() {
+    let audited_change = "[[audits.mozilla.audits.ring]]\ncriteria = \"safe-to-deploy\"\ndelta = \"0.17.14 -> 0.17.15\"\n";
+    let raised = LOCKED.replace("0.17.14", "0.17.15");
+    let both = format!("{LOCKED}\n[[package]]\nname = \"ring\"\nversion = \"0.17.15\"\n");
+    let refused = [AuditFinding::ExemptedAtAnotherVersion {
+        name: "ring".to_owned(),
+        locked: "0.17.15".to_owned(),
+    }];
+    let exempted_too =
+        format!("{EXEMPTED}[[exemptions.ring]]\nversion = \"0.17.15\"\nnotes = \"Decided.\"\n");
+    for (configuration, lock_file, expected) in [
+        (EXEMPTED, raised.as_str(), refused.as_slice()),
+        (EXEMPTED, both.as_str(), refused.as_slice()),
+        (exempted_too.as_str(), both.as_str(), &[]),
+    ] {
+        assert_eq!(
+            audit_findings(COVERED, configuration, audited_change, lock_file)
+                .unwrap_or_else(|error| panic!("{error}")),
+            expected
+        );
+    }
+}
+
+#[test]
 fn nothing_but_audits_and_exemptions_lets_a_crate_in() {
     for table in ["trusted", "wildcard-audits", "criteria"] {
         let audits = format!("{COVERED}\n[[{table}.syn]]\ncriteria = \"safe-to-deploy\"\n");
@@ -131,7 +164,8 @@ fn nothing_but_audits_and_exemptions_lets_a_crate_in() {
     ] {
         let imported = format!("{IMPORTED}\n{table}\n");
         assert_eq!(
-            audit_findings(COVERED, EXEMPTED, &imported).unwrap_or_else(|error| panic!("{error}")),
+            audit_findings(COVERED, EXEMPTED, &imported, LOCKED)
+                .unwrap_or_else(|error| panic!("{error}")),
             [not_allowed("supply-chain/imports.lock", named)]
         );
     }
@@ -158,7 +192,8 @@ fn an_organisation_nobody_agreed_on_is_refused() {
     assert_eq!(findings(COVERED, &translated), refused);
     let imported = IMPORTED.replace("mozilla", "example");
     assert_eq!(
-        audit_findings(COVERED, EXEMPTED, &imported).unwrap_or_else(|error| panic!("{error}")),
+        audit_findings(COVERED, EXEMPTED, &imported, LOCKED)
+            .unwrap_or_else(|error| panic!("{error}")),
         [AuditFinding::OrganisationNotTrusted {
             name: "example".to_owned()
         }]
@@ -167,13 +202,15 @@ fn an_organisation_nobody_agreed_on_is_refused() {
 
 #[test]
 fn a_file_that_is_not_toml_is_an_error() {
-    assert!(audit_findings("[", EXEMPTED, IMPORTED).is_err());
-    assert!(audit_findings(COVERED, "[", IMPORTED).is_err());
-    assert!(audit_findings(COVERED, EXEMPTED, "[").is_err());
+    assert!(audit_findings("[", EXEMPTED, IMPORTED, LOCKED).is_err());
+    assert!(audit_findings(COVERED, "[", IMPORTED, LOCKED).is_err());
+    assert!(audit_findings(COVERED, EXEMPTED, "[", LOCKED).is_err());
+    assert!(audit_findings(COVERED, EXEMPTED, IMPORTED, "[").is_err());
 }
 
 fn findings(audits: &str, configuration: &str) -> Vec<AuditFinding> {
-    audit_findings(audits, configuration, IMPORTED).unwrap_or_else(|error| panic!("{error}"))
+    audit_findings(audits, configuration, IMPORTED, LOCKED)
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn not_allowed(file: &'static str, table: &str) -> AuditFinding {
