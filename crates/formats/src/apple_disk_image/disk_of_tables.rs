@@ -142,8 +142,11 @@ impl DiskOfTables {
         let Some(_reading) = ReadingCharged::within(memory, self.state.most) else {
             return Ok(DiskSeen::NoRoom);
         };
-        let is_shown =
-            every_volume_is_shown_by_a_table(&Object::borrowed(&disk, image.work()), tables)?;
+        let is_shown = every_volume_is_shown_by_a_table(
+            &Object::borrowed(&disk, image.work()),
+            tables,
+            image.length(),
+        )?;
         disk.release_reading_state();
         Ok(if is_shown {
             DiskSeen::ShownByItsTables
