@@ -6,7 +6,7 @@ use debar_image::{
     DECLARED_LENGTH_PREFIX_BYTES, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
+use debar_platform::filesystem::{FileNotTrusted, read_file_no_other_user_may_write};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
@@ -166,6 +166,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
+            | Value::DatabaseNames(_)
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
@@ -226,6 +227,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -342,6 +344,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -384,6 +387,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::OwnDatabases, Value::Absent) => update.own_databases = None,
         (SettingId::MinimumVersions, Value::Versions(versions)) => {
             update.minimum_versions = versions;
+        }
+        (SettingId::OptionalDatabases, Value::DatabaseNames(names)) => {
+            update.optional_databases = names;
         }
         (SettingId::MaxAge, Value::Amount(amount)) => update.max_age = as_duration(amount),
         (SettingId::CompileMemory, Value::Amount(amount)) => {
@@ -429,6 +435,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -546,11 +553,20 @@ pub enum StepsNeeded {
 }
 
 #[derive(Debug)]
-pub struct UnreadableSettingsFile(BoundedReadError);
+pub struct UnreadableSettingsFile(FileNotTrusted);
 
 impl fmt::Display for UnreadableSettingsFile {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        self.0.fmt(formatter)?;
+        match self.0 {
+            FileNotTrusted::NotARegularFile { .. } => write!(
+                formatter,
+                ", so it is not read: write the settings to a file and name that file"
+            ),
+            FileNotTrusted::Unread(_)
+            | FileNotTrusted::OwnedByAnotherUser { .. }
+            | FileNotTrusted::WritableByOthers { .. } => Ok(()),
+        }
     }
 }
 
@@ -1056,9 +1072,10 @@ impl EffectiveSettings {
     }
 
     fn apply_settings_file(&mut self, path: &Path) -> Result<(), SettingsError> {
-        let contents = read_file_of_at_most(path, MOST_SETTINGS_FILE_BYTES).map_err(|error| {
-            SettingsError::SettingsFileUnreadable(UnreadableSettingsFile(error))
-        })?;
+        let contents =
+            read_file_no_other_user_may_write(path, MOST_SETTINGS_FILE_BYTES).map_err(|error| {
+                SettingsError::SettingsFileUnreadable(UnreadableSettingsFile(error))
+            })?;
         let not_toml = |reason: String| SettingsError::SettingsFileNotToml {
             path: path.to_path_buf(),
             reason,
@@ -1437,6 +1454,7 @@ impl EffectiveSettings {
             directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: Vec::new(),
             max_age: Some(Duration::from_millis(DEFAULT_MAX_AGE_MILLISECONDS)),
             compile_memory: DEFAULT_COMPILE_MEMORY,
             compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
@@ -1504,6 +1522,7 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::Path(_)
         | Value::Absent
         | Value::Versions(_)
+        | Value::DatabaseNames(_)
         | Value::Moment(_)
         | Value::ExcludedPaths(_) => None,
     }
@@ -1784,6 +1803,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
+            | Value::DatabaseNames(_)
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
@@ -1808,6 +1828,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -1912,6 +1933,7 @@ mod tests {
                 | Value::Absent
                 | Value::OfAnotherSetting
                 | Value::Versions(_)
+                | Value::DatabaseNames(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
                 | Value::ExcludedPaths(_) => continue,

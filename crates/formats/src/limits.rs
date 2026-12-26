@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Limit {
     ScanTime,
     LargestFile,
@@ -131,6 +131,7 @@ impl Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    InTheLinesAt { limit: Limit, place: u64 },
     CuttingShort(Limit),
     BeyondTheReference(Limit),
     ByTheReferenceAlone(Limit),

@@ -5,7 +5,7 @@ use acceptance::vba_project::{CacheNumbers, compressed, vba_project_stream_cachi
 use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -22,8 +22,8 @@ pub const FORMAT: Format = Format {
     holds_multiples_of: 1,
     names_what_it_holds: false,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::Unread,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        what_follows: WhatFollows::ReadWhereItStarts,
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
         pairs: &[],
     },

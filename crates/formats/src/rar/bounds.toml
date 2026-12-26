@@ -44,26 +44,6 @@ name = "MOST_SIZE_BYTES"
 format = "a RAR 5 compressed block states its size in one to three bytes"
 
 [[bound]]
-path = "crates/formats/src/rar/ppmd_model.rs"
-name = "LARGEST_FREQUENCY"
-format = "PPMd variant H rescales a context once a symbol's frequency passes 124"
-
-[[bound]]
-path = "crates/formats/src/rar/ppmd_model.rs"
-name = "LONGEST_SUFFIX_CHAIN"
-format = "PPMd variant H models orders up to 64, so a context has at most 64 suffixes above the root"
-
-[[bound]]
-path = "crates/formats/src/rar/ppmd_units.rs"
-name = "LARGEST_BLOCK_UNITS"
-format = "PPMd variant H's memory allocator hands out blocks of 1 to 128 units of 12 bytes"
-
-[[bound]]
-path = "crates/formats/src/rar/ppmd_units.rs"
-name = "LARGEST_INDEX"
-format = "PPMd variant H's memory allocator keeps 38 sizes of free block"
-
-[[bound]]
 path = "crates/formats/src/rar/rar_codes.rs"
 name = "LONGEST_CODE_BITS"
 format = "RAR 5 code lengths are four-bit values, so at most 15 bits"

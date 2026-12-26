@@ -166,39 +166,43 @@ fn extra_content_whose_places_do_not_fit_either_names_the_extra_size() {
 }
 
 #[test]
-fn a_limit_a_page_reaches_is_named_when_its_forms_do_not_fit_either() {
+fn a_script_cut_by_the_decoding_allowance_is_named_when_its_page_does_not_fit_either() {
     let words = "Word ".repeat(WORDS);
     let packed =
         "eval(function(p,a,c,k,e,d){return p}('0 1=2;',10,3,'var|x|hello'.split('|'),0,{}))";
-    let content = format!("<html>{words}<script>{packed}</script>planted <b>normalised</b> marker");
-    let defaults = ScanSettings::default().limits;
-    for (limits, limit) in [
-        (
-            Limits {
-                most_decoded_script_bytes: Some(2),
-                ..defaults
-            },
-            Limit::MostDecodedScriptBytes,
-        ),
-        (
-            Limits {
-                largest_page_without_tags: Some(1000),
-                ..defaults
-            },
-            Limit::LargestPageWithoutTags,
-        ),
+    let content = format!("<html>{words}<script>{packed}</script>");
+    let limits = Limits {
+        most_decoded_script_bytes: Some(2),
+        ..ScanSettings::default().limits
+    };
+    for most_extra_bytes_held in [MOST_EXTRA_BYTES_HELD, u64::MAX] {
+        let report = scanned_within(&content, most_extra_bytes_held, &limits);
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|event| event.limit == Limit::MostDecodedScriptBytes),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn no_size_setting_of_a_view_leaves_a_page_only_debar_finds_out() {
+    let words = "Word ".repeat(WORDS);
+    let limits = Limits {
+        largest_page_normalised: Some(1),
+        largest_page_without_tags: Some(1),
+        largest_text_normalised: Some(1),
+        ..ScanSettings::default().limits
+    };
+    for content in [
+        format!("<html>{words}planted <b>normalised</b> marker"),
+        "<html>planted <b>normalised</b> marker".to_owned(),
+        format!("{words}PLANTED \r\n normalised  MARKER"),
     ] {
-        for most_extra_bytes_held in [MOST_EXTRA_BYTES_HELD, u64::MAX] {
-            let report = scanned_within(&content, most_extra_bytes_held, &limits);
-            assert!(
-                report.limits.iter().any(|event| event.limit == limit),
-                "{report:?}"
-            );
-            assert_eq!(
-                finds_the_marker(&report),
-                limit != Limit::LargestPageWithoutTags,
-                "{report:?}"
-            );
-        }
+        let report = scanned_within(&content, MOST_EXTRA_BYTES_HELD, &limits);
+        assert!(finds_the_marker(&report), "{report:?}");
+        assert!(report.limits.is_empty(), "{report:?}");
     }
 }

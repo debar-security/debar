@@ -58,6 +58,10 @@ impl<T: Ordered> Default for KeptInOrder<T> {
 }
 
 impl<T: Ordered> KeptInOrder<T> {
+    pub(crate) fn make_room_to_append(&mut self, items: usize) {
+        self.appended.reserve(items);
+    }
+
     #[inline]
     pub(crate) fn append(&mut self, last: T) {
         self.appended.push_back(last);

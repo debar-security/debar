@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
 #[allow(dead_code)]
-#[path = "../../../crates/formats/src/rar/ppmd_units.rs"]
+#[path = "../../../crates/formats/src/ppmd_units.rs"]
 mod ppmd_units;
 
 #[allow(dead_code)]
-#[path = "../../../crates/formats/src/rar/ppmd_model.rs"]
+#[path = "../../../crates/formats/src/ppmd_model.rs"]
 mod ppmd_model;
 
 use ppmd_model::{BINARY_SCALE, Choice, PpmdModel, StateRecord, SymbolCoding, UnmaskedStates};
@@ -281,7 +281,11 @@ impl SymbolCoding for Encoding {
     }
 
     fn among_the_unmasked(&mut self, unmasked: &UnmaskedStates<'_>) -> Result<Choice, Stop> {
-        Ok(self.among(unmasked.each(), unmasked.total))
+        let choices = unmasked.states.iter().map(|state| {
+            let frequency = state[1] & unmasked.mask[usize::from(state[0])];
+            (state[0], u32::from(frequency))
+        });
+        Ok(self.among(choices, unmasked.total))
     }
 
     fn after_an_escape(&mut self) -> Result<(), Stop> {

@@ -1,7 +1,9 @@
 use debar_platform::spill::PAGE_BYTES;
 
 use super::MOST_PARTS_CHARGED_AT_ONCE;
-use super::instructions::{PARTS_OF_A_UNIT, parts_for_instructions};
+use super::instructions::{
+    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, PARTS_OF_A_UNIT, parts_for_instructions,
+};
 
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
@@ -15,6 +17,10 @@ const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS: u64 = 16;
+const PARTS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS: u64 =
+    INSTRUCTIONS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS * PARTS_OF_A_UNIT
+        / INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 pub const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
@@ -58,6 +64,7 @@ pub enum ByteWork {
     ReadAsCommentText,
     ConvertedAgain,
     Searched,
+    PassedBetweenPdfFilters,
 }
 
 impl ByteWork {
@@ -79,7 +86,8 @@ impl ByteWork {
             | Self::HashedByBlake2sp
             | Self::ReadAsCommentText
             | Self::ConvertedAgain
-            | Self::Searched => parts,
+            | Self::Searched
+            | Self::PassedBetweenPdfFilters => parts,
         }
     }
 
@@ -97,6 +105,7 @@ impl ByteWork {
             }
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
+            Self::PassedBetweenPdfFilters => PARTS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS,
         }
     }
 }

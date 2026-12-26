@@ -1281,10 +1281,6 @@ fn work_reading_a_stream_of_unremembered_chains_is_linear(mini_units: usize) -> 
             "{} units for {mini_units} mini sectors within {reading_memory} bytes",
             walked.work_spent
         );
-        eprintln!(
-            "{mini_units} mini sectors within {reading_memory} bytes: {} units",
-            walked.work_spent
-        );
     }
     Ok(())
 }

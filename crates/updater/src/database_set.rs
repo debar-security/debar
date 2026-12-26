@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS};
+use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS, mirrored_databases};
 
 use crate::UpdateSettings;
 use crate::generations::Generation;
@@ -121,7 +121,25 @@ impl DatabaseSet {
         if kept.is_empty() && taken.is_empty() {
             return Err(UpdateError::NoDatabases);
         }
-        Ok(Self { kept, taken })
+        let set = Self { kept, taken };
+        set.refuse_without_a_required_database(settings)?;
+        Ok(set)
+    }
+
+    fn refuse_without_a_required_database(
+        &self,
+        settings: &UpdateSettings,
+    ) -> Result<(), UpdateError> {
+        let records = self.records();
+        let missing: Vec<&'static str> = mirrored_databases()
+            .filter(|database| !records.iter().any(|record| record.name == *database))
+            .filter(|database| !may_be_absent(database, settings))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(UpdateError::MissingDatabases { missing })
+        }
     }
 
     pub(crate) fn takes_anything(&self) -> bool {
@@ -146,6 +164,13 @@ impl DatabaseSet {
         records.sort_by(|left, right| left.name.cmp(&right.name));
         records
     }
+}
+
+pub(crate) fn may_be_absent(database: &str, settings: &UpdateSettings) -> bool {
+    settings
+        .optional_databases
+        .iter()
+        .any(|name| name == database)
 }
 
 fn refuse_unless_the_format_lists(record: &DatabaseRecord) -> Result<(), UpdateError> {
@@ -243,6 +268,7 @@ mod tests {
             directory: "/nowhere".into(),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: vec!["bytecode".to_owned()],
             max_age: None,
             compile_memory: 0,
             compile_time: std::time::Duration::ZERO,
@@ -288,6 +314,35 @@ mod tests {
             refused,
             Err(UpdateError::NotAListedDatabase { database }) if database == "safebrowsing"
         ));
+    }
+
+    #[test]
+    fn a_set_lacking_any_one_database_is_refused_unless_its_very_name_is_optional() {
+        for missing in ["bytecode", "daily", "main"] {
+            let set_with = |optional: &str| {
+                DatabaseSet::from_current_and_taken(
+                    None,
+                    ["bytecode", "daily", "main"]
+                        .into_iter()
+                        .filter(|name| *name != missing)
+                        .map(|name| offered(name, 99_999))
+                        .collect(),
+                    &MinimumVersions::from_settings(&[]),
+                    &UpdateSettings {
+                        optional_databases: vec![optional.to_owned()],
+                        ..settings()
+                    },
+                )
+            };
+            assert!(set_with(missing).is_ok(), "{missing}");
+            assert!(
+                matches!(
+                    set_with(&missing.to_uppercase()),
+                    Err(UpdateError::MissingDatabases { missing: named }) if named == [missing]
+                ),
+                "{missing}"
+            );
+        }
     }
 
     #[test]

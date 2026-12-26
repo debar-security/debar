@@ -6,10 +6,12 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch};
+use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
 use crate::signature_program::ExecutableFacts;
@@ -159,8 +161,16 @@ pub enum ToldInSeveralWays {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
-    pub part_waiting_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
+    pub part_waiting_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
+    pub bytes_in_no_member: JudgedBytesInNoMember<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub struct JudgedBytesInNoMember<'a> {
+    pub memory: &'a BoundedMemory,
+    pub each: &'a dyn Fn(ObjectWindow) -> AfterTheWindow,
+    pub not_learned: &'a dyn Fn(),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +371,10 @@ pub enum PartRole {
     Child {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
+    },
+    OwnBytesOnlyBeyondTheReference,
+    ChildAnotherPartOpensAs {
+        format: ObjectKind,
     },
     ReadingOfOtherParts {
         kind: Option<ObjectKind>,

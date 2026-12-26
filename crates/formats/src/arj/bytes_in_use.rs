@@ -26,7 +26,7 @@ pub fn bytes_in_use(
                 None,
                 None,
             ],
-            Stands::TheEnd => [None; 3],
+            Stands::TheEnd { .. } => [None; 3],
         };
         for window in windows.into_iter().flatten() {
             if window.length > 0 && each(window) == AfterTheWindow::Stop {

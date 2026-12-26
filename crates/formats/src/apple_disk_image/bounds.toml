@@ -122,3 +122,8 @@ security = "each element's prefix is looked for among those declared, so a setti
 path = "crates/formats/src/apple_disk_image/partition_recognised.rs"
 name = "BYTES_A_MAP_LIES_WITHIN"
 security = "a larger partition that starts as a partition map can hold a volume behind it, so a setting past it would let that volume go without a name; it is also all that is read into memory to tell a map"
+
+[[bound]]
+path = "crates/formats/src/apple_disk_image/volumes_of_the_disk.rs"
+name = "MOST_ENTRIES_FOR_EACH_BYTE_OF_THE_IMAGE"
+security = "an image of a few kilobytes can state partition tables of billions of entries, so a setting would let a scanned file set the work of a look that opens nothing; past it the tables are not taken to show every volume, and the disk is scanned as a whole as well, so nothing goes unread"

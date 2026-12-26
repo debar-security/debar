@@ -34,6 +34,12 @@ impl History {
         self.handed_out = self.window.len();
     }
 
+    pub fn start_again(&mut self) {
+        self.window.clear();
+        self.handed_out = 0;
+        self.produced = 0;
+    }
+
     pub fn reachable(&self) -> u64 {
         self.reachable_after(self.produced)
     }

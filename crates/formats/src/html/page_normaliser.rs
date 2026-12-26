@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use debar_matching::{LinkFoundIn, PageStep};
 
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
@@ -333,6 +333,7 @@ impl Tag {
 #[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
+    content: ContentBeingScanned,
     state: State,
     element: Element,
     space_written: bool,
@@ -369,9 +370,14 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(references: CharacterReferences, work: &ViewWork) -> Self {
+    pub fn new(
+        references: CharacterReferences,
+        content: ContentBeingScanned,
+        work: &ViewWork,
+    ) -> Self {
         Self {
             references,
+            content,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -995,7 +1001,9 @@ impl PageNormaliser {
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
-                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart {
+                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
+                    && self.content == ContentBeingScanned::Required
+                {
                     self.stopped_at_a_style_end = true;
                 }
                 self.element = Element::None;

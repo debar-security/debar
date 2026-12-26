@@ -30,6 +30,9 @@ pub fn states_its_header_where_the_last_entry_is(
     if !is_marked_in(disk)? || !states_a_kernel_that_ends_with(disk)? {
         return Ok(false);
     }
+    if last.first == 0 {
+        return Ok(true);
+    }
     let seems_to_start_at = last.first.saturating_mul(SECTOR_BYTES);
     match disk.onward_from(seems_to_start_at) {
         Some(there) => Ok(!a_disk_is_marked_in(&there)?),
@@ -69,19 +72,31 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes as _;
 
+    use crate::facts::PartitionTable;
     use crate::object::Object;
     use crate::partition_tables::boot_record::BootRecord;
+    use crate::partition_tables::tables_marked_and_not_left_by_a_switch;
 
     const ENTRIES_AT: usize = 446;
     const ENTRY_BYTES: usize = 16;
     const LAST_ENTRY_AT: usize = ENTRIES_AT + 3 * ENTRY_BYTES;
     const KERNEL_BYTES: usize = 35 << 20;
+    const FIRST_SECTOR_LISTED: usize = 32;
+    const SECTORS_LISTED: usize = 0xffff;
     const SETUP_SECTORS: usize = 27;
     const EIGHT_SECTORS_FROM_THE_SECOND: &[u8] = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
 
+    const A_CHAIN_OF_NO_SECTORS: &[u8] = b"\0\0\x01\0\x05\0\x01\0\x08\0\0\0\0\0\0\0";
+    const SECTIONS_OF_A_PROGRAM: &[u8] =
+        b"\0\x38\0\0\x80\xd9\x6c\0\0\x38\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x20\0\x50\x60\0\0\0\0";
+
     fn kernel(parts: &[(usize, &[u8])]) -> Vec<u8> {
-        let code_length = u32::try_from((KERNEL_BYTES - (SETUP_SECTORS + 1) * 512) / 16).unwrap();
-        let mut bytes = vec![0u8; KERNEL_BYTES];
+        kernel_of(KERNEL_BYTES, parts)
+    }
+
+    fn kernel_of(length: usize, parts: &[(usize, &[u8])]) -> Vec<u8> {
+        let code_length = u32::try_from((length - (SETUP_SECTORS + 1) * 512) / 16).unwrap();
+        let mut bytes = vec![0u8; length];
         let header: [(usize, &[u8]); 5] = [
             (LAST_ENTRY_AT, &[0, 0xff, 0xff, 27, 1, 0]),
             (LAST_ENTRY_AT + 6, &code_length.to_le_bytes()),
@@ -108,6 +123,62 @@ mod tests {
     #[test]
     fn a_linux_kernels_header_is_no_partition_table() {
         assert!(is_taken_for_a_kernel(kernel(&[])));
+    }
+
+    fn is_named_as_a_boot_record(bytes: Vec<u8>) -> bool {
+        let disk = Object::held(bytes, WorkMeter::unlimited());
+        let named = tables_marked_and_not_left_by_a_switch(&disk, &[]).unwrap();
+        named.contains(&PartitionTable::BootRecord)
+    }
+
+    #[test]
+    fn a_kernel_too_short_for_the_partition_its_header_seems_to_list_is_not_named() {
+        for length in [300 << 10, 1 << 20, 7 << 20, 32 << 20] {
+            for before in [&[][..], SECTIONS_OF_A_PROGRAM] {
+                let bytes = kernel_of(length, &[(ENTRIES_AT, before)]);
+                assert!(!is_named_as_a_boot_record(bytes), "{length} {before:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kernel_that_holds_most_of_the_partition_its_header_seems_to_list_is_taken_for_a_kernel() {
+        let bytes = kernel_of(32 << 20, &[(ENTRIES_AT, SECTIONS_OF_A_PROGRAM)]);
+        assert!(is_taken_for_a_kernel(bytes));
+    }
+
+    #[test]
+    fn a_kernels_header_is_named_from_the_length_that_holds_the_whole_partition_it_lists() {
+        let sections = &[(ENTRIES_AT, SECTIONS_OF_A_PROGRAM)];
+        let holds_it_all = (FIRST_SECTOR_LISTED + SECTORS_LISTED) * 512;
+        assert!(is_named_as_a_boot_record(kernel_of(holds_it_all, sections)));
+        assert!(!is_named_as_a_boot_record(kernel_of(
+            holds_it_all - 16,
+            sections
+        )));
+    }
+
+    #[test]
+    fn a_kernels_header_that_lists_a_partition_on_the_disk_is_named_beside_entries_of_no_sectors() {
+        assert!(is_named_as_a_boot_record(kernel(&[])));
+        let bytes = kernel(&[(ENTRIES_AT, SECTIONS_OF_A_PROGRAM)]);
+        assert!(is_named_as_a_boot_record(bytes));
+    }
+
+    #[test]
+    fn an_entry_with_sectors_or_a_chain_before_a_kernels_header_is_named() {
+        for at in (0..3).map(|entry| ENTRIES_AT + entry * ENTRY_BYTES) {
+            for entry in [EIGHT_SECTORS_FROM_THE_SECOND, A_CHAIN_OF_NO_SECTORS] {
+                let bytes = kernel_of(7 << 20, &[(at, entry)]);
+                assert!(is_named_as_a_boot_record(bytes), "{at} {entry:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kernels_header_with_its_mark_the_other_way_round_is_named() {
+        let bytes = kernel_of(7 << 20, &[(510, &[0xaa, 0x55])]);
+        assert!(is_named_as_a_boot_record(bytes));
     }
 
     #[test]

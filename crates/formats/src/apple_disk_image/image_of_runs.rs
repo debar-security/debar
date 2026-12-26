@@ -27,6 +27,12 @@ const BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK: u64 = 4;
 const ZLIB_STATE_BYTES: u64 = 48 * 1024;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
 const BYTES_PASSED_OVER_FOR_A_UNIT: u64 = 8;
+const RUN_BEING_READ: usize = 1;
+const RUN_BEING_DECODED: usize = 1;
+
+const fn runs_kept_beside(others: usize) -> usize {
+    MOST_RUNS_KEPT.saturating_sub(others)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
@@ -75,6 +81,49 @@ struct Reading<'o> {
     index: usize,
     at: u64,
     decoder: RunDecoder<'o>,
+    recent: RecentBytes,
+}
+
+#[derive(Default)]
+struct RecentBytes {
+    bytes: Vec<u8>,
+}
+
+impl RecentBytes {
+    fn follow_with(&mut self, decoded: &[u8]) {
+        let most = usize::try_from(LARGEST_RUN_KEPT).unwrap_or(usize::MAX);
+        let recent = decoded
+            .get(decoded.len().saturating_sub(most)..)
+            .unwrap_or_default();
+        if self.bytes.len().saturating_add(recent.len()) > most {
+            let still_kept = (most / 2).min(most.saturating_sub(recent.len()));
+            self.bytes
+                .drain(..self.bytes.len().saturating_sub(still_kept));
+        }
+        let length = self.bytes.len().saturating_add(recent.len());
+        if length > self.bytes.capacity() {
+            let capacity = length
+                .max(self.bytes.capacity().saturating_mul(2))
+                .min(most);
+            self.bytes
+                .reserve_exact(capacity.saturating_sub(self.bytes.len()));
+        }
+        self.bytes.extend_from_slice(recent);
+    }
+
+    fn copy_the_last(&self, back: u64, into: &mut [u8]) -> usize {
+        let from = usize::try_from(back)
+            .ok()
+            .and_then(|back| self.bytes.len().checked_sub(back));
+        let held = from
+            .and_then(|from| self.bytes.get(from..))
+            .unwrap_or_default();
+        let copied = held.len().min(into.len());
+        if let (Some(to), Some(from)) = (into.get_mut(..copied), held.get(..copied)) {
+            to.copy_from_slice(from);
+        }
+        copied
+    }
 }
 
 struct RunKept {
@@ -333,22 +382,33 @@ impl<'o> ImageOfRuns<'o> {
         let mut reading = self.reading.borrow_mut();
         let goes_on = reading
             .as_ref()
-            .is_some_and(|reading| reading.index == index && reading.at <= within);
+            .is_some_and(|reading| reading.index == index && reading.recent_from() <= within);
         if !goes_on {
             let starts_again = reading.take().is_some_and(|reading| reading.index == index);
             if starts_again {
                 self.charge_a_decoder_started_again(&placed.run)?;
             }
+            self.kept
+                .borrow_mut()
+                .truncate(runs_kept_beside(RUN_BEING_READ));
             *reading = self.decoder_of(&placed.run).map(|decoder| Reading {
                 index,
                 at: 0,
                 decoder,
+                recent: RecentBytes::default(),
             });
         }
         let Some(reading) = reading.as_mut() else {
             into.fill(0);
             return Ok(());
         };
+        let held = reading
+            .recent
+            .copy_the_last(reading.at.saturating_sub(within), into);
+        let into = into.get_mut(held..).unwrap_or_default();
+        if into.is_empty() {
+            return Ok(());
+        }
         let mut passed_over = Vec::new();
         while reading.at < within {
             let left = usize::try_from(within.saturating_sub(reading.at))
@@ -361,11 +421,11 @@ impl<'o> ImageOfRuns<'o> {
                     .length()
                     .div_ceil(BYTES_PASSED_OVER_FOR_A_UNIT),
             )?;
-            if !reading.goes_on_into(&mut passed_over)? {
+            if !reading.goes_on_remembering(&mut passed_over)? {
                 break;
             }
         }
-        reading.goes_on_into(into)?;
+        reading.goes_on_remembering(into)?;
         Ok(())
     }
 }
@@ -391,7 +451,10 @@ impl ImageOfRuns<'_> {
         let run = if let Some(place) = kept.iter().position(|kept| kept.index == index) {
             kept.remove(place)
         } else {
-            kept.truncate(MOST_RUNS_KEPT.saturating_sub(1));
+            let being_read = usize::from(self.reading.borrow().is_some());
+            kept.truncate(runs_kept_beside(
+                being_read.saturating_add(RUN_BEING_DECODED),
+            ));
             RunKept {
                 index,
                 bytes: self.decoded_whole(placed)?,
@@ -414,6 +477,7 @@ impl ImageOfRuns<'_> {
                 index: 0,
                 at: 0,
                 decoder,
+                recent: RecentBytes::default(),
             };
             reading.goes_on_into(&mut bytes)?;
         }
@@ -422,6 +486,20 @@ impl ImageOfRuns<'_> {
 }
 
 impl Reading<'_> {
+    fn recent_from(&self) -> u64 {
+        self.at
+            .saturating_sub(self.recent.bytes.as_slice().length())
+    }
+
+    fn goes_on_remembering(&mut self, into: &mut [u8]) -> Result<bool, InputError> {
+        let began_at = self.at;
+        let is_full = self.goes_on_into(into)?;
+        let written = usize::try_from(self.at.saturating_sub(began_at)).unwrap_or(usize::MAX);
+        self.recent
+            .follow_with(into.get(..written).unwrap_or_default());
+        Ok(is_full)
+    }
+
     fn goes_on_into(&mut self, into: &mut [u8]) -> Result<bool, InputError> {
         let mut written = 0usize;
         while written < into.len() {
@@ -592,14 +670,99 @@ mod tests {
             )],
             &work,
         );
+        let past_what_is_kept = LARGEST_RUN_KEPT + SECTOR_BYTES - 100;
         let before = work.spent();
-        for _ in 0..50 {
-            image.read_at(200, &mut [0u8; 100]).unwrap();
+        for _ in 0..5 {
             image.read_at(0, &mut [0u8; 100]).unwrap();
+            image.read_at(past_what_is_kept, &mut [0u8; 100]).unwrap();
         }
-        let decoded_each_time = 300;
+        let decoded_each_time = LARGEST_RUN_KEPT / 128;
         let made_ready = ADC_STATE_BYTES / 256;
-        assert!(work.spent() - before > 49 * (decoded_each_time + made_ready));
+        assert!(work.spent() - before > 5 * (decoded_each_time + made_ready));
+    }
+
+    #[test]
+    fn reads_back_in_a_run_too_large_to_keep_are_answered_from_its_recent_bytes() {
+        let sectors = 4 * LARGEST_RUN_KEPT / SECTOR_BYTES;
+        let expected = contents(sectors);
+        let work = WorkMeter::unlimited();
+        let image = zlib_run(sectors, &work);
+        let decoded_once = {
+            let once = WorkMeter::unlimited();
+            let mut whole = vec![0u8; expected.len()];
+            zlib_run(sectors, &once).read_at(0, &mut whole).unwrap();
+            assert!(whole == expected);
+            once.spent()
+        };
+        let back = LARGEST_RUN_KEPT / 2;
+        let step = 70_001;
+        let mut read = [0u8; 300];
+        let mut at = 0;
+        while at + 300 <= sectors * SECTOR_BYTES {
+            for start in [at, at.saturating_sub(back), at.saturating_sub(1)] {
+                image.read_at(start, &mut read).unwrap();
+                let start = usize::try_from(start).unwrap();
+                assert!(read == expected[start..start + read.len()], "at {start}");
+            }
+            at += step;
+        }
+        assert!(work.spent() < 2 * decoded_once, "{} units", work.spent());
+    }
+
+    fn recent(image: &ImageOfRuns<'_>) -> (u64, u64) {
+        let reading = image.reading.borrow();
+        let reading = reading.as_ref().unwrap();
+        (reading.recent_from(), reading.at)
+    }
+
+    #[test]
+    fn the_recent_bytes_of_a_run_never_outgrow_the_largest_run_kept() {
+        let sectors = 5 * SECTORS_KEPT;
+        let image = zlib_run(sectors, &WorkMeter::unlimited());
+        for at in (0..sectors * SECTOR_BYTES).step_by(300_000) {
+            image.read_at(at, &mut [0u8; 100]).unwrap();
+            let (from, to) = recent(&image);
+            assert!((1..=LARGEST_RUN_KEPT).contains(&(to - from)), "at {at}");
+        }
+    }
+
+    #[test]
+    fn a_read_from_just_before_the_recent_bytes_decodes_the_run_again() {
+        let sectors = 4 * SECTORS_KEPT;
+        let expected = contents(sectors);
+        for before in [0, 1, 2] {
+            let image = zlib_run(sectors, &WorkMeter::unlimited());
+            image
+                .read_at(3 * LARGEST_RUN_KEPT, &mut [0u8; 100])
+                .unwrap();
+            let (from, _) = recent(&image);
+            assert!(from > before);
+            let start = from - before;
+            let mut read = [0u8; 100];
+            image.read_at(start, &mut read).unwrap();
+            let start = usize::try_from(start).unwrap();
+            assert!(read == expected[start..start + 100], "{before} before");
+        }
+    }
+
+    #[test]
+    fn fewer_runs_are_kept_beside_one_that_is_being_read() {
+        let [small, large] = [4, SECTORS_KEPT + 1].map(|sectors| {
+            (
+                Holding::Zlib,
+                sectors * SECTOR_BYTES,
+                zlib(&contents(sectors)),
+            )
+        });
+        let lengths = [small.1, small.1, large.1, small.1];
+        let runs = vec![small.clone(), small.clone(), large, small];
+        let image = image_of(runs, &WorkMeter::unlimited());
+        let mut starts_at = 0;
+        for (length, kept) in lengths.into_iter().zip([1, 2, 1, 1]) {
+            image.read_at(starts_at, &mut [0u8; 100]).unwrap();
+            assert_eq!(image.kept.borrow().len(), kept, "after {starts_at}");
+            starts_at += length;
+        }
     }
 
     #[test]

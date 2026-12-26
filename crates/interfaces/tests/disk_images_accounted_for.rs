@@ -348,3 +348,72 @@ fn bytes_only_a_table_the_list_lost_names_are_named() {
     without_the_last[end + 2..end + 6].copy_from_slice(b"date");
     assert!(names_bytes_not_accounted_for(&scanned(&without_the_last)));
 }
+
+const APPLE_MAP_ENTRY_OF_A_MAP_WITHOUT_AN_END: &[u8] = b"PM\0\0\xff\xff\xff\xff";
+const GUID_HEADER_OF_A_TABLE_WITHOUT_AN_END: &[u8] = b"EFI PART";
+const MOST_UNITS_FOR_EACH_BYTE_OF_AN_IMAGE: u64 = 48;
+
+fn units_spent_on_a_disk_starting_with(
+    start: &[u8],
+    sectors_of_the_start: usize,
+    sectors_of_the_disk: usize,
+) -> (u64, u64) {
+    let mut start = start.to_vec();
+    start.resize(sectors_of_the_start * SECTOR, 0);
+    let tables = Partition::named("tables")
+        .followed_by(Holding::Stored, sectors_of_the_start, start)
+        .terminated();
+    let free = Partition::named("free")
+        .followed_by(
+            Holding::Zeros,
+            sectors_of_the_disk - sectors_of_the_start,
+            Vec::new(),
+        )
+        .terminated();
+    let file = written(&DiskImage::of(vec![tables, free]));
+    let bytes = u64::try_from(file.len()).unwrap();
+    (scanned(&file).report.work_spent, bytes)
+}
+
+#[test]
+fn partition_tables_without_an_end_are_read_within_the_bytes_of_the_image_however_large_its_disk() {
+    let mut guid_table = [&[0u8; SECTOR][..], GUID_HEADER_OF_A_TABLE_WITHOUT_AN_END].concat();
+    guid_table.resize(SECTOR + 72, 0);
+    guid_table.extend(2u64.to_le_bytes());
+    guid_table.extend(u32::MAX.to_le_bytes());
+    guid_table.extend(128u32.to_le_bytes());
+    let map = APPLE_MAP_ENTRY_OF_A_MAP_WITHOUT_AN_END;
+    let behind = |first_sector: &[u8]| {
+        let mut disk = first_sector.to_vec();
+        disk.resize(SECTOR, 0);
+        [&disk[..], map].concat()
+    };
+    for (case, start) in [
+        ("a map where the disk starts", map.to_vec()),
+        ("a map in its place", behind(b"")),
+        ("a map in blocks of no byte", behind(b"ER\0\0")),
+        ("a map in blocks of one byte", behind(b"ER\0\x01")),
+        ("a map in blocks of 513 bytes", behind(b"ER\x02\x01")),
+        ("a GUID partition table", guid_table),
+    ] {
+        for sectors_of_the_start in [8, 16, 32, 64] {
+            for doubled in [24, 25, 26, 32, 40] {
+                let sectors_of_the_disk = 1 << doubled;
+                let spent_on = |start: &[u8]| {
+                    units_spent_on_a_disk_starting_with(
+                        start,
+                        sectors_of_the_start,
+                        sectors_of_the_disk,
+                    )
+                };
+                let (without_a_table, _) = spent_on(b"");
+                let (spent, bytes) = spent_on(&start);
+                let for_the_table = spent.saturating_sub(without_a_table);
+                assert!(
+                    for_the_table <= bytes * MOST_UNITS_FOR_EACH_BYTE_OF_AN_IMAGE,
+                    "{case}, {bytes} bytes, 2^{doubled} sectors: {for_the_table} units"
+                );
+            }
+        }
+    }
+}

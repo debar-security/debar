@@ -47,7 +47,7 @@ pub fn account_for_a_folder_no_file_leads_to(
             source,
             Reading::First,
             context.decoder_memory(),
-        )?
+        )
         .accounting_for_its_end_through(Some(archive));
         while bytes.pull(&mut Vec::new())? {}
         if bytes.ending() != Ending::HistoryOutgrown {

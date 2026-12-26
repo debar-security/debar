@@ -26,7 +26,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - Deflate data is corrupt where zlib refuses it, such as at a copy from before the start of the member or at a block with no code to end it. Data that only ends early is scanned as any member's.
 - What a member compressed with deflate64, bzip2 or implode decodes to before its damage is extra content no comparison has proved (`specs/extra-content.lazyspec.md`), so only `debar comparison-report --unproved-extra-content` scans it.
 - The member's damage is named whether or not what came before it is scanned.
-- Nothing is scanned of such a member flagged as encrypted, or of one stored in fewer bytes than its size.
+- Nothing is scanned of such a member flagged as encrypted, or of a stored member, one not compressed, that holds fewer bytes than its size.
 - A member found in an OLE2 document's raw bytes with its data split, because the sectors of the stream holding it lie out of order, is not decoded again when that stream's own scan scanned it.
 - `debar comparison-report` scans none of it, unless it is given `--unproved-extra-content`.
 
@@ -82,7 +82,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 ## A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It
 
-- An archive with nothing detected is `incomplete`, never `clean`, when between its first byte and its end record it holds bytes that no scanned member was read from, that are no header, record or descriptor of its own, and that nothing else names. They name `bytes-in-use` with the cause `not-accounted-for`: data left in a member after its compressed stream ends, data between members, a member whose header is damaged and that the directory does not list, and data of a member said to hold none.
+- An archive with nothing detected is `incomplete`, never `clean`, when between its first byte and its end record it holds bytes that no scanned member was read from, that are no header, record or descriptor of its own, and that nothing else names. They name `bytes-in-use` with the cause `not-accounted-for`: data left in a member after its compressed stream ends, data between members, a member whose header is damaged and that the directory does not list, and data of a member said to hold none. This holds as well for an archive that stands behind other bytes, such as a program's, from its first listed member to its directory.
 - An archive whose local header and directory disagree about a member's name, encryption, method or sizes names `damaged-structure`. Sizes kept in ZIP64 fields of the directory are compared as any others, and names that differ only in `/` and `\` agree.
 - So does one that is not settled. An archive is settled when each end record in it that leads to a directory leads to one whole directory, its start, its length, its count and every ZIP64 end record agreeing, and one that tells of its directory in ZIP64 records leading to them and to that directory, and each member that directory lists lies where it says and is read with what it says. A member listed inside the data of another names `damaged-structure` too, and both are scanned. Members only the directory tells of are scanned as "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode" says.
 - ZIP64 records count as told of where any program would follow them: a locator up to 64 bytes further back than its place, records whose marks are lost and whose lengths join up, and a ZIP64 end record without a locator that leads to a directory. An archive with such records is not settled, whatever its end record says.
@@ -90,7 +90,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - An end record in compressed data that is no such copy, as where the compression's own blocks cut a carried archive's end record, is passed over too where no member of the name it lists lies at any place it tells of, if the archive ends in an end record whose directory lies where it says.
 - An archive whose first header a program may pass over names `damaged-structure`, with an end record or without: one whose name goes on behind a zero byte, or whose extra field ends in the middle of a field and that has no name, a name longer than 512 bytes, or more than 512 bytes left there. Such a program looks for another place to start and may open a header that nothing else leads to. The members are scanned all the same.
 - An archive whose end record and ZIP64 records, if it has any, agree that it holds no member names nothing.
-- Bytes behind the end record and its comment name nothing, unless another end record there leads to a directory that does not agree.
+- Bytes behind the end record and its comment name nothing, unless another end record there leads to a directory that does not agree, or a format Debar knows stands there (`specs/content-behind-an-end.lazyspec.md`).
 - Padding of one repeated byte, an entry that holds nothing, a data descriptor with or without its mark and with sizes of four or eight bytes, and the block an Android package is signed in name nothing.
 - An intact archive whose members are all scanned names nothing.
 - The comparison report does not change.

@@ -28,23 +28,10 @@ enum Coded<'o> {
 }
 
 impl Coded<'_> {
-    const fn units_for_a_byte_decoded(&self) -> u64 {
-        match self {
-            Self::Zeros { .. }
-            | Self::Stored { .. }
-            | Self::Adc(_)
-            | Self::Zlib(_)
-            | Self::Bzip2(_)
-            | Self::Lzfse(_) => 0,
-            Self::Lzma(_) => 1,
-        }
-    }
-
     const fn units_for_a_byte_taken(&self) -> u64 {
         match self {
-            Self::Zeros { .. } | Self::Stored { .. } | Self::Bzip2(_) => 0,
+            Self::Zeros { .. } | Self::Stored { .. } | Self::Bzip2(_) | Self::Lzma(_) => 0,
             Self::Adc(_) | Self::Zlib(_) | Self::Lzfse(_) => 1,
-            Self::Lzma(_) => 14,
         }
     }
 }
@@ -110,19 +97,13 @@ impl<'o> RunDecoder<'o> {
         if !matches!(self.coded, Coded::Lzma(_)) {
             self.held.charge_decoded(filled.written)?;
         }
-        let taken = match &self.coded {
-            Coded::Lzma(decoder) => decoder.entropy_coded_bytes_taken(),
-            _ => self.bytes_taken(),
-        };
+        let taken = self.bytes_taken();
         let for_what_was_taken = taken
             .saturating_sub(self.taken_and_charged)
             .saturating_mul(self.coded.units_for_a_byte_taken());
-        let for_what_was_decoded = u64::try_from(filled.written)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(self.coded.units_for_a_byte_decoded());
         self.held
             .work()
-            .charge_within_the_budget(for_what_was_taken.saturating_add(for_what_was_decoded))?;
+            .charge_within_the_budget(for_what_was_taken)?;
         self.taken_and_charged = taken;
         Ok(filled)
     }
