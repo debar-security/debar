@@ -49,6 +49,29 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
 
+## A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content
+
+- An object the databases type as anything but mail or MHTML is a message by its header: the lines from its first line that is not empty, after a byte order mark if it has one, to the next empty line.
+- The header is a message's when it states a content type of `multipart/` or `message/` or a transfer encoding that changes what is written, such as `base64`, or when it names a `From` beside a `To`, `Cc`, `Subject`, `Date`, `Received` or `Message-ID`, in any letter case and whatever fields come first.
+- The first field's name holds no space, quotation mark or control character. A later one may hold a quotation mark or be empty, and a later line may begin with `From `. Carriage returns before a line feed, however many, end one line with it. A line that is no field and continues none ends the search, unless a field above it is one of these, a content header or `MIME-Version`. Text, source code and logs without such a header have no parts.
+- Its parts are the objects they would be in a mail message, but for text as it is written, one level below it, scanned as extra content (`specs/extra-content.lazyspec.md`).
+- Its type stays the one the databases give it, in every result and for every signature, and its own bytes are not matched as mail.
+
+## Outside Mail Only Encoded Content And Parts That Are Found Are Opened
+
+- In an object not typed as mail, a header is not enough to open anything: something is opened only where encoded content or a part is found.
+- Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in.
+- An encoding is named by the first word of its field, without comments, quotation marks, characters that are not seen before it or what follows a separator, as mail readers know it: `"BASE64"; words` names base64. An unknown word names none and takes nothing from another field that names one. Of several known ones, each is decoded that the body is written in. Behind a part that was found, an encoding is named as in any mail message: `base64.` names base64 there.
+- A body is written in base64 when its letters are, whatever a decoder passes over stands between or before them; in quoted-printable when it holds an escape; in yEnc from the line that begins it. A body that is not is a text, and is not handed on.
+- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not, whatever the subtype, its place or its disposition. A boundary that is empty or only dashes states none. Mail readers cut a careless boundary each in its own way. So, before the first part of a stated `multipart` and after its last, a line that begins with two dashes starts a part whatever it names, when a content field stands below it before the next empty line. A parameter on a line of its own, such as `name=a`, belongs to the content type left open by a semicolon above it; below a stated encoding such a line begins the body. So is the body of a message attached as a part, and, where a line that is no field breaks off the header of a part, what follows the next empty line.
+- In a file typed as mail, and in a message within text that is itself decoded from quoted-printable, a line of dashes also delimits parts, wherever a delimiter may stand, when it names the start of what the header writes for the boundary, up to a character that may end a word: `ab` for `"<ab>"` or `ab"`. Only dashes count as such a start for a boundary written without quotation marks, such as `----=_a`, and only above a content field.
+- A line within a part or a text of such an object that states a content type or an encoding opens what it states, however many parts it stands in, and each of those is read whole beside it. Past the levels `limits.depth` allows, the part ends at the line and is named as a place that could be read in another way.
+- What is decoded from such an object and announces a further encoded block is read as a mail message as well, unless it is itself opened by its type or its header.
+- A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
+- What is opened in such an object is read as mail readers read it. A place that could be read in another way is named, and leaves the object `incomplete`, only where something else in the object shows it to be mail: a body written in the encoding its header names, or a part where a line is the boundary its header states. It is named then whether it stands before that or after it.
+- A part of it that the databases type as mail is read as any mail message, and what "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean" states holds for it.
+- So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part, and nesting them reaches no limit, however long it is and however often it repeats them.
+
 ## Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean
 
 - Each part a mail reader finds in a message, attached messages and every message of a mailbox included, is scanned as the bytes its stated encoding decodes to, whatever its content type or disposition.

@@ -1,10 +1,11 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
 const BYTES_HELD_BESIDE_A_BOUNDARY: usize = 12 * size_of::<Vec<u8>>();
+const BYTES_HELD_FOR_A_NUMBER_OF_DASHES: u64 = 64;
 const COPIES_HELD_OF_A_BOUNDARY: usize = 3;
 const BOUNDARIES_ALL_COMPARED: usize = 4;
 const WORK_OF_A_COMPARISON_IN_BYTES: usize = 6;
@@ -18,6 +19,8 @@ pub struct Boundaries {
     in_lower_case: BTreeMap<Vec<u8>, Place>,
     written_in_another_case: BTreeMap<Vec<u8>, Place>,
     after_their_dashes: BTreeMap<(Vec<u8>, usize), Place>,
+    as_the_header_writes_them: BTreeSet<Vec<u8>>,
+    dashes_they_may_be_cut_to: BTreeSet<usize>,
     room: GrowingRoom,
     any_did_not_fit: bool,
     work_in_bytes: Cell<usize>,
@@ -30,6 +33,8 @@ impl Boundaries {
             in_lower_case: BTreeMap::new(),
             written_in_another_case: BTreeMap::new(),
             after_their_dashes: BTreeMap::new(),
+            as_the_header_writes_them: BTreeSet::new(),
+            dashes_they_may_be_cut_to: BTreeSet::new(),
             room: memory.growing_room(),
             any_did_not_fit: false,
             work_in_bytes: Cell::new(0),
@@ -47,6 +52,12 @@ impl Boundaries {
 
     pub fn hold_an_empty_one(&self) -> bool {
         self.stated.iter().any(Vec::is_empty)
+    }
+
+    pub fn none_can_delimit_parts(&self) -> bool {
+        self.stated
+            .iter()
+            .all(|boundary| boundary.iter().all(|byte| *byte == b'-'))
     }
 
     pub const fn any_did_not_fit(&self) -> bool {
@@ -108,6 +119,88 @@ impl Boundaries {
         }
         self.in_lower_case.insert(lower, place);
         self.stated.push(boundary);
+    }
+
+    pub fn add_as_the_header_writes_it(&mut self, written: &[u8]) {
+        let from_what_is_seen = written
+            .iter()
+            .position(u8::is_ascii_graphic)
+            .and_then(|first| written.get(first..))
+            .unwrap_or_default();
+        let dashes = dashes_at_the_start_of(from_what_is_seen);
+        if dashes > 0
+            && from_what_is_seen
+                .get(dashes)
+                .is_some_and(|next| may_end_a_boundary(*next))
+            && self.room.grown_by(BYTES_HELD_FOR_A_NUMBER_OF_DASHES)
+        {
+            self.dashes_they_may_be_cut_to.insert(dashes);
+        }
+        for start in [from_the_first_letter(written), from_the_first_mark(written)] {
+            let without_marks = start
+                .iter()
+                .any(|byte| is_taken_out_by_readers(*byte))
+                .then(|| {
+                    let mut without_marks = start.clone();
+                    without_marks.retain(|byte| !is_taken_out_by_readers(*byte));
+                    without_marks
+                });
+            self.add_what_may_be_cut(start);
+            if let Some(without_marks) = without_marks {
+                self.add_what_may_be_cut(without_marks);
+            }
+        }
+    }
+
+    fn add_what_may_be_cut(&mut self, written: Vec<u8>) {
+        if self.any_did_not_fit || written.is_empty() {
+            return;
+        }
+        self.looks_up(&written);
+        if self.as_the_header_writes_them.contains(&written) {
+            return;
+        }
+        let bytes = written
+            .capacity()
+            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY);
+        if !self.room.grown_by(u64::try_from(bytes).unwrap_or(u64::MAX)) {
+            self.any_did_not_fit = true;
+            return;
+        }
+        self.as_the_header_writes_them.insert(written);
+    }
+
+    pub fn a_reader_may_cut_one_to_dashes(&self, dashes: usize) -> bool {
+        self.compares(1, 0);
+        self.dashes_they_may_be_cut_to.contains(&dashes)
+    }
+
+    pub fn a_reader_may_cut_one_to(&self, CutBoundary(cut): &CutBoundary) -> bool {
+        if self.as_the_header_writes_them.is_empty() {
+            return false;
+        }
+        let mut from = cut.clone();
+        loop {
+            self.looks_up(&from);
+            let Some(next) = self
+                .as_the_header_writes_them
+                .range::<[u8], _>((Bound::Included(from.as_slice()), Bound::Unbounded))
+                .next()
+            else {
+                return false;
+            };
+            let Some(rest) = next.strip_prefix(cut.as_slice()) else {
+                return false;
+            };
+            let Some(goes_on_with) = rest.first().copied() else {
+                return true;
+            };
+            if may_end_a_boundary(goes_on_with) {
+                return true;
+            }
+            from.truncate(cut.len());
+            from.push(goes_on_with.saturating_add(1));
+        }
     }
 
     pub fn that_may_delimit(&self, line: &[u8], cut: bool) -> impl Iterator<Item = Place> {
@@ -209,6 +302,45 @@ impl Boundaries {
             }
         }
     }
+}
+
+pub struct CutBoundary(Vec<u8>);
+
+impl CutBoundary {
+    pub fn named_by(named: &[u8]) -> Option<Self> {
+        if named.first().is_none_or(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let cut = from_the_first_letter(named);
+        cut.iter().any(|byte| *byte != b'-').then_some(Self(cut))
+    }
+}
+
+fn from_the_first_letter(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .position(u8::is_ascii_alphanumeric)
+        .and_then(|first| text.get(first..))
+        .map_or_else(|| from_the_first_mark(text), <[u8]>::to_ascii_lowercase)
+}
+
+fn from_the_first_mark(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .position(|byte| !may_stand_before_a_boundary(*byte))
+        .and_then(|first| text.get(first..))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn may_stand_before_a_boundary(byte: u8) -> bool {
+    !byte.is_ascii_graphic() || b"\"\\'<".contains(&byte)
+}
+
+const fn is_taken_out_by_readers(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\\')
+}
+
+fn may_end_a_boundary(byte: u8) -> bool {
+    !byte.is_ascii_graphic() || b"()<>@,;:\\\"/[]?=*'".contains(&byte)
 }
 
 fn dashes_at_the_start_of(text: &[u8]) -> usize {

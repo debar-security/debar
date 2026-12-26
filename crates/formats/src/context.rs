@@ -73,6 +73,7 @@ pub struct ModuleContext<'s> {
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
     tables_read: TablesRead,
@@ -296,6 +297,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedAs {
+    TheKindItIsTypedAs,
+    AKindItsBeginningShows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookPoints {
     Passed,
     Given,
@@ -387,6 +394,7 @@ impl<'s> ModuleContext<'s> {
             its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
             rooms_for_the_lines: Vec::new(),
@@ -401,6 +409,11 @@ impl<'s> ModuleContext<'s> {
     pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
         self.tables_read = tables_read;
         self
+    }
+
+    pub const fn opens_it_as_its_beginning_shows(&mut self) {
+        self.opened_as = OpenedAs::AKindItsBeginningShows;
+        self.links_in_mail = LinksInMail::NotChecked;
     }
 
     #[must_use]
@@ -430,6 +443,11 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn told_by_its_listing(&self) -> Option<ToldByItsListing> {
         self.told_by_its_listing
+    }
+
+    #[must_use]
+    pub const fn opened_as(&self) -> OpenedAs {
+        self.opened_as
     }
 
     #[must_use]

@@ -283,7 +283,7 @@ Windows help files do too: every byte is in use but the header records and what 
 
 This is the one place these rules are written. A change that opens more objects as mail, or reads more of one, changes this section in the same pull request.
 
-**What is opened as mail.** An object typed as mail, the first file or a part of another. A part handed on as mail although its bytes do not type as mail: one whose own headers, or the section around it, state that it is a message, and a decoded text that announces an encoded block.
+**What is opened as mail.** An object typed as mail, the first file or a part of another. An object whose beginning is a mail header, whatever its type. A part handed on as mail although its bytes do not type as mail: one whose own headers, or the section around it, state that it is a message, and a decoded text that announces an encoded block.
 
 **What happens to an opened object**, in this order:
 
@@ -310,7 +310,24 @@ A decoded text is made again as it is scanned, from any place in it: what is hel
 
 A part only the second reading finds can be one page or one text of many megabytes. Its type, its own bytes and its normalised forms are matched whole: a form that does not fit `memory.extra-content` is made again when it is read, as "Sources and residences" says. Nothing is cut.
 
-**What is not settled.** The second reading takes every object it is given for mail. That holds for what the types and the headers state, not for a file that only resembles mail at its beginning. A rule that opens such files as mail must say whether the second reading applies: with it, ordinary files are named or detected; without it, a message stated by its part can stay `clean` unread. The case to keep apart is a part that a message states to be a message.
+**A file known as mail only by its header.** An object the databases type as anything else is opened as mail when its beginning is a header that states parts or an encoding, or names a sender beside another field of mail (`mail/message_start.rs`). Such a file may only resemble mail. It is read after everything else, as extra content, and by `mail/generous_reader.rs` alone, in its second manner, `OnlyWhatIsFound`: `mail/walk.rs` never sees it, so nothing in it is decoded with the supported format's limits. The reader takes headers, boundaries and lines as it does in any message, but for any run of carriage returns before a line feed, which is one line end here. Where a mail reader may cut another boundary than the one stated, what counts as a delimiter depends on the place. Outside the parts, any line of dashes above a content field starts one. Within a part of a file typed as mail, or of a message in text also decoded from quoted-printable, a line does that names the start of what the header writes (`mail/stated_boundaries.rs`). Within any other part a header further down is read beside the part, which stays whole. In text also decoded from quoted-printable the first rule is left to the decoded text, or each level of nesting would open the parts below it twice. Beyond that it differs only in what it hands on and names:
+
+| Found | Handed on | Named |
+| --- | --- | --- |
+| A body whose header names an encoding mail readers know | decoded, when it is written in it (`mail/written_encodings.rs`, which judges the same lines as they are read) | never |
+| A part behind a delimiter its section states, or before the first part of a stated `multipart` or after its last, behind any line that begins with two dashes and has a content field below it before the next empty line; or the body of a message attached as one | decoded so, else as it is written; where its header breaks off, what follows the next empty line as well | what its type states cannot be read, such as S/MIME |
+| The text of the file, or of a message attached in it, as it is written | no: the object's own bytes hold it | never |
+| A line further down that text, or the text of a part, stating a type or an encoding | what follows is read as a header; the part stays whole beside it, as does every part around it, up to `limits.depth` of them; past that it ends there | past that, once the file is shown to be mail |
+| An encoded block | when a line of it decodes | when it is damaged after that |
+| A quoted block with its data, a BinHex file, a PGP message | no | yes |
+| What readers take in more than one way: a delimiter not written as its section states it or stated by none, a header that breaks off, a section without a boundary | as in any message | once the file is shown to be mail |
+| A limit that ends the reading, or one a header with something below it reaches | | yes |
+
+What can be read in more than one way is named only once the file is shown to be mail: a body in it was written in the encoding its header names, or a delimiter stood as its section states it. Until then such a line says nothing, since tables, source code and logs hold lines like these; from then on, passing one over could hide content. From then on the name of an encoding is read as in any message too.
+
+An attached message is read where it stands and takes no level, so a list of records that each attach one reaches no limit. A message that states an encoding, while its text begins with a header, is read as it is written and decoded as well; only the outermost of several within one another is decoded, since what it decodes to holds the others.
+
+What is decoded is handed on as the file it holds and typed like any file: typed as mail, the three steps apply to it; known by its header, this rule does. When it is neither and announces an encoded block, it is handed on a second time as mail. Such a file never stands for the same message typed as mail in step 1, and its links are not checked.
 
 ### Compatibility mode
 

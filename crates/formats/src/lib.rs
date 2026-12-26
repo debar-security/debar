@@ -161,8 +161,8 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    NormalisedText, OpenedAs, PageScripts, PartOutcome, PartitionTablesOpened, Residence,
+    ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
     WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
@@ -197,8 +197,9 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
-    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled,
-    Stage, ToldByItsListing, ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, OpenedByItsBeginning, Part, PartBytes,
+    PartRole, PartSource, ReadAgainAs, Settled, Stage, ToldByItsListing, ToldInSeveralWays,
+    TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -287,3 +288,5 @@ pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
 pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];
+
+pub const BUILT_IN_MODULES_KNOWN_BY_A_BEGINNING: &[&dyn OpenedByItsBeginning] = &[&MAIL_MESSAGES];

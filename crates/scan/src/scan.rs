@@ -65,8 +65,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming,
-    OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundByItsBeginning, FoundChild, Layer,
+    Layers, Naming, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -902,6 +902,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             text,
             ..
         } = waiting;
+        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
+            let of = place.parent();
+            self.layers
+                .push_in_its_place(arrival, bytes, place, self.ledger.work());
+            return self.opened_as_what_it_is_read_again_as(kind, of);
+        }
         if let Err(limit) = self
             .admission(bytes.length())
             .and_then(|()| self.ledger.admits_a_level_below(place.parent_depth))
@@ -1599,7 +1605,79 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
-        Ok(flow)
+        if flow == Flow::Abort || self.current().trusted_by_its_signature {
+            return Ok(flow);
+        }
+        match self.current().found_by_its_beginning {
+            FoundByItsBeginning::AsNothingElse => Ok(Flow::Continue),
+            FoundByItsBeginning::PerhapsAsAnotherKind => self.read_again_beyond_the_reference(),
+        }
+    }
+
+    fn read_again_beyond_the_reference(&mut self) -> Result<Flow, ScanFailure> {
+        let object = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let found = self
+            .modules
+            .found_by_its_beginning_beyond_the_reference(self.current_kind(), &object);
+        let found = match (self.content, found) {
+            (_, Ok(found)) => found,
+            (Content::Required, Err(ModuleError::Input(error))) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                let parent = self.current().id;
+                self.left_out_of_the_queue(limit, parent);
+                None
+            }
+            (Content::Required | Content::Extra, Err(error)) => return self.module_stopped(error),
+        };
+        let Some((found, bytes)) =
+            found.and_then(|found| Some((found, object.onward_from(found.starts_at)?)))
+        else {
+            return Ok(Flow::Continue);
+        };
+        match self.content {
+            Content::Required => {
+                let bytes = WaitingBytes::Found(bytes);
+                let arrival = Arrival::ReadAgain;
+                let begins = Begins::default();
+                self.left_waiting(arrival, Some(found.kind), bytes, None, begins, None)?;
+                Ok(Flow::Continue)
+            }
+            Content::Extra => {
+                let of = self.current().id;
+                self.layers.push_read_again(bytes, self.ledger.work());
+                self.opened_as_what_it_is_read_again_as(found.kind, of)
+            }
+        }
+    }
+
+    fn opened_as_what_it_is_read_again_as(
+        &mut self,
+        kind: ObjectKind,
+        of: LayerId,
+    ) -> Result<Flow, ScanFailure> {
+        self.current_mut().kind = Some(kind);
+        self.observer.view_pushed(self.current().id, of);
+        let flow = match self.switch_leaving_unopened(kind) {
+            Ok(None) => {
+                self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes))
+            }
+            Ok(Some(_)) => self.named_if_it_would_be_opened_as(kind),
+            Err(failure) => Err(failure),
+        };
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        Ok(match self.popped_after(flow)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::LeftOutOfTheQueue
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
     }
 
     fn asks_for_what_the_reference_passes_over(&self) -> bool {
@@ -1658,6 +1736,40 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::LeftOutOfTheQueue
             | Child::FailedOnItsOwn => Flow::Continue,
         })
+    }
+
+    fn named_if_it_would_be_opened_as(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
+        if !self.content_left_unscanned_matters() {
+            return Ok(Flow::Continue);
+        }
+        for module in self.modules.for_kind(kind, Stage::BeforeOwnBytes) {
+            let room = self.ledger.room_of_a_module_run();
+            let object = self.current().bytes.clone();
+            let context = self.module_context(None, None, &room)?;
+            let mut parts = match self.module_opened(module, object, context)? {
+                Stepped::On(parts) => parts,
+                Stepped::Ended(flow) => return Ok(flow),
+            };
+            loop {
+                let output = match self.next_module_output(&mut *parts, None, None, &room)? {
+                    Stepped::On(output) => output,
+                    Stepped::Ended(flow) => return Ok(flow),
+                };
+                if self.added_scan_time_spent() {
+                    return self.added_scan_time_named_beside(output);
+                }
+                match output {
+                    Ok(Some(ModuleOutput::Part(_))) => {
+                        self.found_kind_a_switch_leaves_unopened(kind)?;
+                        return Ok(Flow::Continue);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(error) => return self.module_stopped(error),
+                }
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn what_stands_behind_its_end_handed_on(
@@ -2766,6 +2878,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .where_the_tables_read_are(self.current().tables_read.clone())
             .giving_its_hook_points(self.hook_points_given())
             .following(self.content_switches()?);
+        if self.current().arrival == Arrival::ReadAgain {
+            context.opens_it_as_its_beginning_shows();
+        }
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -6298,6 +6413,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<TypedFromFirstBytes, ScanFailure> {
         let work = self.ledger.work().clone();
         let modules = self.modules;
+        if modules.may_find_by_its_beginning(first_bytes) {
+            self.current_mut().found_by_its_beginning = FoundByItsBeginning::PerhapsAsAnotherKind;
+        }
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             first_bytes,

@@ -265,7 +265,7 @@ fn delimiters_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
                 "{HEAD}Content-Type: message/disposition-notification\n\n\
 Content-Transfer-Encoding:\n base64\n{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n"
             ),
-            Named,
+            DetectedAndNamed,
         ),
         (
             "a section that is also a text, stating an encoding",
@@ -281,7 +281,7 @@ Content-Transfer-Encoding:\n base64\n{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\
                 "--abcd\n\t\n stray\nContent-Transfer-Encoding: base64\n\
 {FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n--abcd--\n"
             )),
-            Named,
+            DetectedAndNamed,
         ),
         (
             "two boundaries stated, both used",
@@ -1459,6 +1459,118 @@ fn a_block_in_the_encoded_text_around_the_parts_of_a_section_is_found() {
 }
 
 #[test]
+fn a_block_in_a_decoded_part_is_found_in_a_file_the_databases_do_not_type_as_mail() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let decoded = |encoding: &str, text: &str| {
+        let lines = if encoding == "base64" {
+            base64(text.as_bytes())
+        } else {
+            quoted_printable(text.as_bytes())
+        };
+        String::from_utf8(lines).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for block in [uuencoded_marker(), yenc_marker(), base64_marker()] {
+        for before in ["", "X-Id: 1\n\nwords\n", "words\n\n"] {
+            for stated in ["message/rfc822", "message/x-odd", "text/plain", "a/b"] {
+                for encoding in ["base64", "quoted-printable"] {
+                    let content = decoded(encoding, &format!("{before}{block}"));
+                    let part = format!(
+                        "Content-Type: {stated}\nContent-Transfer-Encoding: {encoding}\n\n{content}\n"
+                    );
+                    for message in [
+                        format!("X-Odd: 1\n{part}"),
+                        format!(
+                            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\n{part}--abcd--\n"
+                        ),
+                    ] {
+                        let found = found_in(&image, message.as_bytes());
+                        if found != Found::Detected {
+                            wrong.push(format!("{found:?}: {message}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong, {}", wrong.len(), wrong[0]);
+}
+
+#[test]
+fn a_decoded_part_is_scanned_again_as_mail_only_when_nothing_else_opens_it() {
+    let block = in_lines(uuencoded(b"harmless words in a block"));
+    let objects_under = |first_field: &str, encoding: &str, decoded: &str| {
+        let content = if encoding == "base64" {
+            base64(decoded.as_bytes())
+        } else {
+            decoded.replace('=', "=3D").into_bytes()
+        };
+        objects_scanned_in(&format!(
+            "{first_field}\nContent-Transfer-Encoding: {encoding}\n\n{}",
+            String::from_utf8(content).unwrap()
+        ))
+    };
+    let objects_with = |encoding: &str, decoded: &str| objects_under("X-Odd: 1", encoding, decoded);
+    let the_file_and_the_part = objects_with("base64", "words\n");
+    let and_the_block = the_file_and_the_part + 1;
+    for opened_by in [
+        "From: a@b.c\n",
+        "X-Id: 1\nContent-Type: multipart/mixed; boundary=b\n",
+    ] {
+        assert_eq!(
+            objects_with("base64", &format!("{opened_by}\n{block}")),
+            and_the_block,
+            "{opened_by}"
+        );
+    }
+    let read_again_as_mail = 1;
+    let block_without_an_escape = in_lines(uuencoded(b"harmless"));
+    for block in [&block_without_an_escape, &block] {
+        assert_eq!(
+            objects_with("quoted-printable", &format!("words=\n\n{block}")),
+            and_the_block + read_again_as_mail,
+            "{block}"
+        );
+    }
+    for first_field in ["X-Odd: 1", "From: a@b.c"] {
+        assert_eq!(
+            objects_under(first_field, "base64", &format!("words\n\n{block}")),
+            and_the_block + read_again_as_mail,
+            "{first_field}"
+        );
+    }
+}
+
+#[test]
+fn a_message_known_only_by_its_header_never_stands_for_the_same_one_typed_as_mail() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let content = "Content-Type: multipart/mixed; boundary=never\n\n--b\n\nwords\n--b--\n";
+    let part = |first_field: &str| {
+        let message = format!("{first_field}\n{content}");
+        format!(
+            "--abcd\nContent-Transfer-Encoding: base64\n\n{}\n",
+            String::from_utf8(base64(message.as_bytes())).unwrap()
+        )
+    };
+    let found_with = |parts: &str| {
+        let file =
+            format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{parts}--abcd--\n");
+        found_in(&image, file.as_bytes())
+    };
+    let known_by_its_header = part("X-Id: 1");
+    let typed_as_mail = part("From: a@b.c");
+    assert_eq!(found_with(&known_by_its_header), Found::Clean);
+    assert_eq!(found_with(&typed_as_mail), Found::Named);
+    assert_eq!(
+        found_with(&format!("{known_by_its_header}{typed_as_mail}")),
+        Found::Named
+    );
+}
+
+#[test]
 fn a_section_that_states_no_subtype_is_read_as_a_section() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
@@ -1811,7 +1923,7 @@ fn a_soft_line_break_ended_by_two_returns_gives_no_line_end() {
 }
 
 #[test]
-fn a_header_behind_a_lone_return_in_a_message_of_other_line_ends_is_named() {
+fn a_header_behind_a_lone_return_in_a_message_of_other_line_ends_is_found_and_named() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
     let message = section(&format!(
@@ -1820,5 +1932,894 @@ fn a_header_behind_a_lone_return_in_a_message_of_other_line_ends_is_named() {
     ))
     .replace("multipart/mixed", "multipart/signed")
     .replace('\n', "\r\n");
-    assert_eq!(found_in(&image, message.as_bytes()), Found::Named);
+    assert_eq!(
+        found_in(&image, message.as_bytes()),
+        Found::DetectedAndNamed
+    );
+}
+
+const UNDER_BASE64: &str = "X-Odd: 1\nContent-Transfer-Encoding: base64\n";
+const UNDER_QUOTED_PRINTABLE: &str = "X-Odd: 1\nContent-Transfer-Encoding: quoted-printable\n\n";
+const UNDER_UUENCODE: &str = "X-Odd: 1\nContent-Transfer-Encoding: x-uuencode\n\n";
+const MARKER_ESCAPED: &str = "=50LANTEDMARKER";
+const MARKER_IN_ONE_LINE_OF_BASE64: &str = "UExBTlRFRE1BUktFUiB3b3Jkcw==";
+
+fn disguised_as_words(base64: &str) -> String {
+    let mut text = String::new();
+    for letter in base64.chars() {
+        match letter {
+            'a'..='z' => text.push('\u{e9}'),
+            'A'..='Z' => text.push('.'),
+            _ => {}
+        }
+        text.push(letter);
+    }
+    text
+}
+
+fn forms_mail_readers_decode() -> [(&'static str, String); 14] {
+    let (first, second) = MARKER_IN_ONE_LINE_OF_BASE64.split_at(10);
+    [
+        (
+            "a text line that starts as a uuencoded block does",
+            format!("{UNDER_QUOTED_PRINTABLE}begin 100 words\n{MARKER_ESCAPED}\n"),
+        ),
+        (
+            "a quoted-printable line of more than 999 bytes",
+            format!(
+                "{UNDER_QUOTED_PRINTABLE}{}{MARKER_ESCAPED}\n",
+                "w".repeat(995)
+            ),
+        ),
+        (
+            "a body whose first line looks like a header",
+            format!("{UNDER_QUOTED_PRINTABLE}Date: {MARKER_ESCAPED}\n"),
+        ),
+        (
+            "an equals sign that ends no group of base64",
+            format!("{UNDER_BASE64}\n{first}={second}\n"),
+        ),
+        (
+            "a mode of four digits",
+            format!("{UNDER_UUENCODE}begin 0644 a.bin\n-4$Q!3E1%1$U!4DM%4@  \n`\nend\n"),
+        ),
+        (
+            "uuencoded lines without their last blanks",
+            format!("{UNDER_UUENCODE}begin 644 a.bin\n/4$Q!3E1%1$U!4DM%4@\n\nend\n"),
+        ),
+        (
+            "no blank line under the header",
+            format!("{UNDER_BASE64}{MARKER_IN_ONE_LINE_OF_BASE64}\n"),
+        ),
+        (
+            "a line of one space under the header",
+            format!("{UNDER_BASE64} \n{MARKER_IN_ONE_LINE_OF_BASE64}\n"),
+        ),
+        (
+            "base64 between bytes a decoder passes over",
+            format!(
+                "{UNDER_BASE64}\n- \n{}\n",
+                disguised_as_words(&MARKER_IN_ONE_LINE_OF_BASE64.repeat(4))
+            ),
+        ),
+        (
+            "a vertical tab before the name of the encoding",
+            format!(
+                "X-Odd: 1\nContent-Transfer-Encoding: \u{b}base64\n\n{MARKER_IN_ONE_LINE_OF_BASE64}\n"
+            ),
+        ),
+        (
+            "a blank of another alphabet before the name of the encoding",
+            format!(
+                "X-Odd: 1\nContent-Transfer-Encoding: \u{a0}quoted-printable\n\n{MARKER_ESCAPED}\n"
+            ),
+        ),
+        (
+            "a second field without a name",
+            format!(
+                "X-Odd: 1\n: a\n{}",
+                UNDER_QUOTED_PRINTABLE.trim_prefix("X-Odd: 1\n")
+            ) + MARKER_ESCAPED
+                + "\n",
+        ),
+        (
+            "a second field with a quotation mark in its name",
+            format!(
+                "X-Odd: 1\nX\"-Two: a\n{}",
+                UNDER_QUOTED_PRINTABLE.trim_prefix("X-Odd: 1\n")
+            ) + MARKER_ESCAPED
+                + "\n",
+        ),
+        (
+            "a type left open above a body with no blank line before it",
+            format!(
+                "{UNDER_BASE64}Content-Type: application/x-sh;\n{MARKER_IN_ONE_LINE_OF_BASE64}\n"
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn a_file_known_as_mail_by_its_header_is_decoded_as_mail_readers_decode_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    for (form, message) in forms_mail_readers_decode() {
+        for (place, file) in [
+            ("the file", message.clone()),
+            (
+                "a part",
+                format!(
+                    "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n{message}\n--abcd--\n"
+                ),
+            ),
+            (
+                "an attached message",
+                format!("X-Odd: 1\nContent-Type: message/rfc822\n\n{message}"),
+            ),
+        ] {
+            for line_end in ["\n", "\r\n", "\r\r\n", "\r\r\r\r\n"] {
+                let file = file.replace('\n', line_end);
+                let found = found_in(&image, file.as_bytes());
+                if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                    wrong.push(format!("{form}, in {place}, {line_end:?}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_text_that_only_resembles_these_forms_stays_clean_with_nothing_named() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for text in [
+        format!("{UNDER_QUOTED_PRINTABLE}begin 100 words\nand more words\n"),
+        format!("{UNDER_QUOTED_PRINTABLE}{}\n", "w ".repeat(995)),
+        format!("{UNDER_QUOTED_PRINTABLE}Date: today\n"),
+        format!("{UNDER_BASE64}\nname = value\nother = words of a text\n"),
+        format!("{UNDER_BASE64}words of a text, not letters of base64\n"),
+        format!("{UNDER_BASE64} \nwords of a text, not letters of base64\n"),
+        format!("{UNDER_UUENCODE}begin 0644 is how the mode is written\nwords\nend\n"),
+        format!("{UNDER_UUENCODE}begin 644 words and more words of a text\nwords\n\nend\n"),
+    ] {
+        assert_eq!(found_in(&image, text.as_bytes()), Found::Clean, "{text:?}");
+    }
+}
+
+fn sections_known_as_mail_by_their_header() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, DetectedAndNamed, Named};
+    let under_a_section =
+        |body: &str| format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{body}");
+    let base64_part = "--abcd\nContent-Transfer-Encoding: base64\n\n";
+    vec![
+        (
+            "a section with no delimiter",
+            under_a_section("words\n"),
+            Clean,
+        ),
+        (
+            "a delimiter in another case, nothing found before it",
+            under_a_section("words\n--ABCD\n\nwords\n"),
+            Clean,
+        ),
+        (
+            "a delimiter in another case within base64",
+            under_a_section(&format!(
+                "{base64_part}{FIRST_LINE_IN_BASE64}\n--ABCD\n{MARKER_IN_BASE64}\n--abcd--\n"
+            )),
+            Named,
+        ),
+        (
+            "a part behind a delimiter no header states, nothing found before it",
+            format!("{UNDER_BASE64}\nsome words\n--efgh\nContent-Type: a/b\n\nwords\n"),
+            Clean,
+        ),
+        (
+            "a part behind a delimiter no header states, within base64",
+            format!(
+                "{UNDER_BASE64}\n{FIRST_LINE_IN_BASE64}\n--efgh\n\
+Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n"
+            ),
+            DetectedAndNamed,
+        ),
+    ]
+}
+
+fn texts_known_as_mail_by_their_header() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Detected, Named};
+    let whole = uuencoded_marker();
+    let harmless_base64 = "aGFybWxlc3Mgd29yZHM=";
+    let under_a_section =
+        |body: &str| format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{body}");
+    let base64_part = "--abcd\nContent-Transfer-Encoding: base64\n\n";
+    let attached = "X-Odd: 1\nContent-Type: message/rfc822\n";
+    vec![
+        (
+            "a block that decodes",
+            format!("X-Odd: 1\nFROM: a\nTO: b\n\nwords\n{whole}"),
+            Detected,
+        ),
+        (
+            "a block without its end",
+            "X-Odd: 1\nFROM: a\nTO: b\n\nbegin 644 a.bin\n%:&%R;6P \nno data of a block\n"
+                .to_owned(),
+            Named,
+        ),
+        (
+            "a quoted block",
+            format!(
+                "X-Odd: 1\nFROM: a\nTO: b\n\n> {}",
+                whole.replace('\n', "\n> ")
+            ),
+            Named,
+        ),
+        (
+            "a message encrypted with PGP",
+            "X-Odd: 1\nFROM: a\nTO: b\n\n-----BEGIN PGP MESSAGE-----\n\nhQEM\n".to_owned(),
+            Named,
+        ),
+        (
+            "a stated S/MIME type over words",
+            "X-Odd: 1\nContent-Type: application/pkcs7-mime\n\
+Content-Transfer-Encoding: base64\n\nsome words\n"
+                .to_owned(),
+            Clean,
+        ),
+        (
+            "an S/MIME message",
+            format!(
+                "X-Odd: 1\nContent-Type: application/pkcs7-mime\n\
+Content-Transfer-Encoding: base64\n\n{harmless_base64}\n"
+            ),
+            Named,
+        ),
+        (
+            "a block in a text that states quoted-printable and holds no escape",
+            format!(
+                "{UNDER_QUOTED_PRINTABLE}words\n{}",
+                in_lines(uuencoded(MAIL_MARKER))
+            ),
+            Detected,
+        ),
+        (
+            "an attached message in quoted-printable, its header not encoded",
+            format!(
+                "{attached}Content-Transfer-Encoding: quoted-printable\n\nX-Id: 1\n\n{MARKER_ESCAPED}\n"
+            ),
+            Detected,
+        ),
+        (
+            "a block encoded with an attached message",
+            format!(
+                "{attached}Content-Transfer-Encoding: quoted-printable\n\nX-Id: 1\n\n{}",
+                whole.replace('=', "=3D").replace("begin", "=62egin")
+            ),
+            Detected,
+        ),
+        (
+            "a part of an attached message that states an encoding it is not written in",
+            format!(
+                "{attached}Content-Transfer-Encoding: quoted-printable\n\n{}",
+                under_a_section(&format!("{base64_part}{MARKER_IN_BASE64}\n--abcd--\n"))
+            ),
+            Detected,
+        ),
+        (
+            "a line further down that names an encoding",
+            format!(
+                "X-Odd: 1\nFROM: a\nTO: b\n\nwords\nContent-Transfer-Encoding: base64\n\n\
+{MARKER_IN_BASE64}\n"
+            ),
+            Detected,
+        ),
+        (
+            "messages attached in one another past the deepest level",
+            format!("{attached}\n").repeat(200) + "words\n",
+            Clean,
+        ),
+        (
+            "a message attached past the deepest level",
+            format!(
+                "{}{UNDER_BASE64}\n{MARKER_IN_BASE64}\n",
+                format!("{attached}\n").repeat(200)
+            ),
+            Detected,
+        ),
+    ]
+}
+
+#[test]
+fn a_file_known_as_mail_by_its_header_is_named_only_once_something_is_found_in_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    for (name, message, expected) in sections_known_as_mail_by_their_header()
+        .into_iter()
+        .chain(texts_known_as_mail_by_their_header())
+    {
+        for line_end in ["\n", "\r\n"] {
+            let found = found_in(&image, message.replace('\n', line_end).as_bytes());
+            if found != expected {
+                wrong.push(format!("{name}, {line_end:?}: {found:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+const BOUNDARIES_READERS_CUT_THEIR_OWN_WAY: [(&str, &str); 21] = [
+    ("; boundary=@\"", "@"),
+    ("; boundary=@\\", "@"),
+    ("; boundary=@,", "@"),
+    ("; boundary=@\u{b}", "@"),
+    ("; boundary=@\u{1f}", "@"),
+    ("; boundary=@\u{a0}", "@"),
+    ("; boundary='@'", "@"),
+    ("; boundary=''@", "@"),
+    ("; boundary=<@>", "@"),
+    ("; boundary=\"<@>\"", "@"),
+    ("; boundary=\"@\u{b}\"", "@"),
+    ("; boundary=\"\u{b}@\u{b}\"", "\u{b}@"),
+    ("; boundary=\"@\\cd\"", "@\\cd"),
+    ("; boundary=\"@\\cd\"", "@cd"),
+    ("; boundary=\"@", "\"@"),
+    ("; boundary=ab=@", "ab"),
+    ("; boundary=ab[@", "ab"),
+    ("; boundary*0=@\"", "@"),
+    ("; boundary*0=\"@ \"", "@"),
+    ("; boundary*=us-ascii''\"@\"", "@"),
+    ("; boundary*0=@=1", "@"),
+];
+
+const HEADERS_ABOVE_AN_ENCODING: [&str; 6] = [
+    "",
+    "X-Id: 1\n",
+    "X-Id: 1\n goes on\nContent-Type: a/b\n",
+    "X-Id: 1\n \n",
+    " goes on\n",
+    "X-Id\u{a0}: 1\n",
+];
+
+fn places_of_a_section(section: &str, delimiter_stated: &str) -> [String; 5] {
+    let opened = section.split_once("\n\n").unwrap();
+    [
+        section.to_owned(),
+        format!(
+            "{}\n\n--{delimiter_stated}\nContent-Type: text/plain\n\nwords\n{}",
+            opened.0, opened.1
+        ),
+        format!("Content-Type: message/rfc822\n\nX-Two: 2\n{section}"),
+        format!(
+            "Content-Type: message/rfc822\n\
+Content-Transfer-Encoding: quoted-printable\n\nX-Two: 2\n{section}"
+        ),
+        format!(
+            "Content-Type: multipart/mixed; boundary=out\n\n--out\n\nwords\n--out\n{section}--out--\n"
+        ),
+    ]
+}
+
+#[test]
+fn a_part_is_found_behind_a_delimiter_whatever_a_reader_takes_for_the_boundary() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    for (stated, delimits) in BOUNDARIES_READERS_CUT_THEIR_OWN_WAY {
+        for boundary in ["ab", "----=_Part_1", "=_ab"] {
+            let stated = stated.replace('@', boundary);
+            let delimits = delimits.replace('@', boundary);
+            for fields in HEADERS_ABOVE_AN_ENCODING {
+                let section = format!(
+                    "Content-Type: multipart/mixed{stated}\n\n--{delimits}\n\
+{fields}Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
+                );
+                let as_stated = stated.split_once('=').map_or("", |(_, value)| value);
+                for (place, section) in places_of_a_section(&section, as_stated)
+                    .into_iter()
+                    .enumerate()
+                {
+                    for first in ["X-Odd: 1", "From: a@b.test"] {
+                        for line_end in ["\n", "\r\r\n"] {
+                            let message = format!("{first}\n{section}").replace('\n', line_end);
+                            let found = found_in(&image, message.as_bytes());
+                            if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                                wrong.push(format!("{place} {found:?}: {message:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(400)]
+    );
+}
+
+const BOUNDARIES_FAR_FROM_THEIR_DELIMITER: [(&str, &str); 15] = [
+    ("boundary=----_=_NextPart_001_01C4", "----_"),
+    ("boundary=_=_swift_v4_123_=_", "_"),
+    ("boundary=~=_Part", "~"),
+    ("boundary=\"_----=_Part_1\"", "_----"),
+    ("boundary=\"_/ab\"", "_"),
+    ("boundary=\"<_/ab>\"", "_"),
+    ("boundary*1=\"cd\"; boundary*0=\"ab\"", "abcd"),
+    ("boundary*2=e; boundary*0=\"ab\\\"\"; boundary*1=cd", "ab"),
+    ("boundary=_\"", "_"),
+    ("boundary=\"<+>\"", "+"),
+    ("boundary=_/", "_"),
+    ("boundary=ab--\"", "ab--"),
+    ("boundary=ab--,", "ab--"),
+    ("boundary=\"=?utf-8?q?ab?=\"", "ab"),
+    ("boundary=\"=?utf-8?b?YWI=?=\"", "ab"),
+];
+
+#[test]
+fn a_part_is_found_behind_a_delimiter_far_from_the_boundary_stated() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    let around = [
+        "",
+        "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n",
+    ];
+    for (stated, delimits) in BOUNDARIES_FAR_FROM_THEIR_DELIMITER {
+        for fields in HEADERS_ABOVE_AN_ENCODING {
+            let behind_another = format!(
+                "X-Odd: 1\nContent-Type: multipart/mixed; {stated}\n\n--{delimits}\n\
+Content-Type: text/plain\n\nwords\n--{delimits}\n\
+{fields}Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
+            );
+            let found = found_in(&image, behind_another.as_bytes());
+            if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                wrong.push(format!("{found:?}: {behind_another:?}"));
+            }
+            for (first, around) in [
+                ("X-Odd: 1", around[0]),
+                ("X-Odd: 1", around[1]),
+                ("From: a@b.test", around[0]),
+            ] {
+                let message = format!(
+                    "{first}\n{around}Content-Type: multipart/mixed; {stated}\n\n--{delimits}\n\
+{fields}Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
+                );
+                let found = found_in(&image, message.as_bytes());
+                if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                    wrong.push(format!("{found:?}: {message:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_line_that_names_the_start_of_a_boundary_within_a_part_hides_nothing_of_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let quoted_printable = format!(
+        "--Name=1\nContent-Transfer-Encoding: quoted-printable\n\n--Name\n{MARKER_IN_QUOTED_PRINTABLE}\n--Name=1--\n"
+    );
+    let base64 = format!(
+        "--Name=1\nContent-Transfer-Encoding: base64\n\n--Name\n{MARKER_IN_BASE64}\n--Name=1--\n"
+    );
+    for part in [quoted_printable, base64] {
+        for stated in ["Name=1\"", "\"<Name=1>\"", "\"Name=1\""] {
+            let section = format!("Content-Type: multipart/mixed; boundary={stated}\n\n{part}");
+            let alone = format!("X-Odd: 1\n{section}");
+            assert!(
+                matches!(
+                    found_in(&image, alone.as_bytes()),
+                    Found::Detected | Found::DetectedAndNamed
+                ),
+                "{alone:?}"
+            );
+            let attached = format!(
+                "X-Odd: 1\nContent-Type: message/rfc822\n\
+Content-Transfer-Encoding: quoted-printable\n\nX-Two: =32\n{section}"
+            );
+            assert_ne!(
+                found_in(&image, attached.as_bytes()),
+                Found::Clean,
+                "{attached:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_is_found_behind_the_dashes_an_unquoted_boundary_begins_with() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    let a_line_read_in_pieces = format!("X-Id: {}\n", "a".repeat(2_100));
+    for before in [
+        "",
+        "words\n\n",
+        "------=_Part_1\nContent-Type: text/plain\n\nwords\n",
+        "------=_Part_1\nContent-Transfer-Encoding: base64\n\nd29yZHM=\n",
+        "------\nContent-Type: text/plain\n\nwords\n",
+    ] {
+        for fields in HEADERS_ABOVE_AN_ENCODING.into_iter().chain([
+            a_line_read_in_pieces.as_str(),
+            "--x: 1\n",
+            "X-Id: 1\r\r\n",
+        ]) {
+            for first in [
+                "X-Odd: 1\n",
+                "From: a@b.test\n",
+                "X-Odd: 1\nContent-Type: message/rfc822\n\
+Content-Transfer-Encoding: quoted-printable\n\nX-Two: 2\n",
+            ] {
+                let message = format!(
+                    "{first}Content-Type: multipart/mixed; boundary=----=_Part_1\n\n{before}------\n\
+{fields}Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--------\n"
+                );
+                let found = found_in(&image, message.as_bytes());
+                if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                    wrong.push(format!("{found:?}: {message:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_line_of_dashes_within_a_text_part_ends_it_only_when_a_reader_may_cut_the_boundary_so() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for (stated, dashes) in [
+        ("\"----=_Part_1\"", "------"),
+        ("----=_Part_1", "-------"),
+        ("----_Part_1", "------"),
+    ] {
+        let boundary = stated.trim_matches('"');
+        let message = format!(
+            "From: a@b.test\nContent-Type: multipart/mixed; boundary={stated}\n\n--{boundary}\n\n\
+words\n{dashes}\nContent-Type: a field that is quoted\n\nwords\n--{boundary}--\n"
+        );
+        assert_eq!(
+            found_in(&image, message.as_bytes()),
+            Found::Clean,
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn text_forwarded_around_the_parts_of_a_message_leaves_no_doubt() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for forwarded in [
+        "---------- Forwarded message ----------",
+        "-----Original Message-----",
+    ] {
+        for first in ["X-Odd: 1", "From: a@b.test"] {
+            let quoted = format!("{forwarded}\nFrom: a\nContent-Type: text/plain\n\nwords\n");
+            let message = format!(
+                "{first}\nContent-Type: multipart/mixed; boundary=\"----=_Part_1\"\n\n{quoted}\
+------=_Part_1\n\nwords\n{quoted}------=_Part_1--\n{quoted}"
+            );
+            assert_eq!(
+                found_in(&image, message.as_bytes()),
+                Found::Clean,
+                "{message:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_that_quotes_mail_between_dashes_is_clean() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for text in [
+        "--ab\nContent-Type: text/plain\n\nsome words\n--ab--\n",
+        "--ab\nContent-Transfer-Encoding: base64\n\nsome words of a text\n--ab--\n",
+        "--ab\nNote: the field below names an encoding\n\
+Content-Transfer-Encoding: base64 is one\n\nsome words\n",
+        "-- \nContent-Type: multipart/mixed; boundary=cd\n\nsome words\n",
+        &format!(
+            "--- Below this line is a copy\nNote: words\n\n\
+Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n"
+        ),
+    ] {
+        for above in [
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=other\n\nsome words\n\n",
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"other\n\nsome words\n\n",
+            "some words\n\n",
+        ] {
+            let text = format!("{above}{text}");
+            assert_eq!(found_in(&image, text.as_bytes()), Found::Clean, "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_body_that_begins_like_a_parameter_below_an_encoding_is_read_as_a_body() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let in_quoted_printable = "Content-Transfer-Encoding: quoted-printable\n";
+    let body = format!("Content-Type: a/b;\nname=3D1 {MARKER_ESCAPED}\n");
+    let mut wrong = Vec::new();
+    for first in ["X-Odd: 1", "From: a@b.test"] {
+        for message in [
+            format!("{first}\n{in_quoted_printable}{body}"),
+            format!("{first}\nContent-Type: message/rfc822\n\n{in_quoted_printable}{body}"),
+            format!(
+                "{first}\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n\
+{in_quoted_printable}{body}--abcd--\n"
+            ),
+            format!(
+                "{first}\n{in_quoted_printable}Content-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\n{body}--abcd--\n"
+            ),
+        ] {
+            let found = found_in(&image, message.as_bytes());
+            if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                wrong.push(format!("{found:?}: {message:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_parameter_on_a_line_of_its_own_belongs_to_the_field_left_open_above_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut missed = Vec::new();
+    for value in ["ab", "a:b", "\"a:b\""] {
+        let unquoted = value.trim_matches('"');
+        let entity = format!(
+            "Content-Type: a/b;\nname={value}\nContent-Transfer-Encoding: base64\n\n\
+{MARKER_IN_BASE64}\n"
+        );
+        for message in [
+            format!("X-Odd: 1\n{entity}"),
+            format!(
+                "X-Odd: 1\nContent-Type: multipart/x; boundary=abcd\n\n--abcd\n{entity}--abcd--\n"
+            ),
+            format!(
+                "X-Odd: 1\nContent-Type: multipart/x;\nboundary={value}\n\n--{unquoted}\n\
+Content-Type: text/plain\n\nwords\n--{unquoted}\n{entity}--{unquoted}--\n"
+            ),
+        ] {
+            for line_end in ["\n", "\r\n"] {
+                let message = message.replace('\n', line_end);
+                let found = found_in(&image, message.as_bytes());
+                if found != Found::Detected {
+                    missed.push(format!("{found:?}: {message:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+}
+
+#[test]
+fn what_is_encoded_further_down_in_a_part_is_found_and_the_part_stays_whole() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let whole_part = "words\nContent-Transfer-Encoding: base64\n\n";
+    let mut wrong = Vec::new();
+    for (name, before, after) in [
+        ("in its only part", "", ""),
+        ("behind another part", "--abcd\n\nwords\n", ""),
+        ("before another part", "", "--abcd\n\nwords\n"),
+    ] {
+        for line_end in ["\n", "\r\n"] {
+            let message = format!(
+                "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n\
+{before}--abcd\n\n{whole_part}{MARKER_IN_BASE64}\n{after}--abcd--\n"
+            )
+            .replace('\n', line_end);
+            let found = found_in(&image, message.as_bytes());
+            if found != Found::Detected {
+                wrong.push(format!("{name}: {found:?}: {message:?}"));
+            }
+        }
+    }
+    let encoded = format!("{whole_part}{MARKER_IN_BASE64}");
+    let holding_a_section = format!(
+        "words\nContent-Type: multipart/x; boundary=q\n\n--q\n\
+Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--q\n\nmore words\n--q--\nlast words"
+    );
+    let next_message = "From a@b.test Mon Jan  5 10:00:00 2026\nX-Odd: 2\n\nother words\n";
+    for (name, part, after) in [
+        ("encoded further down", &encoded, "--abcd--\n"),
+        ("holding a section", &holding_a_section, "--abcd--\n"),
+        ("before the next message", &encoded, next_message),
+    ] {
+        let message = format!(
+            "From a@b.test Mon Jan  5 10:00:00 2026\nX-Odd: 1\n\
+Content-Type: multipart/mixed; boundary=abcd\n\n--abcd\n\n{part}\n{after}"
+        );
+        let lengths = lengths_scanned_in(&image, &message);
+        if !lengths.contains(&u64::try_from(part.len()).unwrap()) {
+            wrong.push(format!("{name}: no object is the whole part: {lengths:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_part_of_a_file_known_by_its_header_is_read_as_in_any_mail() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let in_a_part = |part: &str| {
+        format!(
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n{part}\n--abcd--\n"
+        )
+    };
+    let mut wrong = Vec::new();
+    for name in ["base64.", "'base64'", "x-base64"] {
+        let field = format!("Content-Transfer-Encoding: {name}\n\n{MARKER_IN_BASE64}");
+        for part in [
+            field.clone(),
+            format!("Content-Type: message/rfc822\n\nX-Odd: 1\n{field}"),
+            format!("\nwords\n{field}"),
+        ] {
+            let found = found_in(&image, in_a_part(&part).as_bytes());
+            if found != Found::Detected {
+                wrong.push(format!("{found:?}: {part:?}"));
+            }
+        }
+    }
+    let attached = "a file that is attached as it is";
+    for before in [
+        "Content-Type: message/rfc822\n\nX-Odd: 1\nContent-Type: application/x-a\n\n",
+        "words\n\n",
+        "words\nmore words\n\n",
+        "Content-Type: application/x-a\nwords\n\n",
+        "Content-Type: application/x-a\nwords\nmore words\n\n",
+    ] {
+        for line_end in ["\n", "\r\n"] {
+            let message = in_a_part(&format!("{before}{attached}")).replace('\n', line_end);
+            let lengths = lengths_scanned_in(&image, &message);
+            if !lengths.contains(&u64::try_from(attached.len()).unwrap()) {
+                wrong.push(format!("{lengths:?}: {message:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn lengths_scanned_in(image: &Image<'_>, message: &str) -> Vec<u64> {
+    let mut lengths = LengthsScanned::default();
+    scan_with_modules(
+        image,
+        &message.as_bytes(),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::built_in(),
+        &mut lengths,
+    );
+    lengths.0
+}
+
+#[derive(Default)]
+struct LengthsScanned(Vec<u64>);
+
+impl ObjectObserver for LengthsScanned {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.0.push(object.bytes.length());
+    }
+}
+
+const DASHES: &str = "------\n";
+
+fn parts_that_may_stand_above() -> Vec<String> {
+    let alternative = "Content-Type: multipart/alternative; boundary=\"zz\"\n\n--zz\n";
+    let attached = "Content-Type: message/rfc822\n";
+    let in_quoted_printable = "Content-Transfer-Encoding: quoted-printable\n";
+    [
+        "Content-Type: text/plain\n\nwords\n".to_owned(),
+        format!("{alternative}Content-Type: text/plain\n\nwords\n"),
+        format!("{alternative}\nwords\n"),
+        "Content-Type: multipart/mixed; boundary=\"--\"\n\n".to_owned(),
+        format!("{alternative}\nwords\n--zz--\nwords\n"),
+        "Content-Type: multipart/mixed; boundary=\"yy\"\n\nwords\n".to_owned(),
+        format!("{attached}\nX-In: 1\n\nwords\n"),
+        format!("{attached}{in_quoted_printable}\nX-In: 1\n\nwo=72ds\n"),
+        format!("{in_quoted_printable}\nwo=72ds\n"),
+        "Content-Transfer-Encoding: base64\n\nd29yZHMgYW5kIG1vcmUgd29yZHM=\n".to_owned(),
+    ]
+    .map(|part| format!("{DASHES}{part}"))
+    .to_vec()
+}
+
+fn every_order_of_up_to(most: usize, parts: &[String]) -> Vec<String> {
+    let mut longest = vec![String::new()];
+    let mut every = longest.clone();
+    for _ in 0..most {
+        longest = longest
+            .iter()
+            .flat_map(|above| parts.iter().map(move |part| format!("{above}{part}")))
+            .collect();
+        every.extend_from_slice(&longest);
+    }
+    every
+}
+
+fn clean_among(image: &Image<'_>, messages: impl Iterator<Item = String>) -> Vec<String> {
+    messages
+        .filter(|message| found_in(image, message.as_bytes()) == Found::Clean)
+        .collect()
+}
+
+#[test]
+fn an_encoded_part_is_never_passed_over_in_silence_whatever_stands_open_above_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let encoded = format!("Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n");
+    let clean = clean_among(
+        &image,
+        every_order_of_up_to(3, &parts_that_may_stand_above())
+            .iter()
+            .flat_map(|above| {
+                [DASHES, "--qq\n"].map(|before| {
+                    format!(
+                        "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\n\
+{above}{before}X-Id: 1\n{encoded}"
+                    )
+                })
+            }),
+    );
+    assert!(
+        clean.is_empty(),
+        "{} clean: {:#?}",
+        clean.len(),
+        &clean[..clean.len().min(9)]
+    );
+}
+
+#[test]
+fn an_encoded_part_a_content_field_interrupts_is_never_cut_in_silence() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let interrupted = format!(
+        "Content-Transfer-Encoding: base64\n\nd29y\nContent-Type: ab/cd\n\n{MARKER_IN_BASE64}\n"
+    );
+    let clean = clean_among(
+        &image,
+        every_order_of_up_to(3, &parts_that_may_stand_above())
+            .iter()
+            .map(|above| {
+                format!(
+                    "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"----\"\n\n\
+{above}{DASHES}{interrupted}"
+                )
+            }),
+    );
+    assert!(
+        clean.is_empty(),
+        "{} clean: {:#?}",
+        clean.len(),
+        &clean[..clean.len().min(9)]
+    );
+}
+
+#[test]
+fn an_encoded_part_cut_past_the_deepest_level_is_named() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let words_in_base64 = "Content-Transfer-Encoding: base64\n\nd29yZHMgYW5kIG1vcmUgd29yZHM=\n";
+    for (parts, expected) in [(10, Found::Clean), (80, Found::Named)] {
+        let message = format!("X-Odd: 1\n{}", words_in_base64.repeat(parts));
+        assert_eq!(found_in(&image, message.as_bytes()), expected, "{parts}");
+    }
 }

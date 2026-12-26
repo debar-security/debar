@@ -1,6 +1,7 @@
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
+use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
 use crate::mail::header_text::{
     starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
 };
@@ -34,6 +35,26 @@ const HEADERS_OF_MAIL: [&[u8]; 8] = [
     b"subject",
     b"to",
 ];
+const PARAMETERS_OF_CONTENT: [&[u8]; 17] = [
+    b"access-type",
+    b"boundary",
+    b"charset",
+    b"creation-date",
+    b"delsp",
+    b"filename",
+    b"format",
+    b"method",
+    b"micalg",
+    b"modification-date",
+    b"name",
+    b"protocol",
+    b"report-type",
+    b"size",
+    b"start",
+    b"start-info",
+    b"type",
+];
+const START_OF_A_PRIVATE_NAME: &[u8] = b"x-";
 const BINHEX: &[u8] = b"binhex";
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 6] = [b"7bit", b"8bit", b"binary", b"uu", b"yenc", BINHEX];
 
@@ -75,8 +96,15 @@ pub struct Stated {
     pub is_a_binhex_file: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodingNames {
+    WhereverTheyStand,
+    OnlyAsMailReadersKnowThem,
+}
+
 pub struct HeadersRead {
     stated: Stated,
+    names: EncodingNames,
     pending: Vec<u8>,
     pending_cut: bool,
     pending_leaves_bytes_out: bool,
@@ -86,8 +114,9 @@ pub struct HeadersRead {
 }
 
 impl HeadersRead {
-    pub fn within(memory: &BoundedMemory) -> Self {
+    pub fn within(memory: &BoundedMemory, names: EncodingNames) -> Self {
         Self {
+            names,
             stated: Stated {
                 types: Vec::new(),
                 encodings: None,
@@ -127,6 +156,16 @@ impl HeadersRead {
         }
     }
 
+    pub fn goes_on_with_a_parameter(&self, line: &[u8]) -> bool {
+        self.pending.trim_ascii_end().ends_with(b";")
+            && is_a_parameter(line)
+            && !states_an_encoding(&self.pending)
+    }
+
+    pub fn stated_an_encoding_above(&self) -> bool {
+        self.stated.readings().is_encoded()
+    }
+
     pub const fn leaves_out_bytes_of_its_last_line(&mut self) {
         self.pending_leaves_bytes_out = true;
     }
@@ -144,6 +183,13 @@ impl HeadersRead {
         self.finish_the_header();
         let readings = self.stated.readings();
         readings.base64 || readings.quoted_printable
+    }
+
+    pub fn pass_over_the_limits_reached(&mut self) {
+        self.finish_the_header();
+        self.stated
+            .limits
+            .retain(|limit| *limit == Limit::DamagedStructure);
     }
 
     pub fn finished(mut self) -> Stated {
@@ -184,6 +230,9 @@ impl HeadersRead {
                 self.reached(Limit::DamagedStructure);
             }
             add_boundaries_in(value, &mut self.stated.boundaries);
+            if decoded != value {
+                add_boundaries_in(&decoded, &mut self.stated.boundaries);
+            }
             if value.contains(&b'(') {
                 add_boundaries_in(
                     &without_comments_or_as_is(value),
@@ -197,7 +246,12 @@ impl HeadersRead {
                 self.reached(Limit::ExtraSize);
             }
         } else {
-            self.stated.read_encoding(&cleaned);
+            match self.names {
+                EncodingNames::WhereverTheyStand => self.stated.read_encoding(&cleaned),
+                EncodingNames::OnlyAsMailReadersKnowThem => {
+                    self.stated.read_known_encoding(value);
+                }
+            }
         }
         if leaves_bytes_out && decides_how_what_follows_is_read(of_type, &cleaned) {
             self.reached(Limit::DamagedStructure);
@@ -265,6 +319,20 @@ impl Stated {
         encodings.base64 |= named.base64;
         encodings.quoted_printable |= named.quoted_printable;
         encodings.as_written |= named.as_written;
+    }
+
+    fn read_known_encoding(&mut self, value: &[u8]) {
+        let Some(known) = encoding_a_mail_reader_knows(value) else {
+            return;
+        };
+        let encodings = self.encodings.get_or_insert_default();
+        match known {
+            KnownEncoding::Base64 => encodings.base64 = true,
+            KnownEncoding::QuotedPrintable => encodings.quoted_printable = true,
+            KnownEncoding::ChangesNothing | KnownEncoding::BegunByAMark => {
+                encodings.as_written = true;
+            }
+        }
     }
 
     fn is(&mut self, stated: StatedType) {
@@ -396,6 +464,21 @@ pub fn is_a_header(line: &[u8]) -> bool {
         || name_and_value(line).is_some()
 }
 
+fn is_a_parameter(line: &[u8]) -> bool {
+    let Some(equals_sign) = line.iter().position(|byte| *byte == b'=') else {
+        return false;
+    };
+    let named = line.get(..equals_sign).unwrap_or_default();
+    let name = named.split(|byte| *byte == b'*').next().unwrap_or_default();
+    PARAMETERS_OF_CONTENT
+        .into_iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
+        || starts_with_ignoring_case(name, START_OF_A_PRIVATE_NAME)
+            && name
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn names_a_header_of_mail(line: &[u8]) -> bool {
     name_and_value(line).is_some_and(|(name, _)| {
         HEADERS_OF_MAIL
@@ -413,12 +496,21 @@ pub fn changes_how_what_follows_is_read(line: &[u8], memory: &BoundedMemory) -> 
     if !is_a_content_header(line) {
         return false;
     }
-    let mut read = HeadersRead::within(memory);
+    let mut read = HeadersRead::within(memory, EncodingNames::WhereverTheyStand);
     read.starts(line);
     let stated = read.finished();
     let folds_before_its_type =
         starts_with_ignoring_case(line, CONTENT_TYPE) && stated.says_no_type();
     stated.holds_other_parts() || stated.readings().is_encoded() || folds_before_its_type
+}
+
+pub fn states_a_type_or_an_encoding(line: &[u8]) -> bool {
+    [CONTENT_TYPE, CONTENT_ENCODING]
+        .into_iter()
+        .any(|name| starts_with_ignoring_case(line, name))
+        && name_and_value(line).is_some_and(|(name, _)| {
+            name.eq_ignore_ascii_case(CONTENT_TYPE) || name.eq_ignore_ascii_case(CONTENT_ENCODING)
+        })
 }
 
 pub fn states_an_encoding(line: &[u8]) -> bool {
@@ -448,7 +540,7 @@ fn name_and_value(line: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
-    let mut segments: Option<Vec<u8>> = None;
+    let mut segments: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut rest = value;
     while let Some(at) = rest
         .windows(BOUNDARY.len())
@@ -471,30 +563,75 @@ fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
         };
         let (value, after) = parameter_value(stated);
         rest = after;
+        let extended = marker.last() == Some(&b'*');
+        let written = as_written_up_to_the_next(stated, after);
+        if extended {
+            boundaries
+                .add_as_the_header_writes_it(&without_percent_signs(&without_its_charset(written)));
+        } else {
+            boundaries.add_as_the_header_writes_it(written);
+        }
         if marker.is_empty() {
             add_values(value, boundaries);
             continue;
         }
-        let extended = marker.last() == Some(&b'*') || marker == b"*";
         let segment = match value {
             Value::Quoted(text) => text,
             Value::Bare(text) => text.trim_ascii_end().to_vec(),
         };
-        let joined = segments.get_or_insert_with(Vec::new);
-        let segment = if extended && joined.is_empty() {
-            without_its_charset(&segment)
-        } else {
-            segment
+        let number = number_of_a_segment(marker);
+        let begins = segments.is_empty() || number == 0;
+        let segment = match (extended, begins) {
+            (true, true) => without_percent_signs(&without_its_charset(&segment)),
+            (true, false) => without_percent_signs(&segment),
+            (false, _) => segment,
         };
-        joined.extend(if extended {
-            without_percent_signs(&segment)
-        } else {
-            segment
-        });
+        segments.push((number, segment));
     }
-    if let Some(joined) = segments {
+    if segments.is_empty() {
+        return;
+    }
+    let as_written = joined(&segments);
+    segments.sort_by_key(|(number, _)| *number);
+    for joined in [as_written, joined(&segments)] {
+        boundaries.add_as_the_header_writes_it(&joined);
         boundaries.add(joined);
     }
+}
+
+fn joined(segments: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    segments
+        .iter()
+        .flat_map(|(_, segment)| segment.iter().copied())
+        .collect()
+}
+
+fn number_of_a_segment(marker: &[u8]) -> usize {
+    marker
+        .iter()
+        .filter(|byte| byte.is_ascii_digit())
+        .fold(0_usize, |number, digit| {
+            number
+                .saturating_mul(10)
+                .saturating_add(usize::from(digit.saturating_sub(b'0')))
+        })
+}
+
+fn as_written_up_to_the_next<'h>(stated: &'h [u8], after: &[u8]) -> &'h [u8] {
+    let next = after
+        .windows(BOUNDARY.len())
+        .position(|window| window.eq_ignore_ascii_case(BOUNDARY))
+        .unwrap_or(after.len());
+    let goes_on = after
+        .iter()
+        .take(next)
+        .position(|byte| *byte == b';')
+        .unwrap_or(next);
+    let length = stated
+        .len()
+        .saturating_sub(after.len())
+        .saturating_add(goes_on);
+    stated.get(..length).unwrap_or(stated)
 }
 
 enum Value {
@@ -504,7 +641,9 @@ enum Value {
 
 fn add_values(value: Value, boundaries: &mut Boundaries) {
     match value {
-        Value::Quoted(text) => boundaries.add(text.trim_ascii_end().to_vec()),
+        Value::Quoted(text) => {
+            boundaries.add(text.trim_ascii_end().to_vec());
+        }
         Value::Bare(text) => {
             let first_word = text
                 .split(u8::is_ascii_whitespace)
@@ -570,6 +709,7 @@ fn without_percent_signs(text: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::EncodingNames;
     use super::{HeadersRead, Stated, StatedType, add_boundaries_in};
     use crate::held_bytes::BoundedMemory;
     use crate::mail::stated_boundaries::Boundaries;
@@ -585,7 +725,10 @@ mod tests {
     }
 
     fn stated(lines: &[&str]) -> Stated {
-        let mut read = HeadersRead::within(&BoundedMemory::bounded_by(None));
+        let mut read = HeadersRead::within(
+            &BoundedMemory::bounded_by(None),
+            EncodingNames::WhereverTheyStand,
+        );
         for line in lines {
             read.starts(line.as_bytes());
         }
@@ -604,6 +747,40 @@ mod tests {
         assert_eq!(boundaries_in("x; boundary*=us-ascii''a%62"), ["ab"]);
         assert_eq!(boundaries_in("x; boundary=\"q"), ["q"]);
         assert_eq!(boundaries_in("x; boundary=a b; c=d"), ["a", "a b"]);
+    }
+
+    #[test]
+    fn only_a_parameter_of_content_goes_on_with_a_field_left_open() {
+        let goes_on = |field: &str, line: &str| {
+            let mut read = HeadersRead::within(
+                &BoundedMemory::bounded_by(None),
+                EncodingNames::WhereverTheyStand,
+            );
+            read.starts(field.as_bytes());
+            read.goes_on_with_a_parameter(line.as_bytes())
+        };
+        for line in [
+            "name=a",
+            "BOUNDARY*0=a",
+            "x-unix-mode=0644",
+            "charset=\"a\"",
+        ] {
+            assert!(goes_on("Content-Type: a/b;", line), "{line}");
+            assert!(!goes_on("Content-Type: a/b", line), "{line}");
+            assert!(
+                !goes_on("Content-Transfer-Encoding: base64;", line),
+                "{line}"
+            );
+        }
+        for line in [
+            "IyEvYmluL3No=",
+            "IyEvYmluL3NoCg==",
+            "PL=41",
+            "x-a b=c",
+            "name",
+        ] {
+            assert!(!goes_on("Content-Type: a/b;", line), "{line}");
+        }
     }
 
     #[test]
@@ -638,7 +815,10 @@ mod tests {
             ("Content-Transfer-Encoding: quoted-printable", true),
             ("Content-Transfer-Encoding: x", true),
         ] {
-            let mut read = HeadersRead::within(&BoundedMemory::bounded_by(None));
+            let mut read = HeadersRead::within(
+                &BoundedMemory::bounded_by(None),
+                EncodingNames::WhereverTheyStand,
+            );
             read.starts(line.as_bytes());
             read.leaves_out_bytes_of_its_last_line();
             read.starts(b"Content-Transfer-Encoding: 7bit");
@@ -650,7 +830,7 @@ mod tests {
     #[test]
     fn boundaries_are_held_within_the_memory_given_and_the_limit_is_named_when_they_do_not_fit() {
         let memory = BoundedMemory::bounded_by(Some(1000));
-        let mut read = HeadersRead::within(&memory);
+        let mut read = HeadersRead::within(&memory, EncodingNames::WhereverTheyStand);
         read.starts(
             format!(
                 "Content-Type: x{}",

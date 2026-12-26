@@ -295,6 +295,20 @@ fn a_link_in_mail_to_an_address_listed_by_its_digest_is_reported() {
     );
 }
 
+fn no_link_is_checked_in_a_message_not_typed_as_mail(lists: &Lists, page: &str, requirement: &str) {
+    let quoted = page.replace('=', "=3D");
+    for not_typed_as_mail in [
+        format!("name: x\nfrom: a\nto: b\n\n{page}\n"),
+        format!("X-Odd: 1\nContent-Transfer-Encoding: quoted-printable\n\n{quoted}\n"),
+    ] {
+        assert_eq!(
+            lists.found_in(&not_typed_as_mail),
+            Vec::<String>::new(),
+            "{requirement}: {not_typed_as_mail}"
+        );
+    }
+}
+
 #[test]
 fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_checks() {
     const REQUIREMENT: &str =
@@ -395,6 +409,7 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
             "{REQUIREMENT}: {what}"
         );
     }
+    no_link_is_checked_in_a_message_not_typed_as_mail(&lists, &page, REQUIREMENT);
 }
 
 #[test]
