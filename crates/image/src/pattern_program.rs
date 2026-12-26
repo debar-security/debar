@@ -555,6 +555,11 @@ impl ProgramHeader {
     }
 
     #[must_use]
+    pub fn gap_most_before(&self) -> Option<u32> {
+        (self.context_flags.get() & HAS_GAP_MOST != 0).then(|| self.gap_most.get())
+    }
+
+    #[must_use]
     pub fn successor_gap_unbounded(&self) -> bool {
         self.context_flags.get() & SUCCESSOR_GAP_UNBOUNDED != 0
     }
@@ -979,7 +984,7 @@ impl<'m> ProgramView<'m> {
 
     #[must_use]
     pub fn gap_most(&self) -> Option<u32> {
-        (self.header.context_flags.get() & HAS_GAP_MOST != 0).then(|| self.header.gap_most.get())
+        self.header.gap_most_before()
     }
 
     #[must_use]

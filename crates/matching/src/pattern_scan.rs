@@ -2707,7 +2707,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         else {
             return Ok(());
         };
-        let gap = gap_before(&program);
+        let gap = gap_before(program.header);
         let first_start = gap.first_start_after(part_ends.start);
         let last_start = gap.last_start_after(part_ends.end.saturating_sub(1));
         let Some(anchor) = anchor else {
@@ -3322,18 +3322,26 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         }
         let segment = header.segment.get();
-        let chain = group.chained.ends_of_parts(signature);
-        if segment > 0 && chain.is_none() {
-            return Ok(());
-        }
-        let own_ends =
-            chain.and_then(|ends| ends.get(usize::try_from(segment).unwrap_or(usize::MAX)));
+        let previous_ends = match segment.checked_sub(1) {
+            None => None,
+            Some(previous) => match group.chained.ends_of_part(signature, previous) {
+                None => return Ok(()),
+                held => held,
+            },
+        };
+        let own_ends = if segment == 0 || header.successor_gap_unbounded() {
+            group.chained.ends_of_part(signature, segment)
+        } else {
+            None
+        };
         if end_adds_nothing(header, own_ends, candidate.first_start) {
             return self.rest_once_no_end_adds_anything(candidate, segment, signature);
         }
         if deferral == Deferral::Allowed
+            && own_ends.is_some()
+            && first_part_a_successor_wakes(header)
+            && let Some(useful_until) = deferrable_until(view, header, candidate)?
             && !candidate.outgrows_a_block()
-            && let Some(useful_until) = deferrable_until(view, header, own_ends, candidate)?
             && !(group.finds_types && view.signature_finds_a_type(PatternSignatureId(signature))?)
         {
             return self.defer_and_rest(candidate, signature, header, useful_until);
@@ -3353,9 +3361,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return self.verify_the_first_block(candidate, header);
         }
         let program = view.program(candidate.program)?;
-        let Some(starts) = candidate_starts(group, &program, candidate, &self.examined) else {
-            return Ok(());
-        };
+        let starts = candidate_starts(previous_ends, header, candidate, &self.examined);
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
@@ -3465,6 +3471,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Ok(())
     }
 
+    #[inline]
     fn ends_of(
         &self,
         candidate: &Candidate,
@@ -3475,9 +3482,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     ) -> Result<PositionSet, PatternScanError> {
         let bytes = self.retained_bytes();
         if starts_held(&bytes, u64::from(self.lookback), starts) {
-            return wanted
-                .of(program, &bytes, starts)
-                .map_err(|reason| unverified(candidate.program, reason));
+            return match wanted {
+                EndsWanted::Earliest => {
+                    earliest_end(program, &bytes, starts).map(PositionSet::holding_any)
+                }
+                EndsWanted::Every => every_end(program, &bytes, starts),
+            }
+            .map_err(|reason| unverified(candidate.program, reason));
         }
         ends_read_again(
             (program, candidate.program),
@@ -3855,7 +3866,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             self.chain_through_first_qualifying_first_part(
                 candidate,
                 (header.signature.get(), held_starts),
-                gap_before(program),
+                gap_before(program.header),
                 start,
             )?;
         }
@@ -3996,7 +4007,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if matches!(outcome, RecordedOutcome::TypeFound(_)) {
             let memory = group.view.part_memory();
             return Ok(Remembered {
-                new: PositionSet::between(earliest, earliest),
+                new: PositionSet::holding(earliest),
                 slot: group
                     .chained
                     .remember_first_and_latest_ends(program, memory, earliest),
@@ -4004,15 +4015,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         let successor = group
             .view
-            .program(ProgramId(candidate.program.0.saturating_add(1)))?;
+            .program_header(ProgramId(candidate.program.0.saturating_add(1)))?;
         let added = group.chained.remember_ends(
             program,
             ends,
             BeforeASuccessor {
-                gap: gap_before(&successor),
+                gap: gap_before(successor),
                 no_successor_starts_before: candidate
                     .anchor
-                    .saturating_sub(u64::from(successor.header.anchor_farthest.get())),
+                    .saturating_sub(u64::from(successor.anchor_farthest.get())),
             },
         );
         if group.chained.ends_held_in_reach() > group.view.part_ends_in_reach() {
@@ -4064,8 +4075,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let Some(end) = group
             .chained
-            .ends_of_parts(signature)
-            .and_then(|parts| parts.first())
+            .ends_of_part(signature, 0)
             .and_then(|ends| ends.one_admitting(gap, second_part_start))
         else {
             return Ok(None);
@@ -4528,19 +4538,18 @@ fn window_end(windows: Option<ReportWindows>, window: u64) -> u64 {
         .saturating_add(u64::from(windows.length))
 }
 
+#[inline]
+fn first_part_a_successor_wakes(program: &ProgramHeader) -> bool {
+    program.segment.get() == 0
+        && program.successor_found_on_its_own()
+        && !program.successor_gap_unbounded()
+}
+
 fn deferrable_until(
     view: &PatternGroup<'_>,
     program: &ProgramHeader,
-    own_ends: Option<&PartEnds>,
     candidate: &Candidate,
 ) -> Result<Option<u64>, PatternScanError> {
-    if program.segment.get() != 0
-        || !program.successor_found_on_its_own()
-        || program.successor_gap_unbounded()
-        || own_ends.is_none()
-    {
-        return Ok(None);
-    }
     let successor = view.program_header(ProgramId(candidate.program.0.saturating_add(1)))?;
     let reach = u64::from(program.longest.get())
         .saturating_add(u64::from(successor.gap_most.get()))
@@ -4608,35 +4617,27 @@ fn predecessor_never_a_candidate(
 }
 
 fn candidate_starts(
-    group: &SelectedGroup<'_>,
-    program: &ProgramView<'_>,
+    previous_ends: Option<&PartEnds>,
+    program: &ProgramHeader,
     candidate: &Candidate,
     examined: &ExaminedBytes,
-) -> Option<PositionSet> {
-    let signature = program.header.signature.get();
-    let Some(previous) = program.header.segment.get().checked_sub(1) else {
-        return Some(PositionSet::between(
-            candidate.first_start,
-            candidate.last_start,
-        ));
+) -> PositionSet {
+    let Some(previous_ends) = previous_ends else {
+        return PositionSet::between(candidate.first_start, candidate.last_start);
     };
-    let previous_ends = group
-        .chained
-        .ends_of_parts(signature)
-        .and_then(|ends| ends.get(usize::try_from(previous).ok()?))?;
     let StartsAfter { starts, weighed } = previous_ends.starts_after(
         gap_before(program),
         candidate.first_start,
         candidate.last_start,
     );
     examined.part_ends_weighed(weighed);
-    Some(starts)
+    starts
 }
 
-fn gap_before(program: &ProgramView<'_>) -> PartGap {
+fn gap_before(program: &ProgramHeader) -> PartGap {
     PartGap {
-        least: u64::from(program.header.gap_before.get()),
-        most: program.gap_most().map(u64::from),
+        least: u64::from(program.gap_before.get()),
+        most: program.gap_most_before().map(u64::from),
     }
 }
 
@@ -4669,9 +4670,7 @@ impl EndsWanted {
         starts: &PositionSet,
     ) -> Result<PositionSet, Unverified> {
         match self {
-            Self::Earliest => earliest_end(program, bytes, starts).map(|end| {
-                end.map_or_else(PositionSet::default, |end| PositionSet::between(end, end))
-            }),
+            Self::Earliest => earliest_end(program, bytes, starts).map(PositionSet::holding_any),
             Self::Every => every_end(program, bytes, starts),
         }
     }

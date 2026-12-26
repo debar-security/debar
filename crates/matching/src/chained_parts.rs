@@ -7,9 +7,24 @@ use crate::first_part_starts::FirstPartStarts;
 use crate::part_ends::{PartEnds, RememberedEnds};
 use crate::verification::PositionSet;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PartOfSignature {
+    signature: u32,
+    segment: u32,
+}
+
+impl PartOfSignature {
+    fn of(part: &ProgramHeader) -> Self {
+        Self {
+            signature: part.signature.get(),
+            segment: part.segment.get(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ChainedParts {
-    ends: BTreeMap<u32, Vec<PartEnds>>,
+    ends: BTreeMap<PartOfSignature, PartEnds>,
     ends_held_in_reach: u64,
     first_part_starts: BTreeMap<u32, FirstPartStarts>,
     first_part_ends_a_program_is_given: BTreeMap<u32, RememberedEnds>,
@@ -23,20 +38,20 @@ pub struct BeforeASuccessor {
 
 impl ChainedParts {
     pub fn forget(&mut self, signature: u32) {
-        let forgotten = self
-            .ends
-            .remove(&signature)
-            .unwrap_or_default()
-            .iter()
-            .map(PartEnds::held_in_reach)
-            .fold(0, u64::saturating_add);
-        self.ends_held_in_reach = self.ends_held_in_reach.saturating_sub(forgotten);
+        let mut part = PartOfSignature {
+            signature,
+            segment: 0,
+        };
+        while let Some(ends) = self.ends.remove(&part) {
+            self.ends_held_in_reach = self.ends_held_in_reach.saturating_sub(ends.held_in_reach());
+            part.segment = part.segment.saturating_add(1);
+        }
         self.first_part_starts.remove(&signature);
         self.first_part_ends_a_program_is_given.remove(&signature);
     }
 
-    pub fn ends_of_parts(&self, signature: u32) -> Option<&Vec<PartEnds>> {
-        self.ends.get(&signature)
+    pub fn ends_of_part(&self, signature: u32, segment: u32) -> Option<&PartEnds> {
+        self.ends.get(&PartOfSignature { signature, segment })
     }
 
     pub const fn ends_held_in_reach(&self) -> u64 {
@@ -49,16 +64,18 @@ impl ChainedParts {
         ends: &PositionSet,
         before: BeforeASuccessor,
     ) -> EndsAdded {
-        let bounded = before.gap.most.is_some();
-        let held = self.ends_of_part(part, || {
-            if bounded {
-                PartEnds::InReach(EndsInReach::default())
-            } else {
-                PartEnds::Earliest(u64::MAX)
-            }
-        });
+        let held = self
+            .ends
+            .entry(PartOfSignature::of(part))
+            .or_insert_with(|| {
+                if before.gap.most.is_some() {
+                    PartEnds::InReach(EndsInReach::default())
+                } else {
+                    PartEnds::Earliest(u64::MAX)
+                }
+            });
         match held {
-            Some(PartEnds::InReach(held)) => {
+            PartEnds::InReach(held) => {
                 let held_before = held.held();
                 held.forget_what_a_later_end_replaces(
                     before.gap,
@@ -72,20 +89,20 @@ impl ChainedParts {
                     .saturating_add(held_after);
                 added
             }
-            Some(PartEnds::Earliest(earliest)) => {
+            PartEnds::Earliest(earliest) => {
                 let mut new = PositionSet::default();
                 if let Some(end) = ends.first()
                     && end < *earliest
                 {
                     *earliest = end;
-                    new = PositionSet::between(end, end);
+                    new = PositionSet::holding(end);
                 }
                 EndsAdded {
                     new,
                     places_moved: 0,
                 }
             }
-            Some(PartEnds::FirstAndLatest(_)) | None => EndsAdded::default(),
+            PartEnds::FirstAndLatest(_) => EndsAdded::default(),
         }
     }
 
@@ -95,25 +112,14 @@ impl ChainedParts {
         memory: PartMemory,
         end: u64,
     ) -> Option<usize> {
-        match self.ends_of_part(part, || {
-            PartEnds::FirstAndLatest(RememberedEnds::new(memory))
-        }) {
-            Some(PartEnds::FirstAndLatest(held)) => held.remember(end),
-            Some(PartEnds::Earliest(_) | PartEnds::InReach(_)) | None => None,
+        match self
+            .ends
+            .entry(PartOfSignature::of(part))
+            .or_insert_with(|| PartEnds::FirstAndLatest(RememberedEnds::new(memory)))
+        {
+            PartEnds::FirstAndLatest(held) => held.remember(end),
+            PartEnds::Earliest(_) | PartEnds::InReach(_) => None,
         }
-    }
-
-    fn ends_of_part(
-        &mut self,
-        part: &ProgramHeader,
-        none_yet: impl FnOnce() -> PartEnds,
-    ) -> Option<&mut PartEnds> {
-        let parts = self.ends.entry(part.signature.get()).or_default();
-        let index = usize::try_from(part.segment.get()).ok()?;
-        if index == parts.len() {
-            parts.push(none_yet());
-        }
-        parts.get_mut(index)
     }
 
     pub fn note_first_part_start(&mut self, signature: u32, slot: usize, start: u64) {
@@ -147,10 +153,10 @@ impl ChainedParts {
         gap: PartGap,
         second_part_start: u64,
     ) -> bool {
-        let chained_through = self
-            .ends
-            .get_mut(&signature)
-            .and_then(|parts| parts.first_mut());
+        let chained_through = self.ends.get_mut(&PartOfSignature {
+            signature,
+            segment: 0,
+        });
         let ends = match chained_through {
             Some(PartEnds::FirstAndLatest(ends)) => Some(ends),
             Some(PartEnds::Earliest(_) | PartEnds::InReach(_)) | None => {

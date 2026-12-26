@@ -194,6 +194,17 @@ pub struct PositionSet {
 }
 
 impl PositionSet {
+    pub(crate) fn holding_any(position: Option<u64>) -> Self {
+        position.map_or_else(Self::default, Self::holding)
+    }
+
+    pub(crate) const fn holding(position: u64) -> Self {
+        Self {
+            first: Some(position..position.saturating_add(1)),
+            later: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn between(first: u64, last: u64) -> Self {
         let mut set = Self::default();
@@ -240,6 +251,14 @@ impl PositionSet {
 
     pub(crate) fn positions(&self) -> impl Iterator<Item = u64> + '_ {
         self.ranges().flat_map(Clone::clone)
+    }
+
+    fn is_one_position(&self) -> bool {
+        self.later.is_empty()
+            && self
+                .first
+                .as_ref()
+                .is_some_and(|range| range.end.saturating_sub(range.start) == 1)
     }
 
     pub(crate) fn contains(&self, position: u64) -> bool {
@@ -324,6 +343,7 @@ impl From<ProgramMalformed> for Unverified {
     }
 }
 
+#[inline]
 pub fn earliest_end(
     program: &ProgramView<'_>,
     bytes: &RetainedBytes<'_>,
@@ -339,12 +359,18 @@ pub fn earliest_end(
     Ok(earliest)
 }
 
+#[inline]
 pub fn every_end(
     program: &ProgramView<'_>,
     bytes: &RetainedBytes<'_>,
     starts: &PositionSet,
 ) -> Result<PositionSet, Unverified> {
-    let ends = match_ends(program, bytes, starts)?;
+    let ends = match program.only_run() {
+        Some(run) if starts.is_one_position() => {
+            PositionSet::holding_any(earliest_run_end(run, bytes, starts)?)
+        }
+        _ => match_ends(program, bytes, starts)?,
+    };
     if bytes.examined.refused() {
         return Err(Unverified::WorkSpent);
     }
