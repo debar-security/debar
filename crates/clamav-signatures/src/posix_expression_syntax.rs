@@ -9,7 +9,7 @@ use crate::regular_expression_classes::{
 
 const CASELESS_PREFIX: &[u8] = b"(?i)";
 const LARGEST_BOUND: u32 = 255;
-const DEEPEST_NESTING: usize = 250;
+pub const DEEPEST_NESTING: usize = 250;
 const CLASSES_POSIX_DOES_NOT_NAME: [&[u8]; 2] = [b"ascii", b"word"];
 const WORD_EDGES_WRITTEN_AS_CLASSES: [(&[u8], Look); 2] = [
     (b"[:<:]]", Look::WordStartAscii),

@@ -1,6 +1,6 @@
 use regex_syntax::hir::Hir;
 
-use crate::posix_expression_syntax::class_after_its_bracket;
+use crate::posix_expression_syntax::{DEEPEST_NESTING, class_after_its_bracket};
 use crate::regular_expression_classes::{ByteClass, class_hir};
 
 const MOST_MEMBERS_LOOKED_UP: usize = 16;
@@ -12,25 +12,41 @@ pub struct LookedUpBy {
     pub is_read_otherwise: bool,
 }
 
-#[must_use]
-pub fn text_looked_up_by(pattern: &[u8]) -> Option<LookedUpBy> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTextLookedUp {
+    NoneIsWritten,
+    ParenthesesNestTooDeep,
+}
+
+pub fn text_looked_up_by(pattern: &[u8]) -> Result<LookedUpBy, NoTextLookedUp> {
     let mut reader = Reader {
         text: pattern,
         at: 0,
         is_read_otherwise: pattern.starts_with(CASELESS_PREFIX),
+        nesting: 0,
     };
-    let endings = reader.branches()?;
-    Some(LookedUpBy {
-        ending: either(endings.whole, endings.cut).map(Hir::concat),
+    let endings = reader.branches()?.ok_or(NoTextLookedUp::NoneIsWritten)?;
+    Ok(LookedUpBy {
+        ending: endings.into_one_expression(),
         is_read_otherwise: reader.is_read_otherwise || reader.at < pattern.len(),
     })
 }
 
 type Parts = Option<Vec<Hir>>;
 
+enum Link {
+    Item(Hir),
+    AlsoStartsWith(Hir),
+}
+
+struct Joined {
+    from_a_later_start: Option<Hir>,
+    items: Hir,
+}
+
 struct Endings {
     whole: Parts,
-    cut: Parts,
+    cut: Option<Vec<Link>>,
     parts_read: usize,
     ends_in_a_cut: bool,
 }
@@ -47,19 +63,38 @@ impl Endings {
 
     fn cut_here(&mut self) {
         self.whole = None;
-        self.cut = Some(Vec::new());
+        self.cut = Some(vec![Link::AlsoStartsWith(Hir::empty())]);
         self.ends_in_a_cut = true;
     }
 
     fn append(&mut self, item: Option<Hir>) {
         self.whole = followed_by(self.whole.take(), item.clone());
-        self.cut = followed_by(self.cut.take(), item);
+        self.cut = self.cut.take().zip(item).map(|(mut links, item)| {
+            links.push(Link::Item(item));
+            links
+        });
         self.ends_in_a_cut = false;
     }
 
     fn append_group(&mut self, group: Self) {
+        let started_within = group.cut.and_then(joined_from_a_start);
         self.append(group.whole.map(Hir::concat));
-        self.cut = either(self.cut.take(), group.cut);
+        self.also_cut(started_within);
+    }
+
+    fn also_cut(&mut self, ending: Option<Hir>) {
+        if let Some(ending) = ending {
+            self.cut
+                .get_or_insert_default()
+                .push(Link::AlsoStartsWith(ending));
+        }
+    }
+
+    fn into_one_expression(self) -> Option<Hir> {
+        either(
+            self.whole.map(Hir::concat),
+            self.cut.and_then(joined_from_a_start),
+        )
     }
 }
 
@@ -69,13 +104,42 @@ fn followed_by(parts: Parts, item: Option<Hir>) -> Parts {
     Some(parts)
 }
 
-fn either(one: Parts, other: Parts) -> Parts {
+fn either(one: Option<Hir>, other: Option<Hir>) -> Option<Hir> {
     match (one, other) {
-        (Some(one), Some(other)) => Some(vec![Hir::alternation(vec![
-            Hir::concat(one),
-            Hir::concat(other),
-        ])]),
+        (Some(one), Some(other)) => Some(Hir::alternation(vec![one, other])),
         (one, other) => one.or(other),
+    }
+}
+
+fn joined_from_a_start(links: Vec<Link>) -> Option<Hir> {
+    joined(links).from_a_later_start
+}
+
+fn joined(mut links: Vec<Link>) -> Joined {
+    if links.len() > 1 {
+        let later = joined(links.split_off(links.len().div_ceil(2)));
+        let earlier = joined(links);
+        let through_both = earlier
+            .from_a_later_start
+            .map(|start| Hir::concat(vec![start, later.items.clone()]));
+        return Joined {
+            from_a_later_start: either(through_both, later.from_a_later_start),
+            items: Hir::concat(vec![earlier.items, later.items]),
+        };
+    }
+    match links.pop() {
+        Some(Link::Item(item)) => Joined {
+            from_a_later_start: None,
+            items: item,
+        },
+        Some(Link::AlsoStartsWith(start)) => Joined {
+            from_a_later_start: Some(start),
+            items: Hir::empty(),
+        },
+        None => Joined {
+            from_a_later_start: None,
+            items: Hir::empty(),
+        },
     }
 }
 
@@ -83,6 +147,7 @@ struct Reader<'t> {
     text: &'t [u8],
     at: usize,
     is_read_otherwise: bool,
+    nesting: usize,
 }
 
 impl Reader<'_> {
@@ -92,7 +157,7 @@ impl Reader<'_> {
         Some(byte)
     }
 
-    fn branches(&mut self) -> Option<Endings> {
+    fn branches(&mut self) -> Result<Option<Endings>, NoTextLookedUp> {
         let mut finished = Vec::new();
         let mut current = Endings::new();
         while let Some(byte) = self.next() {
@@ -106,7 +171,7 @@ impl Reader<'_> {
                     continue;
                 }
                 b'(' => {
-                    let Some(group) = self.group() else {
+                    let Some(group) = self.group()? else {
                         self.is_read_otherwise = true;
                         current = Endings::new();
                         break;
@@ -116,7 +181,8 @@ impl Reader<'_> {
                 b'*' | b'?' | b'.' => current.cut_here(),
                 b'+' => {
                     self.is_read_otherwise |= current.parts_read > 1 && !current.ends_in_a_cut;
-                    current.cut = either(current.whole.take(), current.cut.take());
+                    let whole = current.whole.take().map(Hir::concat);
+                    current.also_cut(whole);
                 }
                 b'[' => self.class(&mut current),
                 b'\\' => {
@@ -136,18 +202,30 @@ impl Reader<'_> {
         if current.parts_read > 0 {
             finished.push(current);
         }
-        finished.into_iter().reduce(|before, branch| Endings {
-            whole: either(before.whole, branch.whole),
-            cut: either(before.cut, branch.cut),
+        Ok(finished.into_iter().reduce(|before, branch| Endings {
+            whole: either(before.whole.map(Hir::concat), branch.whole.map(Hir::concat))
+                .map(|either| vec![either]),
+            cut: either(
+                before.cut.and_then(joined_from_a_start),
+                branch.cut.and_then(joined_from_a_start),
+            )
+            .map(|either| vec![Link::AlsoStartsWith(either)]),
             parts_read: before.parts_read.saturating_add(branch.parts_read),
             ends_in_a_cut: false,
-        })
+        }))
     }
 
-    fn group(&mut self) -> Option<Endings> {
+    fn group(&mut self) -> Result<Option<Endings>, NoTextLookedUp> {
+        if self.nesting >= DEEPEST_NESTING {
+            return Err(NoTextLookedUp::ParenthesesNestTooDeep);
+        }
+        self.nesting = self.nesting.saturating_add(1);
         let inner = self.branches()?;
-        self.is_read_otherwise |= self.next() != Some(b')');
-        Some(inner)
+        self.nesting = self.nesting.saturating_sub(1);
+        if inner.is_some() {
+            self.is_read_otherwise |= self.next() != Some(b')');
+        }
+        Ok(inner)
     }
 
     fn class(&mut self, current: &mut Endings) {

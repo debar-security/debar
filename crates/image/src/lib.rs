@@ -139,8 +139,8 @@ pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalf
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
-    RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
-    UrlVerdict,
+    RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
+    UrlRulesNotBuilt, UrlVerdict,
 };
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,

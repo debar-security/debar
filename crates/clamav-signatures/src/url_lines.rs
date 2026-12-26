@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_image::{UrlList, UrlPattern, UrlRule, UrlVerdict};
 
-use crate::address_endings::text_looked_up_by;
+use crate::address_endings::{NoTextLookedUp, text_looked_up_by};
 use crate::ignore_list::hex_value;
 use crate::numbers::{outside_the_functionality_level, whole_number};
 use crate::posix_expression_syntax::{MalformedPosixExpression, translate_posix};
@@ -15,6 +15,7 @@ const LONGEST_LINE: usize = 8_188;
 const OPTIONAL_PATH_TAIL: &[u8] = b"([/?].*)?/";
 const PATH_TAIL: &[u8] = b"([/?].*)/";
 const SHORTEST_SUFFIX: usize = 2;
+const FEWEST_BYTES_BEFORE_A_PATH_TAIL: usize = 2;
 const ALLOWED_DIGEST_TYPE: u8 = b'W';
 const FULL_DIGEST_TYPE: u8 = b'F';
 const DIGEST_PREFIX_TYPE: u8 = b'P';
@@ -146,13 +147,22 @@ fn within_functionality_level(line: &[u8]) -> Option<&[u8]> {
 
 fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, MalformedUrlLine> {
     for tail in [OPTIONAL_PATH_TAIL, PATH_TAIL] {
-        if pattern.len() > tail.len() && pattern.ends_with(tail) {
-            pattern.truncate(pattern.len().saturating_sub(tail.len()));
+        let before_the_tail = pattern
+            .strip_suffix(tail)
+            .filter(|before| before.len() >= FEWEST_BYTES_BEFORE_A_PATH_TAIL)
+            .map(<[u8]>::len);
+        if let Some(length) = before_the_tail {
+            pattern.truncate(length);
             pattern.push(PATTERN_END);
         }
     }
     let expression = translate_posix(&pattern).map_err(MalformedUrlLine::Expression)?;
-    let looked_up_by = text_looked_up_by(&pattern).ok_or(MalformedUrlLine::NoTextToLookUp)?;
+    let looked_up_by = text_looked_up_by(&pattern).map_err(|reason| match reason {
+        NoTextLookedUp::NoneIsWritten => MalformedUrlLine::NoTextToLookUp,
+        NoTextLookedUp::ParenthesesNestTooDeep => {
+            MalformedUrlLine::Expression(MalformedPosixExpression::TooDeep)
+        }
+    })?;
     let shortest = looked_up_by
         .ending
         .as_ref()

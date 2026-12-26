@@ -17,7 +17,7 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
+    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict, compile_text_read_backwards,
 };
 
 struct Compiled {
@@ -459,7 +459,7 @@ fn text_an_allowed_address_must_also_hold(pattern: &str) -> Option<String> {
     let RecordedUrlPattern::Expression { ending, .. } = rule.pattern else {
         panic!("an expression");
     };
-    ending.map(str::to_owned)
+    ending.map(|ending| ending.text.to_owned())
 }
 
 #[test]
@@ -494,6 +494,22 @@ fn a_url_pattern_with_one_short_branch_after_many_classes_is_refused_as_too_shor
 }
 
 #[test]
+fn a_url_pattern_of_many_groups_that_start_its_ending_anew_is_looked_up_by_a_text_a_scan_can_read()
+{
+    for groups in [
+        "(ab|c.)",
+        "((ab|c.)d|e)",
+        "(ab|c.)d+",
+        "(b|.)",
+        "(ab|c+)(d|e)",
+    ] {
+        let pattern = format!("^shop{}[.]org", groups.repeat(8_000 / groups.len()));
+        let ending = text_an_allowed_address_must_also_hold(&pattern).unwrap();
+        assert!(compile_text_read_backwards(&ending).is_ok(), "{groups}");
+    }
+}
+
+#[test]
 fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_end() {
     for pattern in [
         r"\<shop.+org",
@@ -504,6 +520,7 @@ fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_en
         r"[a-g]hop.+org",
         r".+\.org",
         r"(shop|sale)\.org",
+        r"[a-[.c.]]hop.+org",
     ] {
         assert!(
             text_an_allowed_address_must_also_hold(pattern).is_none_or(|text| !text.contains('h')),
@@ -521,12 +538,21 @@ fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_en
         r"shop\.org[[:>:]]",
         r"shop\.org$",
         "shop)",
+        r"^(shop)\.org",
+        r"(shop\.org$)",
+        r"(shop$|sale)\.org",
+        r"[a-c.]hop\.org",
+        r"[X-[]hop\.org",
     ] {
         assert!(
             text_an_allowed_address_must_also_hold(pattern).is_some(),
             "{pattern}"
         );
     }
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(r"[a-[.c.]]hop\.org"),
+        None
+    );
 }
 
 #[test]
@@ -538,6 +564,8 @@ fn a_url_pattern_that_gives_no_text_to_look_up_is_refused() {
         ("a)shop", MalformedUrlLine::PatternTooShort),
         ("a$shop", MalformedUrlLine::PatternTooShort),
         ("shop[a-r]", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)?", MalformedUrlLine::PatternTooShort),
     ] {
         let line = format!("R:{pattern}\n");
         match compile_files(&[("local.pdb", line.as_bytes())]) {
