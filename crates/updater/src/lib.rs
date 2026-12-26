@@ -91,7 +91,7 @@ pub enum AfterPublishing {
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
     PublishersSignaturesLeftOut(Vec<SignaturesLeftOut>),
-    WithoutTheOwnDatabasesNamedBefore,
+    OwnDatabasesWarnedOfBefore,
 }
 
 impl fmt::Display for AfterPublishing {
@@ -122,9 +122,9 @@ impl fmt::Display for AfterPublishing {
                 "the image was compiled without signatures its publisher signed that Debar does not support, which every scan result names: {}",
                 first_and_how_many_more(files, MOST_FILES_NAMED)
             ),
-            Self::WithoutTheOwnDatabasesNamedBefore => write!(
+            Self::OwnDatabasesWarnedOfBefore => write!(
                 formatter,
-                "the image was published without the own databases named above"
+                "the image was published all the same: see the warning above about own databases"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -297,7 +297,8 @@ fn update_through(
             warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
-    let own_databases_gone = own_databases_gone(generations, current, &own_databases)?;
+    let own_databases_gone =
+        what_to_say_of_own_databases_gone(generations, current, &own_databases)?;
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
     let building = BuildingGeneration::start(generations, staging.dates())?;
     let finished = building.complete(
@@ -312,7 +313,7 @@ fn update_through(
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
     let mut warnings = warnings_known_so_far(passed_over, finished.signatures_left_out());
-    warnings.extend(warn_of_own_databases_gone(during, &own_databases_gone));
+    warnings.extend(own_databases_gone.map(|gone| warn_of_own_databases_gone(during, &gone)));
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -375,32 +376,36 @@ fn update_through(
     })
 }
 
-fn own_databases_gone(
+fn what_to_say_of_own_databases_gone(
     generations: &Generations,
     current: Option<&generations::Generation>,
     own_databases: &generations::OwnDatabases,
-) -> Result<Vec<String>, UpdateError> {
-    if let Some(current) = current {
-        return current.own_databases_absent_from(own_databases);
-    }
-    match generations.newest_published()? {
-        Some(newest) => newest.own_databases_absent_from(own_databases),
-        None => Ok(Vec::new()),
-    }
+) -> Result<Option<String>, UpdateError> {
+    let gone = if let Some(current) = current {
+        current.own_databases_absent_from(own_databases)?
+    } else if let Some(newest) = generations.newest_published()? {
+        match newest.own_databases_absent_from(own_databases) {
+            Ok(gone) => gone,
+            Err(error) => {
+                return Ok(Some(format!(
+                    "the image about to be published may be without own databases the generation before it held, which could not be compared: {error}; files only they detect would scan clean, so see that update.own-databases holds every one of yours"
+                )));
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Ok((!gone.is_empty()).then(|| {
+        format!(
+            "the image about to be published is without own databases the generation before it held: {}; files only they detect will scan clean, so unless they were taken out or renamed on purpose, put them back in update.own-databases and update again",
+            gone.join(", ")
+        )
+    }))
 }
 
-fn warn_of_own_databases_gone(
-    during: DuringTheUpdate<'_>,
-    names: &[String],
-) -> Option<AfterPublishing> {
-    if names.is_empty() {
-        return None;
-    }
-    (during.warn_before_publishing)(&format!(
-        "the image about to be published is without own databases the generation before it held: {}; files only they detect will scan clean, so unless they were taken out or renamed on purpose, put them back in update.own-databases and update again",
-        names.join(", ")
-    ));
-    Some(AfterPublishing::WithoutTheOwnDatabasesNamedBefore)
+fn warn_of_own_databases_gone(during: DuringTheUpdate<'_>, gone: &str) -> AfterPublishing {
+    (during.warn_before_publishing)(gone);
+    AfterPublishing::OwnDatabasesWarnedOfBefore
 }
 
 fn allowed_out_of_date_in(

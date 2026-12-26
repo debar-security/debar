@@ -153,6 +153,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## An Update With No Image In Use Compares Own Databases With The Newest Published Generation
 
 - When the image was removed from `image.path`, or `--replace-unaccounted-image` puts the new one over another file there, the newest generation in `update.directory` that was published is what the own databases are compared with; a generation that was never put in place is not.
+- Where that generation's own copy cannot be read, the update warns that nothing could be compared, naming the folder, and publishes, exiting 2.
 - An `update.directory` that holds no published generation, as one started anew, brings no warning.
 
 ## A Link Or A Folder In update.own-databases Refuses The Update

@@ -1490,7 +1490,8 @@ fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_lef
 const NO_OWN_DATABASE: &str = "holds no signature database";
 const ABOUT_TO_PUBLISH_WITHOUT: &str =
     "the image about to be published is without own databases the generation before it held:";
-const PUBLISHED_WITHOUT: &str = "the image was published without the own databases named above";
+const PUBLISHED_WITHOUT: &str =
+    "the image was published all the same: see the warning above about own databases";
 
 fn own_hash_signature(object: &[u8], name: &str) -> String {
     let digest = acceptance::lowercase_hex(&Md5::digest(object));
@@ -1722,6 +1723,28 @@ fn an_update_with_no_image_in_use_compares_own_databases_with_the_newest_publish
     fs::remove_file(&deployment.image_path).unwrap();
     let after_one_never_put_in_place = deployment.update(&[&own_setting]);
     assert_published_without(&after_one_never_put_in_place, "own.hdb", REQUIREMENT);
+
+    let held = deployment
+        .generation_of_the_published_image()
+        .unwrap()
+        .join("own-databases");
+    fs::rename(&held, deployment.root.join("own-databases-lost")).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let nothing_to_compare_with = deployment.update(&[&own_setting]);
+    assert_eq!(
+        nothing_to_compare_with.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {nothing_to_compare_with:?}"
+    );
+    let said = text(&nothing_to_compare_with.stderr);
+    assert!(
+        said.contains("could not be compared")
+            && said.contains(held.to_str().unwrap())
+            && said.contains(PUBLISHED_WITHOUT),
+        "{REQUIREMENT}: {nothing_to_compare_with:?}"
+    );
+    let next = deployment.update(&[&own_setting]);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
 
     deployment.directory = deployment.root.join("started-anew");
     fs::create_dir(&deployment.directory).unwrap();
