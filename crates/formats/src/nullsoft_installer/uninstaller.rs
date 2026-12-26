@@ -355,7 +355,8 @@ mod tests {
     #[test]
     fn more_patches_than_the_memory_for_them_holds_are_refused() {
         let apart: Vec<(u32, Vec<u8>)> = (0..40).map(|at| (at * 2, vec![b'x'])).collect();
-        let memory = BoundedMemory::bounded_by(Some(40 * BYTES_HELD_FOR_A_PATCH / 2));
+        let held_at_least = 40 * u64::try_from(size_of::<(u64, Patch)>()).unwrap();
+        let memory = BoundedMemory::bounded_by(Some(held_at_least));
         assert!(uninstaller(list(&apart), &memory).is_err());
         let same = vec![(5, vec![b'x']); 4_000];
         assert!(uninstaller(list(&same), &memory).unwrap().is_some());

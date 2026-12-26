@@ -630,6 +630,8 @@ mod tests {
         let outer = whole.window(4, 20).unwrap();
         let mut found = outer.onward_from(6).unwrap();
         assert!(found.bytes_ahead_where_it_was_found().is_none());
+        found.note_the_mark_it_was_recognised_by(Some(2));
+        assert!(found.bytes_ahead_where_it_was_found().is_none());
 
         found.note_the_object_it_was_found_in(&outer);
         found.note_the_mark_it_was_recognised_by(None);
@@ -647,7 +649,8 @@ mod tests {
         let part = found.window(1, 2).unwrap();
         assert!(part.bytes_ahead_where_it_was_found().is_none());
 
-        let mut elsewhere = Object::held(vec![0; 8], WorkMeter::unlimited());
+        let elsewhere = Object::held(vec![0; 32], WorkMeter::unlimited());
+        let mut elsewhere = elsewhere.window(6, 8).unwrap();
         elsewhere.note_the_object_it_was_found_in(&outer);
         assert!(elsewhere.bytes_ahead_where_it_was_found().is_none());
     }

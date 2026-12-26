@@ -61,7 +61,7 @@ pub fn bzip2_file_of_coded_runs(coded: &[u8], contents: &[u8]) -> Vec<u8> {
     }
     let crc = block_crc(contents);
     write_block_head(&mut out, crc);
-    write_block(&mut out, coded, 0);
+    write_block(&mut out, coded, 0, 0);
     out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
     out.bits(u64::from(crc), 32);
     out.finish()
@@ -91,7 +91,7 @@ fn bzip2_file_written(contents: &[u8], largest_coded_block: usize, spare_bits: u
         let crc = block_crc(block);
         combined_crc = combined_crc.rotate_left(1) ^ crc;
         write_block_head(&mut out, crc);
-        write_block(&mut out, &run_length_coded, spare_bits);
+        write_block(&mut out, &run_length_coded, spare_bits, 0);
         rest = after;
     }
     out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
@@ -132,7 +132,7 @@ pub fn bzip2_blocks_without_checksums(contents: &[u8], largest_coded_block: usiz
     while !rest.is_empty() {
         let (taken, run_length_coded) = run_length_coded_block(rest, largest_coded_block);
         out.bits(BLOCK_BYTE, 8);
-        write_block(&mut out, &run_length_coded, 0);
+        write_block(&mut out, &run_length_coded, 0, 0);
         rest = rest.get(taken..).unwrap_or_default();
     }
     out.bits(END_OF_STREAM_BYTE, 8);
@@ -141,9 +141,17 @@ pub fn bzip2_blocks_without_checksums(contents: &[u8], largest_coded_block: usiz
 
 #[must_use]
 pub fn bzip2_block_of_coded_runs_without_checksums(coded: &[u8]) -> Vec<u8> {
+    bzip2_block_without_checksums_listing_selectors(coded, 0)
+}
+
+#[must_use]
+pub fn bzip2_block_without_checksums_listing_selectors(
+    coded: &[u8],
+    fewest_selectors: usize,
+) -> Vec<u8> {
     let mut out = HighBitsFirst::default();
     out.bits(BLOCK_BYTE, 8);
-    write_block(&mut out, coded, 0);
+    write_block(&mut out, coded, 0, fewest_selectors);
     out.bits(END_OF_STREAM_BYTE, 8);
     out.finish()
 }
@@ -154,7 +162,7 @@ fn write_block_head(out: &mut HighBitsFirst, crc: u32) {
     out.flag(false);
 }
 
-fn write_block(out: &mut HighBitsFirst, block: &[u8], spare_bits: u32) {
+fn write_block(out: &mut HighBitsFirst, block: &[u8], spare_bits: u32, fewest_selectors: usize) {
     let (origin, last_column) = burrows_wheeler(block);
     let used: Vec<u8> = (0..=u8::MAX)
         .filter(|byte| last_column.contains(byte))
@@ -166,7 +174,10 @@ fn write_block(out: &mut HighBitsFirst, block: &[u8], spare_bits: u32) {
     out.bits(u64::try_from(origin).unwrap_or(0), 24);
     write_used_bytes(out, &used);
     out.bits(u64::from(GROUPS), 3);
-    let selectors = symbols.len().div_ceil(SYMBOLS_PER_GROUP);
+    let selectors = symbols
+        .len()
+        .div_ceil(SYMBOLS_PER_GROUP)
+        .max(fewest_selectors);
     out.bits(u64::try_from(selectors).unwrap_or(0), 15);
     for _ in 0..selectors {
         out.flag(false);

@@ -34,6 +34,7 @@ const HEADER: &[u8] = b"the header block, the header block, the header block, th
 const PROGRAM: &[u8] =
     b"MZ \xe8\x10\x00\x00\x00 calls \xe8\x20\x00\x00\x00 calls \xe8\x20\x00\x00\x00 calls \xe8\x20";
 const TEXT: &[u8] = b"a text that is installed, a text that is installed, a text that is installed";
+const EVERY_FLAG_WRITTEN: u8 = 0x1f;
 const FILES: [&[u8]; 3] = [HEADER, PROGRAM, TEXT];
 const EVERY_METHOD_THE_REFERENCE_READS: [Method; 4] = [
     Method::Deflate,
@@ -287,6 +288,27 @@ fn files_of_no_bytes_and_of_a_few_leave_the_files_behind_them_found() {
 }
 
 #[test]
+fn a_header_of_a_few_bytes_is_raw_data_all_the_same() {
+    for method in EVERY_METHOD_THE_REFERENCE_READS {
+        for build in [installer, solid_installer] {
+            let read = read(&build(&[b"few", PROGRAM, TEXT], method).unwrap());
+            assert_eq!(read.found[0].bytes, b"few", "{method:?}");
+            assert_eq!(read.found[0].kind, Some(ObjectKind::Untyped));
+            assert_eq!(read.named, [], "{method:?}");
+        }
+    }
+}
+
+#[test]
+fn blocks_in_as_many_of_deflate_as_of_bzip2_are_all_read_as_bzip2_by_the_reference() {
+    let mut blocks = block(HEADER, Method::Deflate).unwrap();
+    blocks.extend(block(PROGRAM, Method::Bzip2).unwrap());
+    let read = read(&installer_around(&blocks, HEADER.len(), 0, CHECKSUM));
+    assert_eq!(read.by_the_reference(), [PROGRAM]);
+    assert_eq!(read.by_debar_alone(), [HEADER]);
+}
+
+#[test]
 fn an_installer_cut_short_gives_what_is_there_and_names_it() {
     let large = noise(100_000);
     let files: [&[u8]; 4] = [HEADER, PROGRAM, TEXT, &large];
@@ -407,6 +429,21 @@ fn the_piece_a_last_run_without_its_count_ends_in_is_found_by_debar_alone() {
 }
 
 #[test]
+fn a_bzip2_block_that_lists_more_selectors_than_the_reference_keeps_is_found_by_debar_alone() {
+    let all: Vec<&[u8]> = FILES.to_vec();
+    for (selectors, wanted) in [(18_002, all), (18_003, vec![HEADER, TEXT])] {
+        let packed =
+            bzip2_files::bzip2_block_without_checksums_listing_selectors(PROGRAM, selectors);
+        let mut blocks = block(HEADER, Method::Bzip2).unwrap();
+        blocks.extend(packed_block(&packed));
+        blocks.extend(block(TEXT, Method::Bzip2).unwrap());
+        let read = read(&installer_around(&blocks, HEADER.len(), 0, CHECKSUM));
+        assert_eq!(read.by_the_reference(), wanted, "{selectors}");
+        assert!(read.found.iter().any(|found| found.bytes == PROGRAM));
+    }
+}
+
+#[test]
 fn a_mark_among_other_signatures_is_no_installer_and_names_nothing() {
     let table = [
         b"@@@@",
@@ -426,27 +463,65 @@ fn a_mark_among_other_signatures_is_no_installer_and_names_nothing() {
 
 #[test]
 fn a_first_header_that_states_no_length_does_not_hide_the_files_behind_it() {
-    let mut file = installer(&FILES, Method::Deflate).unwrap();
-    file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES].copy_from_slice(&[0; 4]);
-    let read = read(&file);
-    for wanted in FILES {
-        assert!(read.found.iter().any(|found| found.bytes == wanted));
+    let with_room_for_a_checksum_alone = FIRST_HEADER_BYTES + CHECKSUM.len();
+    for stated in [0, with_room_for_a_checksum_alone] {
+        let mut file = installer(&FILES, Method::Deflate).unwrap();
+        file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES]
+            .copy_from_slice(&u32::try_from(stated).unwrap().to_le_bytes());
+        let read = read(&file);
+        for wanted in FILES {
+            assert!(read.found.iter().any(|found| found.bytes == wanted));
+        }
+        assert_eq!(read.named, [Limit::DamagedStructure], "{stated}");
     }
-    assert_eq!(read.named, [Limit::DamagedStructure]);
 }
 
 #[test]
-fn a_checksum_left_out_or_not_told_of_changes_nothing() {
+fn a_checksum_left_out_cut_short_or_not_told_of_changes_nothing() {
     for method in EVERY_METHOD_THE_REFERENCE_READS {
         let blocks: Vec<u8> = FILES
             .iter()
             .flat_map(|file| block(file, method).unwrap())
             .collect();
-        for (flags, checksum) in [(4, &b""[..]), (4, CHECKSUM), (0, b"")] {
+        for (flags, checksum) in [(4, &b""[..]), (4, CHECKSUM), (0, b""), (0, &CHECKSUM[..2])] {
             let read = read(&installer_around(&blocks, HEADER.len(), flags, checksum));
             assert_eq!(read.by_the_reference(), FILES, "{method:?}, flags {flags}");
             assert_eq!(read.named, [], "{method:?}, flags {flags}");
         }
+    }
+}
+
+#[test]
+fn the_reference_finds_no_file_where_fewer_than_five_bytes_are_left_of_a_bzip2_stream() {
+    let run: Vec<u8> = FILES
+        .iter()
+        .flat_map(|file| block(file, Method::Stored).unwrap())
+        .collect();
+    let packed = Method::Bzip2.packed(&run).unwrap();
+    for (checksum, wanted) in [
+        (&b""[..], &FILES[..1]),
+        (&CHECKSUM[..3], &FILES[..1]),
+        (CHECKSUM, &FILES[..]),
+    ] {
+        let read = read(&installer_around(&packed, HEADER.len(), 4, checksum));
+        assert_eq!(read.by_the_reference(), wanted, "{}", checksum.len());
+        for file in FILES {
+            assert!(read.found.iter().any(|found| found.bytes == file));
+        }
+    }
+}
+
+#[test]
+fn a_first_block_longer_than_all_there_is_makes_no_installer_of_a_mark_without_a_length() {
+    let bytes = noise(300);
+    for (stated, named) in [
+        (length_of(&bytes), &[Limit::DamagedStructure][..]),
+        (length_of(&bytes) + 4, &[]),
+    ] {
+        let blocks = [&(stated | 1 << 31).to_le_bytes(), bytes.as_slice()].concat();
+        let mut file = installer_around(&blocks, 100, 0, b"");
+        file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES].copy_from_slice(&[0; 4]);
+        assert_eq!(read_behind(b"a program", &file).named, named, "{stated}");
     }
 }
 
@@ -947,7 +1022,11 @@ fn flags_no_installer_knows_are_named_and_so_is_a_mark_out_of_its_place() {
     let sound: [Build; 2] = [installer, solid_installer];
     for build in sound {
         let mut file = build(&FILES, Method::Deflate).unwrap();
-        file[1] = 1;
+        file[0] = EVERY_FLAG_WRITTEN;
+        assert_eq!(read(&file).named, []);
+        file[0] = EVERY_FLAG_WRITTEN + 1;
+        assert_eq!(read(&file).named, [Limit::DamagedStructure]);
+        file[..2].copy_from_slice(&[0, 1]);
         assert_eq!(read(&file).named, [Limit::DamagedStructure]);
         let moved = [&[0; 8], file.as_slice()].concat();
         assert_eq!(read(&moved).named, [Limit::DamagedStructure]);

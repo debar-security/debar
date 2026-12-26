@@ -718,6 +718,7 @@ mod tests {
         let entries = [
             [EXTRACTS_A_FILE, 0, 7, 5],
             [EXTRACTS_A_FILE, 0, 7, 9],
+            [EXTRACTS_A_FILE, 0, 7, 9],
             [EXTRACTS_A_FILE, 0, 7, 5],
             [EXTRACTS_A_FILE, 0, 7, u32::MAX],
         ];

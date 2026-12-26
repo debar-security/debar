@@ -135,3 +135,31 @@ pub fn guessed_as_the_reference_does(
         Layout::BlockByBlock(votes.outcome())
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_is_lzma_only_with_a_dictionary_whose_lowest_byte_is_zero() {
+        let inflated = Coding::Deflate(StoredLengths::Alone);
+        for (first_bytes, coding) in [
+            (
+                [0x5d, 0, 0, 0x80, 0, 0, 0x12],
+                Coding::Lzma(FilterByte::NotWritten),
+            ),
+            ([0x5d, 1, 0, 0x80, 0, 0, 0x12], inflated),
+            (
+                [1, 0x5d, 0, 0, 0x80, 0, 0],
+                Coding::Lzma(FilterByte::Written),
+            ),
+            ([1, 0x5d, 1, 0, 0x80, 0, 0], inflated),
+        ] {
+            assert_eq!(
+                Coding::of_a_block_starting_with(&first_bytes),
+                coding,
+                "{first_bytes:?}"
+            );
+        }
+    }
+}
