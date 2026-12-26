@@ -8,16 +8,17 @@ use debar_formats::{
     ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
     ModuleOutput, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
-    PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
-    ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd,
-    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
-    ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
+    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
+    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
+    TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
+    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
+    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -271,7 +272,8 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
     let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
-    let messages_opened = MessagesOpened::default();
+    let messages_opened =
+        MessagesOpened::within(&extra_content_memory(settings, &held_beyond_the_reference));
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
@@ -1028,7 +1030,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.names_held_back
                 .texts
                 .lines_of(container, lines, &mut message, &self.accounts);
-        self.current_mut().places_once_decoded = message.places;
+        self.current_mut().places_once_decoded = Some(message.places);
         let text = text?;
         if part.bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             self.names_held_back.texts.was_scanned(text);
@@ -1038,10 +1040,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn the_message_open(&mut self) -> MessageOpen<'o> {
         let work = self.accounts.work().clone();
-        let current = self.current_mut();
+        let places = self.current_mut().places_once_decoded.take();
         MessageOpen {
-            object: current.bytes.clone().read_again_and_metered_by(work),
-            places: std::mem::take(&mut current.places_once_decoded),
+            object: self.current().bytes.clone().read_again_and_metered_by(work),
+            places: places.unwrap_or_else(|| PlacesOnceDecoded::within(&self.regenerated_reading)),
         }
     }
 
@@ -1049,7 +1051,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let place = at.map(|at| {
             let mut message = self.the_message_open();
             let after = message.bytes_before(at);
-            self.current_mut().places_once_decoded = message.places;
+            self.current_mut().places_once_decoded = Some(message.places);
             Place { at, after }
         });
         MetIn::ATextOfAMessage(PlaceOfAName {
@@ -1112,7 +1114,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             }
         }
-        self.current_mut().places_once_decoded = message.places;
+        self.current_mut().places_once_decoded = Some(message.places);
         for at in binhex_files_start_at {
             self.record_not_scanned(
                 WhatWasNotScanned::Content(BINHEX_FILE_NOT_OPENED.what),

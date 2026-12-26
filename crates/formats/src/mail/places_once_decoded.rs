@@ -2,6 +2,8 @@ use memchr::memchr;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::mail::line_decoding::hex_digit;
 use crate::mail::lines::{LineReader, Reading};
 use crate::object::Object;
@@ -40,26 +42,35 @@ struct Counted {
     before: BytesBefore,
 }
 
-#[derive(Debug, Default)]
 pub struct PlacesOnceDecoded {
     last: Counted,
-    kept: Vec<Counted>,
+    kept: ChargedList<Counted>,
     widened: u32,
 }
 
 const PLACES_KEPT: usize = 512;
 
 impl PlacesOnceDecoded {
+    #[must_use]
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            last: Counted::default(),
+            kept: ChargedList::within(memory),
+            widened: 0,
+        }
+    }
+
     pub fn bytes_before(
         &mut self,
         place: u64,
         object: &Object<'_>,
     ) -> Result<BytesBefore, InputError> {
         if place < self.last.up_to {
-            let not_after = self.kept.partition_point(|kept| kept.up_to <= place);
+            let kept = self.kept.as_slice();
+            let not_after = kept.partition_point(|kept| kept.up_to <= place);
             self.last = not_after
                 .checked_sub(1)
-                .and_then(|nearest| self.kept.get(nearest))
+                .and_then(|nearest| kept.get(nearest))
                 .copied()
                 .unwrap_or_default();
         }
@@ -78,19 +89,19 @@ impl PlacesOnceDecoded {
             .unwrap_or(u64::MAX)
             .checked_shl(self.widened)
             .unwrap_or(u64::MAX);
-        let kept_up_to = self.kept.last().map_or(0, |kept| kept.up_to);
+        let kept_up_to = self.kept.as_slice().last().map_or(0, |kept| kept.up_to);
         if self.last.up_to < kept_up_to.saturating_add(apart) {
             return;
         }
-        if self.kept.len() == PLACES_KEPT {
-            let mut is_kept = false;
-            self.kept.retain(|_| {
-                is_kept = !is_kept;
-                !is_kept
-            });
-            self.widened = self.widened.saturating_add(1);
+        if self.kept.len() < PLACES_KEPT && self.kept.pushed(self.last) {
+            return;
         }
-        self.kept.push(self.last);
+        let mut is_kept = false;
+        self.kept.retain(|_| {
+            is_kept = !is_kept;
+            !is_kept
+        });
+        self.widened = self.widened.saturating_add(1);
     }
 }
 
@@ -262,7 +273,7 @@ mod tests {
     fn a_place_is_counted_in_the_bytes_that_are_no_blanks_before_it() {
         const TEXT: &str = "ab =3D c=\r\nd=20\r\n=C3=A9 z=Zq";
         let text = object(TEXT);
-        let mut places = PlacesOnceDecoded::default();
+        let mut places = PlacesOnceDecoded::within(&BoundedMemory::bounded_by(None));
         for (place, as_it_is, once_decoded) in [
             (0, 0, 0),
             (3, 2, 2),

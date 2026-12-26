@@ -5,17 +5,19 @@ use std::collections::btree_map::Entry;
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::lines_read::OpenedMessage;
 use crate::mail::generous_headers::{is_a_content_header, is_a_header};
 use crate::mail::lines::{LineReader, Reading, charge_work_on};
 use crate::mail::mailbox_separator::MAILBOX_SEPARATOR;
 use crate::object::Object;
 
+const ROOM_FOR_A_MESSAGE: u64 = 128;
 const BYTES_DIGESTED_AT_A_TIME: usize = 64 * 1024;
 
-#[derive(Debug, Default)]
 pub struct MessagesOpened {
     contents: RefCell<BTreeMap<[u8; 32], Option<OpenedMessage>>>,
+    room: RefCell<GrowingRoom>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +33,14 @@ pub(crate) enum OpenedBefore {
 }
 
 impl MessagesOpened {
+    #[must_use]
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            contents: RefCell::default(),
+            room: RefCell::new(memory.growing_room()),
+        }
+    }
+
     pub(crate) fn opened_before_or_now(
         &self,
         content: StatedContent,
@@ -39,6 +49,9 @@ impl MessagesOpened {
         match self.contents.borrow_mut().entry(content.digest) {
             Entry::Occupied(before) => OpenedBefore::As(*before.get()),
             Entry::Vacant(place) => {
+                if !self.room.borrow_mut().grown_by(ROOM_FOR_A_MESSAGE) {
+                    return OpenedBefore::Not;
+                }
                 place.insert(opening.map(|opening| OpenedMessage {
                     opening,
                     content_from: content.from,
@@ -100,6 +113,24 @@ mod tests {
     fn content_of(message: &str) -> [u8; 32] {
         let message = Object::held(message.as_bytes().to_vec(), WorkMeter::unlimited());
         StatedContent::of(&message).unwrap().digest
+    }
+
+    #[test]
+    fn a_message_there_is_no_room_to_remember_is_opened_again() {
+        let memory = BoundedMemory::bounded_by(Some(ROOM_FOR_A_MESSAGE * 2));
+        let opened = MessagesOpened::within(&memory);
+        let was_opened_before = |number: u8| {
+            let content = StatedContent {
+                digest: [number; 32],
+                from: 0,
+            };
+            opened.opened_before_or_now(content, None) != OpenedBefore::Not
+        };
+        assert_eq!([1, 2, 3].map(was_opened_before), [false; 3]);
+        assert_eq!([1, 2, 3].map(was_opened_before), [true, true, false]);
+        assert_eq!(memory.held(), ROOM_FOR_A_MESSAGE * 2);
+        drop(opened);
+        assert_eq!(memory.held(), 0);
     }
 
     #[test]
