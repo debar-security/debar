@@ -41,8 +41,9 @@ SOFTWARE.
 
 src/jpeg_segments.rs, src/jpeg_huffman_tables.rs, src/jpeg_entropy.rs,
 src/jpeg_entropy/progressive_coefficients.rs, src/jpeg_inverse_transform.rs,
-src/jpeg_frames.rs, src/jpeg_frames/progressive_scans.rs and
-src/luma_as_grey.rs reproduce the decoding of zune-jpeg 0.5.8: its header and
+src/jpeg_frames.rs, src/jpeg_frames/coded_units.rs,
+src/jpeg_frames/progressive_scans.rs and src/luma_as_grey.rs reproduce the
+decoding of zune-jpeg 0.5.8: its header and
 segment checks, its Huffman lookup tables, its bit reader's handling of
 markers and of data that ends early, its reading of progressive scans, its
 integer inverse transform and its constants, its upsampling and its colour

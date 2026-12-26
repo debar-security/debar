@@ -544,6 +544,29 @@ fn a_notice_of_debars_own_crate_names_the_files_it_is_for_and_they_are_there() {
     );
 }
 
+const PROJECTS_DEBAR_TOOK_CODE_FROM: [(&str, &str); 5] = [
+    (
+        "crates/formats/THIRD-PARTY-NOTICES",
+        "https://github.com/fragglet/lhasa",
+    ),
+    (
+        "crates/image-decoding/THIRD-PARTY-NOTICES",
+        "https://github.com/ARM-software/optimized-routines",
+    ),
+    (
+        "crates/image-decoding/THIRD-PARTY-NOTICES",
+        "https://github.com/etemesi254/zune-image",
+    ),
+    (
+        "crates/image-decoding/THIRD-PARTY-NOTICES",
+        "https://github.com/ejmahler/rust_dct",
+    ),
+    (
+        "crates/image-decoding/THIRD-PARTY-NOTICES",
+        "https://github.com/image-rs/image",
+    ),
+];
+
 #[test]
 fn every_notice_in_debars_own_crates_is_among_those_an_archive_holds() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -563,7 +586,14 @@ fn every_notice_in_debars_own_crates_is_among_those_an_archive_holds() {
                 .any(|word| name.contains(word))
         })
         .collect();
-    assert!(!notices.is_empty(), "the crates hold no notice");
+    for (notice, taken_from) in PROJECTS_DEBAR_TOOK_CODE_FROM {
+        assert!(notices.contains(&notice), "{notice} is gone");
+        let text = String::from_utf8_lossy(&read(&root.join(notice))).into_owned();
+        assert!(
+            text.lines().any(|line| line == taken_from),
+            "{notice} no longer gives the notice of {taken_from}"
+        );
+    }
     for file in notices {
         let text = String::from_utf8_lossy(&read(&root.join(file))).into_owned();
         assert!(
