@@ -20,7 +20,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 
 A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where:
 
-- one body stands in two groups, or in a group and under a name;
+- a body of a group also stands in another group, under a name or in a subsignature. One shared part is enough (the gaps of a body, `*` and `{n-m}`, divide it into parts): `5e5e` in the group's body `7337*5e5e*316f` and again in a subsignature `5e5e`;
 - two bodies of a group match in the same place;
 - the bytes one body is found by end those of another, longer ones;
 - a match lies where two of the 128 KiB stretches a file is matched in meet, or a body with alternatives, gaps or a boundary class ends at the end of one or of the file;

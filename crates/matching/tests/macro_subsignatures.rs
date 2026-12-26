@@ -202,6 +202,10 @@ fn followed(minimum: u16, maximum: u16, number: u8) -> Sub {
 }
 
 fn image_of(database: &Database) -> Vec<u8> {
+    builder_of(database).finish().unwrap()
+}
+
+fn builder_of(database: &Database) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     let conditions = LogicalConditions::default();
     for (number, subs) in database.signatures.iter().enumerate() {
@@ -284,7 +288,7 @@ fn image_of(database: &Database) -> Vec<u8> {
         },
     );
     describe_binary_data(&mut builder, vec![GENERIC]);
-    builder.finish().unwrap()
+    builder
 }
 
 fn describe_binary_data(builder: &mut ImageBuilder, groups: Vec<SignatureGroup>) {
@@ -325,8 +329,14 @@ fn request(object: &[u8]) -> PatternRequest<'static> {
 }
 
 fn detected(image: &[u8], object: &[u8], chunk: usize) -> Vec<String> {
+    found_within(&MatchingBounds::DEFAULT, image, object, chunk)
+}
+
+fn found_within(bounds: &MatchingBounds, image: &[u8], object: &[u8], chunk: usize) -> Vec<String> {
     let image = Image::open(image).unwrap();
-    let mut scan = PatternScan::new(&image, request(object), object, || Ok(None)).unwrap();
+    let mut request = request(object);
+    request.settings.bounds = bounds;
+    let mut scan = PatternScan::new(&image, request, object, || Ok(None)).unwrap();
     let outcomes = loop {
         for piece in object.chunks(chunk) {
             scan.feed(piece).unwrap();
@@ -795,6 +805,226 @@ fn of_two_parts_met_at_one_place_the_one_looked_for_by_the_longer_run_comes_firs
 }
 
 #[test]
+fn a_body_placed_in_one_signature_and_free_in_another_is_counted_for_each_where_it_belongs() {
+    let followed_mark = |first_part_starts_at| {
+        vec![
+            Sub::Body(Body {
+                first_part_starts_at,
+                ..Body::of_one_part(b"m=")
+            }),
+            followed(0, 9, 1),
+        ]
+    };
+    let free = followed_mark(None);
+    let placed = followed_mark(Some((2, 12)));
+    for (signatures, number_of_the_placed) in [
+        (vec![free.clone(), placed.clone()], 1),
+        (vec![placed, free], 0),
+    ] {
+        let database = Database {
+            signatures,
+            groups: vec![(group(1), Body::of_one_part(b"xyz"))],
+            ..Database::default()
+        };
+        let image = image_of(&database);
+        for (object, found_where_placed) in [
+            (&b"..m=xyz.m=xyz..."[..], true),
+            (b"..m=xyz............m=xyz...", false),
+        ] {
+            let expected = expected(&database, object);
+            let placed_answered = answered(&expected, number_of_the_placed);
+            assert_eq!(placed_answered, found_where_placed);
+            assert!(answered(&expected, 1 - number_of_the_placed));
+            assert_eq!(detected(&image, object, 4), expected);
+        }
+    }
+}
+
+fn answered(names: &[String], signature: usize) -> bool {
+    let counts_of_its_macro = format!("{signature}.1=");
+    names
+        .iter()
+        .any(|name| name.starts_with(&counts_of_its_macro))
+}
+
+fn answered_by_a_third_part(beside: Body) -> Database {
+    let three_parts = |parts: [&[u8]; 3]| Body {
+        first_part_starts_at: None,
+        parts: parts.map(Part::alone).to_vec(),
+    };
+    Database {
+        signatures: vec![vec![Sub::Body(Body::of_one_part(b"m=")), followed(0, 9, 1)]],
+        groups: vec![(group(1), three_parts([b"head", b"middle", b"xyz"]))],
+        beside: vec![beside],
+        windows: None,
+    }
+}
+
+#[test]
+fn a_body_that_another_subsignature_holds_back_reaches_the_part_before_a_later_part_all_the_same() {
+    const HELD_BACK: &str = "Test.HeldBack";
+    let reaching = Body {
+        first_part_starts_at: None,
+        parts: vec![Part::alone(b"aa"), Part::alone(b"bb"), Part::alone(b"qq")],
+    };
+    let content = |pattern| {
+        Subsignature::Content(ContentSubsignature {
+            placement: Placement::Anywhere,
+            patterns: vec![pattern],
+        })
+    };
+    let subsignatures = [content(plain(b"neverhere")), content(reaching.pattern())];
+    let matched = |index| Box::new(Expression::Subsignature { index, count: None });
+    let database = answered_by_a_third_part(reaching);
+    let mut builder = builder_of(&Database {
+        beside: Vec::new(),
+        ..answered_by_a_third_part(Body::of_one_part(b"none"))
+    });
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: GENERIC,
+            category: Category::Malware,
+            name: HELD_BACK,
+            indicator: Indicator::Strong,
+            expression: &Expression::All(matched(0), matched(1)),
+            subsignatures: &subsignatures,
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    for (object, macro_answered, held_back) in [
+        (&b"..aa.bb..m=xyz..m=xyz.."[..], true, false),
+        (b"..aa......m=xyz..m=xyz..", false, false),
+        (b"..bb.aa...m=xyz..m=xyz..", false, false),
+        (b"..aa.bb..neverhere..m=xyz..m=xyz..qq", true, true),
+    ] {
+        let mut expected = expected(&database, object);
+        assert_eq!(answered(&expected, 0), macro_answered);
+        expected.extend(held_back.then(|| HELD_BACK.to_owned()));
+        assert_eq!(
+            detected(&image, object, 4),
+            expected,
+            "{}",
+            object.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn a_part_too_short_to_be_looked_for_alone_is_reached_only_after_the_part_before_it() {
+    let begins_then = |second: &[u8]| Body {
+        first_part_starts_at: None,
+        parts: vec![
+            Part::alone(b"begin"),
+            Part {
+                most_before: Some(9),
+                ..Part::alone(second)
+            },
+            Part::alone(b"never"),
+        ],
+    };
+    for second in [b"Ac", b"\0\0"] {
+        let database = answered_by_a_third_part(begins_then(second));
+        let image = image_of(&database);
+        for (before, between, macro_answered) in [
+            (&b"begin.."[..], &b".."[..], true),
+            (b"begin............", b"..", true),
+            (b"", b"..", false),
+            (b"", b".begin..", false),
+            (b"begin", b"begin", true),
+        ] {
+            let object = [before, second, between, b"m=xyz..m=xyz.."].concat();
+            let expected = expected(&database, &object);
+            assert_eq!(answered(&expected, 0), macro_answered);
+            assert_eq!(
+                detected(&image, &object, 4),
+                expected,
+                "{}",
+                object.escape_ascii()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_signature_whose_macro_was_never_answered_for_want_of_waiting_room_is_not_judged_by_it() {
+    const NOT_FOLLOWED: &str = "Test.NotFollowed";
+    let far_reaching = |exact: &[u8]| {
+        let mut pattern = plain(exact);
+        pattern.elements.extend(std::iter::repeat_n(
+            PatternElement::Byte(MaskedByte::ANY),
+            6_000,
+        ));
+        pattern.elements.extend(plain(b"Q").elements);
+        pattern
+    };
+    let none_waiting = MatchingBounds {
+        waiting_candidates: Some(0),
+        ..MatchingBounds::DEFAULT
+    };
+    let mut object = b"..m=xyz.m=xyz.".to_vec();
+    object.resize(12_000, b'Q');
+    for (before_the_macro, of_the_group) in [
+        (far_reaching(b"m="), plain(b"xyz")),
+        (plain(b"m="), far_reaching(b"xyz")),
+    ] {
+        let not_followed = Expression::Subsignature {
+            index: 1,
+            count: Some(CountTest {
+                comparison: CountComparison::Exactly(0),
+                distinct_at_least: 0,
+            }),
+        };
+        let mut builder = ImageBuilder::new();
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: GENERIC,
+                category: Category::Malware,
+                name: NOT_FOLLOWED,
+                indicator: Indicator::Strong,
+                expression: &not_followed,
+                subsignatures: &[
+                    Subsignature::Content(ContentSubsignature {
+                        placement: Placement::Anywhere,
+                        patterns: vec![before_the_macro],
+                    }),
+                    Subsignature::Macro(MacroSubsignature {
+                        group: group(7),
+                        minimum: 0,
+                        maximum: 9,
+                    }),
+                ],
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &of_the_group,
+                outcome: PatternOutcome::SeenByMacros(group(7)),
+            })
+            .unwrap();
+        describe_binary_data(&mut builder, vec![GENERIC]);
+        let image = builder.finish().unwrap();
+        for bounds in [&MatchingBounds::DEFAULT, &none_waiting] {
+            assert_eq!(
+                found_within(bounds, &image, &object, 1_000),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                found_within(bounds, &image, b"..m=....m=....", 1_000),
+                [NOT_FOLLOWED]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_group_met_in_another_signature_group_answers_no_macro() {
     for (bodies_of, reported) in [(GENERIC, true), (OTHER_GROUP, false)] {
         let mut builder = ImageBuilder::new();
@@ -953,6 +1183,63 @@ fn hundreds_of_signatures_with_a_macro_beside_the_longest_body_fit_the_default_r
     }
 }
 
+fn room_asked_for(image: &[u8]) -> u64 {
+    largest_matching_state_bytes(&Image::open(image).unwrap()).unwrap()
+}
+
+fn most_held(image: &[u8], object: &[u8]) -> u64 {
+    let image = Image::open(image).unwrap();
+    let mut scan = PatternScan::new(&image, request(object), object, || Ok(None)).unwrap();
+    object
+        .chunks(40)
+        .map(|piece| {
+            scan.feed(piece).unwrap();
+            scan.logical_state_bytes() as u64
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn longer_bodies_and_more_parts_before_a_macro_ask_for_the_room_they_come_to_hold() {
+    let image_of_bodies_with = |parts: Vec<Part>| {
+        image_of(&Database {
+            signatures: (0..3)
+                .map(|_| {
+                    let body = Body {
+                        first_part_starts_at: None,
+                        parts: parts.clone(),
+                    };
+                    vec![Sub::Body(body), followed(0, 9, 1)]
+                })
+                .collect(),
+            groups: vec![(group(1), Body::of_one_part(b"xyz"))],
+            ..Database::default()
+        })
+    };
+    let smallest = image_of_bodies_with(vec![Part::alone(b"aaa"); 2]);
+    let of_many_parts = image_of_bodies_with(vec![Part::alone(b"aaa"); 40]);
+    let reaching_far = image_of_bodies_with(vec![
+        Part {
+            any_bytes: 500,
+            ..Part::alone(b"aaa")
+        };
+        2
+    ]);
+    let object = [b'a'; 4_000];
+    for (larger, name) in [
+        (of_many_parts, "many parts"),
+        (reaching_far, "a long reach"),
+    ] {
+        let room_added = room_asked_for(&larger) - room_asked_for(&smallest);
+        let held_more = most_held(&larger, &object).saturating_sub(most_held(&smallest, &object));
+        assert!(
+            held_more > 0 && held_more <= room_added,
+            "{name}: {held_more} more held in {room_added} more room"
+        );
+    }
+}
+
 #[test]
 fn the_matches_that_wait_for_their_turn_are_held_in_the_room_the_image_asks_for() {
     let followed_run =
@@ -966,21 +1253,9 @@ fn the_matches_that_wait_for_their_turn_are_held_in_the_room_the_image_asks_for(
         }),
         ..Database::default()
     });
-    let image = Image::open(&image).unwrap();
-    let room = largest_matching_state_bytes(&image).unwrap();
-    let most_held = |object: &[u8]| {
-        let mut scan = PatternScan::new(&image, request(object), object, || Ok(None)).unwrap();
-        object
-            .chunks(40)
-            .map(|piece| {
-                scan.feed(piece).unwrap();
-                scan.logical_state_bytes() as u64
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    let with_no_match = most_held(&[b'.'; 2_000]);
-    let with_a_match_at_every_byte = most_held(&[b'a'; 2_000]);
+    let room = room_asked_for(&image);
+    let with_no_match = most_held(&image, &[b'.'; 2_000]);
+    let with_a_match_at_every_byte = most_held(&image, &[b'a'; 2_000]);
     assert!(
         with_a_match_at_every_byte > with_no_match + FEWEST_MATCHES_WAITING * TURN_BYTES
             && with_a_match_at_every_byte <= room,

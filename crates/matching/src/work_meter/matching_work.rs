@@ -34,7 +34,8 @@ const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
-const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP: u64 = 220;
+const INSTRUCTIONS_FOR_A_TURN_TAKEN: u64 = 1_600;
+const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP: u64 = 120;
 const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN: u64 = 350;
 const INSTRUCTIONS_FOR_A_TURN_COMPLETING_A_BODY: u64 = 1_150;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
@@ -111,8 +112,12 @@ impl CandidateWork {
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
             Self::TurnsOfMacros(seen) => parts_for_instructions(
-                seen.by_groups
-                    .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP)
+                seen.turns
+                    .saturating_mul(INSTRUCTIONS_FOR_A_TURN_TAKEN)
+                    .saturating_add(
+                        seen.by_groups
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP),
+                    )
                     .saturating_add(
                         seen.by_chains
                             .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN),

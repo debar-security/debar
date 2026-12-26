@@ -37,6 +37,7 @@ pub(crate) struct CompletedBody {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TurnsSeen {
+    pub turns: u64,
     pub by_groups: u64,
     pub by_chains: u64,
     pub completing_a_body: u64,
@@ -45,6 +46,7 @@ pub(crate) struct TurnsSeen {
 impl TurnsSeen {
     pub(crate) const fn and(self, other: Self) -> Self {
         Self {
+            turns: self.turns.saturating_add(other.turns),
             by_groups: self.by_groups.saturating_add(other.by_groups),
             by_chains: self.by_chains.saturating_add(other.by_chains),
             completing_a_body: self
@@ -299,6 +301,7 @@ impl<'m> MacroTurns<'m> {
         let Some(turn) = self.waiting.pop_first() else {
             return Ok(());
         };
+        taken.seen.turns = taken.seen.turns.saturating_add(1);
         let next = turn.window.saturating_add(1);
         if next_window_exists(self.windows, turn.window, self.object_length)
             && window_start(self.windows, next) <= turn.start

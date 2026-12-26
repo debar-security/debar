@@ -29,11 +29,12 @@ const MISSING_PATTERN: [u8; 4] = *b"WXZY";
 const MISSED_ANCHORS_PER_WINDOW: u32 = 4;
 const FOUR_GRAM_SPREAD: u32 = 0x9e37_79b1;
 const LOW_HASH_BITS_KEPT_EQUAL: u32 = 20;
+const GROUPS_OF_MACROS: u8 = 32;
 
 struct Databases {
     file: &'static str,
     signatures: String,
-    group_bodies: Option<&'static str>,
+    group_bodies: Option<String>,
     type_mark: Option<&'static str>,
 }
 
@@ -43,7 +44,7 @@ struct WorkShape {
     object: fn() -> Vec<u8>,
 }
 
-const SHAPES: [WorkShape; 12] = [
+const SHAPES: [WorkShape; 15] = [
     WorkShape {
         name: "candidates checked in full",
         signatures: || patterns(signatures_sharing_every_byte()),
@@ -104,7 +105,58 @@ const SHAPES: [WorkShape; 12] = [
         signatures: || matches_before_a_macro("${0-65535}7$"),
         object: || vec![b'A'; 8 * 1024],
     },
+    WorkShape {
+        name: "matches of the body of a macro's group alone",
+        signatures: || bodies_of_a_group("Test.Group:0:$7$:414141\n"),
+        object: || vec![b'A'; 8 * 1024],
+    },
+    WorkShape {
+        name: "matches of many bodies of a macro's group alone",
+        signatures: || bodies_of_a_group(bodies_matching_together()),
+        object: || vec![b'A'; 8 * 1024],
+    },
+    WorkShape {
+        name: "matches of one body that every group has",
+        signatures: one_body_of_every_group,
+        object: || vec![b'A'; 8 * 1024],
+    },
 ];
+
+fn bodies_of_a_group(group_bodies: impl Into<String>) -> Databases {
+    Databases {
+        file: LOGICAL_DATABASE,
+        signatures: "Test.BeforeAMacro;Target:0;0&1;5a5b5c5d;${0-60000}7$\n".to_owned(),
+        group_bodies: Some(group_bodies.into()),
+        type_mark: None,
+    }
+}
+
+fn one_body_of_every_group() -> Databases {
+    let mut signatures = String::new();
+    let mut bodies = String::new();
+    for group in 0..GROUPS_OF_MACROS {
+        writeln!(
+            signatures,
+            "Test.BeforeAMacro{group};Target:0;0&1;5a5b5c5d;${{0-60000}}{group}$"
+        )
+        .unwrap();
+        writeln!(bodies, "Test.Group{group}:0:${group}$:414141").unwrap();
+    }
+    Databases {
+        file: LOGICAL_DATABASE,
+        signatures,
+        group_bodies: Some(bodies),
+        type_mark: None,
+    }
+}
+
+fn bodies_matching_together() -> String {
+    let mut bodies = String::new();
+    for length in 2..52 {
+        writeln!(bodies, "Test.Group{length}:0:$7$:{}", "41".repeat(length)).unwrap();
+    }
+    bodies
+}
 
 fn matches_before_a_macro(subsignature: &str) -> Databases {
     let mut signatures = String::new();
@@ -118,7 +170,7 @@ fn matches_before_a_macro(subsignature: &str) -> Databases {
     Databases {
         file: LOGICAL_DATABASE,
         signatures,
-        group_bodies: Some("Test.Group:0:$7$:414141\n"),
+        group_bodies: Some("Test.Group:0:$7$:414141\n".to_owned()),
         type_mark: None,
     }
 }
@@ -291,7 +343,7 @@ fn compiled(directory: &Path, databases_written: &Databases) -> PathBuf {
         databases_written.signatures.as_bytes(),
     )
     .unwrap();
-    if let Some(bodies) = databases_written.group_bodies {
+    if let Some(bodies) = &databases_written.group_bodies {
         write_file(&databases.join(PATTERN_DATABASE), bodies.as_bytes()).unwrap();
     }
     let mut types = FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT.to_owned();
