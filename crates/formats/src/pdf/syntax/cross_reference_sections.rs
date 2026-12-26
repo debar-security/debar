@@ -311,6 +311,7 @@ mod tests {
             ),
             Some(vec![(0, Placed::Nowhere), (1, placed), (7, placed)])
         );
+        assert_eq!(rows_of("\r\n xref 7 0 trailer"), Some(Vec::new()));
         for table in [
             "xref 1 1 0000000009 00002 n",
             "xref 1 2 0000000009 00002 n trailer",
@@ -324,7 +325,7 @@ mod tests {
             "xref 1  0 trailer",
             "xref 1 0trailer",
             "xref1 0 trailer",
-            " xref 1 0 trailer",
+            "+xref 1 0 trailer",
             "trailer",
         ] {
             assert_eq!(rows_of(table), None, "{table}");

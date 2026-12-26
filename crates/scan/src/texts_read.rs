@@ -11,6 +11,7 @@ pub(crate) const ROOM_FOR_A_TEXT: u64 = 240;
 const ROOM_FOR_THE_CONTENT_OF_A_MESSAGE: u64 = 128;
 pub(crate) const ROOM_FOR_A_STRETCH_COVERED: u64 = 64;
 const ROOM_FOR_A_BLOCK_ANNOUNCED: u64 = 32;
+const ROOM_FOR_A_BINHEX_FILE: u64 = 32;
 const ROOM_FOR_THE_END_OF_A_PART: u64 = 64;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
@@ -135,7 +136,6 @@ struct Text {
     scanned: bool,
     may_be_read_otherwise: bool,
     a_text_in_it_is_missing: bool,
-    opened_as_a_binhex_file: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,9 +161,9 @@ struct Covered {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeldAgainst {
-    ADecodingStated,
-    ABlockDecoded,
-    ABinHexFileOpened,
+    StatedDecoding,
+    DecodedBlock,
+    OpenedBinHexFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,6 +181,7 @@ pub(crate) struct TextsRead {
     as_stated: BTreeMap<(TextId, u64), Covered>,
     blocks: BTreeMap<(TextId, u64), Covered>,
     blocks_announced: BTreeSet<(TextId, u64)>,
+    opened_as_binhex_files: BTreeSet<TextId>,
     ended_at_a_delimiter: BTreeMap<(TextId, u64), (BytesBefore, BytesBefore)>,
     room: RoomForNames,
 }
@@ -194,6 +195,7 @@ impl TextsRead {
             as_stated: BTreeMap::new(),
             blocks: BTreeMap::new(),
             blocks_announced: BTreeSet::new(),
+            opened_as_binhex_files: BTreeSet::new(),
             ended_at_a_delimiter: BTreeMap::new(),
             room,
         }
@@ -241,7 +243,6 @@ impl TextsRead {
                 scanned: false,
                 may_be_read_otherwise,
                 a_text_in_it_is_missing: false,
-                opened_as_a_binhex_file: false,
                 extent: None,
             },
             accounts,
@@ -294,7 +295,6 @@ impl TextsRead {
                     scanned: false,
                     may_be_read_otherwise,
                     a_text_in_it_is_missing: false,
-                    opened_as_a_binhex_file: false,
                     extent,
                 },
                 accounts,
@@ -329,9 +329,9 @@ impl TextsRead {
         Some(id)
     }
 
-    pub(crate) fn was_opened_as_a_binhex_file(&mut self, id: TextId) {
-        if let Some(text) = self.texts.get_mut(id.index()) {
-            text.opened_as_a_binhex_file = true;
+    pub(crate) fn was_opened_as_a_binhex_file(&mut self, id: TextId, accounts: &Accounts) {
+        if self.has_room_for(ROOM_FOR_A_BINHEX_FILE, accounts) {
+            self.opened_as_binhex_files.insert(id);
         }
     }
 
@@ -467,12 +467,9 @@ impl TextsRead {
 
     fn lines_opened_as_binhex_files(&self) -> BTreeMap<(TextId, u64), u64> {
         let mut opened = BTreeMap::new();
-        for (index, text) in self.texts.iter().enumerate() {
-            if !text.opened_as_a_binhex_file {
-                continue;
-            }
+        for text in &self.opened_as_binhex_files {
             let mut stretch = (0, u64::MAX);
-            let mut within = Some(TextId::of_the_text_at(index));
+            let mut within = Some(*text);
             while let Some(id) = within {
                 let (from, to) = stretch;
                 let up_to = opened.entry((id, from)).or_insert(to);
@@ -666,9 +663,9 @@ impl TextsWeighed<'_> {
         }
         place.is_some_and(|place| {
             let was_opened = match against {
-                HeldAgainst::ADecodingStated => false,
-                HeldAgainst::ABlockDecoded => self.texts.was_decoded(text, place.at),
-                HeldAgainst::ABinHexFileOpened => self.is_in_a_binhex_file(text, place.at),
+                HeldAgainst::StatedDecoding => false,
+                HeldAgainst::DecodedBlock => self.texts.was_decoded(text, place.at),
+                HeldAgainst::OpenedBinHexFile => self.is_in_a_binhex_file(text, place.at),
             };
             was_opened || self.a_decoding_stated_of_its_lines_has_the_block(text, place)
         })

@@ -39,6 +39,8 @@ const BINHEX_OFF: &[u8] = b"ARCHIVE:0x3FFFFDFF\n";
 const LINE_ENDS: [LineEnd; 3] = [LineEnd::CarriageReturn, LineEnd::LineFeed, LineEnd::Both];
 const BOTH_RUNS: [Runs; 2] = [Runs::Compressed, Runs::WrittenOut];
 
+type Wrapping<'w> = (&'w str, &'w dyn Fn(&[u8]) -> Vec<u8>);
+
 struct Scanner {
     directory: ScratchDirectory,
     compiled: CompiledImage,
@@ -918,11 +920,8 @@ Content-Type: multipart/mixed; boundary=b\n\n"
     let as_binhex = format!("{of_type}Content-Transfer-Encoding: binhex\n");
     let in_base64 = format!("{of_type}Content-Transfer-Encoding: base64\n");
     let as_bytes = "Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n";
-    for (case, wrapped) in [
-        (
-            "a type of its own",
-            &(|file: &[u8]| mail(&part(&stated, file))) as &dyn Fn(&[u8]) -> Vec<u8>,
-        ),
+    let wrappings: [Wrapping<'_>; 9] = [
+        ("a type of its own", &|file| mail(&part(&stated, file))),
         ("an encoding of its own", &|file| {
             mail(&part(&as_binhex, file))
         }),
@@ -961,7 +960,8 @@ Content-Type: multipart/mixed; boundary=b\n\n"
             ]
             .concat()
         }),
-    ] {
+    ];
+    for (case, wrapped) in wrappings {
         let native = scanner.native(&wrapped(&whole), &[]);
         assert_eq!(native.verdict, "clean", "{requirement}: {case}: {native:?}");
         let native = scanner.native(&wrapped(&marked), &[]);

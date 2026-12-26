@@ -578,7 +578,9 @@ fn a_binhex_file_opened_answers_for_the_lines_it_was_read_from() {
         let mut held = Held::of_a_message();
         let part = held.scanned(held.message, whole_part, decoded);
         if opened {
-            held.names.texts.was_opened_as_a_binhex_file(part);
+            held.names
+                .texts
+                .was_opened_as_a_binhex_file(part, &held.accounts);
         }
         let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
         assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
@@ -594,7 +596,9 @@ fn a_binhex_file_opened_in_a_part_answers_for_the_message_around_it() {
         let shorter = held.as_written(forwarded, (30, 40));
         let longer = held.as_written(forwarded, (30, 60));
         for part in [shorter, longer] {
-            held.names.texts.was_opened_as_a_binhex_file(part);
+            held.names
+                .texts
+                .was_opened_as_a_binhex_file(part, &held.accounts);
         }
         let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
         assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));

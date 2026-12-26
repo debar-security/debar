@@ -75,13 +75,13 @@ impl NamesHeldBack {
                 !self.readings.all_of_it_was_scanned_by_other_parts(reading)
             }
             (MetIn::ATextOfAMessage(name), Name::LeftOut(_)) => {
-                !texts.answer(name, HeldAgainst::ADecodingStated)
+                !texts.answer(name, HeldAgainst::StatedDecoding)
             }
             (MetIn::ATextOfAMessage(name), Name::NotScanned(_)) => {
-                !texts.answer(name, HeldAgainst::ABlockDecoded)
+                !texts.answer(name, HeldAgainst::DecodedBlock)
             }
             (MetIn::ATextOfAMessage(name), Name::ABinHexFileNotOpened(_)) => {
-                !texts.answer(name, HeldAgainst::ABinHexFileOpened)
+                !texts.answer(name, HeldAgainst::OpenedBinHexFile)
             }
         });
         names.into_iter().map(|held| held.name).collect()

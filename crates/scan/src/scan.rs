@@ -2111,7 +2111,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 if self.current_kind() == ObjectKind::BinHex
                     && let Some(text) = self.current().within.the_text()
                 {
-                    self.names_held_back.texts.was_opened_as_a_binhex_file(text);
+                    self.names_held_back
+                        .texts
+                        .was_opened_as_a_binhex_file(text, &self.accounts);
                 }
                 Ok(Stepped::On(parts))
             }
