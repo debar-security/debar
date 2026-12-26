@@ -81,13 +81,13 @@ pub use logical_group::{
 };
 pub use matching_counts::MatchingCounts;
 pub use model::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
+    ByteBeside, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, ContextTest, CountComparison, CountTest, DatabaseRecord, Digest,
     DigestAlgorithm, ExecutableAnchor, Expression, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames,
     InclusiveRange, Indicator, KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature,
     MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
+    Provenance, RegularExpressionSubsignature, ReportWindows, Side, SignatureGroup, SignatureName,
     SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
     ValueComparison, WithItsOptionsSwitchedOff,
 };
@@ -100,8 +100,9 @@ pub use object_kinds::{
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
+    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, STARTS_PER_BLOCK,
+    ShortAnchorBucket, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
+    ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,

@@ -9191,7 +9191,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 11] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -9203,6 +9203,7 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
         counts.program_trigger_subsignatures,
         counts.armed_programs,
         counts.armed_at_one_position,
+        counts.part_ends_in_reach,
     ]
 }
 
@@ -9338,7 +9339,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 11]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -9350,6 +9351,7 @@ const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
         program_trigger_subsignatures: fields[7],
         armed_programs: fields[8],
         armed_at_one_position: fields[9],
+        part_ends_in_reach: fields[10],
     }
 }
 
@@ -9359,9 +9361,11 @@ const ARMED_ANCHOR: &[u8] = b"BB";
 const PROGRAMS_AT_ONE_POSITION_IN_THE_HEADER: usize = 52;
 const ARMED_PROGRAMS_IN_THE_HEADER: usize = 56;
 const ARMED_AT_ONE_POSITION_IN_THE_HEADER: usize = 60;
+const PART_ENDS_IN_REACH_IN_THE_HEADER: usize = 64;
 const PROGRAMS_AT_ONE_POSITION_FIELD: usize = 1;
 const ARMED_PROGRAMS_FIELD: usize = 8;
 const ARMED_AT_ONE_POSITION_FIELD: usize = 9;
+const PART_ENDS_IN_REACH_FIELD: usize = 10;
 
 fn first_anchor_of(index: u32) -> [u8; 4] {
     (index | 0x8000_0000).to_be_bytes()
@@ -9380,9 +9384,9 @@ fn image_whose_positions_pass_one_pass(armed: bool) -> Vec<u8> {
             Pattern {
                 before: None,
                 elements: exact_bytes(&first_anchor_of(index))
-                    .chain([PatternElement::Gap {
+                    .chain([PatternElement::PartBreak {
                         minimum: 0,
-                        maximum: None,
+                        maximum: Some(8 * SIGNATURES_PAST_ONE_PASS),
                     }])
                     .chain(exact_bytes(ARMED_ANCHOR))
                     .collect(),
@@ -9478,6 +9482,13 @@ fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requiremen
             &armed_object,
             ARMED_AT_ONE_POSITION_IN_THE_HEADER,
             ARMED_AT_ONE_POSITION_FIELD,
+        ),
+        (
+            "the part ends a later part can reach",
+            &armed,
+            &armed_object,
+            PART_ENDS_IN_REACH_IN_THE_HEADER,
+            PART_ENDS_IN_REACH_FIELD,
         ),
     ] {
         let forged = with_the_group_declaring(compiled, in_the_header, field);

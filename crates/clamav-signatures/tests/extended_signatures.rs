@@ -217,6 +217,28 @@ Test.Negated.Edge:0:*:414243!(B)
 }
 
 #[test]
+fn a_lone_byte_beside_a_part_is_not_among_the_elements_a_prefilter_is_made_from() {
+    for body in [
+        "82[0-4]!(8181)9292",
+        "92[1-3]9181",
+        "9292(8181|92)82[1-3]91",
+    ] {
+        assert_eq!(
+            outcomes(&format!("Test.Body:0:*:{body}\n")),
+            [LineOutcome::Compiled],
+            "{body}"
+        );
+    }
+    for body in ["82[0-4]92(8181|9292)9292", "92[1-2]91(8181|9291)9293"] {
+        assert_eq!(
+            malformed(&format!("Test.Body:0:*:{body}\n")),
+            MalformedExtendedLine::Body(MalformedBody::NoPrefilterInPart),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn offsets_are_read_into_placements() {
     let text = "\
 Test.Anywhere:0:*:4142434445

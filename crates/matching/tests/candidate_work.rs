@@ -348,3 +348,59 @@ fn work_running_out_while_finding_where_a_trigger_part_started_keeps_the_earlier
 
     assert!(ran_out > 0, "no allowance ran out");
 }
+
+const REPEATED: [u8; 2] = [0x81, 0x82];
+const PLACES_IN_THE_REPEATED_TEXT: u64 = (STARTS_ALLOWED / 2) as u64;
+
+fn work_over_a_repeated_text(elements: Vec<PatternElement>) -> u64 {
+    let pattern = Pattern {
+        before: None,
+        elements,
+        after: None,
+    };
+    let image = image_of_one_signature_over_a_range(&pattern);
+    let image = Image::open(&image).unwrap();
+    let (found, work) = scanned(&image, &REPEATED.repeat(OBJECT_LENGTH / REPEATED.len()));
+    assert_eq!(found, 0);
+    work
+}
+
+#[test]
+fn each_alternative_tried_from_many_places_is_charged_at_each_of_them() {
+    let work_with = |alternatives: u8| {
+        let mut elements = exactly(&REPEATED);
+        elements.push(PatternElement::Choice(
+            (0..alternatives)
+                .map(|index| [ACCEPTED_BYTE, index].map(MaskedByte::exactly).to_vec())
+                .collect(),
+        ));
+        work_over_a_repeated_text(elements)
+    };
+
+    let (few, many) = (work_with(2), work_with(102));
+
+    assert!(
+        many - few > 100 * PLACES_IN_THE_REPEATED_TEXT,
+        "{few} units for 2 alternatives, {many} for 102"
+    );
+}
+
+#[test]
+fn each_range_of_ends_kept_for_the_next_part_is_charged() {
+    let work_before = |maximum| {
+        let mut elements = exactly(&REPEATED);
+        elements.push(PatternElement::PartBreak {
+            minimum: 1_000,
+            maximum,
+        });
+        elements.extend(exactly(&[ACCEPTED_BYTE, REFUSED_BYTE]));
+        work_over_a_repeated_text(elements)
+    };
+
+    let (earliest_kept, all_kept) = (work_before(None), work_before(Some(1_003)));
+
+    assert!(
+        all_kept - earliest_kept > 5 * PLACES_IN_THE_REPEATED_TEXT,
+        "{earliest_kept} units with the earliest end kept, {all_kept} with every end kept"
+    );
+}

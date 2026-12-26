@@ -272,6 +272,22 @@ fn a_subsignature_in_parts_starts_at_the_first_part_its_second_part_chained_to()
 }
 
 #[test]
+fn a_subsignature_in_parts_starts_at_the_first_part_in_reach_however_many_follow_it_too_close() {
+    let image = trigger_image(&leaf(0), &[in_parts(b"ABCD", 60, 70, b"xy")]);
+    for too_close in [0, 1, 8, 9, 10] {
+        let mut object = b"ABCD".to_vec();
+        object.extend_from_slice(&[b'.'; 200]);
+        object.extend_from_slice(b"ABCD");
+        for _ in 0..too_close {
+            object.extend_from_slice(b"ABCD.");
+        }
+        object.resize(270, b'.');
+        object.extend_from_slice(b"xy");
+        assert_eq!(facts(&image, &object), [seen(1, 204)], "{too_close}");
+    }
+}
+
+#[test]
 fn a_subsignature_in_three_parts_starts_at_the_first_part_a_second_part_last_brought_forward() {
     let mut elements = bytes(b"AA");
     elements.push(PatternElement::PartBreak {

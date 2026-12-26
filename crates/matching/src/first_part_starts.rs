@@ -1,6 +1,7 @@
 #[derive(Default)]
 pub struct FirstPartStarts {
     by_slot: Vec<u64>,
+    completing_beside_the_slots: Option<u64>,
 }
 
 impl FirstPartStarts {
@@ -18,11 +19,16 @@ impl FirstPartStarts {
         }
     }
 
+    pub fn completes_with(&mut self, beside_the_slots: Option<u64>) {
+        self.completing_beside_the_slots = beside_the_slots;
+    }
+
     pub fn held(&self) -> Vec<u64> {
         self.by_slot.clone()
     }
 
     pub fn first(&self) -> Option<u64> {
-        self.by_slot.first().copied()
+        self.completing_beside_the_slots
+            .or_else(|| self.by_slot.first().copied())
     }
 }
