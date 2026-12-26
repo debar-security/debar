@@ -189,6 +189,9 @@ const MARK_OF_A_PICTURE_NEVER_SCANNED: &[u8] = b"/RGB\nID\n";
 const FOR_ANY_TYPE: &[u8] = b"FORANYTYPE";
 const FOR_DATA: &[u8] = b"FORDATAOFNOOTHERTYPE";
 const FOR_PROGRAMS: &[u8] = b"FORPROGRAMS";
+const FOR_WEB_PAGES: &[u8] = b"FORWEBPAGES";
+const FOR_WHAT_LIES_IN_A_ZIP: &[u8] = b"FORWHATLIESINAZIP";
+const BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED: [u8; 1_000] = [0; 1_000];
 const LOGICAL_PARTS: [&[u8]; 2] = [b"FIRSTLOGICALPART", b"SECONDLOGICALPART"];
 
 fn never_scanned_type_databases(more: &[(&str, String)]) -> Vec<(&'static str, String)> {
@@ -202,15 +205,18 @@ fn never_scanned_type_databases(more: &[(&str, String)]) -> Vec<(&'static str, S
         hex(MARK_OF_A_PICTURE_NEVER_SCANNED)
     );
     let patterns = format!(
-        "Test.AnyType:0:*:{}\nTest.Data:14:*:{}\nTest.Program:1:*:{}\n",
+        "Test.AnyType:0:*:{}\nTest.Data:14:*:{}\nTest.Program:1:*:{}\nTest.WebPage:3:*:{}\n",
         hex(FOR_ANY_TYPE),
         hex(FOR_DATA),
-        hex(FOR_PROGRAMS)
+        hex(FOR_PROGRAMS),
+        hex(&FOR_WEB_PAGES.to_ascii_lowercase())
     );
     let logical = format!(
-        "Test.Logical;Engine:51-255,Target:0;0&1;{};{}\n",
+        "Test.Logical;Engine:51-255,Target:0;0&1;{};{}\n\
+         Test.InZip;Engine:51-255,Container:CL_TYPE_ZIP,Target:0;0;{}\n",
         hex(LOGICAL_PARTS[0]),
-        hex(LOGICAL_PARTS[1])
+        hex(LOGICAL_PARTS[1]),
+        hex(FOR_WHAT_LIES_IN_A_ZIP)
     );
     let mut databases = vec![
         ("types.ftm", types),
@@ -275,6 +281,10 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
     const REQUIREMENT: &str = "A File Typed As Never Scanned Is Matched As Data And Not Opened";
     let hashed = recording_holding(&[b"only its hash is listed"]);
     let listed_as_false_positive = recording_holding(&[FOR_ANY_TYPE, b"and trusted"]);
+    let archive_listed_as_one = zip_archive(&[Member::deflated(
+        "a.mp3",
+        &recording_holding(&[FOR_ANY_TYPE, &BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED]),
+    )]);
     let hash_line = |contents: &[u8], name: &str| {
         format!(
             "{}:{}:{name}\n",
@@ -286,7 +296,12 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
         "typing-never-scanned",
         &never_scanned_type_databases(&[
             ("local.hdb", hash_line(&hashed, "Test.Hash")),
-            ("local.fp", hash_line(&listed_as_false_positive, "Trusted")),
+            (
+                "local.fp",
+                [&listed_as_false_positive, &archive_listed_as_one]
+                    .map(|trusted| hash_line(trusted, "Trusted"))
+                    .concat(),
+            ),
         ]),
     );
     let objects_in = |contents: &[u8]| {
@@ -341,12 +356,19 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
     let data = [[0x90, 1, 2, 3].as_slice(), &[0; 100], FOR_DATA].concat();
     let rar = rar_archive(Format::Rar4, &[rar_archive::Entry::file("a.bin", &data)]);
     let rar_behind = [recording_holding(&[]), rar].concat();
-    let page_inside = recording_holding(&[b"<html><body>a page</body></html>"]);
+    let page_inside = recording_holding(&[b"<html><body>", FOR_WEB_PAGES, b"</body></html>"]);
     for not_opened in [&rar_behind, &page_inside] {
         let objects = objects_in(not_opened);
         assert_eq!(objects.len(), 1, "{REQUIREMENT}: {objects:?}");
         assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{REQUIREMENT}");
     }
+    assert!(found_in(&page_inside).is_empty(), "{REQUIREMENT}: a page");
+    let page_typed_otherwise = page_inside.strip_prefix(b"ID3").unwrap();
+    assert_eq!(
+        native_scan(&directory, &compiled.image, page_typed_otherwise, &[]).detections,
+        ["Test.WebPage.UNOFFICIAL"],
+        "{REQUIREMENT}: the same page typed as one"
+    );
     let zip_behind = [
         recording_holding(&[]),
         zip_archive(&[Member::deflated("a.bin", &data)]),
@@ -357,7 +379,65 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
         ["Test.Data.UNOFFICIAL"],
         "{REQUIREMENT}: a ZIP archive that ends the file is opened"
     );
+    what_it_lies_in_counts(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &archive_listed_as_one,
+    );
     its_detections_wait_for_the_other_objects(REQUIREMENT, &directory, &compiled.image, &data);
+}
+
+fn what_it_lies_in_counts(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    archive_listed_as_a_false_positive: &[u8],
+) {
+    let archive_holding = |mark: &[u8]| {
+        let recording = recording_holding(&[mark, &BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED]);
+        zip_archive(&[Member::deflated("a.mp3", &recording)])
+    };
+    let inside_another_archive =
+        zip_archive(&[Member::stored("a.zip", archive_listed_as_a_false_positive)]);
+    let behind_another = |archive: &[u8]| [&recording_holding(&[]), archive].concat();
+    for (what, contents, expected) in [
+        (
+            "in an archive listed as a false positive",
+            archive_listed_as_a_false_positive.to_vec(),
+            None,
+        ),
+        (
+            "in such an archive inside another",
+            inside_another_archive,
+            None,
+        ),
+        (
+            "in an archive behind another such file",
+            behind_another(&archive_holding(FOR_ANY_TYPE)),
+            Some("Test.AnyType.UNOFFICIAL"),
+        ),
+        (
+            "in a ZIP archive, by a signature for what lies in one",
+            archive_holding(FOR_WHAT_LIES_IN_A_ZIP),
+            Some("Test.InZip.UNOFFICIAL"),
+        ),
+        (
+            "outside a ZIP archive, by a signature for what lies in one",
+            recording_holding(&[FOR_WHAT_LIES_IN_A_ZIP]),
+            None,
+        ),
+    ] {
+        let scanned = native_scan(directory, image, &contents, &[]);
+        let found: Vec<&str> = scanned.detections.iter().map(String::as_str).collect();
+        let verdict = if expected.is_some() {
+            "detected"
+        } else {
+            "clean"
+        };
+        assert_eq!(found, Vec::from_iter(expected), "{requirement}: {what}");
+        assert_eq!(scanned.verdict, verdict, "{requirement}: {what}");
+    }
 }
 
 fn its_detections_wait_for_the_other_objects(
