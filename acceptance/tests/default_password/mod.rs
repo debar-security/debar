@@ -20,9 +20,10 @@ use acceptance::{
     native_scan, release_binaries, run, scratch_directory, write_file,
 };
 use default_password_document::{
-    INFORMATION_AT, Information, KEY_OF_ANOTHER_PASSWORD, KEY_OF_THE_DEFAULT_PASSWORD,
-    KEY_WITH_A_SALT_OF_100_BYTES, SECTOR, deciphered_blocks, default_password_document, document,
-    package, package_stating, protected_document,
+    EntryChange, INFORMATION_AT, Information, KEY_OF_ANOTHER_PASSWORD, KEY_OF_THE_DEFAULT_PASSWORD,
+    KEY_WITH_A_SALT_OF_100_BYTES, SECTOR, chain_of_an_entry, deciphered_blocks,
+    default_password_document, document, package, package_stating, protected_document,
+    with_an_entry_changed,
 };
 use documents_own_reading::the_same_document_in_storages;
 use serde_json::Value;
@@ -399,8 +400,18 @@ fn packages_not_decrypted_whole() -> Vec<Named> {
         cut[ended..ended + 4].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
         cut
     };
+    let (start, size) = chain_of_an_entry(&whole, 1);
+    let information_cut_short = with_an_entry_changed(
+        whole,
+        1,
+        EntryChange {
+            chain: Some((start, size + 1000)),
+            ..EntryChange::default()
+        },
+    );
     vec![
         ("a chain cut short", chain_cut_short),
+        ("information cut short", information_cut_short),
         (
             "more stated than held",
             default_password_document(&package_stating(7000, &plain), &[]),

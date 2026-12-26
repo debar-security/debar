@@ -286,6 +286,7 @@ pub fn assert_a_decoy_only_adds_content(requirement: &str) {
     assert_every_disguise_is_seen_through(requirement);
     assert_one_key_opens_a_package_once(requirement);
     assert_a_package_that_is_not_read_again_is_named(requirement);
+    assert_packages_without_room_to_note_are_named(requirement);
     assert_a_name_in_the_other_directory_counts(requirement);
 
     assert_what_the_header_puts_elsewhere_is_read(requirement);
@@ -584,4 +585,45 @@ fn assert_what_the_header_puts_elsewhere_is_read(requirement: &str) {
         ["Test.Mark.UNOFFICIAL"],
         "{requirement}: the package itself where the header puts it"
     );
+}
+
+fn assert_packages_without_room_to_note_are_named(requirement: &str) {
+    const UNIT: usize = 64;
+    const UNITS_IN_A_STREAM: usize = 60;
+    const STREAMS: usize = 50;
+    const PACKAGE_BYTES: u32 = 24;
+    let unit = [&16u64.to_le_bytes()[..], &[0x5a; UNIT - 8]].concat();
+    let units = unit.repeat(UNITS_IN_A_STREAM);
+    let information = Information::default().bytes();
+    let mut streams = vec![("Units", units.as_slice()); STREAMS];
+    streams.push(("EncryptionInfo", information.as_slice()));
+    streams.resize(
+        streams.len() + STREAMS * UNITS_IN_A_STREAM,
+        ("EncryptedPackage", [].as_slice()),
+    );
+    let mut document = document(&streams);
+    for package in 0..STREAMS * UNITS_IN_A_STREAM {
+        document = with_an_entry_changed(
+            document,
+            package + STREAMS + 2,
+            EntryChange {
+                kind: Some(0),
+                chain: Some((u32::try_from(package).unwrap(), PACKAGE_BYTES)),
+                ..EntryChange::default()
+            },
+        );
+    }
+    let (directory, compiled) = databases("default-password-room", &[]);
+    let input = directory.join("many");
+    write_file(&input, &document).unwrap();
+    for (memory, is_named) in [("64KiB", true), ("16MiB", false)] {
+        let memory = format!("--memory.extra-content={memory}");
+        let result = native_scan(&compiled.image, &[&memory], &input).unwrap();
+        let result = Scanned::of(&result);
+        assert_eq!(
+            result.left_out.iter().any(|named| named == ENCRYPTED),
+            is_named,
+            "{requirement}: {memory}: {result:?}"
+        );
+    }
 }
