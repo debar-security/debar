@@ -57,6 +57,7 @@ fn update(moment: i64, from: &str, settings: &[&str]) -> Result<String, String> 
         Path::new(from),
         UnaccountedImage::Refuse,
         SecondsSinceTheEpoch(moment),
+        &|_warning| {},
     )
     .map(|outcome| format!("{outcome:?}"))
     .map_err(|error| error.to_string())

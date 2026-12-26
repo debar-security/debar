@@ -9,9 +9,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
+use std::io::Read as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{
@@ -1294,6 +1295,7 @@ fn an_update_judges_the_certificates_of_the_operator_s_own_databases_as_the_publ
         own.join("bytecode-339.cvd.sign"),
     )
     .unwrap();
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
     let own_setting = format!("--update.own-databases={}", own.display());
 
     let published = update_at(&deployment, WHILE_VALID, &[&own_setting]);
@@ -1485,6 +1487,248 @@ fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_lef
     }
 }
 
+const NO_OWN_DATABASE: &str = "holds no signature database";
+const ABOUT_TO_PUBLISH_WITHOUT: &str =
+    "the image about to be published is without own databases the generation before it held:";
+const PUBLISHED_WITHOUT: &str = "the image was published without the own databases named above";
+
+fn own_hash_signature(object: &[u8], name: &str) -> String {
+    let digest = acceptance::lowercase_hex(&Md5::digest(object));
+    format!("{digest}:{}:{name}\n", object.len())
+}
+
+fn assert_published_without(warned: &Output, names: &str, requirement: &str) {
+    assert_eq!(
+        warned.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{requirement}: {warned:?}"
+    );
+    let said = text(&warned.stderr);
+    assert!(
+        text(&warned.stdout).contains("published generation")
+            && said.contains(&format!("warning: {ABOUT_TO_PUBLISH_WITHOUT} {names};"))
+            && said.contains(&format!("warning: {PUBLISHED_WITHOUT}")),
+        "{requirement}: {warned:?}"
+    );
+}
+
+#[test]
+fn an_update_whose_own_databases_folder_holds_no_database_is_refused() {
+    const REQUIREMENT: &str =
+        "An Update Whose update.own-databases Folder Holds No Database Is Refused";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("own-databases-none", Deployment::new, &SMALLEST_SIGNED_SET);
+    let assert_refused_for_the_folder = |refused: &Output, before| {
+        assert_refused_and_unchanged(&deployment, refused, before, REQUIREMENT);
+        let said = text(&refused.stderr);
+        assert!(
+            said.contains(NO_OWN_DATABASE)
+                && said.contains(&format!("update.own-databases, {},", own.display()))
+                && said.contains("leave the setting out"),
+            "{REQUIREMENT}: {said}"
+        );
+    };
+    let first = deployment.update(&[&own_setting]);
+    assert_refused_for_the_folder(&first, None);
+
+    let database = own.join("own.hdb");
+    let signature = own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME);
+    fs::write(&database, &signature).unwrap();
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let before = deployment.published();
+
+    fs::remove_file(&database).unwrap();
+    assert_refused_for_the_folder(&deployment.update(&[&own_setting]), before);
+    for name in ["README.txt", "own-1.cvd.sign"] {
+        fs::write(own.join(name), "no database\n").unwrap();
+        assert_refused_for_the_folder(&deployment.update(&[&own_setting]), before);
+    }
+    assert_eq!(
+        deployment.scan(OWN_OBJECT).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
+
+    let misnamed = own.join("own.hdb.old");
+    fs::write(&misnamed, &signature).unwrap();
+    let refused = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("own.hdb.old")
+            && !text(&refused.stderr).contains(NO_OWN_DATABASE),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    fs::remove_file(&misnamed).unwrap();
+
+    let mirror = mirror_serving(Vec::new());
+    let from_a_mirror = deployment.update_from_mirrors(&[&mirror.address], &[&own_setting]);
+    assert_refused_for_the_folder(&from_a_mirror, before);
+    assert_eq!(mirror.requests().len(), 0, "{REQUIREMENT}");
+
+    fs::write(&database, &signature).unwrap();
+    let back = deployment.update(&[&own_setting]);
+    assert_eq!(back.status.code(), Some(0), "{REQUIREMENT}: {back:?}");
+}
+
+#[test]
+fn an_update_that_publishes_without_an_own_database_the_generation_in_use_held_warns_once() {
+    const REQUIREMENT: &str =
+        "An Update That Publishes Without An Own Database The Generation In Use Held Warns Once";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("own-databases-lost", Deployment::new, &SMALLEST_SIGNED_SET);
+    let assert_silent = |updated: &Output, outcome: &str| {
+        assert_eq!(updated.status.code(), Some(0), "{REQUIREMENT}: {updated:?}");
+        assert!(
+            text(&updated.stdout).contains(outcome)
+                && !text(&updated.stderr).contains("own databases"),
+            "{REQUIREMENT}: {updated:?}"
+        );
+    };
+    let assert_warned_once = |settings: &[&str], names: &str| {
+        assert_published_without(&deployment.update(settings), names, REQUIREMENT);
+        assert_silent(&deployment.update(settings), "nothing new");
+    };
+    let hash = own.join("own.hdb");
+    fs::write(&hash, own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME)).unwrap();
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
+    fs::write(own.join("README.txt"), "notes\n").unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:45464748\n").unwrap();
+    fs::remove_file(own.join("README.txt")).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+
+    let elsewhere = deployment.root.join("elsewhere");
+    fs::rename(&own, &elsewhere).unwrap();
+    let moved = format!("--update.own-databases={}", elsewhere.display());
+    assert_silent(&deployment.update(&[&moved]), "nothing new");
+    fs::rename(&elsewhere, &own).unwrap();
+
+    rewrite_in_place(&deployment.image_path, with_an_older_layout_version);
+    fs::remove_file(&hash).unwrap();
+    assert_warned_once(&[&own_setting], "own.hdb");
+    assert_eq!(
+        deployment.scan(OWN_OBJECT).status.code(),
+        Some(0),
+        "{REQUIREMENT}"
+    );
+
+    fs::rename(own.join("own.ndb"), own.join("renamed.ndb")).unwrap();
+    assert_warned_once(&[&own_setting], "own.ndb");
+
+    fs::write(&hash, own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME)).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+    assert_warned_once(&[], "own.hdb, renamed.ndb");
+}
+
+#[test]
+fn an_update_names_every_own_database_that_is_gone_before_the_new_image_is_in_place() {
+    const REQUIREMENT: &str =
+        "An Update Names Every Own Database That Is Gone Before The New Image Is In Place";
+    const MORE_NAMES_THAN_A_PIPE_HOLDS: usize = 400;
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-named-before",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
+    let names: Vec<String> = (0..MORE_NAMES_THAN_A_PIPE_HOLDS)
+        .map(|number| format!("{number:0200}.hdb"))
+        .collect();
+    for name in &names {
+        fs::write(
+            own.join(name),
+            own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME),
+        )
+        .unwrap();
+    }
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    for name in &names {
+        fs::remove_file(own.join(name)).unwrap();
+    }
+
+    let mut update = deployment
+        .command(&[&own_setting])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said_first = [0; 256];
+    let mut errors = update.stderr.take().unwrap();
+    errors.read_exact(&mut said_first).unwrap();
+    let in_place_while_it_warns = deployment.published();
+    update.kill().unwrap();
+    update.wait().unwrap();
+    assert!(
+        text(&said_first).contains(ABOUT_TO_PUBLISH_WITHOUT),
+        "{REQUIREMENT}: {}",
+        text(&said_first)
+    );
+    assert_eq!(in_place_while_it_warns, before, "{REQUIREMENT}");
+    assert_eq!(deployment.published(), before, "{REQUIREMENT}");
+
+    let next = deployment.update(&[&own_setting]);
+    assert_published_without(&next, &names.join(", "), REQUIREMENT);
+}
+
+#[test]
+fn an_update_with_no_image_in_use_compares_own_databases_with_the_newest_published_generation() {
+    const REQUIREMENT: &str = "An Update With No Image In Use Compares Own Databases With The Newest Published Generation";
+    const REPLACE: &str = "--replace-unaccounted-image";
+    let (mut deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-no-image",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let assert_silent = |updated: &Output| {
+        assert_eq!(updated.status.code(), Some(0), "{REQUIREMENT}: {updated:?}");
+        assert!(
+            text(&updated.stdout).contains("published generation")
+                && !text(&updated.stderr).contains("own databases"),
+            "{REQUIREMENT}: {updated:?}"
+        );
+    };
+    let hash = own.join("own.hdb");
+    let signature = own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME);
+    fs::write(&hash, &signature).unwrap();
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+
+    fs::remove_file(&hash).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let removed = deployment.update(&[&own_setting]);
+    assert_published_without(&removed, "own.hdb", REQUIREMENT);
+
+    fs::remove_file(&deployment.image_path).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+
+    fs::write(&hash, &signature).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+    fs::remove_file(&hash).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    fs::write(&deployment.image_path, "another file").unwrap();
+    let replaced = deployment.update(&[&own_setting, REPLACE]);
+    assert_published_without(&replaced, "own.hdb", REQUIREMENT);
+
+    let never_put_in_place = deployment.generation_of_the_published_image().unwrap();
+    fs::remove_file(never_put_in_place.with_extension("published")).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let after_one_never_put_in_place = deployment.update(&[&own_setting]);
+    assert_published_without(&after_one_never_put_in_place, "own.hdb", REQUIREMENT);
+
+    deployment.directory = deployment.root.join("started-anew");
+    fs::create_dir(&deployment.directory).unwrap();
+    fs::set_permissions(&deployment.directory, Permissions::from_mode(0o755)).unwrap();
+    assert_silent(&deployment.update(&[REPLACE]));
+}
+
 #[test]
 fn an_update_whose_own_databases_turn_switches_off_says_which() {
     const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
@@ -1532,6 +1776,7 @@ fn a_link_or_a_folder_in_update_own_databases_refuses_the_update() {
         Deployment::new,
         &SMALLEST_SIGNED_SET,
     );
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let before = deployment.published();
@@ -1561,6 +1806,7 @@ fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
     let own_setting = format!("--update.own-databases={}", own.display());
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
@@ -1979,6 +2225,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         Deployment::new,
         &SMALLEST_SIGNED_SET,
     );
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
 
