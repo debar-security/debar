@@ -6476,7 +6476,7 @@ fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
         (LogicalOutcome::Detection, Verdict::StrongIndicator),
         (
             LogicalOutcome::RunProgram(SignatureProgramId(0)),
-            Verdict::NothingFound,
+            Verdict::NotWhollyScanned,
         ),
     ] {
         let image = icon_image_with(icon_signature_of(&icon), b"G1", outcome, None, &[]);

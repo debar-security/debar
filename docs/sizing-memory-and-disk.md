@@ -15,7 +15,7 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 
 ```
 # What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure.
-# one scan's peak memory: 841549216 bytes
+# one scan's peak memory: 841793296 bytes
 # one scan's kept content, in memory and its spill together: 4082106368 bytes
 # one scan's temporary space, its spill: 4092788736 bytes
 ```
@@ -89,13 +89,13 @@ The biggest terms at the defaults, from `debar settings --describe`:
 
 | Change from the defaults | Peak memory | Change |
 | --- | --- | --- |
-| none | 841,549,216 | |
-| `memory.picture-or-script=64MiB` | 429,322,660 | −412,226,556: what matching one object holds then decides, so any value up to 182 MiB gives this peak |
-| `memory.picture-or-script=1GiB` | 1,311,311,264 | +469,762,048 |
-| `memory.picture-or-script=2GiB` | 2,385,053,088 | +1,543,503,872 |
-| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 411,863,460 | −17,029,376, that is 2,128,672 a level |
-| the lowered limits (below) | 368,793,940 | |
-| `memory.produced-bytes=10GiB` | 11,562,190,240 | the spill is then 0 bytes: everything is held in memory |
+| none | 841,793,296 | |
+| `memory.picture-or-script=64MiB` | 429,566,740 | −412,226,556: what matching one object holds then decides, so any value up to 182 MiB gives this peak |
+| `memory.picture-or-script=1GiB` | 1,311,555,344 | +469,762,048 |
+| `memory.picture-or-script=2GiB` | 2,385,297,168 | +1,543,503,872 |
+| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 412,134,804 | −17,051,776, that is 2,131,472 a level |
+| the lowered limits (below) | 368,822,020 | |
+| `memory.produced-bytes=10GiB` | 11,562,434,320 | the spill is then 0 bytes: everything is held in memory |
 
 The peak is an upper bound. Measured peak resident memory, including the image pages a scan touches, was at most 33,864 KiB for every crafted file below, at every profile on this page.
 
@@ -119,7 +119,7 @@ The spill takes what the kept bound has beyond `memory.produced-bytes`, in whole
 
 ⌈ max(0, ⌈kept bound ÷ 131,072⌉ − ⌊`memory.produced-bytes` ÷ 131,072⌋) ÷ 128 ⌉ × 16,842,752
 
-At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (11,562,190,240 bytes at 10 GiB) or `unbounded`.
+At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (11,562,434,320 bytes at 10 GiB) or `unbounded`.
 
 Because the steps are whole, lowering a limit by less than a step leaves the figure as it was: `limits.scan-size=399MiB` lowers the kept bound by 2 MiB (`limits.scan-size` counts twice) and the temporary space not at all. `limits.file-size` counts once for each of its 9 views at the default depth, so 1 MiB off it takes 9 MiB off the kept bound.
 
@@ -159,11 +159,11 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 
 | Input | Defaults: memory / temporary space | Lowered limits: memory / temporary space |
 | --- | --- | --- |
-| 1 MB | 841,549,216 / 4,092,788,736 | 368,793,940 / 960,036,864 |
-| 10 MB | 841,549,216 / 4,092,788,736 | 368,793,940 / 960,036,864 |
-| 50 MB | 841,549,216 / 4,092,788,736 | 368,793,940 / 960,036,864 (50 MiB is its `limits.file-size`) |
-| 100 MB | 841,549,216 / 4,092,788,736 | not scanned, `limits.file-size` named |
-| `limits.file-size` (defaults 100 MiB, lowered 50 MiB) | 841,549,216 / 4,092,788,736 | 368,793,940 / 960,036,864 |
+| 1 MB | 841,793,296 / 4,092,788,736 | 368,822,020 / 960,036,864 |
+| 10 MB | 841,793,296 / 4,092,788,736 | 368,822,020 / 960,036,864 |
+| 50 MB | 841,793,296 / 4,092,788,736 | 368,822,020 / 960,036,864 (50 MiB is its `limits.file-size`) |
+| 100 MB | 841,793,296 / 4,092,788,736 | not scanned, `limits.file-size` named |
+| `limits.file-size` (defaults 100 MiB, lowered 50 MiB) | 841,793,296 / 4,092,788,736 | 368,822,020 / 960,036,864 |
 
 The lowered limits are an example of settings that need less of both: `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.objects=1000`, which `limits.extra-content-objects` follows, `limits.decoded-solid-archive-size=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`.
 
@@ -185,7 +185,7 @@ A picture whose decoding needs more than `memory.picture-or-script` gets no fing
 
 "Every size" is every size the signatures fingerprint: up to 512 MiB of decoded picture, which is 178 megapixels in colour, and 256 MiB for a TIFF.
 
-**An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,311,264 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
+**An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,555,344 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
 
 ## Sizing for your uploads
 
@@ -205,7 +205,7 @@ From `debar settings --describe` (memory / temporary space, in bytes):
 | 50 MiB | 841,837,472 / 6,467,616,768 | 429,092,516 / 2,189,557,760 |
 | 100 MiB | 842,605,472 / 12,783,648,768 | 429,342,116 / 4,244,373,504 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.4 GB of memory and 1.4 GB of temporary space for each scan running at once (428,996,516 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 1.8 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 411,863,460, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.4 GB of memory and 1.4 GB of temporary space for each scan running at once (428,996,516 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 1.8 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 412,134,804, at the cost of nesting deeper than 8 levels.
 
 `limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 
