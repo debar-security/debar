@@ -821,7 +821,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .slots
             .get(end_slot)
             .ok_or(BacktrackingProgramMalformed)?;
-        Ok((start != UNSET && end != UNSET && start <= end).then_some((start, end)))
+        Ok((end != UNSET && start <= end).then_some((start, end)))
     }
 
     fn register_slot(&self, register: u32) -> Result<usize, BacktrackingProgramMalformed> {

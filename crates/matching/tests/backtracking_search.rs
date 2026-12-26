@@ -107,6 +107,34 @@ fn a_backreference_matches_only_what_its_group_captured() {
 }
 
 #[test]
+fn a_backreference_to_a_group_that_captured_nothing_matches_nothing_and_goes_on() {
+    let optional = repeat(bytes(b"b"), 0, Some(1), Greed::Greedy);
+    let tree = concat(vec![capture(1, optional), reference(1), bytes(b"c")]);
+    assert_eq!(found(&tree, b"c"), Some((0, 1)));
+    assert_eq!(found(&tree, b"bbc"), Some((0, 3)));
+
+    let never_captured = alternation(vec![bytes(b"a"), capture(1, bytes(b"b"))]);
+    let tree = concat(vec![never_captured, reference(1), bytes(b"c")]);
+    assert_eq!(found(&tree, b"ac"), None);
+}
+
+#[test]
+fn a_group_repeated_at_least_once_ends_with_the_first_turn_that_matches_nothing() {
+    let sets_the_group_and_moves_nowhere =
+        look(LookDirection::Ahead, false, capture(1, bytes(b"a")));
+    let tree = repeat(
+        alternation(vec![
+            concat(vec![reference(1), bytes(b"b")]),
+            sets_the_group_and_moves_nowhere,
+        ]),
+        1,
+        None,
+        Greed::Greedy,
+    );
+    assert_eq!(found(&tree, b"ab"), Some((0, 0)));
+}
+
+#[test]
 fn a_caseless_backreference_ignores_ascii_case() {
     let tree = concat(vec![
         capture(1, bytes(b"ab")),
