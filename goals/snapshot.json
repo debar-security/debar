@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T23:53:41Z",
+ "generatedAt": "2026-12-26T23:56:10Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1890,7 +1890,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 13,
     "closed14d": 20,
     "active": 6,
     "waiting": 1
@@ -2009,6 +2009,16 @@
      "number": 1122,
      "title": "The night's fuzzing found an input that fails the fuzz target ole2_streams",
      "url": "https://github.com/debar-security/debar/issues/1122",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1133,
+     "title": "Reading mail inside OLE2 files, and RTF, costs more work than it is charged",
+     "url": "https://github.com/debar-security/debar/issues/1133",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
