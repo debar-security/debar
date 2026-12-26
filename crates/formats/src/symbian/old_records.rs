@@ -13,6 +13,7 @@ const FIRST_LATER_VERSION: u32 = 200;
 const FILES_ARE_NOT_PACKED: u16 = 0x0008;
 const UNITS_FOR_A_RECORD: u64 = 16;
 const WORDS_FOR_A_UNIT: u64 = 1;
+const BYTES_OF_A_WORD: u64 = 4;
 
 pub const NULL_FILE: u32 = 4;
 
@@ -103,6 +104,16 @@ impl<'o> Words<'o> {
         self.at = self.at.saturating_add(bytes);
     }
 
+    pub fn passed_over(&mut self, count: u16) -> Option<Self> {
+        let length = u64::from(count).saturating_mul(BYTES_OF_A_WORD);
+        if length > self.object.length().saturating_sub(self.at) {
+            return None;
+        }
+        let passed_over = Self::from(self.object.clone(), self.at);
+        self.skip(length);
+        Some(passed_over)
+    }
+
     pub fn next(&mut self) -> Result<Option<u32>, InputError> {
         Ok(self.several(1)?.and_then(|words| words.first().copied()))
     }
@@ -112,7 +123,7 @@ impl<'o> Words<'o> {
         self.object.work().charge_within_the_budget(
             UNITS_FOR_A_RECORD.saturating_add(words.div_ceil(WORDS_FOR_A_UNIT)),
         )?;
-        let length = words.saturating_mul(4);
+        let length = words.saturating_mul(BYTES_OF_A_WORD);
         let Some(bytes) = read_within(&self.object, self.at, length)? else {
             return Ok(None);
         };

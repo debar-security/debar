@@ -5,7 +5,9 @@ use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2_iter, memmem};
 
-use crate::object::Object;
+use crate::context::ModuleContext;
+use crate::held_bytes::BoundedMemory;
+use crate::object::{Object, ReadingCharged};
 use crate::pdf::encryption::EncryptKeyWatch;
 use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::keyword_finders::finder_of;
@@ -13,6 +15,7 @@ use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
+const PART_OF_THE_ROOM_LEFT_IT_MAY_TAKE: u64 = 4;
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -20,13 +23,89 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
-    pages: Rc<RefCell<Vec<Page>>>,
+    pages: Rc<RefCell<PagesKept>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
     kept_inflater: KeptInflater,
+}
+
+pub struct RoomForPages {
+    pages: usize,
+    held: ReadingCharged,
+}
+
+impl RoomForPages {
+    pub fn of(document: &Object<'_>, context: &mut ModuleContext) -> Option<Self> {
+        let memory = context.regenerated_reading();
+        let share = share_of_the_room_left_in(memory);
+        let pages = usize::try_from(share / PAGE_BYTES)
+            .unwrap_or(usize::MAX)
+            .clamp(1, PAGES_KEPT);
+        let bytes = u64::try_from(pages)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(PAGE_BYTES)
+            .min(document.length());
+        Some(Self {
+            pages,
+            held: context.regenerated_reading_charged(bytes)?,
+        })
+    }
+}
+
+fn share_of_the_room_left_in(memory: &BoundedMemory) -> u64 {
+    memory.most().map_or(u64::MAX, |most| {
+        most.saturating_sub(memory.held()) / PART_OF_THE_ROOM_LEFT_IT_MAY_TAKE
+    })
+}
+
+struct PagesKept {
+    pages: Vec<Page>,
+    most: usize,
+    _held: Option<ReadingCharged>,
+}
+
+impl PagesKept {
+    fn uncharged() -> Self {
+        Self {
+            pages: Vec::with_capacity(PAGES_KEPT),
+            most: PAGES_KEPT,
+            _held: None,
+        }
+    }
+
+    fn within(room: RoomForPages) -> Self {
+        Self {
+            pages: Vec::with_capacity(room.pages),
+            most: room.pages,
+            _held: Some(room.held),
+        }
+    }
+
+    fn latest(&self) -> Option<&Page> {
+        self.pages.last()
+    }
+
+    fn bytes_of(&mut self, number: u64) -> Option<Rc<[u8]>> {
+        let index = self.pages.iter().position(|page| page.number == number)?;
+        let page = self.pages.remove(index);
+        let bytes = Rc::clone(&page.bytes);
+        self.pages.push(page);
+        Some(bytes)
+    }
+
+    fn let_go(&mut self) {
+        self.pages.clear();
+    }
+
+    fn keep(&mut self, page: Page) {
+        if self.pages.len() >= self.most {
+            self.pages.remove(0);
+        }
+        self.pages.push(page);
+    }
 }
 
 struct Page {
@@ -37,14 +116,14 @@ struct Page {
 impl<'o> DocumentBytes<'o> {
     pub fn new(document: Object<'o>) -> Self {
         Self::keeping(
-            Rc::new(RefCell::new(Vec::with_capacity(PAGES_KEPT))),
-            KeptInflater::for_a_document(),
+            Rc::new(RefCell::new(PagesKept::uncharged())),
+            KeptInflater::default(),
             document,
         )
     }
 
     fn keeping(
-        pages: Rc<RefCell<Vec<Page>>>,
+        pages: Rc<RefCell<PagesKept>>,
         kept_inflater: KeptInflater,
         document: Object<'o>,
     ) -> Self {
@@ -60,10 +139,22 @@ impl<'o> DocumentBytes<'o> {
         }
     }
 
-    pub fn watching_for_an_encrypt_key(document: Object<'o>) -> Self {
-        let mut watching = Self::new(document);
-        watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
-        watching
+    pub fn keep_its_pages_in(&mut self, room: RoomForPages) {
+        self.pages = Rc::new(RefCell::new(PagesKept::within(room)));
+    }
+
+    pub fn keep_an_inflater_within(&mut self, memory: &BoundedMemory) {
+        if share_of_the_room_left_in(memory) >= KeptInflater::bytes_held() {
+            self.kept_inflater = KeptInflater::where_there_is_room(memory);
+        }
+    }
+
+    pub fn let_go_of_its_pages(&self) {
+        self.pages.borrow_mut().let_go();
+    }
+
+    pub fn watch_for_an_encrypt_key(&mut self) {
+        self.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
     }
 
     pub fn read_beside(&self, document: Object<'o>) -> Self {
@@ -100,15 +191,12 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         let mut pages = self.pages.borrow_mut();
-        if let Some(latest) = pages.last()
+        if let Some(latest) = pages.latest()
             && latest.number == number
         {
             return Some(Rc::clone(&latest.bytes));
         }
-        if let Some(index) = pages.iter().position(|page| page.number == number) {
-            let page = pages.remove(index);
-            let bytes = Rc::clone(&page.bytes);
-            pages.push(page);
+        if let Some(bytes) = pages.bytes_of(number) {
             return Some(bytes);
         }
         let start = number.checked_mul(PAGE_BYTES)?;
@@ -136,10 +224,7 @@ impl<'o> DocumentBytes<'o> {
                 watch.borrow_mut().read(number, &bytes);
             }
         }
-        if pages.len() >= PAGES_KEPT {
-            pages.remove(0);
-        }
-        pages.push(Page {
+        pages.keep(Page {
             number,
             bytes: Rc::clone(&bytes),
         });
@@ -161,7 +246,7 @@ impl Searchable for DocumentBytes<'_> {
     fn byte(&self, at: u64) -> Option<u8> {
         self.count_bytes_examined(1);
         let (number, within) = Self::page_of(at);
-        if let Some(latest) = self.pages.borrow().last()
+        if let Some(latest) = self.pages.borrow().latest()
             && latest.number == number
         {
             return latest.bytes.get(within).copied();
@@ -311,7 +396,7 @@ impl DocumentBytes<'_> {
             };
             Some(PageSearched { found, page_end })
         };
-        if let Some(latest) = self.pages.borrow().last()
+        if let Some(latest) = self.pages.borrow().latest()
             && latest.number == number
         {
             return searched(&latest.bytes);
@@ -355,7 +440,7 @@ impl DocumentBytes<'_> {
     }
 
     fn refuse(&self, refusal: InputError) {
-        self.pages.borrow_mut().clear();
+        self.pages.borrow_mut().let_go();
         let mut failure = self.failure.borrow_mut();
         if failure.is_none() {
             *failure = Some(refusal);

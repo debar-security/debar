@@ -35,6 +35,7 @@ pub enum Indexed {
 pub struct Catalogue {
     phase: Phase,
     pending: VecDeque<Indexed>,
+    listed_and_not_read_last_first: ChargedList<ListedMember>,
     counted: u64,
     records: ChargedList<Record>,
     memory: BoundedMemory,
@@ -104,6 +105,7 @@ impl Catalogue {
         Self {
             phase: Phase::FindingTheEndRecord,
             pending: VecDeque::new(),
+            listed_and_not_read_last_first: ChargedList::within(memory),
             counted: 0,
             records: ChargedList::within(memory),
             memory: memory.clone(),
@@ -124,6 +126,9 @@ impl Catalogue {
         loop {
             if let Some(indexed) = self.pending.pop_front() {
                 return Ok(indexed);
+            }
+            if let Some(member) = self.listed_and_not_read_last_first.pop() {
+                return Ok(Indexed::ListedMember(member));
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
@@ -431,19 +436,25 @@ impl Catalogue {
             MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
         let most_files = context.most_files().unwrap_or(u64::MAX);
         let mut not_read = 0u64;
-        let pending_before = self.pending.len();
+        let mut every_one_fits = true;
         let settled = settled(object, &read, told_in_several_ways, &mut |member| {
             if !member.holds_nothing() {
                 not_read = not_read.saturating_add(1);
                 if unread_is_scanned && not_read <= most_files {
-                    self.pending.push_back(Indexed::ListedMember(member));
+                    every_one_fits =
+                        every_one_fits && self.listed_and_not_read_last_first.pushed(member);
                 }
             }
         })?;
         let is_contradicted = matches!(settled, Settled::Contradicted { .. });
         if is_contradicted && told_in_several_ways == ToldInSeveralWays::LeftOut {
-            self.pending.truncate(pending_before);
+            self.listed_and_not_read_last_first.clear();
+            every_one_fits = true;
             not_read = 0;
+        }
+        self.listed_and_not_read_last_first.reverse_from(0);
+        if !every_one_fits {
+            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
         }
         if unread_is_scanned && not_read > most_files {
             context.reached_beyond_the_reference(Limit::ExtraFiles);

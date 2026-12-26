@@ -93,6 +93,10 @@ impl Output {
         }
     }
 
+    pub fn give_back_its_buffer(&mut self) {
+        self.bytes.shrink_to_fit();
+    }
+
     pub fn let_go_of(&mut self, ready: Ready) {
         let let_go = self.ready(ready).len();
         self.work.take(PageStep::ViewByteWritten, let_go);

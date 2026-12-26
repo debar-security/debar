@@ -8,6 +8,7 @@ use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::tag_arguments::{Argument, LANGUAGE, ScriptTagMemory, TagArguments};
 use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
@@ -24,13 +25,6 @@ const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
-    (b"jscript.encode", b"javascript"),
-    (b"vbscript.encode", b"vbscript"),
-];
-const LANGUAGE: &[u8] = b"language";
-const ARGUMENTS_READ_AGAIN: [&[u8]; 5] = [b"href", b"src", b"dynsrc", b"title", b"action"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     WithoutComments,
@@ -131,13 +125,6 @@ impl HighByteGroup {
     }
 }
 
-fn decoded_language(language: &[u8]) -> Option<&'static [u8]> {
-    ENCODED_SCRIPT_LANGUAGES
-        .iter()
-        .find(|(encoded, _)| language.eq_ignore_ascii_case(encoded))
-        .map(|(_, decoded)| *decoded)
-}
-
 pub fn is_a_full_stop(group: &[u8]) -> bool {
     FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
 }
@@ -147,26 +134,9 @@ pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
 }
 
 #[derive(Clone)]
-struct Argument {
-    name: Vec<u8>,
-    value: Vec<u8>,
-    has_a_value: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum LanguageOfAScript {
-    #[default]
-    NotRead,
-    Encoded,
-    Plain,
-}
-
-#[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
-    arguments: Vec<Argument>,
-    argument_bytes: usize,
-    language: LanguageOfAScript,
+    arguments: TagArguments,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -176,14 +146,42 @@ struct Tag {
 }
 
 impl Tag {
+    fn within(memory: &ScriptTagMemory) -> Self {
+        Self {
+            name: Vec::new(),
+            arguments: TagArguments::within(memory),
+            argument_name: Vec::new(),
+            argument_name_ended: false,
+            value: Vec::new(),
+            quote: None,
+            quoting_ended: false,
+            skipping_whitespace_in_value: false,
+        }
+    }
+
+    fn start_over(&mut self) {
+        self.name.clear();
+        self.arguments.forget_every_argument();
+        self.argument_name.clear();
+        self.argument_name_ended = false;
+        self.value.clear();
+        self.quote = None;
+        self.quoting_ended = false;
+        self.skipping_whitespace_in_value = false;
+    }
+
+    fn keep(&mut self, argument: Argument) {
+        self.arguments.keep(&self.name, argument);
+    }
+
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            let name = std::mem::take(&mut self.argument_name);
-            self.keep_if_it_is_read_again(Argument {
-                name,
+            let argument = Argument {
+                name: std::mem::take(&mut self.argument_name),
                 value: Vec::new(),
                 has_a_value: false,
-            });
+            };
+            self.keep(argument);
         }
         self.argument_name_ended = false;
     }
@@ -197,57 +195,22 @@ impl Tag {
             value.remove(0);
             value.pop();
         }
-        let name = std::mem::take(&mut self.argument_name);
-        self.keep_if_it_is_read_again(Argument {
-            name,
+        let argument = Argument {
+            name: std::mem::take(&mut self.argument_name),
             value,
             has_a_value: true,
-        });
+        };
+        self.keep(argument);
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
     }
 
-    fn keep_if_it_is_read_again(&mut self, argument: Argument) {
-        let kept = if self.name == b"script" {
-            self.may_be_written_again_after(&argument)
-        } else {
-            ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
-                && self.argument(&argument.name).is_none()
-        };
-        if kept {
-            self.argument_bytes = self
-                .argument_bytes
-                .saturating_add(argument.name.capacity())
-                .saturating_add(argument.value.capacity());
-            self.arguments.push(argument);
-        }
-    }
-
-    fn may_be_written_again_after(&mut self, argument: &Argument) -> bool {
-        if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
-            if decoded_language(&argument.value).is_some() {
-                self.language = LanguageOfAScript::Encoded;
-            } else {
-                self.language = LanguageOfAScript::Plain;
-                self.arguments = Vec::new();
-                self.argument_bytes = 0;
-            }
-        }
-        self.language != LanguageOfAScript::Plain
-    }
-
     const fn bytes_held(&self) -> usize {
         self.name
             .capacity()
-            .saturating_add(
-                self.arguments
-                    .capacity()
-                    .saturating_mul(size_of::<Argument>())
-                    .saturating_mul(2),
-            )
-            .saturating_add(self.argument_bytes)
+            .saturating_add(self.arguments.bytes_held())
             .saturating_add(self.argument_name.capacity())
             .saturating_add(self.value.capacity())
     }
@@ -255,18 +218,14 @@ impl Tag {
     const fn bytes_a_place_holds(&self) -> usize {
         self.name
             .len()
-            .saturating_add(self.arguments.len().saturating_mul(size_of::<Argument>()))
-            .saturating_add(self.argument_bytes)
+            .saturating_add(self.arguments.bytes_held())
             .saturating_add(self.argument_name.len())
             .saturating_add(self.value.len())
     }
 
-    fn argument(&self, name: &[u8]) -> Option<&Argument> {
-        self.arguments.iter().find(|argument| argument.name == name)
-    }
-
     fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
-        self.argument(name)
+        self.arguments
+            .read_again(name)
             .filter(|argument| argument.has_a_value)
             .map(|argument| argument.value.as_slice())
     }
@@ -373,6 +332,7 @@ impl PageNormaliser {
     pub fn new(
         references: CharacterReferences,
         content: ContentBeingScanned,
+        memory: &ScriptTagMemory,
         work: &ViewWork,
     ) -> Self {
         Self {
@@ -383,7 +343,7 @@ impl PageNormaliser {
             space_written: false,
             text_group: HighByteGroup::default(),
             value_group: HighByteGroup::default(),
-            tag: Tag::default(),
+            tag: Tag::within(memory),
             entity_name: Vec::new(),
             entity_value: 0,
             script_text_awaited: false,
@@ -400,6 +360,17 @@ impl PageNormaliser {
             work: work.clone(),
             link_events: None,
         }
+    }
+
+    pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
+        self.tag.arguments.a_script_tag_was_rewritten_in_part()
+    }
+
+    pub fn give_back_its_buffers(&mut self) {
+        self.without_comments.give_back_its_buffer();
+        self.without_tags.give_back_its_buffer();
+        self.data_uri_files.give_back_its_buffers();
+        self.style.give_back_its_buffer();
     }
 
     pub fn charged_to(&self, work: &ViewWork) -> Self {
@@ -662,7 +633,7 @@ impl PageNormaliser {
                 self.note(|_| Some(LinkEvent::MarkupOpens { at }));
                 self.without_comments.write(b'<');
                 self.separate_in_text_without_tags();
-                self.tag = Tag::default();
+                self.tag.start_over();
                 self.state = State::TagOpening;
             }
             b'&' => {
@@ -1034,7 +1005,8 @@ impl PageNormaliser {
     fn write_link_without_tags(&mut self, argument: &[u8]) {
         let Some(link) = self
             .tag
-            .argument(argument)
+            .arguments
+            .read_again(argument)
             .map(|argument| argument.value.clone())
             .filter(|value| !value.is_empty())
         else {
@@ -1046,27 +1018,25 @@ impl PageNormaliser {
     }
 
     fn rewrite_an_encoded_script_tag(&mut self) {
-        let Some(language) = self
-            .tag
-            .arguments
-            .iter_mut()
-            .find(|argument| argument.name == LANGUAGE)
-        else {
+        let Some(decoded) = self.tag.arguments.language_an_encoded_script_is_in() else {
             return;
         };
-        let Some(decoded) = decoded_language(&language.value) else {
-            return;
-        };
-        language.value = decoded.to_vec();
         self.without_comments.write(b'<');
         let name = self.tag.name.clone();
         self.without_comments.write_all(&name);
-        for argument in &self.tag.arguments {
+        let mut language_written = false;
+        for argument in self.tag.arguments.of_a_script() {
+            let value = if argument.name == LANGUAGE && !language_written {
+                language_written = true;
+                decoded
+            } else {
+                argument.value.as_slice()
+            };
             self.without_comments.write(b' ');
             self.without_comments.write_all(&argument.name);
-            if !argument.value.is_empty() {
+            if !value.is_empty() {
                 self.without_comments.write_all(b"=\"");
-                for &byte in &argument.value {
+                for &byte in value {
                     self.without_comments.write(byte.to_ascii_lowercase());
                 }
                 self.without_comments.write(b'"');

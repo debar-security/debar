@@ -6,8 +6,28 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/binhex.rs"]
+#[allow(dead_code)]
+mod binhex;
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
+#[path = "modules/containers_in_little_room.rs"]
+mod containers_in_little_room;
+#[path = "../../../acceptance/src/hfs_plus_volume.rs"]
+#[allow(dead_code)]
+mod hfs_plus_volume;
+#[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+#[path = "../../../acceptance/src/lzfse_stream.rs"]
+#[allow(dead_code)]
+mod lzfse_stream;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/src/quantum_compression.rs"]
 #[allow(dead_code)]
 mod quantum_compression;
@@ -16,6 +36,21 @@ mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "../../../acceptance/tests/builders/udf_image.rs"]
+#[allow(dead_code)]
+mod udf_image;
+#[path = "../../../acceptance/src/xar_archive.rs"]
+#[allow(dead_code)]
+mod xar_archive;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
+#[path = "../../../acceptance/src/xz_files.rs"]
+#[allow(dead_code)]
+mod xz_files;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -7983,6 +8018,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
     builder.add_type_magic(MagicTable::Files, 0, RAR5_MAGIC, ObjectKind::Rar);
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     for kind in ObjectKind::ALL {
         builder.describe_object_kind(
             kind,
@@ -9048,6 +9084,142 @@ fn zip_file_of_deflated_members(members: &[Vec<u8>]) -> Vec<u8> {
     file
 }
 
+fn page_of_data_files(files: usize, last: &[u8]) -> Vec<u8> {
+    [
+        b"<html><a ".as_slice(),
+        &b"src=\"data:,nothing\" ".repeat(files.saturating_sub(1)),
+        b"src=\"data:,",
+        last,
+        b"\">a page</a>",
+    ]
+    .concat()
+}
+
+fn page_whose_script_tag_names(arguments: usize) -> Vec<u8> {
+    format!(
+        "<html><script language=jscript.encode {}>MEMBER-END-MARK</script>",
+        "defer ".repeat(arguments)
+    )
+    .into_bytes()
+}
+
+const LITTLE_READING: [(&str, &str); 1] = [("memory.container-reading", "1KiB")];
+
+fn what_a_pdf_keeps_is_held(image: &Image, pdf: &[u8], requirement: &str) {
+    let pdf_pages_refused = scanned_reading_within(image, pdf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&pdf_pages_refused)
+            && pdf_pages_refused
+                .reported
+                .iter()
+                .all(|reported| reported.layer == LayerId(0)),
+        "{requirement}: a PDF of which not even one page fits: {:?} {:?}",
+        pdf_pages_refused.limits,
+        pdf_pages_refused.reported
+    );
+    let one_page_and_little_of_its_table =
+        format!("{}B", pdf.len().min(16 * 1024).saturating_add(1024));
+    let pdf_cut = scanned_reading_within(
+        image,
+        pdf,
+        &[(
+            "memory.container-reading",
+            one_page_and_little_of_its_table.as_str(),
+        )],
+    );
+    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
+        "{requirement}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
+        pdf_cut.limits,
+        pdf_cut.reported
+    );
+}
+
+fn a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(image: &Image, requirement: &str) {
+    let packed = xar_archive::zlib(b"an inflated stream MEMBER-END-MARK").unwrap();
+    let pdf = [
+        format!(
+            "%PDF-1.4\n1 0 obj<</Filter/FlateDecode/Length {}>>stream\n",
+            packed.len()
+        )
+        .into_bytes(),
+        packed,
+        b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n".to_vec(),
+    ]
+    .concat();
+    let report = scanned_reading_within(image, &pdf, &[("memory.container-reading", "40KiB")]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: a PDF whose inflater finds no room to be kept: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
+}
+
+fn what_an_rtf_document_keeps_is_held(requirement: &str) {
+    const OPEN_GROUPS: usize = 100;
+    let rtf_image = rtf_image();
+    let rtf_image = Image::open(&rtf_image).unwrap();
+    let rtf = rtf_with_object_data_groups_open(OPEN_GROUPS);
+    let packaged_file_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_AN_RTF_OBJECT)
+    };
+    let rtf_cut = scanned_reading_within(&rtf_image, &rtf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&rtf_cut)
+            && rtf_cut.verdict == Verdict::NotWhollyScanned
+            && !packaged_file_detected(&rtf_cut),
+        "{requirement}: an RTF document whose records do not fit: {:?} {:?}",
+        rtf_cut.limits,
+        rtf_cut.reported
+    );
+    let rtf_whole = scanned_reading_within(&rtf_image, &rtf, &[]);
+    assert!(
+        !regenerated_reading_named(&rtf_whole) && packaged_file_detected(&rtf_whole),
+        "{requirement}: an RTF document whose records fit: {:?} {:?}",
+        rtf_whole.limits,
+        rtf_whole.reported
+    );
+}
+
+fn what_a_web_page_keeps_is_held(image: &Image, page: &[u8], requirement: &str) {
+    const SCRIPT_ARGUMENTS: usize = 100;
+    let tagged = page_whose_script_tag_names(SCRIPT_ARGUMENTS);
+    let page_cut = scanned_reading_within(image, page, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&page_cut) && !detected_inside(&page_cut),
+        "{requirement}: a web page whose list of data files does not fit: {:?} {:?}",
+        page_cut.limits,
+        page_cut.reported
+    );
+    let tag_cut = scanned_reading_within(image, &tagged, &LITTLE_READING);
+    let own_bytes_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_A_MEMBER && reported.layer == LayerId(0))
+    };
+    assert!(
+        regenerated_reading_named(&tag_cut) && own_bytes_detected(&tag_cut),
+        "{requirement}: a page whose script's tag does not fit: {:?} {:?}",
+        tag_cut.limits,
+        tag_cut.reported
+    );
+    let tag_kept = scanned_reading_within(image, &tagged, &[]);
+    assert!(
+        !regenerated_reading_named(&tag_kept) && own_bytes_detected(&tag_kept),
+        "{requirement}: a page whose script's tag fits: {:?} {:?}",
+        tag_kept.limits,
+        tag_kept.reported
+    );
+}
+
 #[test]
 fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const REQUIREMENT: &str =
@@ -9055,6 +9227,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const MEMBERS: usize = 200;
     const MAIL_PARTS: usize = 2000;
     const OBJECTS: usize = 2000;
+    const DATA_FILES: usize = 100;
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
@@ -9102,16 +9275,8 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     ));
     let mail = multipart_mail("plan-of-parts", &parts);
     let pdf = pdf_of_streams(OBJECTS);
-    let pdf_cut = scanned_reading_within(&image, &pdf, &list_too_large);
-    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
-        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
-    });
-    assert!(
-        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
-        "{REQUIREMENT}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
-        pdf_cut.limits,
-        pdf_cut.reported
-    );
+    what_a_pdf_keeps_is_held(&image, &pdf, REQUIREMENT);
+    a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(&image, REQUIREMENT);
     let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
     let first_part_detected = mail_cut.reported.iter().any(|reported| {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
@@ -9129,11 +9294,19 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
         "{REQUIREMENT}: an OLE2 document whose walk stops before its first stream scans no stream: {:?}",
         document_without_reading.limits
     );
+    let page = page_of_data_files(DATA_FILES, b"the last file MEMBER-END-MARK");
+    what_an_rtf_document_keeps_is_held(REQUIREMENT);
+    what_a_web_page_keeps_is_held(&image, &page, REQUIREMENT);
+    archives_nested_as_deep_as_the_defaults_scan_find_room(&image, REQUIREMENT);
+    a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
+    an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
+    containers_in_little_room::what_volumes_documents_and_archives_keep_is_held(REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
     ] {
         for (container, file) in [
+            ("page of data files", &page),
             ("ZIP", &archive),
             ("OLE2", &document),
             ("mail", &mail),
@@ -9148,6 +9321,130 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
             );
         }
     }
+}
+
+const CABINET_FILES: usize = 5000;
+
+fn a_cabinets_catalogue_is_scanned_as_far_as_it_fits(image: &Image, requirement: &str) {
+    let mut listed = vec![b"nothing to see here".to_vec(); CABINET_FILES - 1];
+    listed.push(b"the last file MEMBER-END-MARK".to_vec());
+    let cabinet = cabinet_of(CabinetCompression::Mszip, &listed);
+    listed[0] = b"the first file MEMBER-END-MARK".to_vec();
+    listed[CABINET_FILES - 1] = b"nothing to see here".to_vec();
+    let cabinet_marked_first = cabinet_of(CabinetCompression::Mszip, &listed);
+    let part_of_the_catalogue = [("memory.container-reading", "176KiB")];
+    let catalogue_cut = scanned_reading_within(image, &cabinet, &part_of_the_catalogue);
+    let marked_first_cut =
+        scanned_reading_within(image, &cabinet_marked_first, &part_of_the_catalogue);
+    assert!(
+        regenerated_reading_named(&catalogue_cut)
+            && !detected_inside(&catalogue_cut)
+            && regenerated_reading_named(&marked_first_cut)
+            && detected_inside(&marked_first_cut),
+        "{requirement}: a CAB whose catalogue does not fit scans the files that fit and not its later ones: {:?} {:?} {:?}",
+        catalogue_cut.limits,
+        catalogue_cut.reported,
+        marked_first_cut.reported
+    );
+    let whole = scanned_reading_within(image, &cabinet, &[]);
+    assert!(
+        !regenerated_reading_named(&whole) && detected_inside(&whole),
+        "{requirement}: every file of the CAB is scanned at the default: {:?} {:?}",
+        whole.limits,
+        whole.reported
+    );
+}
+
+fn an_archive_whose_decoder_finds_no_room_is_scanned_without_it(image: &Image, requirement: &str) {
+    let marked = b"in an archive MEMBER-END-MARK";
+    let seven_zip = seven_zip_with_one_file(marked, 1);
+    let packed_rar = |marked_entry: &[u8], stored: &[u8]| {
+        rar_archive::rar_archive(
+            rar_archive::Format::Rar5,
+            &[
+                rar_archive::Entry::file("packed", marked_entry)
+                    .packed_as(rar5_compression::compressed(marked_entry)),
+                rar_archive::Entry::file("stored", stored),
+            ],
+        )
+    };
+    let rar = packed_rar(marked, b"nothing to see here");
+    let no_room_to_decode = [("memory.container-reading", "16KiB")];
+    let small_cabinet = cabinet_of(CabinetCompression::Mszip, &[marked.to_vec()]);
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar), ("CAB", &small_cabinet)] {
+        let undecoded = scanned_reading_within(image, file, &no_room_to_decode);
+        assert!(
+            regenerated_reading_named(&undecoded) && !detected_inside(&undecoded),
+            "{requirement}: a {container} whose decoder's state does not fit: {:?} {:?}",
+            undecoded.limits,
+            undecoded.reported
+        );
+    }
+    let plain = b"nothing to see here";
+    for (container, file) in [
+        ("7z", seven_zip_with_one_file(plain, 1)),
+        ("RAR", packed_rar(plain, plain)),
+        (
+            "CAB",
+            cabinet_of(CabinetCompression::Mszip, &[plain.to_vec()]),
+        ),
+    ] {
+        let undecoded = scanned_reading_within(image, &file, &no_room_to_decode);
+        assert_eq!(
+            undecoded.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: a {container} whose decoder's state does not fit"
+        );
+    }
+    let stored_after = scanned_reading_within(
+        image,
+        &packed_rar(b"nothing to see here", marked),
+        &no_room_to_decode,
+    );
+    assert!(
+        regenerated_reading_named(&stored_after) && detected_inside(&stored_after),
+        "{requirement}: a stored file after one whose decoder does not fit is scanned: {:?} {:?}",
+        stored_after.limits,
+        stored_after.reported
+    );
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar)] {
+        let whole = scanned_reading_within(image, file, &[]);
+        assert!(
+            !regenerated_reading_named(&whole) && detected_inside(&whole),
+            "{requirement}: every file of the {container} is scanned at the default: {:?} {:?}",
+            whole.limits,
+            whole.reported
+        );
+    }
+}
+
+const ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH: usize = 16;
+
+fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
+    let mut state = 7u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        })
+        .collect()
+}
+
+fn archives_nested_as_deep_as_the_defaults_scan_find_room(image: &Image, requirement: &str) {
+    let mut innermost = bytes_that_do_not_compress(1_200_000);
+    innermost.extend_from_slice(b"MEMBER-END-MARK");
+    let nested = (0..ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH).fold(innermost, |inner, _| {
+        seven_zip_with_one_x86_filtered_file(&inner)
+    });
+    let report = scanned_reading_within(image, &nested, &[]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: 7z archives nested as deep as the defaults scan: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
 }
 
 const COUNTED_TWICE: &str = "Test.CountedTwice";

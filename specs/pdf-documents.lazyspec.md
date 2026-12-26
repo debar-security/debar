@@ -68,6 +68,6 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - An object stream whose own reading is not certain names `damaged-structure` wherever a value, a member or an attached file is sought in it, whether or not one is found.
 - What else such a stream holds is not read yet: the text of a page's content and the objects in an object stream. The scan names `not-built` for one, unless only a line end differs.
 - A file is attached by any `/EF`, wherever that key stands in the document's text or in an object stream. A file the document attaches is scanned whatever `/Type` or `/Subtype` it states and whatever its filters are. Any other image but a JPEG, and any other cross-reference stream, stays as the reference scanner reads it.
-- However the objects of a document overlap, refer to each other or fail to end, all reading of its text is counted against one bound that grows with its size; what is left when it is spent names `damaged-structure`, and what does not fit the memory for reading again names `regenerated-reading-memory`.
+- However the objects of a document overlap, refer to each other or fail to end, all reading of its text is counted against one bound that grows with its size; what is left when it is spent names `damaged-structure`, and what does not fit the memory for reading again names `container-reading`.
 - A limit that refuses such a stream is named, and the rest of the document is scanned.
 - `debar comparison-report` scans what the reference scanner does, unless it is given `--unproved-extra-content`.

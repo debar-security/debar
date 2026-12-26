@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
-use crate::install_shield::inflated_bytes::charge_inflated;
+use crate::inflated_bytes::charge_inflated;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;

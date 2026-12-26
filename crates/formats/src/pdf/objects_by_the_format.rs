@@ -128,6 +128,10 @@ impl<'o> ObjectsByTheFormat<'o> {
         self.members.failure_taken()
     }
 
+    pub fn let_go_of_the_pages_of_members_read(&self) {
+        self.members.let_go_of_the_pages_read();
+    }
+
     pub const fn ration_is_spent(&self) -> bool {
         self.ration.is_spent()
     }

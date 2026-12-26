@@ -14,6 +14,7 @@ use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::object_windows::ObjectWindows;
 use crate::signature_program::ExecutableFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +300,7 @@ pub enum PartBytes<'o> {
     },
     KeptCopy {
         kept: Rc<dyn ObjectBytes>,
-        of: Vec<ObjectWindow>,
+        of: ObjectWindows,
     },
 }
 

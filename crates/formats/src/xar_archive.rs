@@ -290,6 +290,7 @@ impl<'o> XarParts<'o> {
                 Object::kept(Rc::clone(&kept), context.work()),
                 transcoded,
                 is_read_by_the_reference,
+                context.regenerated_reading(),
             ),
             kept,
             past_ascii,
@@ -337,6 +338,9 @@ impl<'o> XarParts<'o> {
         let Some(found) = table.contents.next_found()? else {
             if table.contents.is_damaged() {
                 context.reached_silently(Limit::DamagedStructure);
+            }
+            if table.contents.was_cut_short_for_want_of_room() {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
             }
             return self.everything_not_read(context);
         };

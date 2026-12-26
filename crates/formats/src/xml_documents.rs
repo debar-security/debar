@@ -16,6 +16,7 @@ use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -176,15 +177,14 @@ impl FormatModule for XmlDocuments {
 enum Step<'o> {
     Opening,
     Walking,
-    NodesOf {
-        run: Run,
-        text: Box<TextOfAnElement<'o>>,
-    },
-    TheWholeOf {
-        run: Run,
-        handed_on: HandedOn,
-    },
+    NodesOf { run: Run, text: Box<HeldText<'o>> },
+    TheWholeOf { run: Run, handed_on: HandedOn },
     Ended,
+}
+
+struct HeldText<'o> {
+    text: TextOfAnElement<'o>,
+    _room: ChargedRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +286,9 @@ impl<'o> EmbeddedContent<'o> {
                 if self.walk.left_content_it_may_have_misread() {
                     context.reached_silently(Limit::DamagedStructure);
                 }
+                if self.walk.was_cut_short_for_want_of_room() {
+                    context.reached_silently(Limit::RegeneratedReadingMemory);
+                }
                 if self.walk.some_were_left_out {
                     context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
                 }
@@ -305,12 +308,23 @@ impl<'o> EmbeddedContent<'o> {
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         if run.holds_markup && run.content != Content::PdfChunk {
-            let text = Box::new(TextOfAnElement::new(
-                self.object.clone(),
-                run.window,
-                Markup::EndsTheText,
-                self.walk.numbers,
-            ));
+            let most_held = TextOfAnElement::most_bytes_held_for(run.window);
+            let Some(room) = context.regenerated_reading().room_for(most_held) else {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
+                return Ok(Step::TheWholeOf {
+                    run,
+                    handed_on: HandedOn::Nothing,
+                });
+            };
+            let text = Box::new(HeldText {
+                text: TextOfAnElement::new(
+                    self.object.clone(),
+                    run.window,
+                    Markup::EndsTheText,
+                    self.walk.numbers,
+                ),
+                _room: room,
+            });
             return Ok(Step::NodesOf { run, text });
         }
         let node = Node {
@@ -328,9 +342,10 @@ impl<'o> EmbeddedContent<'o> {
     fn next_node(
         &mut self,
         run: Run,
-        mut text: Box<TextOfAnElement<'o>>,
+        mut held: Box<HeldText<'o>>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
+        let text = &mut held.text;
         let from = text.position();
         text.each_piece::<InputError>(&mut |_| Ok(()))?;
         let node = Node {
@@ -345,7 +360,7 @@ impl<'o> EmbeddedContent<'o> {
             self.as_the_reference_reads(&run, &node, context)?;
         }
         self.step = if more {
-            Step::NodesOf { run, text }
+            Step::NodesOf { run, text: held }
         } else {
             Step::TheWholeOf {
                 run,

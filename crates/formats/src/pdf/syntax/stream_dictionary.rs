@@ -76,6 +76,20 @@ pub struct StreamDictionary {
     pub unsettled: Option<Unsettled>,
 }
 
+impl StreamDictionary {
+    pub fn bytes_held_beside_it(&self) -> u64 {
+        let filters = self
+            .filters
+            .capacity()
+            .saturating_mul(size_of::<FilterRead>());
+        let first_members = self
+            .first_members_at
+            .capacity()
+            .saturating_mul(size_of::<u64>());
+        u64::try_from(filters.saturating_add(first_members)).unwrap_or(u64::MAX)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Named {
     Known(Filter),

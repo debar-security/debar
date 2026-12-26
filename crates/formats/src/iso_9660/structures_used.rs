@@ -311,6 +311,10 @@ impl StructuresUsed {
         left.had_room &= there_was_room;
     }
 
+    pub fn hold_content_left(&self) -> bool {
+        !self.left.borrow().in_order.is_empty()
+    }
+
     pub fn next_left(&self) -> NextLeft {
         let mut left = self.left.borrow_mut();
         match left.in_order.pop() {

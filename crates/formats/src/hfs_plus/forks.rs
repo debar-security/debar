@@ -89,7 +89,7 @@ impl<'o> Forks<'o> {
         };
         let further = &mut self.further;
         let mut has_room = true;
-        let mut read = tree.each_record(|record: LeafRecord<'_>| {
+        let mut read = tree.each_record(&self.memory, |record: LeafRecord<'_>| {
             let bytes = record.bytes;
             let kind = match bytes.get(KIND_OF_FORK_AT) {
                 Some(0) => KindOfFork::Data,

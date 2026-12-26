@@ -19,6 +19,7 @@ use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::structures_used::{NextLeft, StructuresUsed};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
+use crate::memory_held::{MemoryHeld, bytes_of};
 use crate::object::Object;
 use crate::strided_bytes::{BetweenThePieces, Run, RunsInOrder, Strided};
 use crate::udf::extents::{Extents, RunsOfExtents};
@@ -50,9 +51,11 @@ pub struct VolumeListing {
     path_tables_read: PathTablesRead,
     files: FilesListed,
     found: VecDeque<FileFound>,
+    room_for_those_found: MemoryHeld,
     going_on: Option<ChargedList<Strided>>,
     memory: BoundedMemory,
     left: LeftUnread,
+    a_file_found_no_room: bool,
     skipped: BytesSkippedInEachRecord,
     places_left: Vec<Placed>,
     left_before_a_place_with_no_root: Option<LeftUnread>,
@@ -254,9 +257,11 @@ impl VolumeListing {
             path_tables_read: PathTablesRead::within(memory),
             files,
             found: VecDeque::new(),
+            room_for_those_found: MemoryHeld::within(memory),
             going_on: None,
             memory: memory.clone(),
             left: LeftUnread::default(),
+            a_file_found_no_room: false,
             skipped: BytesSkippedInEachRecord::default(),
             places_left: Vec::new(),
             left_before_a_place_with_no_root: None,
@@ -270,6 +275,10 @@ impl VolumeListing {
             UdfBeside::NotLookedFor { .. } | UdfBeside::NotThere => self.left,
             UdfBeside::BeingRead(udf) => self.left.and(udf.left_unread()),
         }
+    }
+
+    pub const fn a_file_found_no_room(&self) -> bool {
+        self.a_file_found_no_room
     }
 
     fn name_only_what_was_left_before(&mut self, left_before: LeftUnread) {
@@ -288,7 +297,7 @@ impl VolumeListing {
                 self.finish_the_udf_volume();
                 self.name_only_what_was_left_before(left_before);
             }
-            if self.left.for_want_of_room {
+            if self.left.for_want_of_room || self.a_file_found_no_room {
                 return Ok(None);
             }
             let Some(placed) = self.places_left.pop() else {
@@ -306,11 +315,16 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<Option<FileFound>, InputError> {
         loop {
-            self.list_the_content_left_by_readers(object)?;
+            if self.found.is_empty() && !self.the_udf_volume_lists_the_content_left() {
+                self.list_the_next_content_left_by_readers(object)?;
+            }
+            self.left.for_want_of_room |= !self
+                .room_for_those_found
+                .is_now(bytes_of::<FileFound>(self.found.capacity()));
             if let Some(found) = self.found.pop_front() {
                 return Ok(Some(found));
             }
-            if self.left.for_want_of_room {
+            if self.left.for_want_of_room || self.a_file_found_no_room {
                 return Ok(None);
             }
             if self.directory.is_some() {
@@ -369,9 +383,14 @@ impl VolumeListing {
             }))
     }
 
+    fn the_udf_volume_lists_the_content_left(&self) -> bool {
+        matches!(&self.udf, UdfBeside::BeingRead(udf) if udf.is_listing_content_left())
+    }
+
     fn finish_the_udf_volume(&mut self) {
         if let UdfBeside::BeingRead(udf) = std::mem::replace(&mut self.udf, UdfBeside::NotThere) {
             self.left = self.left.and(udf.left_unread());
+            self.a_file_found_no_room |= udf.a_file_found_no_room();
             self.files = udf.files_listed();
         }
     }
@@ -1085,8 +1104,11 @@ impl VolumeListing {
         Ok(())
     }
 
-    fn list_the_content_left_by_readers(&mut self, object: &Object<'_>) -> Result<(), InputError> {
-        loop {
+    fn list_the_next_content_left_by_readers(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        while self.found.is_empty() {
             match self.used.next_left() {
                 NextLeft::Content(left) => {
                     object
@@ -1101,6 +1123,7 @@ impl VolumeListing {
                 }
             }
         }
+        Ok(())
     }
 
     fn list_only(&mut self, run: Strided) {
@@ -1109,7 +1132,7 @@ impl VolumeListing {
                 .found
                 .push_back(FileFound::Listed(RunsOfAFile::One(run))),
             Listed::Before => {}
-            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+            Listed::NotForWantOfRoom => self.a_file_found_no_room = true,
         }
     }
 
@@ -1119,7 +1142,7 @@ impl VolumeListing {
                 .found
                 .push_back(FileFound::Listed(RunsOfAFile::Several(runs))),
             Listed::Before => {}
-            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+            Listed::NotForWantOfRoom => self.a_file_found_no_room = true,
         }
     }
 }

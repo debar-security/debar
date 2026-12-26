@@ -2,8 +2,8 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::where_whole_certificates_end;
+use crate::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::encoded_files::{EncodedFile, NamesLie, PackageHeader, package_header};
-use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::packages::{FIRST_FILE_AT, PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::little_endian::read_within;

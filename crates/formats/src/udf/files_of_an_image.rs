@@ -5,6 +5,7 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::files_listed::{FilesListed, place_of_a_part};
 use crate::iso_9660::files_of_an_image::name_what_was_left_unread;
 use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::volume_listing::LeftUnread;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartSource};
 use crate::object::Object;
@@ -135,7 +136,17 @@ impl<'o> FilesOfAUdfImage<'o> {
                 part
             }
             Ok(None) => {
-                name_what_was_left_unread(listing.left_unread(), &mut beyond);
+                let left = listing.left_unread();
+                if left.for_want_of_room || listing.a_file_found_no_room() {
+                    context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+                }
+                name_what_was_left_unread(
+                    LeftUnread {
+                        for_want_of_room: false,
+                        ..left
+                    },
+                    &mut beyond,
+                );
                 Ok(None)
             }
             Err(error) => Err(error),

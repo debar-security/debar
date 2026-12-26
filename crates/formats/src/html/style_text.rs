@@ -52,6 +52,10 @@ impl StyleText {
         }
     }
 
+    pub fn give_back_its_buffer(&mut self) {
+        self.spans = Vec::new();
+    }
+
     pub const fn bytes_held(&self) -> usize {
         self.spans
             .capacity()

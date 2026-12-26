@@ -3,7 +3,9 @@ use std::rc::Rc;
 use debar_matching::{Link, LinkFoundIn, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::{CharacterReferences, ContentBeingScanned};
+use crate::held_bytes::{BoundedMemory, GrowingRoom, bytes_held_by};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::{FULL_STOP_LEAD, View, is_a_full_stop, makes_a_full_stop};
@@ -15,6 +17,29 @@ const LONGEST_ADDRESS_IN_TEXT: usize = 1023;
 const BYTES_AFTER_THE_LAST_ADDRESS_START: usize = 10;
 const SCHEME_NAME_BYTES: usize = 4;
 const LOWER_CASE: u8 = 0x20;
+const HELD_BESIDE_AN_ADDRESS_BYTES: u64 = 24;
+const HELD_TO_READ_A_PAGE_BYTES: u64 = 64 * 1024;
+
+pub struct LinksInAText {
+    links: ChargedItems<Link>,
+    had_room: bool,
+    _room: GrowingRoom,
+}
+
+impl LinksInAText {
+    #[must_use]
+    pub const fn had_room(&self) -> bool {
+        self.had_room
+    }
+}
+
+impl Iterator for LinksInAText {
+    type Item = Link;
+
+    fn next(&mut self) -> Option<Link> {
+        self.links.next()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkEvent {
@@ -48,10 +73,18 @@ pub fn links_in(
     references: CharacterReferences,
     content: ContentBeingScanned,
     work: &WorkMeter,
-) -> Result<Vec<Link>, InputError> {
+    memory: &BoundedMemory,
+) -> Result<LinksInAText, InputError> {
+    let mut collected = LinkCollector::within(memory);
+    let text_twice = bytes_held_by(&text).saturating_mul(2);
+    let Some(_text_and_reader) =
+        memory.room_for(text_twice.saturating_add(HELD_TO_READ_A_PAGE_BYTES))
+    else {
+        collected.had_room = false;
+        return Ok(collected.finished());
+    };
     let page = Object::held(text, work.clone());
     let mut chunks = PageInChunks::for_its_links(page.clone(), references, content);
-    let mut collected = LinkCollector::default();
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
@@ -62,21 +95,22 @@ pub fn links_in(
         chunks.data_uri_files().let_go();
     }
     if chunks.stopped_at_a_style_end() {
-        return Ok(Vec::new());
+        return Ok(LinkCollector::within(memory).finished());
     }
-    let element_seen = collected.element_seen;
-    let links = collected.finished();
-    if element_seen {
-        return Ok(links);
+    if collected.element_seen {
+        return Ok(collected.finished());
     }
     let mut bytes = vec![0u8; usize::try_from(page.length()).unwrap_or(0)];
     page.read_again_at(0, &mut bytes)?;
-    Ok(addresses_written_in(&bytes))
+    collected.add_addresses_written_in(&bytes);
+    Ok(collected.finished())
 }
 
-#[derive(Default)]
 struct LinkCollector {
-    links: Vec<Link>,
+    links: ChargedList<Link>,
+    room: GrowingRoom,
+    had_room: bool,
+    nothing: Rc<[u8]>,
     anchor: Option<Anchor>,
     form_action: Option<Rc<[u8]>>,
     element_seen: bool,
@@ -89,6 +123,30 @@ struct Anchor {
 }
 
 impl LinkCollector {
+    fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            links: ChargedList::within(memory),
+            room: memory.growing_room(),
+            had_room: true,
+            nothing: Rc::from([]),
+            anchor: None,
+            form_action: None,
+            element_seen: false,
+        }
+    }
+
+    fn kept(&mut self, address: &[u8]) -> Rc<[u8]> {
+        let bytes = address
+            .length()
+            .saturating_add(HELD_BESIDE_AN_ADDRESS_BYTES);
+        self.had_room = self.had_room && self.room.grown_by(bytes);
+        if self.had_room {
+            address.into()
+        } else {
+            Rc::clone(&self.nothing)
+        }
+    }
+
     fn read(&mut self, events: Vec<LinkEvent>, chunk: &[u8]) {
         if let Some(anchor) = &mut self.anchor
             && anchor.text_from.is_some()
@@ -131,13 +189,11 @@ impl LinkCollector {
             OpenedElement::Anchor { address, title } => {
                 self.close_the_anchor();
                 if let Some(title) = title {
-                    self.add(
-                        copied(&address),
-                        stored(&title),
-                        LinkFoundIn::AnotherElement,
-                    );
+                    let goes_to = self.kept(&copied(&address));
+                    let shows = self.kept(stored(&title));
+                    self.add(goes_to, shows, LinkFoundIn::AnotherElement);
                 }
-                let stored_address = stored(&address);
+                let stored_address = self.kept(stored(&address));
                 self.add_beside_the_form(&stored_address);
                 self.element_seen = true;
                 self.anchor = Some(Anchor {
@@ -146,10 +202,12 @@ impl LinkCollector {
                     text_from: Some(at),
                 });
             }
-            OpenedElement::Form { action } => self.form_action = Some(copied(&action)),
+            OpenedElement::Form { action } => {
+                self.form_action = Some(self.kept(&copied(&action)));
+            }
             OpenedElement::Content(sources) => {
                 for (found_in, source) in sources {
-                    let shows = stored(&source);
+                    let shows = self.kept(stored(&source));
                     self.element_seen = true;
                     if let Some(anchor) = &self.anchor {
                         let goes_to = Rc::clone(&anchor.address);
@@ -176,22 +234,52 @@ impl LinkCollector {
 
     fn add(&mut self, goes_to: Rc<[u8]>, shows: Rc<[u8]>, found_in: LinkFoundIn) {
         self.element_seen = true;
-        self.links.push(Link {
-            goes_to,
-            shows,
-            found_in,
-        });
+        self.had_room = self.had_room
+            && self.links.pushed(Link {
+                goes_to,
+                shows,
+                found_in,
+            });
     }
 
     fn close_the_anchor(&mut self) {
         if let Some(anchor) = self.anchor.take() {
-            self.add(anchor.address, anchor.shown.into(), LinkFoundIn::AnAnchor);
+            let shows = self.kept(&anchor.shown);
+            self.add(anchor.address, shows, LinkFoundIn::AnAnchor);
         }
     }
 
-    fn finished(mut self) -> Vec<Link> {
+    fn finished(mut self) -> LinksInAText {
         self.close_the_anchor();
-        self.links
+        LinksInAText {
+            links: self.links.into_items(),
+            had_room: self.had_room,
+            _room: self.room,
+        }
+    }
+
+    fn add_addresses_written_in(&mut self, text: &[u8]) {
+        let mut at = 0usize;
+        while at.saturating_add(BYTES_AFTER_THE_LAST_ADDRESS_START) < text.len() {
+            let rest = text.get(at..).unwrap_or_default();
+            if starts_an_address(rest) {
+                let after_the_scheme = rest.get(SCHEME_NAME_BYTES..).unwrap_or_default();
+                let length = after_the_scheme
+                    .iter()
+                    .take(LONGEST_ADDRESS_IN_TEXT)
+                    .take_while(|byte| !matches!(byte, b' ' | b'\n' | b'\t'))
+                    .count()
+                    .saturating_add(SCHEME_NAME_BYTES)
+                    .min(LONGEST_ADDRESS_IN_TEXT);
+                let address = rest.get(..length).unwrap_or_default();
+                let address = address.split(|byte| *byte == 0).next().unwrap_or_default();
+                let goes_to = self.kept(address);
+                let shows = Rc::clone(&self.nothing);
+                self.add(goes_to, shows, LinkFoundIn::AnAnchor);
+                at = at.saturating_add(length);
+            }
+            at = at.saturating_add(1);
+        }
     }
 }
 
@@ -203,19 +291,16 @@ impl Anchor {
     }
 }
 
-fn copied(value: &[u8]) -> Rc<[u8]> {
+fn copied(value: &[u8]) -> Vec<u8> {
     let mut shown = Vec::new();
     show(&mut shown, value);
-    shown.into()
+    shown
 }
 
-fn stored(value: &[u8]) -> Rc<[u8]> {
+fn stored(value: &[u8]) -> &[u8] {
     match value.strip_prefix(b"\"") {
-        Some(quoted) => quoted
-            .split_last()
-            .map_or(&[][..], |(_, before)| before)
-            .into(),
-        None => value.into(),
+        Some(quoted) => quoted.split_last().map_or(&[][..], |(_, before)| before),
+        None => value,
     }
 }
 
@@ -249,34 +334,6 @@ fn show(shown: &mut Vec<u8>, text: &[u8]) {
     }
 }
 
-fn addresses_written_in(text: &[u8]) -> Vec<Link> {
-    let mut links = Vec::new();
-    let mut at = 0usize;
-    while at.saturating_add(BYTES_AFTER_THE_LAST_ADDRESS_START) < text.len() {
-        let rest = text.get(at..).unwrap_or_default();
-        if starts_an_address(rest) {
-            let after_the_scheme = rest.get(SCHEME_NAME_BYTES..).unwrap_or_default();
-            let length = after_the_scheme
-                .iter()
-                .take(LONGEST_ADDRESS_IN_TEXT)
-                .take_while(|byte| !matches!(byte, b' ' | b'\n' | b'\t'))
-                .count()
-                .saturating_add(SCHEME_NAME_BYTES)
-                .min(LONGEST_ADDRESS_IN_TEXT);
-            let address = rest.get(..length).unwrap_or_default();
-            let address = address.split(|byte| *byte == 0).next().unwrap_or_default();
-            links.push(Link {
-                goes_to: address.into(),
-                shows: Rc::from([]),
-                found_in: LinkFoundIn::AnAnchor,
-            });
-            at = at.saturating_add(length);
-        }
-        at = at.saturating_add(1);
-    }
-    links
-}
-
 fn starts_an_address(text: &[u8]) -> bool {
     let is = |name: &[u8; SCHEME_NAME_BYTES]| {
         text.iter()
@@ -302,9 +359,9 @@ mod tests {
             CharacterReferences::NamedAndNumeric,
             ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
+            &BoundedMemory::bounded_by(None),
         )
         .unwrap()
-        .iter()
         .map(|link| (read(&link.goes_to), read(&link.shows)))
         .collect()
     }

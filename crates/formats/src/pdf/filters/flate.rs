@@ -3,8 +3,10 @@ use std::rc::Rc;
 
 use debar_matching::WorkMeter;
 
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::inflater::{self, DataWhenItRanOut, Inflated, InflatedFormat};
 
+use crate::pdf::filters::INFLATER_HELD_BYTES;
 use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn, RanOut};
 
 const OUTPUT_STEP_BYTES: usize = 4 * 1024;
@@ -35,19 +37,33 @@ impl InflaterInSteps {
 
 type SharedInflater = Rc<RefCell<InflaterInSteps>>;
 
+struct PlaceForOne {
+    kept: RefCell<Option<SharedInflater>>,
+    _held: ChargedRoom,
+}
+
 #[derive(Clone, Default)]
-pub struct KeptInflater(Option<Rc<RefCell<Option<SharedInflater>>>>);
+pub struct KeptInflater(Option<Rc<PlaceForOne>>);
 
 impl KeptInflater {
-    pub fn for_a_document() -> Self {
-        Self(Some(Rc::default()))
+    pub fn bytes_held() -> u64 {
+        u64::try_from(INFLATER_HELD_BYTES).unwrap_or(u64::MAX)
+    }
+
+    pub fn where_there_is_room(memory: &BoundedMemory) -> Self {
+        Self(memory.room_for(Self::bytes_held()).map(|held| {
+            Rc::new(PlaceForOne {
+                kept: RefCell::default(),
+                _held: held,
+            })
+        }))
     }
 
     fn one_for_another_stream(&self, work: &WorkMeter) -> SharedInflater {
         let Some(place) = &self.0 else {
             return Rc::new(RefCell::new(InflaterInSteps::new(work)));
         };
-        let mut kept = place.borrow_mut();
+        let mut kept = place.kept.borrow_mut();
         if let Some(inflater) = kept.as_ref()
             && Rc::strong_count(inflater) == 1
         {
@@ -123,6 +139,7 @@ mod tests {
     use flate2::write::ZlibEncoder;
 
     use super::{Flate, KeptInflater, flate};
+    use crate::held_bytes::BoundedMemory;
     use crate::pdf::filters::{Decoder as _, StageOutcome};
 
     fn zlib(data: &[u8]) -> Vec<u8> {
@@ -146,7 +163,7 @@ mod tests {
     #[test]
     fn an_inflater_kept_from_one_stream_decodes_the_next_as_a_new_one_does() {
         let work = WorkMeter::unlimited();
-        let kept = KeptInflater::for_a_document();
+        let kept = KeptInflater::where_there_is_room(&BoundedMemory::default());
         let long = b"a line of a page, ".repeat(9_000);
         let mut damaged = zlib(&long);
         let middle = damaged.len() / 2;
@@ -177,7 +194,7 @@ mod tests {
     #[test]
     fn an_inflater_in_use_is_not_given_to_another_stream() {
         let work = WorkMeter::unlimited();
-        let kept = KeptInflater::for_a_document();
+        let kept = KeptInflater::where_there_is_room(&BoundedMemory::default());
         let first = kept.one_for_another_stream(&work);
         let second = kept.one_for_another_stream(&work);
         assert!(!Rc::ptr_eq(&first, &second));

@@ -298,6 +298,10 @@ impl<'o> StoredLines<'o> {
         self.uuencoded_blocks.take()
     }
 
+    pub fn let_go_of_what_was_read_ahead(&mut self) {
+        self.reader.let_go_of_what_was_read_ahead();
+    }
+
     pub fn next_uuencoded_block(&mut self) -> Result<Option<u64>, InputError> {
         while let Some(read) = self.read()? {
             if let Read::UuencodedBlock(from) = read {

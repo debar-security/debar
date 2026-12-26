@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::BoundedMemory;
+use crate::memory_held::{MemoryHeld, bytes_of};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::xar_archive::as_the_reference_reads::{
@@ -95,6 +97,8 @@ pub struct TableOfContents<'o> {
     waiting: VecDeque<Waiting>,
     released: VecDeque<Found>,
     broken: bool,
+    held: MemoryHeld,
+    was_cut_short_for_want_of_room: bool,
 }
 
 impl<'o> TableOfContents<'o> {
@@ -102,6 +106,7 @@ impl<'o> TableOfContents<'o> {
         object: Object<'o>,
         transcoded: Option<Transcoded>,
         is_read_by_the_reference: bool,
+        memory: &BoundedMemory,
     ) -> Self {
         let numbers = NumbersOfReferences::EndInASemicolon;
         Self {
@@ -121,11 +126,17 @@ impl<'o> TableOfContents<'o> {
             waiting: VecDeque::new(),
             released: VecDeque::new(),
             broken: false,
+            held: MemoryHeld::within(memory),
+            was_cut_short_for_want_of_room: false,
         }
     }
 
     pub const fn is_damaged(&self) -> bool {
         self.broken || self.every_member.some_were_not_understood
+    }
+
+    pub const fn was_cut_short_for_want_of_room(&self) -> bool {
+        self.was_cut_short_for_want_of_room
     }
 
     pub fn next_found(&mut self) -> Result<Option<Found>, InputError> {
@@ -161,7 +172,24 @@ impl<'o> TableOfContents<'o> {
                 Event::Finished => self.the_end(),
                 Event::Broken(fault) => self.go_on_tolerantly(fault),
             }
+            if !self.held.is_now(self.bytes_held()) {
+                self.was_cut_short_for_want_of_room = true;
+                self.reader = Reader::Ended;
+                self.release_what_was_seen_before(u64::MAX);
+            }
         }
+    }
+
+    fn bytes_held(&self) -> usize {
+        let reader = match &self.reader {
+            Reader::Strict(reader) => reader.bytes_held(),
+            Reader::Tolerant(reader) => reader.bytes_held(),
+            Reader::Ended => 0,
+        };
+        reader
+            .saturating_add(self.every_member.bytes_held())
+            .saturating_add(bytes_of::<Waiting>(self.waiting.capacity()))
+            .saturating_add(bytes_of::<Found>(self.released.capacity()))
     }
 
     fn a_node(

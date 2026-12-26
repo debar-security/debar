@@ -11,9 +11,10 @@ use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
-use crate::object::Object;
+use crate::object::{Object, ReadingCharged};
 
 const DECODED_AT_ONCE: usize = 8192 - 256;
+const BLOCK_BYTES: usize = DECODED_AT_ONCE + 255;
 const SHORTEST_RESOURCE_FORK_TAKEN: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct StreamAsTheReferenceReads<'o> {
     characters: Option<Characters<'o>>,
     starts_at: u64,
     block: Vec<u8>,
+    _block_held: Option<ReadingCharged>,
     block_is: Block,
     phase: Phase,
     step: Step,
@@ -69,16 +71,23 @@ fn opening(text: &mut HeldText<'_>) -> Result<Option<u64>, InputError> {
 }
 
 impl<'o> StreamAsTheReferenceReads<'o> {
-    pub fn opened(object: Object<'o>) -> Result<Self, ModuleError> {
+    pub fn opened(object: Object<'o>, context: &mut ModuleContext) -> Result<Self, ModuleError> {
         let mut text = HeldText::of(object.clone());
-        let opening = opening(&mut text)?;
+        let block_bytes = u64::try_from(BLOCK_BYTES).unwrap_or(u64::MAX);
+        let with_room = opening(&mut text)?
+            .and_then(|opening| Some((opening, context.regenerated_reading_charged(block_bytes)?)));
+        let (opening, block_held) = with_room.unzip();
         Ok(Self {
             object,
             characters: opening.map(|at| {
                 Characters::from(text, at.saturating_add(1), Reading::AsTheReferenceReads)
             }),
             starts_at: opening.unwrap_or(0),
-            block: Vec::with_capacity(DECODED_AT_ONCE.saturating_add(usize::from(u8::MAX))),
+            block: match block_held {
+                Some(_) => Vec::with_capacity(BLOCK_BYTES),
+                None => Vec::new(),
+            },
+            _block_held: block_held,
             block_is: Block::ReadThrough,
             phase: Phase::Header,
             step: match opening {

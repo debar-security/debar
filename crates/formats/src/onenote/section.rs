@@ -550,7 +550,7 @@ impl Reading<'_, '_> {
                 }
                 EmbeddedInARun::Unknown => Step::Fail,
                 EmbeddedInARun::Ink => {
-                    if ink.len() == 0 {
+                    if ink.is_empty() {
                         continue;
                     }
                     let next = ink.as_slice().get(inks_met).copied();

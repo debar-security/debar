@@ -1,12 +1,12 @@
 use debar_platform::input::InputError;
 
-use crate::held_bytes::BoundedMemory;
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::little_endian::Fields;
 use crate::object::Object;
 use crate::udf::descriptor_tags::{SPACE_BITMAP, Tag, UNALLOCATED_SPACE_ENTRY, units_to_check};
-use crate::udf::extents::{Extents, ReadHere};
+use crate::udf::extents::{Extents, FilledPart, ReadHere};
 use crate::udf::file_entries::Place;
 use crate::udf::partitions::{Partitions, Placed, StretchOfBlocks};
 
@@ -33,7 +33,14 @@ pub enum FreeSpace {
         partition: u16,
         entry: Vec<u8>,
         at: usize,
+        _room: ChargedRoom,
     },
+}
+
+pub enum SpaceStated {
+    Free(FreeSpace),
+    Nowhere,
+    NoRoom,
 }
 
 pub struct BitmapBeingRead {
@@ -56,7 +63,7 @@ impl FreeSpace {
         place: Place,
         length: u32,
         around: &SpaceAround<'_, '_>,
-    ) -> Result<Option<Self>, InputError> {
+    ) -> Result<SpaceStated, InputError> {
         let mut table = Extents::within(around.memory);
         let stretch = StretchOfBlocks {
             block: place.block,
@@ -70,12 +77,16 @@ impl FreeSpace {
             &mut table,
         )?;
         if placed == Placed::NoRoom {
-            return Ok(None);
+            return Ok(SpaceStated::NoRoom);
         }
-        if let Some(bitmap) = BitmapBeingRead::of(place.partition, &table, around)? {
-            return Ok(Some(Self::InABitmap(bitmap)));
+        if let Some(bitmap) = BitmapBeingRead::of(place.partition, table, around)? {
+            return Ok(SpaceStated::Free(Self::InABitmap(bitmap)));
         }
-        let mut entry = vec![0u8; usize::try_from(around.partitions.block_bytes()).unwrap_or(0)];
+        let block_bytes = around.partitions.block_bytes();
+        let Some(room) = around.memory.room_for(block_bytes) else {
+            return Ok(SpaceStated::NoRoom);
+        };
+        let mut entry = vec![0u8; usize::try_from(block_bytes).unwrap_or(0)];
         around
             .object
             .work()
@@ -86,7 +97,7 @@ impl FreeSpace {
                 .read_a_block(place, &mut entry, around.volume, around.object)?
                 == ReadHere::Whole;
         if !is_there || !Tag::of(&entry).is(UNALLOCATED_SPACE_ENTRY) {
-            return Ok(None);
+            return Ok(SpaceStated::Nowhere);
         }
         let length =
             usize::try_from(Fields::of(&entry).u32_at(STRETCHES_LENGTH_AT)).unwrap_or(usize::MAX);
@@ -98,17 +109,18 @@ impl FreeSpace {
             around.used,
             around.object,
         )?;
-        Ok(Some(Self::InStretches {
+        Ok(SpaceStated::Free(Self::InStretches {
             partition: place.partition,
             entry,
             at: STRETCHES_AT,
+            _room: room,
         }))
     }
 
     pub fn what_it_holds_itself(
         &self,
         around: &SpaceAround<'_, '_>,
-    ) -> Result<Option<Extents>, InputError> {
+    ) -> Result<FilledPart, InputError> {
         match self {
             Self::InABitmap(BitmapBeingRead { bitmap, .. }) => bitmap.filled_part_beside(
                 &|at, blank| {
@@ -125,7 +137,7 @@ impl FreeSpace {
                 around.object,
                 around.memory,
             ),
-            Self::InStretches { .. } => Ok(None),
+            Self::InStretches { .. } => Ok(FilledPart::Nothing),
         }
     }
 
@@ -159,7 +171,7 @@ impl FreeSpace {
 impl BitmapBeingRead {
     pub fn of(
         partition: u16,
-        bitmap: &Extents,
+        bitmap: Extents,
         around: &SpaceAround<'_, '_>,
     ) -> Result<Option<Self>, InputError> {
         let mut head = [0u8; BITMAP_HEAD_BYTES];
@@ -178,15 +190,14 @@ impl BitmapBeingRead {
             around.used,
             around.object,
         )?;
-        Ok(bitmap
-            .part(head_bytes, length, around.memory)
-            .map(|bitmap| Self {
-                partition,
-                blocks: u64::from(fields.u32_at(BLOCKS_COUNTED_AT))
-                    .min(bitmap.length().saturating_mul(8)),
-                bitmap,
-                next: 0,
-            }))
+        let bitmap = bitmap.narrowed_to(head_bytes, length);
+        Ok(Some(Self {
+            partition,
+            blocks: u64::from(fields.u32_at(BLOCKS_COUNTED_AT))
+                .min(bitmap.length().saturating_mul(8)),
+            bitmap,
+            next: 0,
+        }))
     }
 
     fn next(&mut self, around: &SpaceAround<'_, '_>) -> Result<Option<FreeBlocks>, InputError> {

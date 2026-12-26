@@ -813,6 +813,29 @@ fn a_window_larger_than_the_decoder_history_allows_is_not_decoded_and_names_the_
     assert_eq!(decoded.parts, [contents]);
 }
 
+#[test]
+fn a_solid_file_after_one_whose_window_was_refused_is_left_out_under_the_same_limit() {
+    let first = text(20, "the file the chain starts with");
+    let second = text(20, "the file that goes on from it");
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("first.txt", &first)
+                .packed_as(compressed(&first))
+                .with_a_dictionary_of(3),
+            Entry::file("second.txt", &second)
+                .packed_as(compressed(&second))
+                .solid(),
+        ],
+    )
+    .bytes();
+
+    let refused = walked_within(archive, 0x8_0000);
+
+    assert_eq!(refused.parts, Vec::<Vec<u8>>::new());
+    assert_eq!(refused.reached, [Limit::LargestDecoderHistory; 2]);
+}
+
 const MAIN_CODE_LENGTHS: usize = 306;
 
 fn work_spent_walking(archive: Vec<u8>) -> u64 {

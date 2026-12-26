@@ -85,6 +85,12 @@ impl<'o> LineReader<'o> {
         self.at = position;
     }
 
+    pub fn let_go_of_what_was_read_ahead(&mut self) {
+        if self.chunk.capacity() > BYTES_OF_A_CHUNK_AT_FIRST {
+            self.chunk = Vec::new();
+        }
+    }
+
     fn charge_a_line(&self, start: u64, takes_text: bool) -> Result<(), InputError> {
         let length = usize::try_from(self.at.saturating_sub(start)).unwrap_or(usize::MAX);
         charge_work_on(

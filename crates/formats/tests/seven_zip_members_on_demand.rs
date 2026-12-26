@@ -4,9 +4,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
-    Production, Room, SEVEN_ZIP_ARCHIVES, StoreError, StoreFault,
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, SEVEN_ZIP_ARCHIVES, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -194,6 +195,15 @@ fn context<'s>(
     history: &'s DecoderHistoryHeld,
     store: &'s dyn ByteStore,
 ) -> ModuleContext<'s> {
+    context_reading_within(held, history, store, &BoundedMemory::default())
+}
+
+fn context_reading_within<'s>(
+    held: &'s ProducedBytesHeld,
+    history: &'s DecoderHistoryHeld,
+    store: &'s dyn ByteStore,
+    reading: &BoundedMemory,
+) -> ModuleContext<'s> {
     ModuleContext::new(
         ContextOfTheObject {
             room: UNBOUNDED,
@@ -217,7 +227,7 @@ fn context<'s>(
         WorkMeter::unlimited(),
         held,
         history,
-        &debar_formats::BoundedMemory::default(),
+        reading,
     )
     .keeping_produced_bytes_in(store)
 }
@@ -347,5 +357,51 @@ fn many_small_files_of_a_7z_folder_are_handed_on_in_order_from_one_decoded_piece
         handed_on == files,
         "every small file is handed on whole and in order"
     );
+    Ok(())
+}
+
+#[test]
+fn a_7z_file_whose_window_does_not_fit_the_container_reading_memory_is_left_out_by_name() -> Outcome
+{
+    let files: Vec<Vec<u8>> = (1u8..=40).map(|seed| distinct_bytes(100, seed)).collect();
+    let listed: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let archive = copy_folder_of(&listed)?;
+    let store = SpillFailingPast {
+        kept_up_to: u64::MAX,
+        written: Rc::new(Cell::new(0)),
+        fault_published: Rc::new(Cell::new(false)),
+    };
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    for most in (0..16_384).step_by(8) {
+        let reading = BoundedMemory::bounded_by(Some(most));
+        let mut opening = context_reading_within(&held, &history, &store, &reading);
+        let mut members = SEVEN_ZIP_ARCHIVES.open(
+            Object::held(archive.clone(), WorkMeter::unlimited()),
+            &mut opening,
+        )?;
+        let mut reached = opening.into_refusals();
+        let mut handed_on = 0;
+        loop {
+            let mut pulling = context_reading_within(&held, &history, &store, &reading);
+            let output = members.next(&mut pulling)?;
+            reached.extend(pulling.into_refusals());
+            match output {
+                Some(ModuleOutput::Part(_)) => handed_on += 1,
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert!(
+            handed_on == files.len()
+                || reached.iter().any(|reached| matches!(
+                    reached,
+                    Reached::Silently(Limit::RegeneratedReadingMemory)
+                        | Reached::CuttingShort(Limit::RegeneratedReadingMemory)
+                        | Reached::BeyondTheReference(Limit::RegeneratedReadingMemory)
+                )),
+            "within {most}: {handed_on} files, {reached:?}"
+        );
+    }
     Ok(())
 }

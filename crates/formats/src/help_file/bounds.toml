@@ -5,11 +5,6 @@ observed = "knowledge/format-modules-chm.md"
 
 [[bound]]
 path = "crates/formats/src/help_file/header.rs"
-name = "LARGEST_CHUNK_BYTES"
-observed = "knowledge/format-modules-chm.md"
-
-[[bound]]
-path = "crates/formats/src/help_file/header.rs"
 name = "MOST_CHUNKS"
 observed = "knowledge/format-modules-chm.md"
 

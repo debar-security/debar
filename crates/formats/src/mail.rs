@@ -269,6 +269,7 @@ fn next_uuencoded_block<'o>(
     let lines = finding
         .get_or_insert_with(|| Box::new(StoredLines::new(object, blocks.lines, Reading::Again)));
     let found = lines.next_uuencoded_block()?;
+    lines.let_go_of_what_was_read_ahead();
     if found.is_none_or(|from| from >= blocks.last) {
         *finding = None;
     }

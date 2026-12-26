@@ -183,7 +183,7 @@ fn collect_the_style_of(
 ) -> Result<(), ModuleError> {
     let mut chunks = PageInChunks::new(
         page.clone(),
-        PageReading::passing_over_scripts(
+        &PageReading::passing_over_scripts(
             context.content_switches().character_references,
             context.content_being_scanned(),
         ),
@@ -496,9 +496,9 @@ r{x:f(url(data:;base64,R0hJ))}"
     #[test]
     fn each_step_of_a_search_is_charged_as_recorded() {
         let recorded = [
-            ("a{b:url( data:x ; base64 , QUJD )}", 639_487),
-            ("url(e\u{301}", 73_211),
-            ("words without any address ", 6_731),
+            ("a{b:url( data:x ; base64 , QUJD )}", 644_815),
+            ("url(e\u{301}", 73_213),
+            ("words without any address ", 6_734),
         ];
         let measured = recorded.map(|(unit, _)| (unit, work_searching(&unit.repeat(1_000))));
         assert_eq!(measured, recorded);

@@ -6,9 +6,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::after_an_archives_end::what_follows_the_end;
-use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
-use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
-use crate::cabinet::folder_bytes::{StoredFolder, cut_to};
+use crate::cabinet::catalogue::{CabinetFile, Catalogue, CatalogueHeld, Compression, catalogue};
+use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
+use crate::cabinet::folder_bytes::{PiecesOfAFile, StoredFolder};
 use crate::cabinet::folders_accounted_for::{
     ProgressOfEachFolder, each_folder_accounted_for, folders_as_the_cabinet_states_them,
 };
@@ -17,14 +17,17 @@ use crate::cabinet::mszip::MszipFrames;
 use crate::cabinet::quantum_folder::QuantumFolder;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::decoded_folder::{DecodedFolder, FRAME_BYTES, FolderFrames, Progress, Wanted};
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::lzx::{FileKept, LzxFolder};
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::object_windows::ObjectWindows;
 
 const LARGEST_FILE_END: u64 = 32_768 * 65_535;
+const DECODER_STATE_HELD_BYTES: u64 = 64 * 1024;
 
 pub struct CabinetFiles<'o> {
     cabinet: Object<'o>,
@@ -43,7 +46,6 @@ struct Walking<'o> {
     next: usize,
     tested: Option<CabinetFile>,
     active: Option<Active<'o>>,
-    read_before_up_to: Vec<u64>,
     progress: Option<ProgressOfEachFolder>,
     every_file_walked: bool,
 }
@@ -55,7 +57,10 @@ struct Active<'o> {
 
 enum Decoder<'o> {
     Stored(StoredFolder),
-    Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
+    Mszip {
+        stream: Box<DecodedFolder<MszipFrames<'o>>>,
+        _state_charged: ChargedRoom,
+    },
     Lzx(Box<LzxFolder<'o, LzxFolderOfACabinet>>),
     Quantum(Box<QuantumFolder<'o>>),
     Refused(Limit),
@@ -106,7 +111,7 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
         }
         if matches!(self.state, State::Unopened) {
             self.state = State::Finished;
-            let catalogue = catalogue(&self.cabinet, Damage::Salvaged)?;
+            let catalogue = catalogue(&self.cabinet, context.regenerated_reading())?;
             if catalogue
                 .as_ref()
                 .is_none_or(|catalogue| catalogue.files_passed_over)
@@ -116,7 +121,9 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
             let Some(catalogue) = catalogue else {
                 return Err(ModuleError::Damaged { at: 0 });
             };
-            let read_before_up_to = vec![0; catalogue.folders.len()];
+            if catalogue.held == CatalogueHeld::AsFarAsItsMemoryLet {
+                let _named = context.left_out_under(Limit::RegeneratedReadingMemory);
+            }
             let progress = context
                 .accounts()
                 .map(|accounts| ProgressOfEachFolder::within(accounts, catalogue.folders.len()));
@@ -125,7 +132,6 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
                 next: 0,
                 tested: None,
                 active: None,
-                read_before_up_to,
                 progress,
                 every_file_walked: false,
             }));
@@ -159,7 +165,7 @@ impl<'o> Walking<'o> {
             return self.file_of(cabinet, &file, context);
         }
         let position = self.next;
-        let Some(file) = self.catalogue.files.get(position).copied() else {
+        let Some(file) = self.catalogue.files.as_slice().get(position).copied() else {
             return self.after_the_last_file(cabinet, context);
         };
         self.next = position.saturating_add(1);
@@ -239,12 +245,13 @@ impl<'o> Walking<'o> {
         let Some(folder) = self
             .catalogue
             .folders
+            .as_slice()
             .get(usize::from(file.folder))
             .copied()
         else {
             return Ok(Extraction::NoFile);
         };
-        if folder.continued_from_before {
+        if file.folder == 0 && self.catalogue.first_folder_continued_from_before {
             return Ok(Extraction::NoFile);
         }
         let layout = folder.layout(self.catalogue.data_reserve);
@@ -255,25 +262,27 @@ impl<'o> Walking<'o> {
         if starts_again {
             self.active_folder_ended();
             let read_before_up_to = self
-                .read_before_up_to
+                .catalogue
+                .folders
+                .as_slice()
                 .get(usize::from(file.folder))
-                .copied()
-                .unwrap_or(0);
+                .map_or(0, |folder| folder.read_before_up_to);
+            let compression = folder.compression();
             let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
-            if folder.compression == Compression::Unreadable {
+            if compression == Compression::Unreadable {
                 return Ok(Extraction::NoFile);
             }
             if length == 0 {
                 return Ok(Extraction::Empty);
             }
-            if let Some(work) = opening_work(folder.compression) {
+            if let Some(work) = opening_work(compression) {
                 cabinet.charge_decoding(work)?;
             }
             let Some(decoder) = decoder_for(
                 cabinet,
-                folder.compression,
+                compression,
                 layout,
                 blocks,
                 read_before_up_to,
@@ -297,7 +306,9 @@ impl<'o> Walking<'o> {
         }
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
-            Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
+            Decoder::Mszip { stream, .. } => {
+                decoded_file(stream.as_mut(), offset, length, room, context)?
+            }
             Decoder::Lzx(folder) => kept_file(folder.file(offset, length, room, context)?),
             Decoder::Quantum(folder) => kept_file(folder.file(offset, length, room, context)?),
             Decoder::Refused(limit) => Extraction::Lost(*limit),
@@ -313,6 +324,9 @@ impl<'o> Walking<'o> {
             return Ok(Step::Ended);
         }
         self.active_folder_ended();
+        if self.catalogue.held == CatalogueHeld::AsFarAsItsMemoryLet {
+            return Ok(Step::Ended);
+        }
         let (Some(accounts), Some(progress)) = (context.accounts().cloned(), self.progress.take())
         else {
             return Ok(Step::Ended);
@@ -345,8 +359,8 @@ impl<'o> Walking<'o> {
             return;
         };
         let folder = usize::from(folder);
-        if let Some(read_before_up_to) = self.read_before_up_to.get_mut(folder) {
-            *read_before_up_to = (*read_before_up_to).max(decoder.read_up_to());
+        if let Some(folder) = self.catalogue.folders.get_mut(folder) {
+            folder.read_before_up_to = folder.read_before_up_to.max(decoder.read_up_to());
         }
         if let Some(progress) = &mut self.progress {
             progress.came_to(folder, decoder.progress());
@@ -358,6 +372,7 @@ impl<'o> Walking<'o> {
             || self
                 .catalogue
                 .files
+                .as_slice()
                 .get(self.next..)
                 .is_some_and(|later| later.iter().any(|later| later.length > 0))
     }
@@ -400,12 +415,8 @@ fn decoder_for<'o>(
 ) -> Option<Decoder<'o>> {
     Some(match compression {
         Compression::Stored => Decoder::Stored(StoredFolder::new(blocks)),
-        Compression::Mszip => match context.history(FRAME_BYTES) {
-            Ok(window) => Decoder::Mszip(Box::new(DecodedFolder::new(MszipFrames::new(
-                cabinet.clone(),
-                blocks,
-                window,
-            )))),
+        Compression::Mszip => match mszip_decoder(cabinet, blocks, context) {
+            Ok(decoder) => decoder,
             Err(limit) => Decoder::Refused(limit),
         },
         Compression::Lzx(window) => {
@@ -425,18 +436,38 @@ fn decoder_for<'o>(
     })
 }
 
+fn mszip_decoder<'o>(
+    cabinet: &Object<'o>,
+    blocks: DataBlocks,
+    context: &ModuleContext,
+) -> Result<Decoder<'o>, Limit> {
+    let state_charged = context
+        .regenerated_reading()
+        .room_for(DECODER_STATE_HELD_BYTES)
+        .ok_or(Limit::RegeneratedReadingMemory)?;
+    let window = context.history(FRAME_BYTES)?;
+    Ok(Decoder::Mszip {
+        stream: Box::new(DecodedFolder::new(MszipFrames::new(
+            cabinet.clone(),
+            blocks,
+            window,
+        ))),
+        _state_charged: state_charged,
+    })
+}
+
 impl Decoder<'_> {
     fn at(&self) -> u64 {
         match self {
             Self::Stored(stored) => stored.at(),
-            Self::Mszip(stream) => stream.at(),
+            Self::Mszip { stream, .. } => stream.at(),
             Self::Lzx(_) | Self::Quantum(_) | Self::Refused(_) => 0,
         }
     }
 
     fn progress(&self) -> Progress {
         match self {
-            Self::Mszip(stream) => stream.progress(),
+            Self::Mszip { stream, .. } => stream.progress(),
             Self::Lzx(folder) => folder.progress(),
             Self::Quantum(folder) => folder.progress(),
             Self::Stored(_) | Self::Refused(_) => Progress::default(),
@@ -446,7 +477,7 @@ impl Decoder<'_> {
     fn read_up_to(&self) -> u64 {
         match self {
             Self::Stored(stored) => stored.read_up_to(),
-            Self::Mszip(stream) => stream.read_up_to(),
+            Self::Mszip { stream, .. } => stream.read_up_to(),
             Self::Lzx(folder) => folder.read_up_to(),
             Self::Quantum(folder) => folder.read_up_to(),
             Self::Refused(_) => 0,
@@ -466,15 +497,18 @@ fn stored_file<'o>(
     if skipped > 0 && !stored.copied(cabinet, skipped, None)? {
         return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
-    let mut pieces = Vec::new();
+    let mut pieces = PiecesOfAFile::within(context.regenerated_reading());
     stored.copied(cabinet, length, Some(&mut pieces))?;
-    let copied: u64 = pieces.iter().map(|piece| piece.length).sum();
+    if !pieces.every_piece_held() {
+        return Ok(Extraction::Lost(Limit::RegeneratedReadingMemory));
+    }
+    let copied = pieces.length();
     let output = Output {
         length: copied.min(room),
         whole: copied == length,
         cut: copied > room,
     };
-    cut_to(&mut pieces, room);
+    let pieces = pieces.cut_to(room);
     let short_by = (!output.whole).then_some(Limit::DamagedStructure);
     Ok(match pieces.as_slice() {
         [] => Extraction::Lost(Limit::DamagedStructure),
@@ -487,7 +521,7 @@ fn stored_file<'o>(
             cut: output.cut,
         },
         _ => Extraction::Bytes {
-            bytes: kept_pieces(cabinet, &pieces, context)?,
+            bytes: kept_pieces(cabinet, pieces, context)?,
             short_by,
             cut: output.cut,
         },
@@ -496,25 +530,19 @@ fn stored_file<'o>(
 
 fn kept_pieces<'o>(
     cabinet: &Object<'_>,
-    pieces: &[Piece],
+    pieces: ObjectWindows,
     context: &ModuleContext,
 ) -> Result<PartBytes<'o>, ModuleError> {
     let mut production = context.produce()?;
     let mut bytes = Vec::new();
-    for piece in pieces {
+    for piece in pieces.as_slice() {
         bytes.resize(usize::try_from(piece.length).unwrap_or(0), 0);
         cabinet.read_at(piece.offset, &mut bytes)?;
         production.write(&bytes)?;
     }
     Ok(PartBytes::KeptCopy {
         kept: production.finished(),
-        of: pieces
-            .iter()
-            .map(|piece| ObjectWindow {
-                offset: piece.offset,
-                length: piece.length,
-            })
-            .collect(),
+        of: pieces,
     })
 }
 

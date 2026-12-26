@@ -16,7 +16,7 @@ use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
 use crate::repeated_byte::holds_more_than_one_byte_value;
 use crate::resource_fork::{NextResource, Resource, ResourceFork};
-use crate::zlib_stream::ZlibStream;
+use crate::zlib_stream::{HELD_BY_A_ZLIB_STREAM_BYTES, ZlibStream};
 
 const CHUNK_BYTES: u64 = 65536;
 const CHUNK_OF_NOTHING: u64 = 1;
@@ -582,7 +582,8 @@ impl Regenerable for CompressedContent<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         match self.method {
-            Method::Stored | Method::Zlib => 0,
+            Method::Stored => 0,
+            Method::Zlib => HELD_BY_A_ZLIB_STREAM_BYTES,
             Method::Lzvn => LZVN_STATE_BYTES,
             Method::Lzfse => LZFSE_STATE_BYTES,
         }

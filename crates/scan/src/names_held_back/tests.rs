@@ -26,7 +26,7 @@ struct Held {
 fn message_open(text: &[u8]) -> MessageOpen<'static> {
     MessageOpen {
         object: Object::held(text.to_vec(), WorkMeter::unlimited()),
-        places: PlacesOnceDecoded::default(),
+        places: PlacesOnceDecoded::within(&BoundedMemory::bounded_by(None)),
     }
 }
 
