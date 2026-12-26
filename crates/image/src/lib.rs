@@ -20,8 +20,10 @@ mod layout;
 mod listed_enum;
 mod logical_expression;
 mod logical_group;
+mod macro_subsignatures;
 mod matching_counts;
 mod model;
+mod most_at_one_start;
 mod names;
 mod object_kind;
 mod object_kinds;
@@ -79,6 +81,10 @@ pub use logical_group::{
     ConditionsRecord, LogicalGroup, LogicalGroupMalformed, LogicalSignatureId,
     LogicalSignatureRecord, MatchingPass, SubsignatureRecord,
 };
+pub use macro_subsignatures::{
+    Chain, ChainId, MacroBodyId, MacroObserver, MacroSubsignatures, MacrosMalformed, MeetingRun,
+    PartDistance, RunEnd, SeenFor,
+};
 pub use matching_counts::MatchingCounts;
 pub use model::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
@@ -86,10 +92,10 @@ pub use model::{
     DigestAlgorithm, ExecutableAnchor, Expression, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames,
     InclusiveRange, Indicator, KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
-    SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
-    ValueComparison, WithItsOptionsSwitchedOff,
+    MACRO_GROUPS, MacroGroup, MacroSubsignature, MaskedByte, PartMemory, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, Provenance, RegularExpressionSubsignature,
+    ReportWindows, SignatureGroup, SignatureName, SignatureProgramId, SizeCondition, Subsignature,
+    TypeFinding, UnwantedCategory, ValueComparison, WithItsOptionsSwitchedOff,
 };
 pub use names::NameId;
 pub use object_kind::ObjectKind;

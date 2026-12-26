@@ -9,7 +9,6 @@ const LINE_FEED: u8 = b'\n';
 const CARRIAGE_RETURN: u8 = b'\r';
 const LARGEST_EXPANDED_GAP: u32 = 127;
 const LARGEST_LONE_BYTE_DISTANCE: u32 = 32;
-const MOST_LONE_BYTE_DISTANCES: usize = 2;
 const DEEPEST_ALTERNATIVES: usize = 16;
 const MOST_EXPANDED_ALTERNATIVES: usize = 4096;
 const SHORTEST_PLAIN_EXTENDED_BODY: usize = 3;
@@ -19,6 +18,7 @@ const PREFILTERED_TARGETS: [u32; 4] = [0, 1, 4, 7];
 const ELEMENTS_A_PREFILTER_NEEDS: usize = 2;
 const SHORTEST_PART: usize = 2;
 const SHORTEST_FIXED_RUN: usize = 2;
+const LOW_NIBBLE: u8 = 0x0f;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedBody {
@@ -95,31 +95,10 @@ impl fmt::Display for MalformedBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnsupportedBody {
-    ClassAtAnInnerPartEdge,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadBody {
-    Pattern {
-        pattern: Pattern,
-        plain_bytes: bool,
-        longest_part: u32,
-    },
-    Unsupported {
-        reason: UnsupportedBody,
-        longest_part: u32,
-    },
-}
-
-impl ReadBody {
-    pub const fn longest_part(&self) -> u32 {
-        match self {
-            Self::Pattern { longest_part, .. } | Self::Unsupported { longest_part, .. } => {
-                *longest_part
-            }
-        }
-    }
+pub struct ReadBody {
+    pub pattern: Pattern,
+    pub plain_bytes: bool,
+    pub longest_part: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,10 +112,10 @@ enum ClassName {
 enum Token {
     Byte(MaskedByte),
     Star,
+    AnyBytes(u32),
     Gap {
         minimum: u32,
         maximum: Option<u32>,
-        exact_small: bool,
     },
     LoneByteDistance {
         minimum: u32,
@@ -154,28 +133,55 @@ enum Token {
     },
 }
 
+impl Token {
+    const fn lone_byte_distance_at(&self) -> Option<usize> {
+        match self {
+            Self::LoneByteDistance { at, .. } => Some(*at),
+            Self::Byte(_)
+            | Self::Star
+            | Self::AnyBytes(_)
+            | Self::Gap { .. }
+            | Self::Choice(_)
+            | Self::NoneOf { .. }
+            | Self::Class { .. } => None,
+        }
+    }
+}
+
 pub fn read_body(text: &[u8], target: u32) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
+        ByteWidth::Narrow,
         SHORTEST_PLAIN_EXTENDED_BODY,
         PREFILTERED_TARGETS.contains(&target),
     )
 }
 
-pub fn read_subsignature_body(text: &[u8], target: u32) -> Result<ReadBody, MalformedBody> {
+pub fn read_subsignature_body(
+    text: &[u8],
+    width: ByteWidth,
+    target: u32,
+) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
+        width,
         SHORTEST_PLAIN_SUBSIGNATURE_BODY,
         PREFILTERED_TARGETS.contains(&target),
     )
 }
 
 pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody> {
-    read_body_at_least(text, SHORTEST_PLAIN_TYPE_RECOGNITION_BODY, false)
+    read_body_at_least(
+        text,
+        ByteWidth::Narrow,
+        SHORTEST_PLAIN_TYPE_RECOGNITION_BODY,
+        false,
+    )
 }
 
 fn read_body_at_least(
     text: &[u8],
+    width: ByteWidth,
     shortest_plain_body: usize,
     prefiltered: bool,
 ) -> Result<ReadBody, MalformedBody> {
@@ -192,53 +198,21 @@ fn read_body_at_least(
         return Err(MalformedBody::PlainBodyTooShort);
     }
     let longest_part = longest_part_as_the_reference_counts(&tokens, ByteWidth::Narrow);
-    expand_leading_small_gaps(&mut tokens);
-    let before = match tokens.first() {
-        Some(Token::Class {
-            name,
-            negated: false,
-        }) => Some(edge_test(*name, false, Edge::Before)),
-        _ => None,
-    };
-    if before.is_some() {
-        tokens.remove(0);
-    }
-    let after = match tokens.last() {
-        Some(Token::Class { name, negated }) => Some(edge_test(*name, *negated, Edge::After)),
-        _ => None,
-    };
-    if after.is_some() {
-        tokens.pop();
-    }
-    let parts = split_into_parts(tokens)?;
-    for part in &parts {
-        validate_part(&part.tokens)?;
-        if prefiltered && !begins_with_prefilter_elements(&part.tokens) {
+    let mut elements = Vec::new();
+    for part in split_into_parts(with_its_any_bytes_written_out(tokens))? {
+        let edges = PartWithItsEdges::of(part.tokens, width);
+        validate_part(&edges.inner)?;
+        if prefiltered && !begins_with_prefilter_elements(&edges.inner) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
+        elements.extend(part.gap_before);
+        elements.extend(edges.into_elements()?);
     }
-    let inner_edge_class = parts.iter().any(|part| {
-        matches!(part.tokens.first(), Some(Token::Class { .. }))
-            || matches!(part.tokens.last(), Some(Token::Class { .. }))
-    }) && parts.len() > 1;
-    if inner_edge_class {
-        return Ok(ReadBody::Unsupported {
-            reason: UnsupportedBody::ClassAtAnInnerPartEdge,
-            longest_part,
-        });
-    }
-    let mut elements = Vec::new();
-    for part in parts {
-        if let Some(gap) = part.gap_before {
-            elements.push(gap);
-        }
-        elements.extend(part_elements(part.tokens)?);
-    }
-    Ok(ReadBody::Pattern {
+    Ok(ReadBody {
         pattern: Pattern {
-            before,
+            before: None,
             elements,
-            after,
+            after: None,
         },
         plain_bytes,
         longest_part,
@@ -266,29 +240,13 @@ fn longest_part_as_the_reference_counts(tokens: &[Token], width: ByteWidth) -> u
         ByteWidth::Wide => 2,
     };
     let widened = |length: u32| length.saturating_mul(byte_length);
-    let first_other_gap = tokens
-        .iter()
-        .position(|token| {
-            matches!(
-                token,
-                Token::Gap {
-                    exact_small: false,
-                    ..
-                }
-            )
-        })
-        .unwrap_or(tokens.len());
     let mut longest: u32 = 0;
     let mut current: u32 = 0;
     let mut part_tokens: u32 = 0;
     let mut skip_next_byte = false;
-    for (index, token) in tokens.iter().enumerate() {
+    for token in tokens {
         let length = match token {
-            Token::Gap {
-                minimum,
-                exact_small: true,
-                ..
-            } if index < first_other_gap => Some(*minimum),
+            Token::AnyBytes(count) => Some(*count),
             Token::Star | Token::Gap { .. } => None,
             Token::Byte(_) if skip_next_byte => {
                 skip_next_byte = false;
@@ -326,42 +284,17 @@ fn longest_part_as_the_reference_counts(tokens: &[Token], width: ByteWidth) -> u
     longest
 }
 
-fn expand_leading_small_gaps(tokens: &mut Vec<Token>) {
-    let first_other_gap = tokens
-        .iter()
-        .position(|token| {
-            matches!(
-                token,
-                Token::Gap {
-                    exact_small: false,
-                    ..
-                }
-            )
-        })
-        .unwrap_or(tokens.len());
-    let mut expanded = Vec::with_capacity(tokens.len());
-    for (index, token) in tokens.drain(..).enumerate() {
+fn with_its_any_bytes_written_out(tokens: Vec<Token>) -> Vec<Token> {
+    let mut written_out = Vec::with_capacity(tokens.len());
+    for token in tokens {
         match token {
-            Token::Gap {
-                minimum,
-                exact_small: true,
-                ..
-            } if index < first_other_gap => {
-                expanded.extend((0..minimum).map(|_| Token::Byte(MaskedByte::ANY)));
+            Token::AnyBytes(count) => {
+                written_out.extend((0..count).map(|_| Token::Byte(MaskedByte::ANY)));
             }
-            Token::Gap {
-                minimum,
-                maximum,
-                exact_small: true,
-            } => expanded.push(Token::Gap {
-                minimum,
-                maximum,
-                exact_small: false,
-            }),
-            other => expanded.push(other),
+            other => written_out.push(other),
         }
     }
-    *tokens = expanded;
+    written_out
 }
 
 struct Part {
@@ -377,9 +310,9 @@ fn split_into_parts(tokens: Vec<Token>) -> Result<Vec<Part>, MalformedBody> {
     for token in tokens {
         let gap = match token {
             Token::Star => Some((0, None)),
-            Token::Gap {
-                minimum, maximum, ..
-            } => Some((minimum, maximum.filter(|maximum| *maximum != 0))),
+            Token::Gap { minimum, maximum } => {
+                Some((minimum, maximum.filter(|maximum| *maximum != 0)))
+            }
             _ => None,
         };
         match (gap, token) {
@@ -404,41 +337,36 @@ fn split_into_parts(tokens: Vec<Token>) -> Result<Vec<Part>, MalformedBody> {
 
 fn is_prefilter_special(token: &Token) -> bool {
     match token {
-        Token::Byte(_) | Token::LoneByteDistance { .. } => false,
+        Token::Byte(_) => false,
         Token::Choice(strings) => strings.iter().any(|string| string.len() != 1),
         Token::NoneOf { width, .. } => *width != 1,
-        Token::Class { .. } | Token::Star | Token::Gap { .. } => true,
+        Token::Class { .. }
+        | Token::Star
+        | Token::AnyBytes(_)
+        | Token::Gap { .. }
+        | Token::LoneByteDistance { .. } => true,
     }
 }
 
 fn begins_with_prefilter_elements(tokens: &[Token]) -> bool {
-    let elements: Vec<&Token> = tokens
+    tokens
         .iter()
-        .filter(|token| !matches!(token, Token::LoneByteDistance { .. }))
-        .collect();
-    let skipped = elements
-        .iter()
-        .take_while(|token| is_prefilter_special(token))
-        .count();
-    elements
-        .iter()
-        .skip(skipped)
+        .skip_while(|token| is_prefilter_special(token))
         .take_while(|token| !is_prefilter_special(token))
         .count()
         >= ELEMENTS_A_PREFILTER_NEEDS
 }
 
-fn validate_part(tokens: &[Token]) -> Result<(), MalformedBody> {
-    let counted = tokens
-        .iter()
-        .filter(|token| !matches!(token, Token::LoneByteDistance { .. }))
-        .count();
-    if counted < SHORTEST_PART {
+fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
+    if let Some(at) = inner.iter().find_map(Token::lone_byte_distance_at) {
+        return Err(MalformedBody::MisplacedLoneByteDistance { at });
+    }
+    if inner.len() < SHORTEST_PART {
         return Err(MalformedBody::PartTooShort);
     }
     let mut run = 0usize;
     let mut longest_run = 0usize;
-    for token in tokens {
+    for token in inner {
         run = match token {
             Token::Byte(byte) if byte.is_exact() => run.saturating_add(1),
             _ => 0,
@@ -448,62 +376,141 @@ fn validate_part(tokens: &[Token]) -> Result<(), MalformedBody> {
     if longest_run < SHORTEST_FIXED_RUN {
         return Err(MalformedBody::NoFixedPairInPart);
     }
-    let distances: Vec<(usize, usize)> = tokens
-        .iter()
-        .enumerate()
-        .filter_map(|(index, token)| match token {
-            Token::LoneByteDistance { at, .. } => Some((index, *at)),
-            _ => None,
-        })
-        .collect();
-    if distances.len() > MOST_LONE_BYTE_DISTANCES {
-        let at = distances.last().map_or(0, |(_, at)| *at);
-        return Err(MalformedBody::MisplacedLoneByteDistance { at });
-    }
-    let last = tokens.len().saturating_sub(1);
-    let mut sides = Vec::new();
-    for (index, at) in distances {
-        let side = if index == 1 {
-            Edge::Before
-        } else if Some(index) == last.checked_sub(1) {
-            Edge::After
-        } else {
-            return Err(MalformedBody::MisplacedLoneByteDistance { at });
-        };
-        if sides.contains(&side) {
-            return Err(MalformedBody::MisplacedLoneByteDistance { at });
-        }
-        sides.push(side);
-    }
     Ok(())
 }
 
-fn part_elements(tokens: Vec<Token>) -> Result<Vec<PatternElement>, MalformedBody> {
-    let mut elements = Vec::with_capacity(tokens.len());
-    let mut previous_was_any_byte = false;
-    for token in tokens {
-        let element = match token {
-            Token::Byte(byte) => {
-                previous_was_any_byte = byte.mask == 0;
-                elements.push(PatternElement::Byte(byte));
-                continue;
-            }
-            Token::LoneByteDistance { .. } if previous_was_any_byte => continue,
-            Token::LoneByteDistance {
-                minimum, maximum, ..
-            } => PatternElement::Gap {
-                minimum,
-                maximum: Some(maximum),
-            },
-            Token::Choice(alternatives) => PatternElement::Choice(alternatives),
-            Token::NoneOf { width, excluded } => PatternElement::NoneOf { width, excluded },
-            Token::Class { name, negated } => middle_class(name, negated),
-            Token::Gap { .. } | Token::Star => return Err(MalformedBody::EmptyPart),
-        };
-        previous_was_any_byte = false;
-        elements.push(element);
+struct LoneByte {
+    byte: MaskedByte,
+    minimum: u32,
+    maximum: u32,
+}
+
+impl LoneByte {
+    fn test(&self, edge: Edge) -> Option<ContextTest> {
+        let is_tested = self.byte.mask & LOW_NIBBLE != 0;
+        is_tested.then(|| ContextTest {
+            sequences: (self.minimum..=self.maximum)
+                .map(|distance| {
+                    let between = (0..distance).map(|_| any_byte());
+                    let lone = std::iter::once(bytes_held_by(self.byte));
+                    match edge {
+                        Edge::Before => lone.chain(between).collect(),
+                        Edge::After => between.chain(lone).collect(),
+                    }
+                })
+                .collect(),
+            negated: false,
+            satisfied_at_object_edge: false,
+            seen_where_the_object_ends_inside_it: false,
+        })
     }
-    Ok(elements)
+}
+
+struct PartWithItsEdges {
+    lone_byte_before: Option<LoneByte>,
+    preceded_by: Option<ContextTest>,
+    inner: Vec<Token>,
+    followed_by: Option<ContextTest>,
+    lone_byte_after: Option<LoneByte>,
+}
+
+impl PartWithItsEdges {
+    fn of(mut inner: Vec<Token>, width: ByteWidth) -> Self {
+        let lone_byte_before = match inner.as_slice() {
+            [
+                Token::Byte(byte),
+                Token::LoneByteDistance {
+                    minimum, maximum, ..
+                },
+                ..,
+            ] => Some(LoneByte {
+                byte: *byte,
+                minimum: *minimum,
+                maximum: *maximum,
+            }),
+            _ => None,
+        };
+        if lone_byte_before.is_some() {
+            inner.drain(..2);
+        }
+        let lone_byte_after = match inner.as_slice() {
+            [
+                ..,
+                Token::LoneByteDistance {
+                    minimum, maximum, ..
+                },
+                Token::Byte(byte),
+            ] => Some(LoneByte {
+                byte: *byte,
+                minimum: *minimum,
+                maximum: *maximum,
+            }),
+            _ => None,
+        };
+        if lone_byte_after.is_some() {
+            inner.truncate(inner.len().saturating_sub(2));
+        }
+        let followed_by = match inner.last() {
+            Some(Token::Class { name, negated }) => {
+                Some(edge_test(*name, *negated, Edge::After, width))
+            }
+            _ => None,
+        };
+        if followed_by.is_some() {
+            inner.pop();
+        }
+        let preceded_by = match inner.first() {
+            Some(Token::Class {
+                name,
+                negated: false,
+            }) => Some(edge_test(*name, false, Edge::Before, width)),
+            _ => None,
+        };
+        if preceded_by.is_some() {
+            inner.remove(0);
+        }
+        Self {
+            lone_byte_before,
+            preceded_by,
+            inner,
+            followed_by,
+            lone_byte_after,
+        }
+    }
+
+    fn into_elements(self) -> Result<Vec<PatternElement>, MalformedBody> {
+        let mut elements = Vec::with_capacity(self.inner.len().saturating_add(6));
+        elements.extend(
+            self.lone_byte_before
+                .and_then(|lone| lone.test(Edge::Before))
+                .map(PatternElement::PrecededBy),
+        );
+        elements.extend(self.preceded_by.map(PatternElement::PrecededBy));
+        for token in self.inner {
+            elements.push(match token {
+                Token::Class { name, negated } => {
+                    elements.extend(middle_class(name, negated));
+                    continue;
+                }
+                Token::Byte(byte) => PatternElement::Byte(byte),
+                Token::Choice(alternatives) => PatternElement::Choice(alternatives),
+                Token::NoneOf { width, excluded } => PatternElement::NoneOf { width, excluded },
+                Token::LoneByteDistance { at, .. } => {
+                    return Err(MalformedBody::MisplacedLoneByteDistance { at });
+                }
+                Token::Gap { .. } | Token::AnyBytes(_) | Token::Star => {
+                    return Err(MalformedBody::EmptyPart);
+                }
+            });
+        }
+        elements.extend(self.followed_by.map(PatternElement::FollowedBy));
+        elements.extend(
+            self.lone_byte_after
+                .and_then(|lone| lone.test(Edge::After))
+                .map(PatternElement::FollowedBy),
+        );
+        Ok(elements)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,7 +519,15 @@ enum Edge {
     After,
 }
 
-fn edge_test(name: ClassName, negated: bool, edge: Edge) -> ContextTest {
+fn edge_test(name: ClassName, negated: bool, edge: Edge, width: ByteWidth) -> ContextTest {
+    if (name, width) == (ClassName::NonAlphanumeric, ByteWidth::Wide) {
+        return ContextTest {
+            sequences: vec![vec![alphanumeric(), ByteSet::of([0])]],
+            negated: !negated,
+            satisfied_at_object_edge: !negated,
+            seen_where_the_object_ends_inside_it: edge == Edge::After,
+        };
+    }
     let sequences = match (name, edge) {
         (ClassName::Boundary, Edge::Before) => {
             vec![vec![ByteSet::of(BEFORE_A_WORD.iter().copied())]]
@@ -529,33 +544,56 @@ fn edge_test(name: ClassName, negated: bool, edge: Edge) -> ContextTest {
         sequences,
         negated,
         satisfied_at_object_edge: !negated,
+        seen_where_the_object_ends_inside_it: false,
     }
+}
+
+fn any_byte() -> ByteSet {
+    ByteSet::of(0..=u8::MAX)
+}
+
+fn bytes_held_by(masked: MaskedByte) -> ByteSet {
+    ByteSet::of((0..=u8::MAX).filter(|byte| byte & masked.mask == masked.value))
+}
+
+fn alphanumeric() -> ByteSet {
+    ByteSet::of((0..=u8::MAX).filter(u8::is_ascii_alphanumeric))
 }
 
 fn non_alphanumeric() -> ByteSet {
     ByteSet::of((0..=u8::MAX).filter(|byte| !byte.is_ascii_alphanumeric()))
 }
 
-fn middle_class(name: ClassName, negated: bool) -> PatternElement {
+fn middle_class(name: ClassName, negated: bool) -> Vec<PatternElement> {
     let set = match name {
         ClassName::Boundary => ByteSet::of(BEFORE_A_WORD.iter().chain(AFTER_A_WORD).copied()),
-        ClassName::LineBreak if !negated => {
-            return PatternElement::Choice(vec![
+        ClassName::LineBreak if negated => {
+            return vec![
+                PatternElement::FollowedBy(edge_test(
+                    name,
+                    negated,
+                    Edge::After,
+                    ByteWidth::Narrow,
+                )),
+                PatternElement::OneOf(any_byte()),
+            ];
+        }
+        ClassName::LineBreak => {
+            return vec![PatternElement::Choice(vec![
                 vec![MaskedByte::exactly(LINE_FEED)],
                 vec![
                     MaskedByte::exactly(CARRIAGE_RETURN),
                     MaskedByte::exactly(LINE_FEED),
                 ],
-            ]);
+            ])];
         }
-        ClassName::LineBreak => ByteSet::of([LINE_FEED]),
         ClassName::NonAlphanumeric => non_alphanumeric(),
     };
-    PatternElement::OneOf(if negated {
+    vec![PatternElement::OneOf(if negated {
         ByteSet::of((0..=u8::MAX).filter(|byte| !set.contains(*byte)))
     } else {
         set
-    })
+    })]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,16 +640,7 @@ impl<'t> Reader<'t> {
                 self.advance();
                 Ok(Token::Star)
             }
-            Some(b'{') => {
-                let (minimum, maximum) = self.gap()?;
-                let exact_small =
-                    maximum == Some(minimum) && (1..=LARGEST_EXPANDED_GAP).contains(&minimum);
-                Ok(Token::Gap {
-                    minimum,
-                    maximum,
-                    exact_small,
-                })
-            }
+            Some(b'{') => self.gap(),
             Some(b'[') => {
                 let (minimum, maximum) = self.lone_byte_distance()?;
                 match maximum {
@@ -705,14 +734,11 @@ impl<'t> Reader<'t> {
                 }
                 Some(b'{') => {
                     let gap_at = self.at;
-                    let (minimum, maximum) = self.gap()?;
-                    let small =
-                        maximum == Some(minimum) && (1..=LARGEST_EXPANDED_GAP).contains(&minimum);
-                    if !small {
+                    let Token::AnyBytes(count) = self.gap()? else {
                         return Err(MalformedBody::UnsupportedInsideAlternatives { at: gap_at });
-                    }
+                    };
                     if let Some(current) = branches.last_mut() {
-                        current.extend((0..minimum).map(|_| Branch::Byte(MaskedByte::ANY)));
+                        current.extend((0..count).map(|_| Branch::Byte(MaskedByte::ANY)));
                     }
                 }
                 Some(b'*' | b'[' | b'!') => {
@@ -756,16 +782,16 @@ impl<'t> Reader<'t> {
         Ok(self.text.get(from..to).unwrap_or_default())
     }
 
-    fn gap(&mut self) -> Result<(u32, Option<u32>), MalformedBody> {
+    fn gap(&mut self) -> Result<Token, MalformedBody> {
         let at = self.at;
         let expandable = !self.past_a_gap_not_expanded;
         let text = self.between_brackets(b'}')?;
         if expandable && let Some(length) = expanded_gap(text) {
-            return Ok((length, Some(length)));
+            return Ok(Token::AnyBytes(length));
         }
-        let gap = gap_from(text).ok_or(MalformedBody::MalformedRange { at })?;
+        let (minimum, maximum) = gap_from(text).ok_or(MalformedBody::MalformedRange { at })?;
         self.past_a_gap_not_expanded = true;
-        Ok(gap)
+        Ok(Token::Gap { minimum, maximum })
     }
 
     fn lone_byte_distance(&mut self) -> Result<(u32, u32), MalformedBody> {
@@ -895,11 +921,10 @@ mod tests {
         let mut reader = Reader::over(body.as_bytes());
         let mut gaps = Vec::new();
         while reader.peek().is_some() {
-            if let Token::Gap {
-                minimum, maximum, ..
-            } = reader.token().ok()?
-            {
-                gaps.push((minimum, maximum));
+            match reader.token().ok()? {
+                Token::AnyBytes(count) => gaps.push((count, Some(count))),
+                Token::Gap { minimum, maximum } => gaps.push((minimum, maximum)),
+                _ => {}
             }
         }
         Some(gaps)

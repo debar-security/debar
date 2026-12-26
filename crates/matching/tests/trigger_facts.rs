@@ -11,9 +11,10 @@ use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, Category, ContentSubsignature, CountComparison,
     CountTest, Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, Image,
     ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
-    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgramId,
-    Subsignature, ValueComparison, WithItsOptionsSwitchedOff,
+    MacroGroup, MacroSubsignature, MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
+    ValueComparison, WithItsOptionsSwitchedOff,
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
@@ -96,6 +97,15 @@ fn image_of(
     expression: &Expression,
     subsignatures: &[Subsignature],
 ) -> Vec<u8> {
+    image_with_macro_groups(outcome, expression, subsignatures, &[])
+}
+
+fn image_with_macro_groups(
+    outcome: LogicalOutcome,
+    expression: &Expression,
+    subsignatures: &[Subsignature],
+    macro_groups: &[(MacroGroup, &[u8])],
+) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder
         .add_logical_signature(&LogicalSignature {
@@ -109,6 +119,18 @@ fn image_of(
             conditions: &LogicalConditions::default(),
         })
         .unwrap();
+    for (number, text) in macro_groups {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern(bytes(text)),
+                outcome: PatternOutcome::SeenByMacros(*number),
+            })
+            .unwrap();
+    }
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
     builder.finish().unwrap()
@@ -208,6 +230,26 @@ fn a_trigger_counts_every_match_past_the_ceiling_its_expression_needs() {
     assert_eq!(facts(&image, &repeated(b"MARK.", 5)), [seen(5, 2)]);
     let counted = trigger_image(&more_than(0, 2), &[content(b"MARK")]);
     assert_eq!(facts(&counted, &repeated(b"MARK.", 40)), [seen(40, 2)]);
+}
+
+#[test]
+fn a_trigger_is_told_of_a_body_before_a_macro_the_count_the_macro_leaves_and_its_first_start() {
+    let group = MacroGroup::numbered(3).unwrap();
+    let image = image_with_macro_groups(
+        LogicalOutcome::RunProgram(PROGRAM),
+        &leaf(0),
+        &[
+            content(b"MARK"),
+            Subsignature::Macro(MacroSubsignature {
+                group,
+                minimum: 5,
+                maximum: 7,
+            }),
+        ],
+        &[(group, b"near")],
+    );
+    let object = b"..MARK....MARK.near..MARK...";
+    assert_eq!(facts(&image, object)[0], seen(2, 2));
 }
 
 #[test]

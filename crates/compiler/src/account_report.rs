@@ -416,6 +416,7 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::SignaturesLeftOut => "files whose signatures are left out",
         SectionKind::SwitchedOff => "parts of a scan the databases switch off",
         SectionKind::TopLevelDomains => "top-level domains",
+        SectionKind::MacroSubsignatures => "macro subsignatures",
     }
 }
 

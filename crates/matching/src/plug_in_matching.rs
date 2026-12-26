@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
+    InPlaceAutomaton, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
     ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily, texts_of,
 };
 use debar_platform::input::InputError;
@@ -94,12 +94,8 @@ pub(crate) fn match_plug_ins<'m>(
     if let Some(hash) = request.image_fuzzy_hash {
         for (signature, subsignature) in plug_ins.image_hash_subsignatures(hash) {
             for _ in 0..windows.count() {
-                let counted = state.count(
-                    signature,
-                    subsignature,
-                    &CountedMatches::Once,
-                    MatchingPass::Main,
-                )?;
+                let counted =
+                    state.count_after_the_walk(signature, subsignature, &CountedMatches::Once)?;
                 if counted.saturated {
                     break;
                 }
@@ -184,11 +180,10 @@ fn search_expressions<'m>(
             searched.bound_reached(bound);
         }
         if !starts.is_empty() && !work.ran_out() {
-            state.count(
+            state.count_after_the_walk(
                 record.signature,
                 record.subsignature,
                 &CountedMatches::EachStart(starts),
-                MatchingPass::Main,
             )?;
         }
     }
@@ -507,11 +502,10 @@ fn compare_bytes(
             comparison.exact,
             &comparison.comparisons,
         ) {
-            let counted = state.count(
+            let counted = state.count_after_the_walk(
                 record.signature,
                 record.subsignature,
                 &CountedMatches::Once,
-                MatchingPass::Main,
             )?;
             if counted.saturated {
                 break;

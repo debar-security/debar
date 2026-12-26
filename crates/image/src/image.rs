@@ -21,6 +21,7 @@ use crate::layout::{
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
+use crate::macro_subsignatures::{MacroSubsignatures, MacrosMalformed};
 use crate::model::{Category, HashPurpose, UnwantedCategory};
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
@@ -85,6 +86,10 @@ pub enum ImageError {
     LogicalGroupMalformed {
         group: SignatureGroup,
         reason: LogicalGroupMalformed,
+    },
+    MacrosMalformed {
+        group: SignatureGroup,
+        reason: MacrosMalformed,
     },
     ObjectKindsMalformed(KindsMalformed),
     TypeMagicMalformed(MagicMalformed),
@@ -175,6 +180,11 @@ impl fmt::Display for ImageError {
             Self::LogicalGroupMalformed { group, reason } => write!(
                 formatter,
                 "the logical signatures of group {} are malformed: {reason:?}",
+                group.0
+            ),
+            Self::MacrosMalformed { group, reason } => write!(
+                formatter,
+                "the macro subsignatures of group {} are malformed: {reason:?}",
                 group.0
             ),
             Self::ObjectKindsMalformed(reason) => {
@@ -530,6 +540,16 @@ impl<'m> Image<'m> {
             .map_err(|reason| ImageError::LogicalGroupMalformed { group, reason })
     }
 
+    pub fn macro_subsignatures(
+        &self,
+        group: SignatureGroup,
+    ) -> Result<Option<MacroSubsignatures<'m>>, ImageError> {
+        self.optional_section_bytes(SectionKind::MacroSubsignatures, group.0)
+            .map(MacroSubsignatures::read)
+            .transpose()
+            .map_err(|reason| ImageError::MacrosMalformed { group, reason })
+    }
+
     pub fn validated_automaton(
         &self,
         bytes: &'m [u8],
@@ -699,7 +719,8 @@ impl<'m> Image<'m> {
                 | SectionKind::EngineAlerts
                 | SectionKind::SignaturesLeftOut
                 | SectionKind::SwitchedOff
-                | SectionKind::TopLevelDomains => ControlFlow::Continue(()),
+                | SectionKind::TopLevelDomains
+                | SectionKind::MacroSubsignatures => ControlFlow::Continue(()),
             };
             if found.is_break() {
                 return Ok(found);

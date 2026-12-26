@@ -77,3 +77,18 @@ impl RememberedEnds {
         self.first.into_iter().chain(self.latest.iter().copied())
     }
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct PartGap {
+    pub least: u64,
+    pub most: Option<u64>,
+}
+
+impl PartGap {
+    pub fn admits(self, previous_end: u64, start: u64) -> bool {
+        start >= previous_end.saturating_add(self.least)
+            && self
+                .most
+                .is_none_or(|most| start <= previous_end.saturating_add(most))
+    }
+}

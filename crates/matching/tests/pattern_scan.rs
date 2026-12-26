@@ -69,7 +69,11 @@ fn random_set(random: &mut Random) -> ByteSet {
 }
 
 fn random_context(random: &mut Random) -> Option<ContextTest> {
-    random.chance(20).then(|| ContextTest {
+    random.chance(20).then(|| random_test(random))
+}
+
+fn random_test(random: &mut Random) -> ContextTest {
+    ContextTest {
         sequences: (0..1 + random.below(2))
             .map(|_| {
                 (0..1 + random.below(2))
@@ -79,7 +83,8 @@ fn random_context(random: &mut Random) -> Option<ContextTest> {
             .collect(),
         negated: random.chance(30),
         satisfied_at_object_edge: random.chance(50),
-    })
+        seen_where_the_object_ends_inside_it: random.chance(50),
+    }
 }
 
 fn random_run(random: &mut Random, length: u64) -> Vec<MaskedByte> {
@@ -93,7 +98,7 @@ fn random_pattern(random: &mut Random) -> Pattern {
         .map(|_| PatternElement::Byte(MaskedByte::exactly(random_byte(random))))
         .collect();
     for _ in 0..random.below(6) {
-        let element = match random.below(9) {
+        let element = match random.below(11) {
             0 => PatternElement::Gap {
                 minimum: random.below(3) as u32,
                 maximum: None,
@@ -123,6 +128,14 @@ fn random_pattern(random: &mut Random) -> Pattern {
                 }
             }
             4 => PatternElement::OneOf(random_set(random)),
+            5 => {
+                elements.push(PatternElement::PrecededBy(random_test(random)));
+                PatternElement::Byte(random_masked(random))
+            }
+            6 => {
+                elements.push(PatternElement::Byte(random_masked(random)));
+                PatternElement::FollowedBy(random_test(random))
+            }
             _ => PatternElement::Byte(random_masked(random)),
         };
         elements.push(element);
@@ -242,14 +255,13 @@ fn context_holds(test: Option<&ContextTest>, object: &[u8], position: usize, bef
             Some(position)
         };
         start.is_some_and(|start| {
-            object
-                .get(start..start + sequence.len())
-                .is_some_and(|window| {
-                    window
-                        .iter()
-                        .zip(sequence)
-                        .all(|(byte, set)| set.contains(*byte))
-                })
+            let end = start + sequence.len();
+            let cut = end > object.len();
+            (!cut || test.seen_where_the_object_ends_inside_it)
+                && object[start..end.min(object.len())]
+                    .iter()
+                    .zip(sequence)
+                    .all(|(byte, set)| set.contains(*byte))
         })
     });
     seen != test.negated
@@ -305,6 +317,12 @@ fn matches_from(
                     .iter()
                     .any(|run| run.len() == width && run_matches(run, object, position))
                 && next(position + width)
+        }
+        PatternElement::PrecededBy(test) => {
+            context_holds(Some(test), object, position, true) && next(position)
+        }
+        PatternElement::FollowedBy(test) => {
+            context_holds(Some(test), object, position, false) && next(position)
         }
     }
 }
@@ -896,6 +914,63 @@ fn exact_bytes(bytes: &[u8]) -> impl Iterator<Item = PatternElement> + '_ {
     bytes
         .iter()
         .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+}
+
+#[test]
+fn a_test_inside_a_body_that_reaches_past_its_ends_sees_the_bytes_there_at_every_chunk_size() {
+    let far_test = |bytes: &[u8]| ContextTest {
+        sequences: vec![bytes.iter().map(|byte| ByteSet::of([*byte])).collect()],
+        negated: false,
+        satisfied_at_object_edge: false,
+        seen_where_the_object_ends_inside_it: false,
+    };
+    let with_a_test_after = |first: &[u8], test: PatternElement, rest: &[u8]| Pattern {
+        before: None,
+        elements: exact_bytes(first)
+            .chain([test])
+            .chain(exact_bytes(rest))
+            .collect(),
+        after: None,
+    };
+    let model = Model {
+        names: vec!["Test.Before".to_owned(), "Test.After".to_owned()],
+        patterns: vec![
+            with_a_test_after(
+                b"a",
+                PatternElement::PrecededBy(far_test(b"0123456789a")),
+                b"bcd",
+            ),
+            with_a_test_after(
+                b"efg",
+                PatternElement::FollowedBy(far_test(b"h9876543210")),
+                b"h",
+            ),
+        ],
+        placements: vec![Placement::Anywhere; 2],
+    };
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    for (object, found) in [
+        (
+            &b"....................0123456789abcd................................"[..],
+            &["Test.Before"][..],
+        ),
+        (
+            b"....................1123456789abcd................................",
+            &[],
+        ),
+        (b"....................efgh9876543210", &["Test.After"]),
+        (b"....................efgh987654321", &[]),
+    ] {
+        for chunk in 1..=object.len() {
+            assert_eq!(
+                engine_detections(&image, object, &[chunk], true),
+                found,
+                "chunk {chunk}, object {}",
+                object.escape_ascii()
+            );
+        }
+    }
 }
 
 fn two_parts(first: &[u8], minimum: u32, maximum: Option<u32>, second: &[u8]) -> Model {

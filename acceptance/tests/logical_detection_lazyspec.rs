@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use acceptance::{
@@ -148,6 +149,7 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
             "Test.Nocase;Target:0;0;4e4f43415345::i\n\
              Test.Wide;Target:0;0;57494445::w\n\
              Test.WideGap;Target:0;0;4741{2}5021::w\n\
+             Test.WideWord;Target:0;0;(W)45444745(W)::w\n\
              Test.Both;Target:0;0;424f5448::wa\n\
              Test.Word;Target:0;0;574f5244::f\n",
         )],
@@ -175,6 +177,30 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
         Vec::<String>::new(),
         "{REQUIREMENT}"
     );
+    for (piece, found) in [
+        (&b"EDGE"[..], true),
+        (b"-EDGE", true),
+        (b"xEDGE", false),
+        (b"EDGEx", false),
+        (b"EDGE-", true),
+    ] {
+        assert_eq!(
+            scan(&[&wide(piece)]),
+            Vec::from_iter(found.then_some("Test.WideWord.UNOFFICIAL")),
+            "{REQUIREMENT}: {}",
+            piece.escape_ascii()
+        );
+    }
+    let at_the_end = |last: &[u8]| {
+        let contents = [&b".........."[..], &wide(b"EDGE"), last].concat();
+        scanned(&directory, &compiled.image, &[], &contents)
+    };
+    assert_eq!(
+        at_the_end(b"-"),
+        ["Test.WideWord.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(at_the_end(b"x"), Vec::<String>::new(), "{REQUIREMENT}");
     assert_eq!(scan(&[b"BOTH"]), ["Test.Both.UNOFFICIAL"], "{REQUIREMENT}");
     assert_eq!(
         scan(&[&wide(b"BOTH")]),
@@ -419,4 +445,116 @@ fn a_logical_signature_whose_regular_expression_holds_a_backreference_or_lookaro
     exhausting.extend_from_slice(b"c ab");
     assert!(found(b"MARK aaab", "Test.Exhausting"), "{REQUIREMENT}");
     assert!(!found(&exhausting, "Test.Exhausting"), "{REQUIREMENT}");
+}
+
+const MACRO_SUBSIGNATURES: &str = "\
+Test.Followed;Target:0;1;414243;${3-6}1$
+Test.FollowedTwice;Target:0;1>1;414243;${3-6}1$
+Test.TwoLeft;Target:0;0=2&(1=0|1>0);414243;${3-6}1$
+Test.WrittenFirst;Target:0;0&1;${3-6}1$;5a5a5a5a
+Test.FollowedInAnotherGroup;Target:0;0&1;515253;${3-6}2$
+Test.InThreeParts;Target:0;0&1;616263{0-3}646566*676869;${9-12}1$
+Test.FollowedByALaterPart;Target:0;0&1;71727374;${4-7}3$
+Test.FollowedByASharedBody;Target:0;0&1;6b6c6d6e;${4-7}4$
+";
+
+const GROUP_BODIES: &str = "\
+Test.Group:0:$1$:5859
+Test.AnotherGroup:0:$2$:5657
+Test.AnotherTarget:3:$1$:5657
+Test.SharedBody:0:$2$:5859
+Test.InTwoParts:0:$3$:4a4b4c*4d4e4f
+Test.AsFarAsItsSecondPart:0:*:757677*7a7a7a*787878
+Test.GivenToAGroup:0:$4$:262626
+Test.GivenUnderAName:0:*:262626
+";
+
+fn found_once_each(directory: &Path, image: &Path, pieces: &[&[u8]]) -> BTreeSet<String> {
+    scanned(directory, image, &[], &file_with(pieces))
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_body_of_its_group_follows()
+ {
+    const REQUIREMENT: &str = "A Macro Subsignature Counts The Matches Of The Subsignature Before It That A Body Of Its Group Follows";
+    const FOLLOWED: &str = "Test.Followed.UNOFFICIAL";
+    const FOLLOWED_TWICE: &str = "Test.FollowedTwice.UNOFFICIAL";
+    const TWO_LEFT: &str = "Test.TwoLeft.UNOFFICIAL";
+    const IN_ANOTHER_GROUP: &str = "Test.FollowedInAnotherGroup.UNOFFICIAL";
+    const IN_THREE_PARTS: &str = "Test.InThreeParts.UNOFFICIAL";
+    const BY_A_LATER_PART: &str = "Test.FollowedByALaterPart.UNOFFICIAL";
+    const BY_A_SHARED_BODY: &str = "Test.FollowedByASharedBody.UNOFFICIAL";
+    const GIVEN_UNDER_A_NAME: &str = "Test.GivenUnderAName.UNOFFICIAL";
+    let (directory, compiled) = loose_databases(
+        "logical-macros",
+        &[
+            ("local.ldb", MACRO_SUBSIGNATURES),
+            ("local.ndb", GROUP_BODIES),
+        ],
+    );
+    for (pieces, names) in [
+        (&[&b"ABCXY"[..]][..], &[][..]),
+        (&[b"XY"], &[]),
+        (&[b"ABCXY", b"ABCXY"], &[FOLLOWED]),
+        (&[b"ABC...XY", b"ABC...XY"], &[FOLLOWED]),
+        (&[b"ABC....XY", b"ABC....XY"], &[]),
+        (&[b"ABCXY", b"ABC"], &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT]),
+        (&[b"ABCVW", b"ABCVW"], &[]),
+        (&[b"XY.ABC", b"ABC"], &[]),
+        (
+            &[b"ABCXY", b"ABCXY", b"ABCXY"],
+            &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT],
+        ),
+        (&[b"ZZZZZXY", b"ZZZZZXY"], &[]),
+        (&[b"QRSXY", b"QRSXY"], &[IN_ANOTHER_GROUP]),
+        (&[b"abcdefghiXY", b"abcdefghiXY"], &[IN_THREE_PARTS]),
+        (
+            &[b"abcdefghi", b"abcdefghiXY", b"abcdefghiXY"],
+            &[IN_THREE_PARTS],
+        ),
+        (&[b"abcdefghi", b"abcdefghiXY"], &[]),
+        (&[b"abc", b"defghiXY", b"abcdefghi", b"abcdefghi"], &[]),
+        (&[b"qrstJKL", b"qrstJKL"], &[BY_A_LATER_PART]),
+        (&[b"JKL", b"qrstMNO", b"qrstMNO"], &[]),
+        (&[b"uvw", b"qrstMNO", b"qrstMNO"], &[BY_A_LATER_PART]),
+        (&[b"qrstMNO", b"qrstMNO", b"uvw"], &[]),
+        (
+            &[b"klmn&&&", b"klmn&&&"],
+            &[BY_A_SHARED_BODY, GIVEN_UNDER_A_NAME],
+        ),
+    ] {
+        assert_eq!(
+            found_once_each(&directory, &compiled.image, pieces),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{REQUIREMENT}: {}",
+            file_with(pieces).escape_ascii()
+        );
+    }
+    let (directory, compiled) = loose_databases(
+        "logical-macros-beside-a-type-mark",
+        &[
+            ("local.ldb", MACRO_SUBSIGNATURES),
+            ("local.ndb", "Test.InTwoParts:0:$3$:4a4b4c*4d4e4f\n"),
+            (
+                "local.ftm",
+                "1:*:757677*7a7a7a:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n",
+            ),
+        ],
+    );
+    for (pieces, names) in [
+        (
+            &[&b"uvw"[..], b"qrstMNO", b"qrstMNO"][..],
+            &[BY_A_LATER_PART][..],
+        ),
+        (&[b"qrstMNO", b"qrstMNO"], &[]),
+    ] {
+        assert_eq!(
+            found_once_each(&directory, &compiled.image, pieces),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{REQUIREMENT}: beside a type mark, {}",
+            file_with(pieces).escape_ascii()
+        );
+    }
 }

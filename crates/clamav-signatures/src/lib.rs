@@ -20,6 +20,7 @@ mod ignore_list;
 mod line_text;
 mod logical_expression;
 mod logical_lines;
+mod macro_subsignatures;
 mod name_classes;
 mod numbers;
 mod parsed_program;

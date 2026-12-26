@@ -1,6 +1,7 @@
 use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts, SectionKind};
 
 use crate::container_entries::container_tests_held_bytes;
+use crate::macro_turns::matches_waiting_at_most;
 use crate::pattern_scan::{
     ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
     HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
@@ -16,6 +17,9 @@ const COUNTED_START_BYTES: u64 = 16;
 const ARMED_IN_ORDER_BYTES: u64 = 8;
 const ARMED_CANDIDATE_BYTES: u64 = 8;
 const BITSETS_PER_SIGNATURE: u64 = 2;
+const TALLIES_OF_A_MACRO: u64 = 2;
+const PART_BEFORE_A_MACRO_BYTES: u64 = 256;
+const MATCH_WAITING_ITS_TURN_BYTES: u64 = 96;
 
 #[derive(Debug)]
 pub enum MatchingStateUnreadable {
@@ -100,6 +104,19 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
         counts.armed_programs.saturating_mul(held_per_armed_part()),
+        counts
+            .macro_subsignatures
+            .saturating_mul(TALLIES_OF_A_MACRO)
+            .saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .parts_before_macros
+            .saturating_mul(PART_BEFORE_A_MACRO_BYTES),
+        matches_waiting_at_most(
+            counts.macro_matches_at_one_start,
+            counts.macro_match_reach,
+            counts.window_overlap,
+        )
+        .saturating_mul(MATCH_WAITING_ITS_TURN_BYTES),
         counts
             .armed_at_one_position
             .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS)),

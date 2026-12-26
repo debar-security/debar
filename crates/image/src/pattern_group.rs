@@ -4,6 +4,7 @@ use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::logical_group::{LogicalSignatureId, MatchingPass};
+use crate::macro_subsignatures::MacroBodyId;
 use crate::model::{Category, ExecutableAnchor, PartMemory, Placement, ReportWindows, TypeFinding};
 use crate::names::NameId;
 use crate::object_kind::ObjectKind;
@@ -290,6 +291,8 @@ const CATEGORY_POTENTIALLY_UNWANTED: u8 = 2;
 const OUTCOME_DETECTION: u8 = 1;
 const OUTCOME_TYPE_FOUND: u8 = 2;
 const OUTCOME_SUBSIGNATURE: u8 = 3;
+const OUTCOME_SEEN_BY_MACROS: u8 = 4;
+const OUTCOME_PART_BESIDE_MACROS: u8 = 5;
 const ANY_REQUIRED_KIND: u16 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,6 +309,23 @@ pub enum RecordedOutcome {
         logical: LogicalSignatureId,
         index: u16,
     },
+    SeenByMacros(MacroBodyId),
+    PartBesideMacros {
+        pattern: PatternSignatureId,
+        segment: u16,
+    },
+}
+
+impl RecordedOutcome {
+    #[must_use]
+    pub const fn is_reported(self) -> bool {
+        match self {
+            Self::Detection(_) | Self::TypeFound(_) => true,
+            Self::Subsignature { .. } | Self::SeenByMacros(_) | Self::PartBesideMacros { .. } => {
+                false
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,7 +583,7 @@ pub fn build(
         bytes: assemble(header, parts)?,
         signature_count: signatures
             .iter()
-            .filter(|signature| !matches!(signature.outcome, RecordedOutcome::Subsignature { .. }))
+            .filter(|signature| signature.outcome.is_reported())
             .count(),
         main_anchors,
     })
@@ -861,6 +881,15 @@ fn outcome_fields(outcome: RecordedOutcome) -> (u8, u32, u16, u16) {
         RecordedOutcome::Subsignature { logical, index } => {
             (OUTCOME_SUBSIGNATURE, logical.0, ANY_REQUIRED_KIND, index)
         }
+        RecordedOutcome::SeenByMacros(body) => {
+            (OUTCOME_SEEN_BY_MACROS, body.0, ANY_REQUIRED_KIND, 0)
+        }
+        RecordedOutcome::PartBesideMacros { pattern, segment } => (
+            OUTCOME_PART_BESIDE_MACROS,
+            pattern.0,
+            ANY_REQUIRED_KIND,
+            segment,
+        ),
     }
 }
 
@@ -876,6 +905,11 @@ fn outcome_of(
             logical: LogicalSignatureId(value),
             index: subsignature,
         }),
+        OUTCOME_PART_BESIDE_MACROS => Some(RecordedOutcome::PartBesideMacros {
+            pattern: PatternSignatureId(value),
+            segment: subsignature,
+        }),
+        OUTCOME_SEEN_BY_MACROS => Some(RecordedOutcome::SeenByMacros(MacroBodyId(value))),
         OUTCOME_TYPE_FOUND => {
             let found = ObjectKind::from_code(u16::try_from(value).ok()?)?;
             let required = if required_kind == ANY_REQUIRED_KIND {

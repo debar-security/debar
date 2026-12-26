@@ -24,6 +24,9 @@ use crate::logical_group::{
     self, LogicalGroup, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass,
     PendingLogicalSignature, PendingSubsignature,
 };
+use crate::macro_subsignatures::{
+    self, BodyNotSeen, MacroBodyId, MacroSubsignatures, NewBody, PendingBodyId, PendingMacros,
+};
 use crate::matching_counts::MatchingCounts;
 use crate::model::SignatureProgramId;
 use crate::model::{
@@ -256,6 +259,7 @@ pub struct ImageBuilder {
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
+    parts_seen_beside: BTreeMap<SignatureGroup, SignatureGroup>,
     signatures_left_out: Vec<SignaturesLeftOut>,
     switched_off: Vec<SwitchedOffByALine>,
 }
@@ -268,6 +272,7 @@ struct PendingContainer {
 struct PendingGroup {
     patterns: Vec<PendingPattern>,
     logical: Vec<PendingLogical>,
+    macros: PendingMacros,
     plug_ins: PendingPlugIns,
     report_windows: Option<ReportWindows>,
     part_memory: PartMemory,
@@ -278,11 +283,121 @@ impl Default for PendingGroup {
         Self {
             patterns: Vec::new(),
             logical: Vec::new(),
+            macros: PendingMacros::default(),
             plug_ins: PendingPlugIns::default(),
             report_windows: None,
             part_memory: PartMemory::EarliestEnd,
         }
     }
+}
+
+impl PendingGroup {
+    fn seek(&mut self, bodies: Vec<NewBody>) {
+        self.patterns
+            .extend(bodies.into_iter().map(|body| PendingPattern {
+                outcome: PendingOutcome::SeenByMacros(body.id),
+                category: body.category,
+                placement: body.placement,
+                report_rank: 0,
+                pass: MatchingPass::Main,
+                segments: vec![body.segment],
+            }));
+    }
+
+    fn seek_before_a_macro(
+        &mut self,
+        subsignature: (LogicalSignatureId, u16),
+        (category, placement): (Category, Placement),
+        patterns: Vec<Vec<Segment>>,
+    ) -> Result<(), BodyNotSeen> {
+        for segments in patterns {
+            let bodies =
+                self.macros
+                    .body_before_a_macro(subsignature, (category, placement), segments)?;
+            self.seek(bodies);
+        }
+        Ok(())
+    }
+
+    fn meet_every_part_in_the_main_pass(&mut self) {
+        for pattern in &mut self.patterns {
+            if pattern.segments.len() <= 1 {
+                continue;
+            }
+            pattern.pass = MatchingPass::Main;
+            let PendingOutcome::Subsignature { logical, index } = pattern.outcome else {
+                continue;
+            };
+            if let Some(subsignature) = usize::try_from(logical.0)
+                .ok()
+                .and_then(|logical| self.logical.get_mut(logical))
+                .and_then(|logical| logical.subsignatures.get_mut(usize::from(index)))
+            {
+                subsignature.pass = MatchingPass::Main;
+            }
+        }
+    }
+
+    fn seek_parts_found_only_behind_the_one_before(
+        &mut self,
+        furthest: u32,
+    ) -> Result<(), std::num::TryFromIntError> {
+        let mut sought = Vec::new();
+        for (id, pattern) in self.patterns.iter().enumerate() {
+            let id = PatternSignatureId(u32::try_from(id)?);
+            let before_the_furthest = usize::try_from(furthest.saturating_sub(1))?;
+            for (index, segment) in pattern
+                .segments
+                .iter()
+                .enumerate()
+                .take(before_the_furthest)
+            {
+                if !segment.is_armed_by_predecessor(u32::try_from(index)?) {
+                    continue;
+                }
+                sought.push(PendingPattern {
+                    outcome: PendingOutcome::PartBesideMacros {
+                        pattern: id,
+                        segment: u16::try_from(index)?,
+                    },
+                    category: pattern.category,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pass: MatchingPass::Main,
+                    segments: vec![segment.clone().on_its_own()],
+                });
+            }
+        }
+        self.patterns.extend(sought);
+        Ok(())
+    }
+}
+
+fn placed_anywhere(subsignatures: &[Subsignature]) -> Vec<bool> {
+    subsignatures
+        .iter()
+        .map(|subsignature| {
+            matches!(subsignature, Subsignature::Content(content) if content.placement == Placement::Anywhere)
+        })
+        .collect()
+}
+
+fn body_not_seen(name: &str, reason: BodyNotSeen) -> BuildError {
+    match reason {
+        BodyNotSeen::TooMany => BuildError::TooManySignatures,
+        BodyNotSeen::NotCompiled(reason) => BuildError::Pattern {
+            name: name.to_owned(),
+            reason,
+        },
+    }
+}
+
+fn a_macro_follows(signature: &LogicalSignature<'_>, index: u16) -> bool {
+    let next = usize::from(index).saturating_add(1);
+    matches!(
+        signature.subsignatures.get(next),
+        Some(Subsignature::Macro(_))
+    )
 }
 
 enum PendingOutcome {
@@ -291,6 +406,11 @@ enum PendingOutcome {
     Subsignature {
         logical: LogicalSignatureId,
         index: u16,
+    },
+    SeenByMacros(PendingBodyId),
+    PartBesideMacros {
+        pattern: PatternSignatureId,
+        segment: u16,
     },
 }
 
@@ -399,6 +519,10 @@ impl ImageBuilder {
         self.normalised_text_groups.insert(group);
     }
 
+    pub fn see_parts_beside(&mut self, macros_of: SignatureGroup, bodies_of: SignatureGroup) {
+        self.parts_seen_beside.insert(macros_of, bodies_of);
+    }
+
     fn content_matched_by(&self, group: SignatureGroup) -> MatchedContent {
         if self.normalised_text_groups.contains(&group) {
             MatchedContent::NormalisedText
@@ -417,6 +541,7 @@ impl ImageBuilder {
                 name: match signature.outcome {
                     PatternOutcome::Detection { name, .. } => name.to_owned(),
                     PatternOutcome::TypeFound(finding) => format!("{finding:?}"),
+                    PatternOutcome::SeenByMacros(group) => format!("{group:?}"),
                 },
                 reason,
             })?;
@@ -425,6 +550,14 @@ impl ImageBuilder {
                 PendingOutcome::Detection(self.add_name(name, indicator)?)
             }
             PatternOutcome::TypeFound(finding) => PendingOutcome::TypeFound(finding),
+            PatternOutcome::SeenByMacros(group) => {
+                self.groups
+                    .entry(signature.group)
+                    .or_default()
+                    .macros
+                    .body_of_a_group(group, signature.category, segments);
+                return Ok(());
+            }
         };
         self.groups
             .entry(signature.group)
@@ -471,6 +604,10 @@ impl ImageBuilder {
         let logical = LogicalSignatureId(
             u32::try_from(group.logical.len()).map_err(|_| BuildError::TooManySignatures)?,
         );
+        group
+            .macros
+            .record(logical, signature.subsignatures)
+            .map_err(|_| BuildError::TooManySignatures)?;
         let mut subsignatures = Vec::with_capacity(subsignature_count);
         for (index, (subsignature, patterns)) in
             signature.subsignatures.iter().zip(segmented).enumerate()
@@ -485,14 +622,20 @@ impl ImageBuilder {
                     subsignature,
                     subsignature_count,
                 );
-                subsignatures.push(PendingSubsignature {
-                    pattern: None,
-                    pattern_count: 0,
-                    ceiling,
-                    pass: MatchingPass::Main,
-                });
+                subsignatures.push(PendingSubsignature::without_a_pattern(ceiling));
                 continue;
             };
+            if a_macro_follows(signature, index) {
+                group
+                    .seek_before_a_macro(
+                        (logical, index),
+                        (signature.category, content.placement),
+                        patterns,
+                    )
+                    .map_err(|reason| body_not_seen(signature.name, reason))?;
+                subsignatures.push(PendingSubsignature::without_a_pattern(ceiling));
+                continue;
+            }
             let in_gate = gate.as_ref().is_none_or(|gate| gate.contains(&index));
             let pass = if in_gate || content.placement != Placement::Anywhere {
                 MatchingPass::Main
@@ -530,13 +673,7 @@ impl ImageBuilder {
             conditions: signature.conditions.clone(),
             holds_with_no_matches: holds_without_matches,
             gated_by: gate.is_some().then(|| signature.expression.clone()),
-            placed_anywhere: signature
-                .subsignatures
-                .iter()
-                .map(|subsignature| {
-                    matches!(subsignature, Subsignature::Content(content) if content.placement == Placement::Anywhere)
-                })
-                .collect(),
+            placed_anywhere: placed_anywhere(signature.subsignatures),
         });
         Ok(())
     }
@@ -802,6 +939,7 @@ impl ImageBuilder {
             programs,
             program_rules,
             normalised_text_groups,
+            parts_seen_beside,
             signatures_left_out,
             switched_off,
         } = self;
@@ -813,8 +951,12 @@ impl ImageBuilder {
         if let Some(enabled) = &engine_features {
             follow_the_switches(&mut groups, enabled)?;
         }
-        let (pattern_sections, logical_sections, anchors) =
-            pattern_sections(groups, &name_ids, &normalised_text_groups)?;
+        let (pattern_sections, logical_sections, anchors) = pattern_sections(
+            groups,
+            &name_ids,
+            &normalised_text_groups,
+            &parts_seen_beside,
+        )?;
         let selections_section = selections_section(&kinds, typing, &anchors)?;
         let containers_section = containers_section(containers, &name_ids)?;
         let mut sections = vec![databases_section(&databases)?];
@@ -854,17 +996,7 @@ impl ImageBuilder {
             &programs,
         )?);
         sections.extend(top_level_domains);
-        if !engine_alerts.is_empty() {
-            let named = engine_alerts
-                .iter()
-                .map(|(alert, name)| Ok((*alert, name_id(&name_ids, *name)?)))
-                .collect::<Result<Vec<_>, BuildError>>()?;
-            sections.push(carried_section(
-                SectionKind::EngineAlerts,
-                named.len(),
-                engine_alerts::build(&named),
-            )?);
-        }
+        sections.extend(engine_alerts_section(&engine_alerts, &name_ids)?);
         sections.extend(what_scans_leave_out(&switched_off, &signatures_left_out)?);
         sections.extend(categories_section);
         sections.extend(hash_sections);
@@ -942,7 +1074,8 @@ fn plug_in_aware_ceilings(expression: &Expression, subsignatures: &[Subsignature
                     *ceiling = (*ceiling).max(RECORDED_STARTS_OF_A_COMPARED_SUBSIGNATURE);
                 }
             }
-            Subsignature::Content(_) | Subsignature::ImageFuzzyHash(_) => {}
+            Subsignature::Content(_) | Subsignature::Macro(_) | Subsignature::ImageFuzzyHash(_) => {
+            }
         }
     }
     ceilings
@@ -990,7 +1123,7 @@ fn add_plug_in(
             subsignature,
             hash: *hash,
         }),
-        Subsignature::Content(_) => {}
+        Subsignature::Content(_) | Subsignature::Macro(_) => {}
     }
 }
 
@@ -1106,6 +1239,25 @@ fn containers_section(
     }))
 }
 
+fn engine_alerts_section(
+    engine_alerts: &[(EngineAlert, u32)],
+    name_ids: &[NameId],
+) -> Result<Option<Section>, BuildError> {
+    if engine_alerts.is_empty() {
+        return Ok(None);
+    }
+    let named = engine_alerts
+        .iter()
+        .map(|(alert, name)| Ok((*alert, name_id(name_ids, *name)?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
+    carried_section(
+        SectionKind::EngineAlerts,
+        named.len(),
+        engine_alerts::build(&named),
+    )
+    .map(Some)
+}
+
 fn categories_section(
     categories: &BTreeMap<String, Option<String>>,
     sorted_names: &[(&str, Indicator)],
@@ -1201,6 +1353,7 @@ fn matching_counts_of_groups(
 ) -> Result<BTreeMap<SignatureGroup, MatchingCounts>, BuildError> {
     let patterns = sections_of_kind(pattern_sections, SectionKind::PatternGroup);
     let logicals = sections_of_kind(logical_sections, SectionKind::LogicalGroup);
+    let macros = sections_of_kind(logical_sections, SectionKind::MacroSubsignatures);
     patterns
         .keys()
         .chain(logicals.keys())
@@ -1219,19 +1372,110 @@ fn matching_counts_of_groups(
                         .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
                 })
                 .transpose()?;
+            let macros = macros
+                .get(group)
+                .map(|bytes| {
+                    MacroSubsignatures::read(bytes)
+                        .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
+                })
+                .transpose()?;
             Ok((
                 *group,
-                MatchingCounts::of_a_group(pattern.as_ref(), logical.as_ref()),
+                MatchingCounts::of_a_group(pattern.as_ref(), logical.as_ref(), macros.as_ref()),
             ))
         })
         .collect()
 }
 
+fn seek_what_macros_wait_for(
+    groups: &mut BTreeMap<SignatureGroup, PendingGroup>,
+    parts_seen_beside: &BTreeMap<SignatureGroup, SignatureGroup>,
+) -> Result<(), BuildError> {
+    let too_many = |_| BuildError::TooManySignatures;
+    let with_macros: Vec<SignatureGroup> = groups
+        .iter()
+        .filter(|(_, pending)| !pending.macros.is_empty())
+        .map(|(group, _)| *group)
+        .collect();
+    for group in with_macros {
+        let Some(mut macros) = groups
+            .get_mut(&group)
+            .map(|pending| std::mem::take(&mut pending.macros))
+        else {
+            continue;
+        };
+        let bodies = macros
+            .bodies_waited_for()
+            .map_err(|reason| body_not_seen("", reason))?;
+        if let Some(furthest) = macros.furthest_part_of_a_group() {
+            for beside in [Some(&group), parts_seen_beside.get(&group)]
+                .into_iter()
+                .flatten()
+            {
+                let Some(pending) = groups.get_mut(beside) else {
+                    continue;
+                };
+                for (id, pattern) in pending.patterns.iter().enumerate() {
+                    let id = PatternSignatureId(u32::try_from(id).map_err(too_many)?);
+                    macros
+                        .see_beside(*beside, id, &pattern.segments, furthest)
+                        .map_err(too_many)?;
+                }
+                pending
+                    .seek_parts_found_only_behind_the_one_before(furthest)
+                    .map_err(too_many)?;
+            }
+        }
+        if let Some(pending) = groups.get_mut(&group) {
+            pending.macros = macros;
+            pending.seek(bodies);
+        }
+    }
+    Ok(())
+}
+
+fn patterns_as_recorded(
+    patterns: Vec<PendingPattern>,
+    name_ids: &[NameId],
+    numbers_of_bodies: &BTreeMap<usize, MacroBodyId>,
+) -> Result<Vec<PendingPatternSignature>, BuildError> {
+    patterns
+        .into_iter()
+        .map(|pattern| {
+            Ok(PendingPatternSignature {
+                outcome: match pattern.outcome {
+                    PendingOutcome::Detection(name) => {
+                        RecordedOutcome::Detection(name_id(name_ids, name)?)
+                    }
+                    PendingOutcome::TypeFound(finding) => RecordedOutcome::TypeFound(finding),
+                    PendingOutcome::Subsignature { logical, index } => {
+                        RecordedOutcome::Subsignature { logical, index }
+                    }
+                    PendingOutcome::SeenByMacros(body) => RecordedOutcome::SeenByMacros(
+                        body.number_in(numbers_of_bodies)
+                            .ok_or(BuildError::TooManySignatures)?,
+                    ),
+                    PendingOutcome::PartBesideMacros { pattern, segment } => {
+                        RecordedOutcome::PartBesideMacros { pattern, segment }
+                    }
+                },
+                category: pattern.category,
+                placement: pattern.placement,
+                report_rank: pattern.report_rank,
+                pass: pattern.pass,
+                segments: pattern.segments,
+            })
+        })
+        .collect()
+}
+
 fn pattern_sections(
-    groups: BTreeMap<SignatureGroup, PendingGroup>,
+    mut groups: BTreeMap<SignatureGroup, PendingGroup>,
     name_ids: &[NameId],
     normalised_text_groups: &BTreeSet<SignatureGroup>,
+    parts_seen_beside: &BTreeMap<SignatureGroup, SignatureGroup>,
 ) -> Result<PatternSections, BuildError> {
+    seek_what_macros_wait_for(&mut groups, parts_seen_beside)?;
     let mut sections = Vec::with_capacity(groups.len());
     let mut logical_sections = Vec::new();
     let mut anchors = BTreeMap::new();
@@ -1249,8 +1493,25 @@ fn pattern_sections(
             }
         }
         choose_gates_again(&mut pending_group, content, &sharing_penalty);
+        if pending_group.macros.furthest_part_of_a_group().is_some() {
+            pending_group.meet_every_part_in_the_main_pass();
+        }
+        let numbers_of_bodies = pending_group
+            .macros
+            .numbers_of_bodies()
+            .map_err(|_| BuildError::TooManySignatures)?;
         if !pending_group.logical.is_empty() {
             logical_sections.push(logical_section(group, pending_group.logical, name_ids)?);
+        }
+        if !pending_group.macros.is_empty() {
+            logical_sections.push(Section {
+                kind: SectionKind::MacroSubsignatures,
+                qualifier: group.0,
+                item_count: u64::try_from(pending_group.macros.macro_count())
+                    .map_err(|_| BuildError::TooManySignatures)?,
+                bytes: macro_subsignatures::build(pending_group.macros)
+                    .map_err(|_| BuildError::TooManySignatures)?,
+            });
         }
         if !pending_group.plug_ins.is_empty() {
             logical_sections.push(Section {
@@ -1272,28 +1533,8 @@ fn pattern_sections(
         if pending_group.patterns.is_empty() && pending_group.plug_ins.is_empty() {
             continue;
         }
-        let mut pending = pending_group
-            .patterns
-            .into_iter()
-            .map(|pattern| {
-                Ok(PendingPatternSignature {
-                    outcome: match pattern.outcome {
-                        PendingOutcome::Detection(name) => {
-                            RecordedOutcome::Detection(name_id(name_ids, name)?)
-                        }
-                        PendingOutcome::TypeFound(finding) => RecordedOutcome::TypeFound(finding),
-                        PendingOutcome::Subsignature { logical, index } => {
-                            RecordedOutcome::Subsignature { logical, index }
-                        }
-                    },
-                    category: pattern.category,
-                    placement: pattern.placement,
-                    report_rank: pattern.report_rank,
-                    pass: pattern.pass,
-                    segments: pattern.segments,
-                })
-            })
-            .collect::<Result<Vec<_>, BuildError>>()?;
+        let mut pending =
+            patterns_as_recorded(pending_group.patterns, name_ids, &numbers_of_bodies)?;
         steer_long_anchors_off_runs(&mut pending, content, &sharing_penalty);
         let built = pattern_group::build(
             &pending,
@@ -1626,7 +1867,10 @@ fn kinds_found_have_distinct_priorities(
         .flat_map(|group| &group.patterns)
         .filter_map(|pattern| match pattern.outcome {
             PendingOutcome::TypeFound(finding) => Some(finding.found),
-            PendingOutcome::Detection(_) | PendingOutcome::Subsignature { .. } => None,
+            PendingOutcome::Detection(_)
+            | PendingOutcome::Subsignature { .. }
+            | PendingOutcome::SeenByMacros(_)
+            | PendingOutcome::PartBesideMacros { .. } => None,
         })
         .collect();
     let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();

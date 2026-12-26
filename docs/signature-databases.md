@@ -18,6 +18,17 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
 
+A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where:
+
+- one body stands in two groups, or in a group and under a name;
+- two bodies of a group match in the same place;
+- the bytes one body is found by end those of another, longer ones;
+- a match lies where two of the 128 KiB stretches a file is matched in meet, or a body with alternatives, gaps or a boundary class ends at the end of one or of the file;
+- a match lies where two stretches of a long text's rewritten form meet, and no signature for text is placed from the end of the file (a plain count can differ there too);
+- a line of an `.ftm` file names a group.
+
+Databases free of these agreed with that scanner in every comparison made. No signature in the official databases uses a macro.
+
 ## Not supported
 
 | Files or signatures | What they hold |
@@ -29,9 +40,8 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | `.rmd`, `.zmd` | archive entry signatures of the oldest form |
-| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
+| in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
-| in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
 
 A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
 

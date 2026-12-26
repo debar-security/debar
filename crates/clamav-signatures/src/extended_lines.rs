@@ -1,9 +1,10 @@
 use std::fmt;
 
-use debar_image::{Category, ExecutableAnchor, Indicator, Pattern, Placement};
+use debar_image::{Category, ExecutableAnchor, Indicator, MacroGroup, Pattern, Placement};
 
-use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_body};
+use crate::body_pattern::{ByteWidth, MalformedBody, ReadBody, read_body, read_subsignature_body};
 use crate::ignore_list::IgnoreList;
+use crate::macro_subsignatures::macro_group;
 use crate::name_classes::indicator_named;
 use crate::numbers::{outside_the_functionality_level, scanned_number, whole_number};
 
@@ -21,7 +22,6 @@ const BEFORE_END: &[u8] = b"EOF-";
 const LONGEST_OFFSET: usize = 64;
 const MACRO_MARK: u8 = b'$';
 const OFFSET_STANDING_FOR_ANYWHERE: u32 = u32::MAX;
-const MACRO_GROUPS: u32 = 32;
 const EXECUTABLE_OFFSET_PREFIXES: [&[u8]; 2] = [b"EP+", b"EP-"];
 const LARGEST_OBJECT_WITH_WHOLE_SECTION_PLACEMENT: u32 = 262_144;
 const PORTABLE_EXECUTABLE_TARGET: u32 = 1;
@@ -77,16 +77,22 @@ pub enum ReadExtendedLine<'a> {
     OutsideFunctionalityLevel,
     TargetNotLoaded,
     NeverReports(LoadedBody),
-    BodyNotYetCompiled {
-        reason: UnsupportedBody,
-        loaded: LoadedBody,
-    },
+    SeenByMacros(BodySeenByMacros),
     Signature(ExtendedSignature<'a>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadedBody {
     pub target: u32,
+    pub longest_part: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodySeenByMacros {
+    pub target: u32,
+    pub group: MacroGroup,
+    pub category: Category,
+    pub pattern: Pattern,
     pub longest_part: u32,
 }
 
@@ -105,7 +111,7 @@ pub struct ExtendedSignature<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offset {
     Placed(Placement),
-    MacroGroup,
+    SeenByMacros(MacroGroup),
 }
 
 pub fn read_line<'a>(
@@ -153,42 +159,43 @@ pub fn read_line<'a>(
     }
     let name = std::str::from_utf8(without_trailer(name_field)).ok();
     let offset = read_offset(offset_field, target)?;
-    let body = read_body(body_field, target).map_err(MalformedExtendedLine::Body)?;
-    let loaded = |longest_part| LoadedBody {
-        target,
+    let body = match offset {
+        Offset::SeenByMacros(_) => read_subsignature_body(body_field, ByteWidth::Narrow, target),
+        Offset::Placed(_) => read_body(body_field, target),
+    }
+    .map_err(MalformedExtendedLine::Body)?;
+    let ReadBody {
+        pattern,
+        plain_bytes,
         longest_part,
+    } = body;
+    let offset = match offset {
+        Offset::SeenByMacros(group) => {
+            return Ok(ReadExtendedLine::SeenByMacros(BodySeenByMacros {
+                target,
+                group,
+                category,
+                pattern,
+                longest_part,
+            }));
+        }
+        Offset::Placed(placement) => placement,
     };
     let Some(name) = name else {
-        return Ok(ReadExtendedLine::NeverReports(loaded(body.longest_part())));
-    };
-    let (pattern, plain_bytes, longest_part) = match body {
-        ReadBody::Pattern {
-            pattern,
-            plain_bytes,
+        return Ok(ReadExtendedLine::NeverReports(LoadedBody {
+            target,
             longest_part,
-        } => (pattern, plain_bytes, longest_part),
-        ReadBody::Unsupported {
-            reason,
-            longest_part,
-        } => {
-            return Ok(ReadExtendedLine::BodyNotYetCompiled {
-                reason,
-                loaded: loaded(longest_part),
-            });
-        }
+        }));
     };
     let placement = match offset {
-        Offset::MacroGroup => {
-            return Ok(ReadExtendedLine::NeverReports(loaded(longest_part)));
-        }
-        Offset::Placed(Placement::InExecutable {
+        Placement::InExecutable {
             anchor:
                 ExecutableAnchor::WholeSection {
                     section,
                     start_only_from_length: None,
                 },
             shift: 0,
-        }) if target == PORTABLE_EXECUTABLE_TARGET
+        } if target == PORTABLE_EXECUTABLE_TARGET
             && plain_bytes
             && !offset_field.contains(&b',') =>
         {
@@ -200,7 +207,7 @@ pub fn read_line<'a>(
                 shift: 0,
             }
         }
-        Offset::Placed(placement) => placement,
+        placement => placement,
     };
     Ok(ReadExtendedLine::Signature(ExtendedSignature {
         target,
@@ -251,8 +258,8 @@ pub fn read_offset(field: &[u8], target: u32) -> Result<Offset, MalformedExtende
         return position
             .strip_prefix(&[MACRO_MARK])
             .and_then(scanned_number)
-            .filter(|(group, _ignored_by_the_format)| *group < MACRO_GROUPS)
-            .map(|_| Offset::MacroGroup)
+            .and_then(|(group, _ignored_by_the_format)| macro_group(group))
+            .map(Offset::SeenByMacros)
             .ok_or(MalformedExtendedLine::OffsetMalformed);
     }
     if let Some(distance) = position.strip_prefix(BEFORE_END) {
@@ -348,20 +355,25 @@ mod tests {
 
     #[test]
     fn a_macro_group_is_below_32_whatever_follows_its_number() {
-        for (field, is_a_group) in [
-            (&b"$0$"[..], true),
-            (b"$31$", true),
-            (b"$1x$", true),
-            (b"$ +1$", true),
-            (b"$4294967327$", true),
-            (b"$32$", false),
-            (b"$-1$", false),
-            (b"$$", false),
-            (b"$x$", false),
+        for (field, group) in [
+            (&b"$0$"[..], Some(0)),
+            (b"$31$", Some(31)),
+            (b"$1x$", Some(1)),
+            (b"$ +1$", Some(1)),
+            (b"$1", Some(1)),
+            (b"$1$,5", Some(1)),
+            (b"$4294967327$", Some(31)),
+            (b"$32$", None),
+            (b"$-1$", None),
+            (b"$$", None),
+            (b"$x$", None),
+            (b"$1,5$", None),
         ] {
             assert_eq!(
-                read_offset(field, GENERIC_TARGET) == Ok(Offset::MacroGroup),
-                is_a_group,
+                read_offset(field, GENERIC_TARGET).ok(),
+                group
+                    .and_then(MacroGroup::numbered)
+                    .map(Offset::SeenByMacros),
                 "{}",
                 field.escape_ascii()
             );
