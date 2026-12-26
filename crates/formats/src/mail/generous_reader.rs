@@ -155,6 +155,7 @@ enum After {
     Text,
     AClosingDelimiter,
     AnUndeclaredDelimiter,
+    FieldsRightBelowAnUndeclaredDelimiter,
     AnUncertainDelimiter,
 }
 
@@ -551,8 +552,8 @@ impl<'o> GenerousReader<'o> {
         {
             return self.part_behind(delimiter, line, context);
         }
-        if let Some(delimiter) = UndeclaredDelimiter::on(line, self.previous_ends) {
-            self.undeclared = Some(delimiter);
+        if line.text.starts_with(b"--") {
+            self.undeclared = UndeclaredDelimiter::on(line, self.previous_ends);
         }
         if self.first_line != FirstLine::OfAMessage && line.text.starts_with(MAILBOX_SEPARATOR) {
             let in_headers = matches!(self.at, At::Start | At::Headers(_));
@@ -595,6 +596,20 @@ impl<'o> GenerousReader<'o> {
         });
         self.at = At::Content(holds);
         self.written.a_body_starts_at(from);
+    }
+
+    fn goes_on_the_header_below_a_delimiter(&self, after: After, line: &RawLine) -> bool {
+        match after {
+            After::FieldsRightBelowAnUndeclaredDelimiter => may_stand_in_a_header(&line.text),
+            After::AnUndeclaredDelimiter => {
+                is_a_header(&line.text)
+                    && self
+                        .undeclared
+                        .as_ref()
+                        .is_some_and(|delimiter| delimiter.ends == line.start)
+            }
+            After::Text | After::AClosingDelimiter | After::AnUncertainDelimiter => false,
+        }
     }
 
     const fn goes_on_as_data_past_any_text(&self) -> bool {
@@ -749,11 +764,18 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let blank = line.text.trim_ascii().is_empty();
-        if after != After::Text && is_a_content_header(&line.text) && self.is_mail == IsMail::Shown
+        let is_below_an_undeclared_delimiter = matches!(
+            after,
+            After::AnUndeclaredDelimiter | After::FieldsRightBelowAnUndeclaredDelimiter
+        );
+        let is_in_a_stated_section = is_below_an_undeclared_delimiter
+            && self.sections.how_many_are_open() > 0
+            && !self.is_decoded_around();
+        if after != After::Text
+            && is_a_content_header(&line.text)
+            && (is_in_a_stated_section || self.is_mail == IsMail::Shown)
         {
-            if after == After::AnUndeclaredDelimiter
-                && let Some(delimiter) = self.undeclared.take()
-            {
+            if is_below_an_undeclared_delimiter && let Some(delimiter) = self.undeclared.take() {
                 self.at = At::OutsideEveryPart { after, encoded };
                 return self.part_behind(delimiter, line, context);
             }
@@ -781,10 +803,12 @@ impl<'o> GenerousReader<'o> {
         }
         self.at = At::OutsideEveryPart {
             encoded,
-            after: if blank {
-                after
-            } else if line.text.starts_with(b"--") {
+            after: if line.text.starts_with(b"--") {
                 After::AnUndeclaredDelimiter
+            } else if blank && after != After::FieldsRightBelowAnUndeclaredDelimiter {
+                after
+            } else if self.goes_on_the_header_below_a_delimiter(after, line) {
+                After::FieldsRightBelowAnUndeclaredDelimiter
             } else {
                 After::Text
             },
@@ -1548,6 +1572,11 @@ impl<'o> GenerousReader<'o> {
         }
         Ok(())
     }
+}
+
+fn may_stand_in_a_header(line: &[u8]) -> bool {
+    let is_blank = line.trim_ascii().is_empty();
+    !is_blank && matches!(line.first(), Some(b' ' | b'\t')) || is_a_header(line)
 }
 
 impl UndeclaredDelimiter {

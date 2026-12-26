@@ -23,6 +23,7 @@ const ENCODINGS: [&str; 5] = [
     "x-binhex",
 ];
 const A_PART: &str = "X-Id: 1\nContent-Type: multipart/x; boundary=b\n\n--b\n\nsome words\n";
+const A_SECTION: &str = "X-Id: 1\nContent-Type: multipart/x; boundary=other\n\n";
 const NO_FIELD: &[u8] = b"no field\n";
 
 fn measured(image: &Path, input: &Path, into: &Path) -> (u64, u64) {
@@ -96,6 +97,36 @@ fn texts_that_state_encodings_again_and_again() -> Vec<(String, String)> {
             ),
         ]);
     }
+    for boundary in ["", "a", "a\""] {
+        repeated.push((
+            format!("one header repeating the boundary {boundary:?}"),
+            "X-Id: 1\nContent-Type: multipart/x;",
+            format!(" boundary=\"{boundary}\""),
+        ));
+    }
+    for below in [
+        "",
+        "X-Id: 1\n",
+        "Content-Type: a/b\n",
+        "Content-Type: a/b\n\nwords\n",
+    ] {
+        repeated.push((
+            format!("delimiters stated by no header above {below:?}"),
+            A_SECTION,
+            format!("--a\n{below}"),
+        ));
+    }
+    let delimiters = (0..STATED_LENGTH / 32).fold(String::new(), |mut lines, number| {
+        lines.push_str("--");
+        lines.push_str(&number.to_string());
+        lines.push_str("\nContent-Type: a/b\n\nwords\n");
+        lines
+    });
+    repeated.push((
+        "delimiters that all differ".to_owned(),
+        A_SECTION,
+        delimiters,
+    ));
     repeated
         .into_iter()
         .map(|(name, before, unit)| {

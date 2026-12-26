@@ -2254,42 +2254,82 @@ fn a_file_known_as_mail_by_its_header_is_named_only_once_something_is_found_in_i
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+const BOUNDARIES_READERS_CUT_THEIR_OWN_WAY: [(&str, &str); 23] = [
+    ("; boundary=@\"", "@"),
+    ("; boundary=@\\", "@"),
+    ("; boundary=@,", "@"),
+    ("; boundary=@\u{b}", "@"),
+    ("; boundary=@\u{1f}", "@"),
+    ("; boundary=@\u{a0}", "@"),
+    ("; boundary='@'", "@"),
+    ("; boundary=''@", "@"),
+    ("; boundary=<@>", "@"),
+    ("; boundary=\"<@>\"", "@"),
+    ("; boundary=\"@\u{b}\"", "@"),
+    ("; boundary=\"\u{b}@\u{b}\"", "\u{b}@"),
+    ("; boundary=\"@\\cd\"", "@\\cd"),
+    ("; boundary=\"@\\cd\"", "@cd"),
+    ("; boundary=\"@", "\"@"),
+    ("; boundary=ab=@", "ab"),
+    ("; boundary=ab[@", "ab"),
+    ("; boundary*0=@\"", "@"),
+    ("; boundary*0=\"@ \"", "@"),
+    ("; boundary*=us-ascii''\"@\"", "@"),
+    ("; boundary*0=@=1", "@"),
+    ("; boundary=----", "--"),
+    ("", "@"),
+];
+
 #[test]
-fn a_boundary_is_used_as_each_mail_reader_cuts_it() {
+fn a_part_is_found_behind_a_delimiter_whatever_a_reader_takes_for_the_boundary() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
     let mut wrong = Vec::new();
     for boundary in ["ab", "----=_Part_1", "=_ab"] {
-        for (stated, delimits) in [
-            ("@\"", "@"),
-            ("@\\", "@"),
-            ("@,", "@"),
-            ("ab=@", "ab"),
-            ("ab[@", "ab"),
-            ("@\u{b}", "@"),
-            ("@\u{1f}", "@"),
-            ("@\u{a0}", "@"),
-            ("'@'", "@"),
-            ("\"@\u{b}\"", "@"),
-            ("\"@\\cd\"", "@\\cd"),
-            ("\"@\\cd\"", "@cd"),
-            ("\"@", "\"@"),
-        ] {
+        for (stated, delimits) in BOUNDARIES_READERS_CUT_THEIR_OWN_WAY {
             let stated = stated.replace('@', boundary);
             let delimits = delimits.replace('@', boundary);
             for first in ["X-Odd: 1", "From: a@b.test"] {
-                let message = format!(
-                    "{first}\nContent-Type: multipart/mixed; boundary={stated}\n\n--{delimits}\n\
-Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
-                );
-                let found = found_in(&image, message.as_bytes());
-                if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
-                    wrong.push(format!("{found:?}: {message:?}"));
+                for fields in ["", "X-Id: 1\n", "X-Id: 1\n goes on\nContent-Type: a/b\n"] {
+                    let message = format!(
+                        "{first}\nContent-Type: multipart/mixed{stated}\n\n--{delimits}\n\
+{fields}Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
+                    );
+                    let found = found_in(&image, message.as_bytes());
+                    if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                        wrong.push(format!("{found:?}: {message:?}"));
+                    }
                 }
             }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_text_that_quotes_mail_between_dashes_is_clean() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    for text in [
+        "--ab\nContent-Type: text/plain\n\nsome words\n--ab--\n",
+        "--ab\nContent-Transfer-Encoding: base64\n\nsome words of a text\n--ab--\n",
+        "--ab\nNote: the field below names an encoding\n\
+Content-Transfer-Encoding: base64 is one\n\nsome words\n",
+        "-- \nContent-Type: multipart/mixed; boundary=cd\n\nsome words\n",
+        &format!(
+            "--- Below this line is a copy\nNote: words\n\n\
+Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n"
+        ),
+    ] {
+        for above in [
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=other\n\nsome words\n\n",
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=\"other\n\nsome words\n\n",
+            "some words\n\n",
+        ] {
+            let text = format!("{above}{text}");
+            assert_eq!(found_in(&image, text.as_bytes()), Found::Clean, "{text:?}");
+        }
+    }
 }
 
 #[test]
