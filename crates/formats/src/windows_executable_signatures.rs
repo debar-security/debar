@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
-use debar_matching::{ByteWork, EmbeddedCertificate, WorkMeter};
+use debar_matching::{ByteWork, CertificateWork, EmbeddedCertificate, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
@@ -316,15 +316,12 @@ impl HeldCertificates {
         object: &Object<'_>,
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
-        let compared = self
-            .held
-            .len()
-            .saturating_add(self.trust.rules.len())
-            .saturating_mul(HELD_CERTIFICATE_BYTES);
-        object.work().charge_bytes_within_the_budget(
-            ByteWork::Read,
-            u64::try_from(compared).unwrap_or(u64::MAX),
-        )?;
+        let pairs = self.held.len().saturating_add(self.trust.rules.len());
+        object
+            .work()
+            .charge_setup_within_the_budget(SetupWork::Certificate(CertificateWork::Compared {
+                pairs,
+            }))?;
         let Some(candidate) =
             HeldCertificate::of(certificate, object, at, &self.trust.rules, &object.work())?
         else {

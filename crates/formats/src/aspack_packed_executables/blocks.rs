@@ -1,4 +1,4 @@
-use debar_matching::WorkMeter;
+use debar_matching::{UnpackingStep, WorkMeter};
 
 use crate::aspack_packed_executables::codes::{Undecoded, found};
 use crate::aspack_packed_executables::decompressor::{
@@ -14,6 +14,7 @@ const LONGEST_BLOCK_LEFT_UNFIXED: u32 = 7;
 const CALLS: [u8; 2] = [0xe8, 0xe9];
 const POSITIONS_LEFT_AT_THE_END: u32 = 6;
 const FIXED_OPERAND_BYTES: u32 = 4;
+const WORDS_OF_A_DESCRIPTOR: u64 = 2;
 
 pub enum Walk {
     Ended,
@@ -68,6 +69,7 @@ pub fn walked(
         }
         at = at.saturating_add(u64::from(version.descriptor_bytes()));
         while version.skips_unsized_descriptors() && unsized_descriptor_at(image, at) {
+            found(image.taken(UnpackingStep::WordRead, WORDS_OF_A_DESCRIPTOR))?;
             at = at.saturating_add(u64::from(version.descriptor_bytes()));
         }
     }
@@ -133,7 +135,7 @@ fn calls_fixed_up(
     let end = length.checked_sub(POSITIONS_LEFT_AT_THE_END)?;
     let mut offset = 0u32;
     while offset < end {
-        image.charge(1)?;
+        image.taken(UnpackingStep::PlaceLookedAt, 1)?;
         let at = block_at.checked_add(usize::try_from(offset).ok()?)?;
         let operand_at = at.checked_add(1)?;
         if CALLS.contains(&image.byte(at)?) && image.byte(operand_at)? == image.byte(marker_at)? {
@@ -141,7 +143,6 @@ fn calls_fixed_up(
             for (step, byte) in (0usize..).zip(target.wrapping_sub(offset).to_le_bytes()) {
                 image.put(operand_at.checked_add(step)?, byte)?;
             }
-            image.charge(u64::from(FIXED_OPERAND_BYTES))?;
             offset = offset.checked_add(FIXED_OPERAND_BYTES)?;
         }
         offset = offset.checked_add(1)?;

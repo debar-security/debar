@@ -1,6 +1,8 @@
+use super::certificate_work::CertificateWork;
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
 use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
+use super::resource_work::ResourceWork;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_STEP_TO_THE_END_OF_BLOCK_CODE: u64 = 60;
@@ -148,6 +150,8 @@ pub enum SetupWork {
     LinkRulesRead {
         rules: u64,
     },
+    Certificate(CertificateWork),
+    Resource(ResourceWork),
     LinkChecked {
         bytes_cleaned: u64,
         expressions_tried: u64,
@@ -228,6 +232,8 @@ impl SetupWork {
                 .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
             Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
             Self::Lzfse(lzfse) => lzfse.instructions(),
+            Self::Certificate(certificate) => certificate.instructions(),
+            Self::Resource(resource) => resource.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),

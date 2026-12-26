@@ -1,8 +1,9 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 
 const WINDOW_BYTES: usize = 0x30;
 const MOST_JUMPS_IN_A_CALL: u32 = 100_000_000;
-const WINDOW_STEP_WORK: u64 = 16;
 const SHORT_JUMP: u8 = 0xeb;
 const ROTATES_LEFT_BY_AN_IMMEDIATE: u8 = 0xc0;
 const ROTATES_RIGHT_BY_THE_COUNTER: u8 = 0xc8;
@@ -26,7 +27,7 @@ pub fn decrypted_in_place(image: &mut WorkingImage<'_, '_>, call: &Call) -> Opti
             counter,
             &mut jumps_left,
         )?;
-        image.charge(ran.steps.saturating_mul(WINDOW_STEP_WORK))?;
+        image.taken(UnpackingStep::ProgramStepRun, ran.steps)?;
         image.put(at, ran.value)?;
         counter = counter.wrapping_sub(1);
     }

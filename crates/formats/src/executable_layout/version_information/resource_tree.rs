@@ -8,8 +8,6 @@ use crate::executable_layout::version_information::resource_pages::ResourcePages
 const VERSION_TYPE: u32 = 0x10;
 const SUBDIRECTORY: u32 = 0x8000_0000;
 const DIRECTORY_HEADER_BYTES: u64 = 16;
-const NAMED_ENTRIES_AT: u64 = 12;
-const ID_ENTRIES_AT: u64 = 14;
 const ENTRY_BYTES: u64 = 8;
 const ENTRY_BYTES_IN_A_SLICE: usize = 8;
 
@@ -128,6 +126,8 @@ impl Walk<'_, '_> {
             else {
                 return Ok(());
             };
+            self.pages
+                .charge_records(bytes.len().checked_div(ENTRY_BYTES_IN_A_SLICE).unwrap_or(0))?;
             for entry in entries_in(&bytes) {
                 if !entry.is_subdirectory() {
                     self.data_entries
@@ -147,16 +147,14 @@ impl Walk<'_, '_> {
         else {
             return Ok(None);
         };
-        if self.pages.bytes(at, DIRECTORY_HEADER_BYTES)?.is_none() {
-            return Ok(None);
-        }
-        let named = self.pages.u16_at(at.saturating_add(NAMED_ENTRIES_AT))?;
-        let ids = self.pages.u16_at(at.saturating_add(ID_ENTRIES_AT))?;
-        Ok(named.zip(ids).map(|(named, ids)| Directory {
-            first_entry_at: at.saturating_add(DIRECTORY_HEADER_BYTES),
-            named,
-            ids,
-        }))
+        Ok(self
+            .pages
+            .listed_in_a_directory(at)?
+            .map(|listed| Directory {
+                first_entry_at: at.saturating_add(DIRECTORY_HEADER_BYTES),
+                named: listed.named,
+                ids: listed.ids,
+            }))
     }
 
     fn readable_entries(&self, first: u64, listed: u32) -> u32 {
@@ -174,6 +172,7 @@ impl Walk<'_, '_> {
         if readable == 0 {
             return Ok(Vec::new());
         }
+        self.pages.charge_entries(u64::from(readable))?;
         let bytes = self
             .pages
             .bytes(first, u64::from(readable).saturating_mul(ENTRY_BYTES))?

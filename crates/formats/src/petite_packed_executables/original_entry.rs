@@ -86,7 +86,6 @@ fn imports_walked(
         let Some(list) = word_at(image, thunk) else {
             return Some(Walk::LeftTheImage);
         };
-        image.charge(u64::from(WORD_BYTES))?;
         if list == 0 {
             return Some(Walk::Ended(key));
         }
@@ -96,7 +95,6 @@ fn imports_walked(
             let Some(import) = word_at(image, entry) else {
                 return Some(Walk::LeftTheImage);
             };
-            image.charge(u64::from(WORD_BYTES))?;
             entry = entry.after(WORD_BYTES);
             if import == 0 {
                 break;

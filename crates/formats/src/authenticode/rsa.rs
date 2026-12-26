@@ -1,6 +1,7 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{CertificateWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use num_bigint::BigUint;
+use num_traits::{CheckedEuclid as _, CheckedMul as _};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::LONGEST_MODULUS;
@@ -11,8 +12,6 @@ const BLOCK_TYPE_ONE: u8 = 0x01;
 const PADDING: u8 = 0xff;
 const SEQUENCE: u8 = 0x30;
 const OCTET_STRING: u8 = 0x04;
-const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
-const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
 const SMALLEST_EXPONENT: u8 = 3;
 const LONGEST_EXPONENT: usize = 4;
 
@@ -62,14 +61,9 @@ pub fn signature_verifies(
     {
         return Ok(false);
     }
-    work.charge_bytes_within_the_budget(
-        ByteWork::Digested,
-        exponentiation_cost(modulus.len(), exponent.len()),
-    )?;
-    let recovered = BigUint::from_bytes_be(signature).modpow(
-        &BigUint::from_bytes_be(exponent),
-        &BigUint::from_bytes_be(modulus),
-    );
+    let Some(recovered) = raised_modulo(signature, exponent, modulus, work)? else {
+        return Ok(false);
+    };
     let recovered = if recovered.bits() == 0 {
         Vec::new()
     } else {
@@ -84,16 +78,38 @@ fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
         && exponent.len() <= LONGEST_EXPONENT
 }
 
-fn exponentiation_cost(modulus_bytes: usize, exponent_bytes: usize) -> u64 {
-    let modulus_bytes = u64::try_from(modulus_bytes).unwrap_or(u64::MAX);
-    let exponent_bits = u64::try_from(exponent_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(8);
-    exponent_bits
-        .saturating_mul(MODULAR_STEPS_PER_EXPONENT_BIT)
-        .saturating_mul(modulus_bytes)
-        .saturating_mul(modulus_bytes)
-        / MODULUS_BYTES_PER_DIGESTED_BYTE
+fn raised_modulo(
+    base: &[u8],
+    exponent: &[u8],
+    modulus: &[u8],
+    work: &WorkMeter,
+) -> Result<Option<BigUint>, InputError> {
+    let modulus_bytes = modulus.len();
+    let base = BigUint::from_bytes_be(base);
+    let exponent = BigUint::from_bytes_be(exponent);
+    let modulus = BigUint::from_bytes_be(modulus);
+    let multiplied = |power: &BigUint, by: &BigUint| -> Result<Option<BigUint>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::Certificate(
+            CertificateWork::MultipliedModulo { modulus_bytes },
+        ))?;
+        Ok(power
+            .checked_mul(by)
+            .and_then(|product| product.checked_rem_euclid(&modulus)))
+    };
+    let mut power = base.clone();
+    for bit in (0..exponent.bits().saturating_sub(1)).rev() {
+        let Some(squared) = multiplied(&power, &power)? else {
+            return Ok(None);
+        };
+        power = squared;
+        if exponent.bit(bit) {
+            let Some(raised) = multiplied(&power, &base)? else {
+                return Ok(None);
+            };
+            power = raised;
+        }
+    }
+    Ok(Some(power))
 }
 
 fn padded_payload(recovered: &[u8], key_length: usize) -> Option<&[u8]> {

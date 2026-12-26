@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use debar_matching::WorkMeter;
+use debar_matching::{DecodingWork, UnpackingStep, UnpackingSteps, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
@@ -25,6 +25,7 @@ pub struct WorkingImage<'w, 'o> {
     bytes: Vec<u8>,
     meter: &'w Object<'o>,
     uncharged: u64,
+    uncharged_steps: UnpackingSteps,
     stopped_by: Option<InputError>,
     charging_beyond_the_reference: bool,
     stopped_beyond_the_reference: bool,
@@ -36,6 +37,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             bytes: vec![0; length],
             meter,
             uncharged: 0,
+            uncharged_steps: UnpackingSteps::default(),
             stopped_by: None,
             charging_beyond_the_reference: false,
             stopped_beyond_the_reference: false,
@@ -44,7 +46,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
 
     pub fn put(&mut self, at: usize, byte: u8) -> Option<()> {
         *self.bytes.get_mut(at)? = byte;
-        self.charge(1)
+        self.taken(UnpackingStep::ByteStored, 1)
     }
 
     pub fn byte(&self, at: usize) -> Option<u8> {
@@ -59,6 +61,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         let mut copied = 0;
         while copied < length {
             let piece = length.saturating_sub(copied).min(COPIED_BETWEEN_CHARGES);
+            self.taken(UnpackingStep::CopyBegun, 1)?;
             self.charge(u64::try_from(piece).ok()?)?;
             let end = copied.checked_add(piece)?;
             if piece <= COPIED_ONE_BY_ONE
@@ -189,6 +192,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             } else {
                 moved
             };
+            self.taken(UnpackingStep::CopyBegun, 1)?;
             self.charge(u64::try_from(piece).ok()?)?;
             let source = from.checked_add(offset)?;
             self.bytes
@@ -204,7 +208,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         mut found_at: impl FnMut(&[u8], P) -> Option<T>,
     ) -> Searched<T> {
         for place in places {
-            if self.charge(1).is_none() {
+            if self.taken(UnpackingStep::PlaceLookedAt, 1).is_none() {
                 return Searched::WorkRanOut;
             }
             if let Some(found) = found_at(&self.bytes, place) {
@@ -245,6 +249,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         while at < steps_before {
             let region = self.bytes.get_mut(start..end)?;
             let next = step(region, at).max(at.checked_add(1)?).min(length);
+            self.taken(UnpackingStep::PlaceLookedAt, 1)?;
             self.charge(u64::try_from(next.checked_sub(at)?).ok()?)?;
             at = next;
         }
@@ -272,6 +277,18 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             let end = at.checked_add(piece.len())?;
             self.bytes.get_mut(at..end)?.copy_from_slice(piece);
             at = end;
+        }
+        Some(())
+    }
+
+    #[inline]
+    pub fn taken(&mut self, step: UnpackingStep, times: u64) -> Option<()> {
+        if self.stopped_by.is_some() {
+            return None;
+        }
+        self.uncharged_steps.take(step, times);
+        if self.uncharged_steps.are_due() {
+            self.charge_what_is_due()?;
         }
         Some(())
     }
@@ -364,8 +381,13 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
     }
 
     fn charge_what_is_due(&mut self) -> Option<()> {
-        let due = usize::try_from(std::mem::take(&mut self.uncharged)).unwrap_or(usize::MAX);
-        match self.meter.charge_decoded(due) {
+        let bytes = usize::try_from(std::mem::take(&mut self.uncharged)).unwrap_or(usize::MAX);
+        let steps = DecodingWork::Unpacked(std::mem::take(&mut self.uncharged_steps));
+        let charged = self
+            .meter
+            .charge_decoded(bytes)
+            .and_then(|()| self.meter.work().charge_decoding_within_the_budget(steps));
+        match charged {
             Ok(()) => Some(()),
             Err(error) => self.stopped(error),
         }

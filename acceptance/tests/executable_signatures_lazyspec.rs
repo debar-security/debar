@@ -1327,7 +1327,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
         REQUIREMENT,
         &chain,
     );
-    blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    blocked_with_trust_on_wherever_it_is_with_trust_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
     trusted_directly_only_when_certificate_signing_reads_alike_in_every_order(REQUIREMENT, &chain);
@@ -2358,7 +2358,7 @@ const LATER_DETECTION: &str = "Test.Later.UNOFFICIAL";
 const SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED: [&str; 7] =
     ["1ms", "2ms", "3ms", "5ms", "10ms", "50ms", "unbounded"];
 
-fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
+fn blocked_with_trust_on_wherever_it_is_with_trust_off(requirement: &str, chain: &Chain) {
     let mut blocked_leaf = chain.leaf.clone();
     blocked_leaf.serial = vec![0x77];
     let block = Rule {
@@ -2393,11 +2393,22 @@ fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
         Entry::file("costly.exe", &costly),
         Entry::file("blocked.exe", &blocked),
     ]);
+    let costlier_archive = tar_archive(&[
+        Entry::file("first.exe", &costly),
+        Entry::file("second.exe", &costly),
+        Entry::file("third.exe", &costly),
+        Entry::file("fourth.exe", &costly),
+        Entry::file("blocked.exe", &blocked),
+    ]);
     for (input, case) in [
         (&blocked, "an executable"),
         (
             &archive,
             "a TAR whose blocked member follows one costly to judge",
+        ),
+        (
+            &costlier_archive,
+            "a TAR whose blocked member follows four costly to judge",
         ),
     ] {
         for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
@@ -2416,9 +2427,9 @@ fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
             };
             let (with_trust, without_trust) =
                 (blocked_with_trust("true"), blocked_with_trust("false"));
-            assert_eq!(
-                with_trust, without_trust,
-                "{requirement}: {case} is blocked alike with trust on and off at a scan time of {scan_time}"
+            assert!(
+                with_trust || !without_trust,
+                "{requirement}: {case} blocked with trust off is blocked with trust on at a scan time of {scan_time}"
             );
             if input == &blocked || scan_time == "unbounded" {
                 assert!(

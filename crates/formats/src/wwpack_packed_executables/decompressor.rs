@@ -19,6 +19,7 @@ pub fn decoded(image: &mut WorkingImage<'_, '_>, input: &[u8], start: usize) -> 
     let mut bits = StreamBits::new(input)?;
     let mut at = start;
     loop {
+        bits.charged_to(image)?;
         if bits.bit()? == 0 {
             let byte = bits.literal()?;
             image.put(at, byte)?;
