@@ -27,6 +27,7 @@ pub struct ExaminedBytes {
 pub struct Kept {
     pub parts_chained: u64,
     pub part_ends_weighed: u64,
+    pub ranges_of_part_ends: u64,
     pub places_moved: u64,
     pub waits: u64,
 }
@@ -35,6 +36,7 @@ pub struct Kept {
 struct UnpaidKept {
     parts_chained: Cell<u64>,
     part_ends_weighed: Cell<u64>,
+    ranges_of_part_ends: Cell<u64>,
     places_moved: Cell<u64>,
     waits: Cell<u64>,
 }
@@ -44,6 +46,7 @@ impl UnpaidKept {
         Kept {
             parts_chained: self.parts_chained.take(),
             part_ends_weighed: self.part_ends_weighed.take(),
+            ranges_of_part_ends: self.ranges_of_part_ends.take(),
             places_moved: self.places_moved.take(),
             waits: self.waits.take(),
         }
@@ -107,6 +110,11 @@ impl ExaminedBytes {
     #[inline]
     pub fn part_ends_weighed(&self, ends: usize) {
         add(&self.unpaid_kept.part_ends_weighed, as_count(ends));
+    }
+
+    #[inline]
+    pub fn ranges_of_part_ends(&self, ranges: usize) {
+        add(&self.unpaid_kept.ranges_of_part_ends, as_count(ranges));
     }
 
     #[inline]
@@ -643,6 +651,7 @@ fn each_possible_start(
 
 const BYTES_A_COMPARISON_STARTS_FOR: usize = 5;
 const BYTES_A_STEP_STARTS_FOR: usize = 18;
+const BYTES_AN_ALTERNATIVE_STARTS_FOR: usize = 9;
 const BYTES_PER_WORD: usize = 8;
 const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
@@ -793,8 +802,14 @@ fn apply_step(
         }
         StepView::Choice(alternatives) => {
             let mut next = Vec::new();
+            let more_ranges = positions.ranges().skip(1).count();
             for alternative in alternatives.iter() {
-                if !bytes.examined.verified() {
+                if !bytes.examined.verified()
+                    || more_ranges > 0
+                        && !bytes
+                            .examined
+                            .compared(more_ranges.saturating_mul(BYTES_AN_ALTERNATIVE_STARTS_FOR))
+                {
                     break;
                 }
                 next.extend(run_ends(alternative?, bytes, positions)?.ranges().cloned());

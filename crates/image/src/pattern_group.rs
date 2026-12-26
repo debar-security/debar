@@ -763,24 +763,29 @@ fn part_ends_in_reach(signature: &PendingPatternSignature, placement: &Placement
             } else {
                 1
             };
-            let farthest_successor_anchor = match successor.anchor {
-                Anchor::Long { displacement, .. } | Anchor::Short { displacement, .. } => {
-                    displacement.farthest
-                }
-                Anchor::Everywhere => 0,
-            };
+            let reach_of_ends_not_replaced = u64::from(successor.gap_before)
+                .saturating_add(farthest_start_before_the_anchor(successor));
+            let reach_of_ends_just_found = farthest_start_before_the_anchor(segment);
             [
-                successor.gap_before,
-                farthest_successor_anchor,
-                segment.longest,
+                reach_of_ends_not_replaced.max(reach_of_ends_just_found),
+                starts_weighed_together,
+                u64::from(segment.longest),
             ]
             .into_iter()
-            .map(u64::from)
-            .fold(starts_weighed_together, u64::saturating_add)
+            .fold(0, u64::saturating_add)
             .div_ceil(BYTES_FROM_ONE_RANGE_OF_ENDS_TO_THE_NEXT)
             .saturating_add(1)
         })
         .fold(0, u64::saturating_add)
+}
+
+fn farthest_start_before_the_anchor(segment: &Segment) -> u64 {
+    match segment.anchor {
+        Anchor::Long { displacement, .. } | Anchor::Short { displacement, .. } => {
+            u64::from(displacement.farthest)
+        }
+        Anchor::Everywhere => 0,
+    }
 }
 
 pub(crate) fn placed_by_offset(placement: Placement, segment_index: u32) -> bool {

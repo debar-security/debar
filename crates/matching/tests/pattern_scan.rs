@@ -1196,6 +1196,180 @@ fn chains_of_random_parts_are_found_as_a_naive_matcher_finds_them() {
     assert!(found_in_all > 1_000, "{found_in_all}");
 }
 
+fn cut_from_a_repeated_unit(random: &mut Random, unit: &[u8], longest: u64) -> Vec<MaskedByte> {
+    let length = 1 + random.below(longest);
+    let from = random.below(unit.len() as u64);
+    (from..from + length)
+        .map(|at| MaskedByte::exactly(unit[(at % unit.len() as u64) as usize]))
+        .collect()
+}
+
+fn alternatives_cut_from_a_repeated_unit(random: &mut Random, unit: &[u8]) -> PatternElement {
+    let longest = [3, 12, 40][random.below(3) as usize];
+    let count = 2 + random.below(5);
+    PatternElement::Choice(
+        (0..count)
+            .map(|_| cut_from_a_repeated_unit(random, unit, longest))
+            .collect(),
+    )
+}
+
+fn part_cut_from_a_repeated_unit(random: &mut Random, unit: &[u8]) -> Vec<PatternElement> {
+    let mut elements = Vec::new();
+    let mut run = cut_from_a_repeated_unit(random, unit, 4);
+    run.push(MaskedByte::exactly(unit[0]));
+    let beside = |random: &mut Random, side| {
+        PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte: MaskedByte::exactly(unit[random.below(unit.len() as u64) as usize]),
+            nearest: random.below(2) as u32,
+            farthest: 2 + random.below(8) as u32,
+        })
+    };
+    if random.below(5) == 0 {
+        elements.push(beside(random, Side::Before));
+    }
+    if random.below(2) == 0 {
+        elements.push(alternatives_cut_from_a_repeated_unit(random, unit));
+    }
+    elements.extend(run.into_iter().map(PatternElement::Byte));
+    if random.below(2) == 0 {
+        elements.push(alternatives_cut_from_a_repeated_unit(random, unit));
+    }
+    if random.below(5) == 0 {
+        elements.push(beside(random, Side::After));
+    }
+    elements
+}
+
+fn positions_after(
+    element: &PatternElement,
+    object: &[u8],
+    positions: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    match element {
+        PatternElement::Byte(byte) => positions
+            .iter()
+            .filter(|at| object.get(**at).is_some_and(|found| byte.accepts(*found)))
+            .map(|at| at + 1)
+            .collect(),
+        PatternElement::Choice(strings) => positions
+            .iter()
+            .flat_map(|at| {
+                strings
+                    .iter()
+                    .filter(|string| {
+                        object.get(*at..*at + string.len()).is_some_and(|found| {
+                            found
+                                .iter()
+                                .zip(*string)
+                                .all(|(byte, test)| test.accepts(*byte))
+                        })
+                    })
+                    .map(move |string| at + string.len())
+            })
+            .collect(),
+        PatternElement::ByteBeside(beside) => positions
+            .iter()
+            .copied()
+            .filter(|at| {
+                (beside.nearest as usize..=beside.farthest as usize).any(|between| {
+                    let tested = match beside.side {
+                        Side::Before => at.checked_sub(between + 1),
+                        Side::After => Some(at + between),
+                    };
+                    tested
+                        .and_then(|tested| object.get(tested))
+                        .is_some_and(|byte| beside.byte.accepts(*byte))
+                })
+            })
+            .collect(),
+        PatternElement::PartBreak { minimum, maximum } => {
+            let mut starts = BTreeSet::new();
+            for end in positions {
+                let last = maximum.map_or(object.len(), |maximum| end + maximum as usize);
+                starts.extend(end + *minimum as usize..=last.min(object.len()));
+            }
+            starts
+        }
+        _ => BTreeSet::new(),
+    }
+}
+
+#[test]
+fn parts_of_many_lengths_in_a_repeated_text_stay_within_the_ends_their_image_counts() {
+    let mut random = Random(0x7167_4771);
+    let mut found_in_all = 0;
+    for round in 0..4_000 {
+        let unit: &[u8] =
+            [&b"\x81\x82"[..], b"\x81\x82\x91", b"\x81\x81\x82"][random.below(3) as usize];
+        let mut elements = part_cut_from_a_repeated_unit(&mut random, unit);
+        for _ in 0..=random.below(3) {
+            let minimum = [0, 1, 5, 100][random.below(4) as usize];
+            elements.push(PatternElement::PartBreak {
+                minimum,
+                maximum: Some(minimum + [1, 2, 3, 50][random.below(4) as usize]),
+            });
+            elements.extend(part_cut_from_a_repeated_unit(&mut random, unit));
+        }
+        let end_marker = random.below(2) == 0;
+        if end_marker {
+            elements.push(PatternElement::Byte(MaskedByte::exactly(0x99)));
+        }
+        let long = random.below(40) == 0;
+        let placement = match random.below(3) {
+            0 => Placement::FromStart {
+                distance: random.below(9) as u32,
+                shift: if long { 4_200 } else { 300 },
+            },
+            _ => Placement::Anywhere,
+        };
+        let length = if long { 9_000 } else { 500 };
+        let mut object: Vec<u8> = unit.iter().copied().cycle().take(length).collect();
+        for _ in 0..random.below(4) {
+            let at = random.below(object.len() as u64) as usize;
+            object[at] = [0x81, 0x82, 0x99][random.below(3) as usize];
+        }
+        if end_marker {
+            object.push(0x99);
+        }
+        let starts = match placement {
+            Placement::FromStart { distance, shift } => {
+                (distance as usize..=(distance + shift) as usize).collect()
+            }
+            _ => (0..object.len()).collect(),
+        };
+        let expected = !elements
+            .iter()
+            .fold(starts, |positions, element| {
+                positions_after(element, &object, &positions)
+            })
+            .is_empty();
+        found_in_all += usize::from(expected);
+        let model = Model {
+            names: vec!["Test.Repeated".to_owned()],
+            patterns: vec![Pattern {
+                before: None,
+                elements,
+                after: None,
+            }],
+            placements: vec![placement],
+        };
+        let image = model.image();
+        let image = Image::open(&image).unwrap();
+        for chunks in [&[usize::MAX][..], &[97, 13][..]] {
+            assert_eq!(
+                !engine_detections(&image, &object, chunks, true).is_empty(),
+                expected,
+                "round {round}, chunks {chunks:?}, {:?} {:?}",
+                model.placements,
+                model.patterns
+            );
+        }
+    }
+    assert!((300..3_600).contains(&found_in_all), "{found_in_all}");
+}
+
 #[test]
 fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_anchor_order() {
     let in_anchor_order = MatchingBounds {

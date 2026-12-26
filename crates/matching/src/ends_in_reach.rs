@@ -160,3 +160,116 @@ pub struct StartsAfter {
     pub starts: PositionSet,
     pub weighed: usize,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0.checked_rem(bound).unwrap_or(0)
+        }
+    }
+
+    fn positions(set: &PositionSet) -> BTreeSet<u64> {
+        set.ranges().cloned().flatten().collect()
+    }
+
+    fn held_ranges(ends: &EndsInReach) -> Vec<Range<u64>> {
+        ends.earlier.iter().chain(&ends.latest).cloned().collect()
+    }
+
+    fn assert_the_ends_answer_as_a_plain_set(
+        held: &EndsInReach,
+        plain: &BTreeSet<u64>,
+        gap: PartGap,
+        first: u64,
+    ) {
+        let last = first.saturating_add(40);
+        let after = held.starts_after(gap, first, last);
+        let expected: BTreeSet<u64> = (first..=last)
+            .filter(|start| plain.iter().any(|end| gap.admits(*end, *start)))
+            .collect();
+        assert_eq!(
+            positions(&after.starts),
+            expected,
+            "{held:?} {gap:?} from {first}"
+        );
+        for start in first..=last {
+            assert_eq!(
+                held.latest_admitting(gap, start),
+                plain
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|end| gap.admits(*end, start)),
+                "{held:?} {gap:?} at {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn ends_held_answer_every_later_start_as_a_plain_set_of_every_end_does() {
+        let mut random = Random(0x00e7_d501);
+        for _ in 0..3_000 {
+            let least = random.below(30);
+            let gap = PartGap {
+                least,
+                most: Some(least + random.below(12)),
+            };
+            let mut held = EndsInReach::default();
+            let mut plain = BTreeSet::new();
+            let mut line = 0;
+            for _ in 0..30 {
+                line += random.below(6);
+                held.forget_what_a_later_end_replaces(gap, line);
+                assert!(
+                    held_ranges(&held)
+                        .iter()
+                        .skip(1)
+                        .all(|ends| gap.first_start_after(ends.start) > line)
+                );
+                let mut ends = PositionSet::default();
+                let mut from = line + random.below(8);
+                for _ in 0..=random.below(3) {
+                    let until = from + 1 + random.below(4);
+                    ends.add(from..until);
+                    from = until + 1 + random.below(5);
+                }
+                let before: BTreeSet<u64> = held_ranges(&held).into_iter().flatten().collect();
+                let added = held.add(&ends);
+                let ends = positions(&ends);
+                assert_eq!(
+                    positions(&added.new),
+                    ends.difference(&before).copied().collect()
+                );
+                assert!(
+                    held_ranges(&held).is_sorted_by(|earlier, later| earlier.end < later.start)
+                );
+                plain.extend(ends);
+                assert_the_ends_answer_as_a_plain_set(&held, &plain, gap, line + random.below(3));
+            }
+        }
+    }
+
+    #[test]
+    fn every_range_a_search_goes_through_is_counted_as_weighed() {
+        let gap = PartGap {
+            least: 0,
+            most: Some(1_000),
+        };
+        let mut held = EndsInReach::default();
+        for end in 0..50 {
+            held.add(&PositionSet::holding(end * 2));
+        }
+        assert_eq!(held.starts_after(gap, 10, 98).weighed, 45);
+        assert_eq!(held.starts_after(gap, 98, 98).weighed, 1);
+    }
+}

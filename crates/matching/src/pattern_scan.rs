@@ -4030,6 +4030,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Err(GroupMalformed::HeldPastItsHeader.into());
         }
         self.examined.part_ends_weighed(added.places_moved);
+        self.examined
+            .ranges_of_part_ends(ends.ranges().skip(1).count());
         Ok(Remembered {
             new: added.new,
             slot: None,

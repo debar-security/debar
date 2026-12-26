@@ -10,6 +10,7 @@ const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
+const INSTRUCTIONS_FOR_A_RANGE_OF_PART_ENDS_HELD: u64 = 200;
 const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
 const INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER: u64 = 80;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
@@ -84,12 +85,16 @@ impl Kept {
         let Self {
             parts_chained,
             part_ends_weighed,
+            ranges_of_part_ends,
             places_moved,
             waits,
         } = self;
         parts_chained
             .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
             .saturating_add(part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED))
+            .saturating_add(
+                ranges_of_part_ends.saturating_mul(INSTRUCTIONS_FOR_A_RANGE_OF_PART_ENDS_HELD),
+            )
             .saturating_add(places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER))
             .saturating_add(waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING))
     }
