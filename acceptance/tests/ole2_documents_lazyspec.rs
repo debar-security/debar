@@ -555,10 +555,26 @@ fn a_condition_on_what_holds_a_match_finds_the_ole2_document_around_its_macro_te
                 ],
             ),
         ] {
-            let mut names: Vec<String> = objects(&directory, &compiled.image, &file, &[])
-                .iter()
-                .flat_map(detections)
+            let found = objects(&directory, &compiled.image, &file, &[]);
+            let matched = run(Command::new(&release_binaries().unwrap().debar)
+                .arg("matched-content")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(directory.join("input")))
+            .unwrap();
+            let reported_on: std::collections::BTreeSet<String> = std::str::from_utf8(&matched)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["sight"] == "alert")
+                .map(|line| line["within"].to_string())
                 .collect();
+            assert_eq!(
+                reported_on,
+                ["\"Ole2\"".to_owned()].into(),
+                "{REQUIREMENT}: detections are reported on the document"
+            );
+            let mut names: Vec<String> = found.iter().flat_map(detections).collect();
             names.sort();
             names.dedup();
             assert_eq!(names, expected, "{REQUIREMENT}");
