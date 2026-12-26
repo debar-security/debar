@@ -96,6 +96,8 @@ const fn content(what: &'static str) -> KindLeftUnopened {
     }
 }
 
+const SYMBIAN: Option<KindLeftUnopened> = Some(content("sis-file"));
+const INSTALL_SHIELD: Option<KindLeftUnopened> = Some(content("installshield-installer"));
 const COMPRESSED_FLASH_FILE: KindLeftUnopened = KindLeftUnopened {
     only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
     ..content("compressed-flash-file")
@@ -107,6 +109,11 @@ const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftU
         ..content(what)
     }
 }
+
+const ARJ_ARCHIVE_IN_A_PROGRAM: KindLeftUnopened = content_shown_by(
+    "arj-archive",
+    Structure::StandsUnopened(ObjectKind::ArjSelfExtracting),
+);
 
 pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnopened> {
     match kind {
@@ -164,10 +171,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(content_shown_by(
-            "arj-archive",
-            Structure::StandsUnopened(kind),
-        )),
+        ObjectKind::ArjSelfExtracting => Some(ARJ_ARCHIVE_IN_A_PROGRAM),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -177,7 +181,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
-        ObjectKind::SymbianInstaller => Some(content("sis-file")),
+        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageFoundByDebarAlone => SYMBIAN,
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
         ObjectKind::AppleDiskImage => Some(content("dmg-image")),
@@ -191,7 +195,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
-        ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
+        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => INSTALL_SHIELD,
         ObjectKind::XmlWord => Some(content("word-2003-xml-document")),
         ObjectKind::XmlSpreadsheet => Some(content("excel-2003-xml-document")),
         ObjectKind::XmlDataPackage => Some(content("xdp-package")),
@@ -250,7 +254,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
-        ObjectKind::SymbianInstaller | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
+        ObjectKind::SymbianInstaller
+        | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
         ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
         ObjectKind::AppleDiskImage => Some(EngineFeature::ArchiveDmg),
@@ -260,7 +266,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MasterBootRecord => Some(EngineFeature::ArchiveMbr),
         ObjectKind::NullsoftInstaller => Some(EngineFeature::ArchiveNsis),
         ObjectKind::AutoIt => Some(EngineFeature::ArchiveAutoIt),
-        ObjectKind::InstallShieldMsi => Some(EngineFeature::ArchiveInstallShield),
+        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => {
+            Some(EngineFeature::ArchiveInstallShield)
+        }
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
         ObjectKind::Uuencoded | ObjectKind::UuencodedDataInAText => {
@@ -356,7 +364,6 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
 
 pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
     match format {
-        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
         UnopenedFormat::OneNote => not_built("onenote-document"),
         UnopenedFormat::Lha => not_built("lha-archive"),
         UnopenedFormat::AppleDiskImage => not_built("dmg-image"),

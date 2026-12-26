@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 
-pub const CHECKPOINT_SPACING: usize = 4096;
+use debar_matching::DecodingWork;
+
+pub const CHECKPOINT_SPACING: usize = 1024;
 pub const X86_BRANCH_BYTES: usize = 5;
 const THUMB_BRANCH_BYTES: usize = 4;
 const THUMB_HALFWORD_BYTES: usize = 2;
@@ -18,6 +20,11 @@ const THUMB_SECOND_HALF: u8 = 0xF8;
 const THUMB_ADDRESS_BITS: u8 = 0x07;
 const RESUME_SHIFT: u8 = 3;
 const SEARCHED_TOGETHER: usize = 32;
+const HALFWORDS_SEARCHED_TOGETHER_BYTES: usize = 8;
+const LOWEST_BIT_OF_EACH: u64 = 0x0001_0001_0001_0001;
+const HIGHEST_BIT_OF_EACH: u64 = 0x8000_8000_8000_8000;
+const THUMB_HIGH_BITS_OF_EACH: u64 = 0xF800_F800_F800_F800;
+const THUMB_FIRST_HALF_IN_EACH: u64 = 0xF000_F000_F000_F000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequentialBranches {
@@ -35,6 +42,11 @@ pub struct SequentialConversion {
 pub struct ScanState {
     at: u64,
     recent_branches: u8,
+}
+
+struct Scanned {
+    to: ScanState,
+    steps: u64,
 }
 
 #[derive(Debug)]
@@ -74,14 +86,14 @@ impl BranchCheckpoints {
         }
     }
 
-    pub fn observe(&mut self, settled: &[u8]) {
+    pub fn observe(&mut self, settled: &[u8]) -> DecodingWork {
         self.unscanned.extend_from_slice(settled);
         let unscanned_at = self.next.at;
         let mut boundaries = Boundaries {
             next: self.boundary_after_the_last_checkpoint(),
             crossed: Vec::new(),
         };
-        let next = scan(
+        let Scanned { to: next, steps } = scan(
             &mut self.unscanned,
             unscanned_at,
             self.conversion,
@@ -95,6 +107,7 @@ impl BranchCheckpoints {
         let scanned = usize::try_from(next.at.saturating_sub(unscanned_at)).unwrap_or(usize::MAX);
         self.unscanned.drain(..scanned.min(self.unscanned.len()));
         self.next = next;
+        work_to_scan(settled.len(), steps)
     }
 
     pub fn resume_point_before(&self, position: u64) -> Option<ScanState> {
@@ -114,12 +127,12 @@ impl BranchCheckpoints {
         self.checkpoint(index.checked_sub(1)?)
     }
 
-    pub fn convert_back(&self, from: ScanState, bytes: &mut [u8]) {
+    pub fn convert_back(&self, from: ScanState, bytes: &mut [u8]) -> DecodingWork {
         let mut no_boundaries = Boundaries {
             next: u64::MAX,
             crossed: Vec::new(),
         };
-        scan(
+        let scanned = scan(
             bytes,
             from.at,
             self.conversion,
@@ -127,6 +140,7 @@ impl BranchCheckpoints {
             Writing::Yes,
             &mut no_boundaries,
         );
+        work_to_scan(bytes.len(), scanned.steps)
     }
 
     fn boundary_after_the_last_checkpoint(&self) -> u64 {
@@ -162,6 +176,13 @@ impl BranchCheckpoints {
             self.checkpoints.pop_front();
             self.first_checkpoint = self.first_checkpoint.saturating_add(1);
         }
+    }
+}
+
+fn work_to_scan(bytes: usize, steps: u64) -> DecodingWork {
+    DecodingWork::BranchesConvertedAgain {
+        bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
+        steps,
     }
 }
 
@@ -203,7 +224,7 @@ fn scan(
     from: ScanState,
     writing: Writing,
     boundaries: &mut Boundaries,
-) -> ScanState {
+) -> Scanned {
     let place = Place {
         first_at,
         start: conversion.start,
@@ -248,7 +269,7 @@ fn x86(
     from: ScanState,
     writing: Writing,
     boundaries: &mut Boundaries,
-) -> ScanState {
+) -> Scanned {
     let mut index = place.index_of(from.at);
     let mut recent = from.recent_branches;
     let mut last_branch = index.wrapping_sub(1);
@@ -259,7 +280,9 @@ fn x86(
         at: place.at(index),
         recent_branches: shifted_since(recent, index.wrapping_sub(last_branch)),
     };
+    let mut steps = 0u64;
     while index < steps_end {
+        steps = steps.saturating_add(1);
         boundaries.reached(state_at(index, last_branch, recent));
         let Some(&[opcode, _, _, _, highest]) = bytes
             .get(index..)
@@ -304,7 +327,10 @@ fn x86(
             index = index.saturating_add(1);
         }
     }
-    state_at(index, last_branch, recent)
+    Scanned {
+        to: state_at(index, last_branch, recent),
+        steps,
+    }
 }
 
 fn next_x86_branch(bytes: &[u8], from: usize, steps_end: usize) -> usize {
@@ -379,7 +405,7 @@ fn arm_thumb(
     from: ScanState,
     writing: Writing,
     boundaries: &mut Boundaries,
-) -> ScanState {
+) -> Scanned {
     let mut index = place.index_of(from.at);
     let steps_end = bytes
         .len()
@@ -388,7 +414,9 @@ fn arm_thumb(
         at: place.at(index),
         recent_branches: 0,
     };
+    let mut steps = 0u64;
     while index < steps_end {
+        steps = steps.saturating_add(1);
         boundaries.reached(state_at(index));
         let next = next_thumb_branch(bytes, index, steps_end);
         if next != index {
@@ -423,38 +451,59 @@ fn arm_thumb(
         }
         index = index.saturating_add(THUMB_BRANCH_BYTES);
     }
-    state_at(index)
+    Scanned {
+        to: state_at(index),
+        steps,
+    }
 }
 
 fn next_thumb_branch(bytes: &[u8], from: usize, steps_end: usize) -> usize {
     let mut index = from;
     while index < steps_end {
-        let steps = steps_end
-            .saturating_sub(index)
-            .div_ceil(THUMB_HALFWORD_BYTES)
-            .min(SEARCHED_TOGETHER);
-        let window_end = index
-            .saturating_add(steps.saturating_mul(THUMB_HALFWORD_BYTES))
-            .saturating_add(THUMB_HALFWORD_BYTES);
-        let Some(window) = bytes.get(index..window_end.min(bytes.len())) else {
+        let Some(ahead) = bytes.get(index..) else {
             break;
         };
-        let branch_at = |step: usize| {
-            let first = window
-                .get(step.saturating_mul(2).saturating_add(1))
-                .copied();
-            let second = window
-                .get(step.saturating_mul(2).saturating_add(3))
-                .copied();
-            is_a_thumb_first_half(first.unwrap_or(0)) & is_a_thumb_second_half(second.unwrap_or(0))
-        };
-        let any = (0..steps).fold(false, |found, step| found | branch_at(step));
-        if any && let Some(step) = (0..steps).find(|step| branch_at(*step)) {
-            return index.saturating_add(step.saturating_mul(THUMB_HALFWORD_BYTES));
+        if ahead
+            .first_chunk::<HALFWORDS_SEARCHED_TOGETHER_BYTES>()
+            .is_some_and(|together| !holds_a_thumb_first_half(u64::from_le_bytes(*together)))
+        {
+            index = index.saturating_add(HALFWORDS_SEARCHED_TOGETHER_BYTES);
+            continue;
         }
-        index = index.saturating_add(steps.saturating_mul(THUMB_HALFWORD_BYTES));
+        let searched = steps_end
+            .saturating_sub(index)
+            .min(HALFWORDS_SEARCHED_TOGETHER_BYTES);
+        let found = (0..searched)
+            .step_by(THUMB_HALFWORD_BYTES)
+            .find(|at| ahead.get(*at..).is_some_and(starts_with_a_thumb_branch));
+        if let Some(found) = found {
+            return index.saturating_add(found);
+        }
+        index = index.saturating_add(searched.next_multiple_of(THUMB_HALFWORD_BYTES));
     }
-    index
+    first_step_not_before(steps_end, from, index)
+}
+
+fn first_step_not_before(steps_end: usize, from: usize, reached: usize) -> usize {
+    let steps = steps_end
+        .saturating_sub(from)
+        .div_ceil(THUMB_HALFWORD_BYTES);
+    from.saturating_add(steps.saturating_mul(THUMB_HALFWORD_BYTES))
+        .min(reached)
+}
+
+fn starts_with_a_thumb_branch(bytes: &[u8]) -> bool {
+    bytes
+        .first_chunk::<THUMB_BRANCH_BYTES>()
+        .is_some_and(|[_, first, _, second]| {
+            is_a_thumb_first_half(*first) && is_a_thumb_second_half(*second)
+        })
+}
+
+const fn holds_a_thumb_first_half(halfwords: u64) -> bool {
+    let zero_where_one_starts = (halfwords & THUMB_HIGH_BITS_OF_EACH) ^ THUMB_FIRST_HALF_IN_EACH;
+    let borrowed = zero_where_one_starts.wrapping_sub(LOWEST_BIT_OF_EACH);
+    borrowed & !zero_where_one_starts & HIGHEST_BIT_OF_EACH != 0
 }
 
 const fn is_a_thumb_second_half(byte: u8) -> bool {
@@ -476,7 +525,10 @@ mod tests {
     use lzma_rust2::FilterConfig;
     use lzma_rust2::filter::StreamFilter;
 
-    use super::{BranchCheckpoints, SequentialBranches, SequentialConversion, X86_BRANCH_BYTES};
+    use super::{
+        BranchCheckpoints, CHECKPOINT_SPACING, SequentialBranches, SequentialConversion,
+        X86_BRANCH_BYTES, next_thumb_branch,
+    };
 
     const CASES: usize = 60;
     const CONTENT_BYTES: usize = 40_000;
@@ -544,6 +596,31 @@ mod tests {
     }
 
     #[test]
+    fn the_next_thumb_branch_is_the_one_a_search_of_every_halfword_finds() {
+        let mut picks = Picks(0x2545_F491_4F6C_DD1D);
+        for case in 0..20_000usize {
+            let content: Vec<u8> = (0..4 + picks.below(40))
+                .map(|_| match picks.below(8 + case % 24) {
+                    0 | 1 => 0xF0 | (picks.byte() & 0x07),
+                    2 | 3 => 0xF8 | (picks.byte() & 0x07),
+                    _ => picks.byte(),
+                })
+                .collect();
+            let steps_end = content.len() - 3;
+            let from = picks.below(steps_end + 1);
+            let every_halfword = (from..steps_end)
+                .step_by(2)
+                .find(|at| content[at + 1] & 0xF8 == 0xF0 && content[at + 3] & 0xF8 == 0xF8)
+                .unwrap_or(from + (steps_end - from).next_multiple_of(2));
+            assert_eq!(
+                next_thumb_branch(&content, from, steps_end),
+                every_halfword,
+                "{content:02x?} from {from}"
+            );
+        }
+    }
+
+    #[test]
     fn content_converted_back_from_the_nearest_checkpoint_is_the_content_it_was_decoded_from() {
         for branches in [SequentialBranches::X86, SequentialBranches::ArmThumb] {
             let mut picks = Picks(0x9E37_79B9_7F4A_7C15);
@@ -604,6 +681,6 @@ mod tests {
         checkpoints.observe(&vec![0x90; 64 * 1024]);
         assert!(checkpoints.resume_point_before(1000).is_none());
         assert!(checkpoints.resume_point_before(60_000).is_some());
-        assert!(checkpoints.checkpoints.len() <= 4);
+        assert!(checkpoints.checkpoints.len() <= 8192 / CHECKPOINT_SPACING + 2);
     }
 }

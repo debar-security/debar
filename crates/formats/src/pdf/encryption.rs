@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use memchr::memmem;
-
 use crate::pdf::searchable::Searchable;
 
 const ENCRYPT_KEY: &[u8] = b"/Encrypt";
@@ -37,6 +35,10 @@ impl EncryptKeyWatch {
         self.seen
     }
 
+    pub fn read_whole(&mut self, document: &[u8]) {
+        self.seen |= holds_the_encrypt_key(document);
+    }
+
     pub fn read(&mut self, page_number: u64, page: &[u8]) {
         if self.seen {
             return;
@@ -70,11 +72,15 @@ fn joined_holds_the_key(end_of_one_page: &[u8], start_of_the_next: &[u8]) -> boo
 }
 
 fn holds_the_encrypt_key(bytes: &[u8]) -> bool {
-    memmem::find_iter(bytes, ENCRYPT_KEY).any(|found| {
-        bytes
-            .get(found.saturating_add(ENCRYPT_KEY.len()))
-            .is_some_and(|after| ends_a_name(*after))
-    })
+    let length = Searchable::length(bytes);
+    let mut at = 0;
+    while let Some(found) = bytes.find(ENCRYPT_KEY, at, length) {
+        at = found.saturating_add(Searchable::length(ENCRYPT_KEY));
+        if bytes.byte(at).is_some_and(ends_a_name) {
+            return true;
+        }
+    }
+    false
 }
 
 const fn ends_a_name(byte: u8) -> bool {

@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, Regenerable, ReleasedLater,
-    TablesRead, ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable,
+    ReleasedLater, TablesRead, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -32,6 +32,8 @@ pub(crate) enum Embedding {
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    OwnBytesOnly,
+    PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
     View,
     OwnBytesOnlyDebarMatches,
@@ -45,6 +47,8 @@ impl Arrival {
             Self::View | Self::OwnBytesOnlyDebarMatches => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
+            | Self::OwnBytesOnly
+            | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::Embedded(_)
             | Self::Retyped => SetupWork::ObjectTakenUp,
@@ -53,7 +57,11 @@ impl Arrival {
 
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
-            Self::Part | Self::NormalisedPart | Self::View => true,
+            Self::Part
+            | Self::PartAnotherOpensAs(_)
+            | Self::OwnBytesOnly
+            | Self::NormalisedPart
+            | Self::View => true,
             Self::TopLevel | Self::OwnBytesOnlyDebarMatches | Self::Embedded(_) | Self::Retyped => {
                 false
             }
@@ -69,11 +77,12 @@ impl Arrival {
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
-            Self::TopLevel | Self::Part | Self::Retyped => true,
+            Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
             Self::Embedded(_)
+            | Self::OwnBytesOnly
+            | Self::OwnBytesOnlyDebarMatches
             | Self::View
-            | Self::NormalisedPart
-            | Self::OwnBytesOnlyDebarMatches => false,
+            | Self::NormalisedPart => false,
         }
     }
 
@@ -82,6 +91,8 @@ impl Arrival {
             Self::Embedded(Embedding::MemberToldOfByItsListing(told)) => Some(told),
             Self::TopLevel
             | Self::Part
+            | Self::OwnBytesOnly
+            | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::View
             | Self::OwnBytesOnlyDebarMatches
@@ -264,6 +275,19 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
+    pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
+        let mut stretch: Option<Range<u64>> = None;
+        for window in windows {
+            let window_ends = window.offset.saturating_add(window.length);
+            let starts_at = stretch
+                .filter(|before| before.end == window.offset)
+                .map_or(window.offset, |before| before.start);
+            stretch = Some(starts_at..window_ends);
+            let ends_at = self.windows_of_parts_waiting.entry(starts_at).or_default();
+            *ends_at = window_ends.max(*ends_at);
+        }
+    }
+
     pub(crate) fn objects_its_search_opened_as(&self, kind: ObjectKind) -> Vec<u64> {
         let mut opened_at: Vec<u64> = self
             .objects_its_search_found
@@ -292,11 +316,11 @@ impl<'o> Layer<'o> {
         left_out_at
     }
 
-    pub(crate) fn the_part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
+    pub(crate) fn the_part_waiting_around(&self, sought: &Range<u64>) -> Option<Range<u64>> {
         self.windows_of_parts_waiting
-            .range(..=at)
+            .range(..=sought.start)
             .next_back()
-            .filter(|(_, ends_at)| at < **ends_at)
+            .filter(|(_, ends_at)| sought.end <= **ends_at)
             .map(|(starts_at, ends_at)| *starts_at..*ends_at)
     }
 

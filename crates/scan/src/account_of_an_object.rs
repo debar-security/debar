@@ -87,10 +87,11 @@ impl AccountOfAnObject {
         }
     }
 
-    pub(crate) fn what_its_parts_scanned_around(&self, offset: u64) -> Option<Range<u64>> {
+    pub(crate) fn what_its_parts_scanned_around(&self, sought: &Range<u64>) -> Option<Range<u64>> {
         self.accounts
-            .scanned_around(offset)
+            .scanned_around(sought.start)
             .map(|window| window.offset..window.end())
+            .filter(|scanned| sought.end <= scanned.end)
     }
 
     pub(crate) fn closed_with(

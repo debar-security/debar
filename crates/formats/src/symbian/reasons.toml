@@ -1,0 +1,15 @@
+[[reason]]
+path = "crates/formats/src/symbian/carried_files.rs"
+never-of-its-format = "a file of a few bytes"
+
+[[reason]]
+path = "crates/formats/src/symbian/carried_files.rs"
+never-of-its-format = "bytes that only start like a packed file"
+
+[[reason]]
+path = "crates/formats/src/symbian/old_package_as_the_reference_reads.rs"
+never-of-its-format = "a file read again with the whole package"
+
+[[reason]]
+path = "crates/formats/src/symbian.rs"
+found-by-its-mark-and-holding-nothing = "a mark of a Symbian package with no identifier of either form"
