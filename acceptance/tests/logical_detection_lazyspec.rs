@@ -505,6 +505,8 @@ const EXPRESSIONS_PASSED_OVER: &str = "\
 Test.Possessive;Target:0;0&1;4d41524b;0/(.*?)++(e)/
 Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
 Test.Class.Behind;Target:0;0&1;4d41524b;0/(?<=(?[ [a-d] - [c] ]))x/
+Test.Refers.To.Itself;Target:0;0&1;4d41524b;0/(]|\\1*)}/
+Test.Takes.The.Same.Byte;Target:0;0&1;4d41524b;0/\\v?\\Sa/
 ";
 
 #[test]
@@ -519,6 +521,8 @@ fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_ov
         (b"x MARK e".as_slice(), "Test.Possessive"),
         (b"MARK d", "Test.Never.Taken"),
         (b"MARK dx", "Test.Class.Behind"),
+        (b"MARK }", "Test.Refers.To.Itself"),
+        (b"MARK \x85a", "Test.Takes.The.Same.Byte"),
     ] {
         assert!(
             scanned(&directory, &compiled.image, &[], contents)

@@ -255,6 +255,22 @@ Y:.+\\.agent\\.net:www\\.bank\\.test\\.com\n",
         );
     }
 
+    let without_its_case = Lists::of(
+        "links-monitored-without-their-case",
+        &[("own.pdb", "R:(?i)bank\\.test\\.com\n")],
+    );
+    for (shows, reported) in [
+        ("www.ibank.test.com", true),
+        ("www.bank.test.com", false),
+        ("www.i)bank.test.com", false),
+    ] {
+        assert_eq!(
+            without_its_case.found_for(ELSEWHERE, shows),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: {shows} by an expression that starts with (?i)"
+        );
+    }
+
     for (partner, reported) in [("partne.net", true), ("partner.net", false)] {
         let allowed = partner.replace('.', r"\.");
         let lists = Lists::of(
