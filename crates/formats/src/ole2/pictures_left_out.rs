@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -5,7 +6,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
-use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
@@ -42,7 +43,7 @@ enum HeldIn {
     AWorkbook,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StreamNoted {
     held_in: HeldIn,
     chain: StreamChain,
@@ -100,7 +101,6 @@ impl<'o> PicturesLeftOut<'o> {
         let Some((_, held_in)) = STREAMS_THAT_HOLD_PICTURES
             .iter()
             .find(|(holder, _)| name == Some(*holder))
-            .filter(|_| chain.declared_size > 0)
         else {
             return Ok(());
         };
@@ -133,7 +133,13 @@ impl<'o> PicturesLeftOut<'o> {
         let reading = if let Some(reading) = self.reading.take() {
             reading
         } else {
-            self.noted.sort_unstable();
+            self.noted.sort_by_key(|noted| {
+                (
+                    noted.held_in,
+                    Reverse(noted.chain.declared_size),
+                    noted.chain,
+                )
+            });
             self.noted.join_neighbours(|before, next| before == next);
             Reading {
                 sectors: SectorsRead::AsTheFormatDefines,
@@ -388,7 +394,6 @@ impl<'o> Search<'o> {
                 a_picture_can_be_followed_at(seen.get(within..).unwrap_or_default())
             }
             Some(PictureOfAnEntry::IsNowhere) => false,
-            Some(PictureOfAnEntry::IsDelayedTo(_)) if self.held_in == HeldIn::AWorkbook => false,
             Some(PictureOfAnEntry::IsDelayedTo(at)) => {
                 if !delayed.noted(at) {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
@@ -436,8 +441,7 @@ impl<'o> Search<'o> {
         {
             context.reached_silently(Limit::DamagedStructure);
         }
-        if inflated.length > LARGEST_OBJECT_LEFT_UNSCANNED
-            && (inflated.is_whole || metafile.is_stated)
+        if (inflated.is_whole || metafile.is_stated)
             && let Some(picture) = CompressedPicture::of(&self.holder, data_at, &inflated, context)?
         {
             pending.push_back(child_owed(

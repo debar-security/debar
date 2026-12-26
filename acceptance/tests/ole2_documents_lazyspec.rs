@@ -3507,6 +3507,7 @@ fn directory_streams_and_modules(directories: &[Vec<u8>], modules: usize) -> Vec
 
 fn documents_whose_pictures_multiply_work() -> [(&'static str, DocumentOf); 6] {
     const PIECES: usize = 40;
+    const NESTED: usize = 3;
     [
         ("many small pictures", |pictures| {
             let small = Metafile::compressed(ENHANCED, b"a small picture of text").record();
@@ -3520,11 +3521,11 @@ fn documents_whose_pictures_multiply_work() -> [(&'static str, DocumentOf); 6] {
             }
             .record();
             let covered = u16::try_from(opening.len() + 2).unwrap();
-            for _ in 0..pictures * PIECES {
+            for _ in 0..pictures * NESTED {
                 data.extend(&opening);
                 data.extend([0x78, 0x9c, 0]);
-                data.extend((covered + 5).to_le_bytes());
-                data.extend((!(covered + 5)).to_le_bytes());
+                data.extend(covered.to_le_bytes());
+                data.extend((!covered).to_le_bytes());
             }
             ole2_document(&word_document_streams(&[], &data, &[]))
         }),
@@ -4745,6 +4746,9 @@ const PICTURE: usize = 0;
 const ANOTHER_PICTURE: usize = 1;
 const LARGE_PICTURE_BYTES: usize = 5 << 20;
 const BYTES_OF_THE_FIRST_RECORD: usize = 20;
+const METAFILE_RECORD_HEADERS: usize = 60;
+const BLOCK_READ_AT_ONCE: usize = 64 * 1024;
+const STREAMS_SHARING_ONE_CHAIN: usize = 12;
 
 fn decompressed_pictures() -> Vec<Vec<u8>> {
     let mut noise = b"\x01\0\0\0 a picture of noise".to_vec();
@@ -4932,6 +4936,7 @@ fn the_compressed_pictures_of_excel_workbooks_and_word_documents_are_scanned_dec
         }
     }
 
+    assert_pictures_of_a_few_bytes_are_no_objects(REQUIREMENT, &directory, &compiled.image);
     let metafile = Metafile::compressed(ENHANCED, &contents[PICTURE]);
     let group = drawing_group_holding(&StoreEntry::embedding(2, &metafile.record()).record());
     let workbook = ole2_document(&workbook_holding(DRAWING_GROUP, "Workbook", &group));
@@ -4950,6 +4955,32 @@ fn the_compressed_pictures_of_excel_workbooks_and_word_documents_are_scanned_dec
         1,
         "{REQUIREMENT}: once"
     );
+    for before_the_block in 0..=METAFILE_RECORD_HEADERS {
+        let mut data = vec![0; BLOCK_READ_AT_ONCE - before_the_block];
+        data.extend(metafile.record());
+        let document = ole2_document(&word_document_streams(&[], &data, &[]));
+        let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+        assert_eq!(
+            names, picture,
+            "{REQUIREMENT}: {before_the_block} bytes before what is read at once ends: {findings}"
+        );
+    }
+    let shared = [vec![0; 1 << 20], metafile.record()].concat();
+    let mut nodes = vec![Node::stream("Data", &[]); STREAMS_SHARING_ONE_CHAIN];
+    nodes[0] = Node::stream("Data", &shared);
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
+    for index in 2..=STREAMS_SHARING_ONE_CHAIN {
+        let start = entry_field(&document, layout, 1, DIRECTORY_START_FIELD);
+        set_entry_field(&mut document, layout, index, DIRECTORY_START_FIELD, start);
+        let size = u32::try_from(shared.len() - index).unwrap();
+        set_entry_field(&mut document, layout, index, DIRECTORY_SIZE_FIELD, size);
+    }
+    let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+    assert_eq!(
+        (names, limits_named(&findings)),
+        (picture.clone(), vec!["damaged-structure", "extra-content"]),
+        "{REQUIREMENT}: streams that share more than may be read again are named"
+    );
     for (case, nodes) in workbooks_whose_records_are_unusual(&metafile) {
         let (names, findings) =
             detected_natively(&directory, &compiled.image, &ole2_document(&nodes));
@@ -4965,6 +4996,28 @@ fn the_compressed_pictures_of_excel_workbooks_and_word_documents_are_scanned_dec
         &directory,
         &compiled.image,
         &contents,
+    );
+}
+
+fn assert_pictures_of_a_few_bytes_are_no_objects(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let few_bytes = Metafile::compressed(ENHANCED, b"few").record();
+    let beside_it = Metafile::compressed(ENHANCED, &decompressed_pictures()[PICTURE]).record();
+    let few_bytes = ole2_document(&word_document_streams(
+        &[],
+        &[few_bytes.repeat(9), beside_it].concat(),
+        &[],
+    ));
+    let input = directory.join("document");
+    write_file(&input, &few_bytes).unwrap();
+    let scanned = native_scan(image, &input, &["--limits.extra-content-objects=1"]);
+    assert_eq!(
+        scanned["findings"],
+        serde_json::json!([]),
+        "{requirement}: pictures of a few bytes take no place of another"
     );
 }
 
@@ -5091,7 +5144,10 @@ fn assert_pictures_of_both_readings_are_scanned(
     }
     let mut padded = short;
     padded.resize(5000, 0);
-    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", &padded)]);
+    let (mut document, layout) = ole2_document_with_layout(&[
+        Node::stream("Data", &padded),
+        Node::stream("Other", &[b'a'; 100]),
+    ]);
     document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
         .copy_from_slice(&64u32.to_le_bytes());
     set_entry_field(
@@ -5271,6 +5327,7 @@ fn ordinary_content_that_is_not_named(contents: &[u8]) -> Vec<Placed> {
         ..whole.clone()
     }
     .record();
+    let of_few_bytes = Metafile::compressed(ENHANCED, b"few");
     let stored_like_zlib = Metafile {
         data: b"x\x9cthis is no compressed data".to_vec(),
         ..Metafile::stored(MACINTOSH, contents)
@@ -5300,6 +5357,12 @@ fn ordinary_content_that_is_not_named(contents: &[u8]) -> Vec<Placed> {
             nodes: word_document_streams(&[], &text_like_zlib, &[]),
         },
         Placed {
+            case: "streams without a byte",
+            nodes: ["WordDocument", "Data", "1Table", "Workbook"]
+                .map(|name| Node::stream(name, &[]))
+                .to_vec(),
+        },
+        Placed {
             case: "a picture that is no metafile",
             nodes: word_document_streams(
                 &[],
@@ -5315,6 +5378,7 @@ fn ordinary_content_that_is_not_named(contents: &[u8]) -> Vec<Placed> {
             stored_like_zlib,
         ),
         ("a picture of no bytes", of_no_bytes),
+        ("a picture of a few bytes", of_few_bytes),
     ] {
         placed.extend(
             wherever_a_metafile_lies(&metafile)
@@ -5322,6 +5386,14 @@ fn ordinary_content_that_is_not_named(contents: &[u8]) -> Vec<Placed> {
                 .map(|(_, nodes)| Placed { case, nodes }),
         );
     }
+    let record = whole.record();
+    let second_at = delay_place() + u32::try_from(record.len()).unwrap();
+    let entries = [second_at, delay_place(), second_at]
+        .map(|at| StoreEntry::delaying(2, &record, at).record());
+    placed.push(Placed {
+        case: "delayed pictures listed in another order than they lie in",
+        nodes: word_document_streams(&entries.concat(), &[], &record.repeat(2)),
+    });
     for (case, entry) in [
         ("an entry nothing refers to", unused),
         ("an entry of no picture", of_nothing),
@@ -5356,7 +5428,12 @@ fn a_compressed_picture_that_is_not_read_whole_is_named_and_an_ordinary_one_is_n
         let (_, findings) = detected_natively(&directory, &compiled.image, &ole2_document(&nodes));
         assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}: {case}");
     }
-    let whole = Metafile::compressed(ENHANCED, &contents[PICTURE]);
+    let mut in_letters: Vec<u8> = contents[PICTURE]
+        .iter()
+        .flat_map(|byte| format!("{byte:02x}").into_bytes())
+        .collect();
+    in_letters.splice(2000..2000, *b"a picture of noise");
+    let whole = Metafile::compressed(ENHANCED, &in_letters);
     let half = whole.data.len() / 2;
     let cut_short = Metafile {
         data: whole.data[..half].to_vec(),
@@ -5370,6 +5447,18 @@ fn a_compressed_picture_that_is_not_read_whole_is_named_and_an_ordinary_one_is_n
             names,
             ["Test.Noise.UNOFFICIAL"],
             "{REQUIREMENT}: {place}: what it decompresses to before the damage is scanned"
+        );
+    }
+    let only_reads_like_one = Metafile {
+        instance: 0x124,
+        filter: 1,
+        ..cut_short
+    };
+    for (place, nodes) in wherever_a_metafile_lies(&only_reads_like_one) {
+        let (names, _) = detected_natively(&directory, &compiled.image, &ole2_document(&nodes));
+        assert!(
+            names.is_empty(),
+            "{REQUIREMENT}: {place}: what only reads like a picture and does not decompress whole is none"
         );
     }
 }

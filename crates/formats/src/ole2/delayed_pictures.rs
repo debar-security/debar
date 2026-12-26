@@ -34,11 +34,8 @@ impl DelayedPictures {
             return;
         }
         self.listed.sort_by_key(|picture| picture.at);
-        self.listed.join_neighbours(|before, next| {
-            let is_the_same = before.at == next.at;
-            before.was_followed |= is_the_same && next.was_followed;
-            is_the_same
-        });
+        self.listed
+            .join_neighbours(|before, next| before.at == next.at);
         self.are_in_order = true;
     }
 
