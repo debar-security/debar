@@ -103,19 +103,39 @@ pub enum BranchFilter {
     Arm,
 }
 
+pub fn streams_left_unbound(
+    streams: u32,
+    bound: impl Iterator<Item = u32>,
+) -> impl Iterator<Item = u32> {
+    let mut unbound = vec![true; usize::try_from(streams).unwrap_or(0)];
+    for stream in bound {
+        if let Some(unbound) = usize::try_from(stream)
+            .ok()
+            .and_then(|stream| unbound.get_mut(stream))
+        {
+            *unbound = false;
+        }
+    }
+    (0u32..)
+        .zip(unbound)
+        .filter_map(|(stream, unbound)| unbound.then_some(stream))
+}
+
 impl Folder {
     pub fn out_streams(&self) -> u32 {
         self.coders.iter().map(|coder| coder.out_streams).sum()
     }
 
     pub fn unpack_size(&self) -> u64 {
-        (0..self.out_streams())
-            .rev()
-            .find(|stream| self.bind_pairs.iter().all(|(_, bound)| bound != stream))
-            .and_then(|stream| usize::try_from(stream).ok())
-            .and_then(|stream| self.unpack_sizes.get(stream))
-            .copied()
-            .unwrap_or(0)
+        streams_left_unbound(
+            self.out_streams(),
+            self.bind_pairs.iter().map(|(_, bound)| *bound),
+        )
+        .last()
+        .and_then(|stream| usize::try_from(stream).ok())
+        .and_then(|stream| self.unpack_sizes.get(stream))
+        .copied()
+        .unwrap_or(0)
     }
 
     pub fn sizes_contradict(&self) -> bool {

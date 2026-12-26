@@ -6,6 +6,7 @@ mod stored_native;
 mod tokens;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
+use debar_matching::{RichTextWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AccountsForItself;
@@ -157,12 +158,13 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
 
 impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     fn new(source: Object<'o>) -> Self {
+        let tokeniser = Tokeniser::paid_through(source.work());
         Self {
             source,
             window: Vec::new(),
             window_start: 0,
             read_in_window: 0,
-            tokeniser: Tokeniser::default(),
+            tokeniser,
             groups: Groups::default(),
             decoded_run: Vec::new(),
             taken_from_run: 0,
@@ -187,12 +189,12 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             }
             let Some(token) = self
                 .tokeniser
-                .next_token(&self.window, &mut self.read_in_window)
+                .next_token(&self.window, &mut self.read_in_window)?
             else {
                 continue;
             };
             if token == Token::GroupOpened
-                && let Err(limit) = self.open_a_group(context)
+                && let Err(limit) = self.open_a_group(context)?
             {
                 context.reached_silently(limit);
                 self.reading_ended_by_a_limit = true;
@@ -225,7 +227,19 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.source.length()
     }
 
-    fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
+    fn open_a_group(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Result<(), Limit>, InputError> {
+        if self.groups.opening_a_group_keeps_a_record() {
+            self.source
+                .work()
+                .charge_setup_within_the_budget(SetupWork::RichText(RichTextWork::GroupKeptOpen))?;
+        }
+        Ok(self.opened_a_paid_group(context))
+    }
+
+    fn opened_a_paid_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
         let deepest = context.deepest_rtf_object_data();
         if !self.groups.has_depth_for_one_more_group(deepest) {
             return Err(Limit::RtfObjectDataDepth);

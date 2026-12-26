@@ -1,5 +1,8 @@
+use debar_matching::SevenZipHeaderWork;
+
 use crate::seven_zip::archive_header::{ArchiveHeader, StreamsOfFolders};
-use crate::seven_zip::header_reader::{Bits, Unread};
+use crate::seven_zip::header_meter::HeaderMeter;
+use crate::seven_zip::header_reader::{Bits, ChecksPassed, Unread};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileRecord {
@@ -48,8 +51,10 @@ impl FileRecord {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Walk {
+    meter: HeaderMeter,
+    checks_passed: ChecksPassed,
     index: u32,
     stream_index: u32,
     empty_stream_index: u32,
@@ -59,12 +64,25 @@ pub struct Walk {
 }
 
 impl Walk {
+    pub fn paid_through(meter: HeaderMeter) -> Self {
+        Self {
+            meter,
+            checks_passed: ChecksPassed::default(),
+            index: 0,
+            stream_index: 0,
+            empty_stream_index: 0,
+            folder: 0,
+            stream_in_folder: 0,
+            offset_in_folder: 0,
+        }
+    }
+
     pub fn take_every_file(
+        mut self,
         header: &ArchiveHeader,
         streams_of_folders: &mut StreamsOfFolders,
     ) -> Result<(), Unread> {
-        let mut walk = Self::default();
-        while let Some(file) = walk.next_file(header)? {
+        while let Some(file) = self.next_file(header)? {
             if matches!(file.content, Content::Stream { .. }) {
                 streams_of_folders.taken();
             }
@@ -77,6 +95,7 @@ impl Walk {
         if index >= header.files.count {
             return Ok(None);
         }
+        self.meter.pay(SevenZipHeaderWork::FileWalked)?;
         self.index = index.saturating_add(1);
         let content = self.content_of(header, index)?;
         let place = self.place_of(header, &content)?;
@@ -104,7 +123,7 @@ impl Walk {
             let content = Content::Stream {
                 size: size.unwrap_or(0),
                 size_recorded: size.is_some() && streams.sizes_listed,
-                check: streams.check(self.stream_index),
+                check: streams.next_check_if_of(self.stream_index, &mut self.checks_passed),
             };
             self.stream_index = self.stream_index.saturating_add(1);
             return Ok(content);
@@ -131,13 +150,12 @@ impl Walk {
         let folders = &header.streams.folders;
         if self.stream_in_folder == 0 {
             loop {
-                let folder = usize::try_from(self.folder)
-                    .ok()
-                    .and_then(|folder| folders.get(folder))
-                    .ok_or(Unread::Damaged)?;
+                let folder = folders.folder(self.folder).ok_or(Unread::Damaged)?;
                 if folder.unpack_stream_count != 0 {
                     break;
                 }
+                self.meter
+                    .pay(SevenZipHeaderWork::FoldersWalked { folders: 1 })?;
                 self.folder = self.folder.saturating_add(1);
             }
             self.offset_in_folder = 0;
@@ -155,9 +173,8 @@ impl Walk {
             .saturating_add(size & u64::from(u32::MAX));
         if has_stream {
             self.stream_in_folder = self.stream_in_folder.saturating_add(1);
-            let streams_of_the_folder = usize::try_from(self.folder)
-                .ok()
-                .and_then(|folder| folders.get(folder))
+            let streams_of_the_folder = folders
+                .folder(self.folder)
                 .map_or(0, |folder| folder.unpack_stream_count);
             if self.stream_in_folder >= streams_of_the_folder {
                 self.folder = self.folder.saturating_add(1);
