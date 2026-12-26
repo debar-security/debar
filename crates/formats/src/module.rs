@@ -118,6 +118,10 @@ pub trait FormatModule: Sync {
 
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+
+    fn its_first_bytes_are_its_mark(&self) -> bool {
+        false
+    }
 }
 
 pub trait PartSource<'o> {

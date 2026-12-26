@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::after_an_archives_end::behind_the_blanks;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -107,12 +108,20 @@ impl PlacesOfPackedData {
             .filter(|at| !(lies.offset..lies.end()).contains(at));
     }
 
-    pub fn bytes_of_no_record(&self, file: &Object<'_>) -> Option<ObjectWindow> {
-        let from = self.bytes_of_no_record_from?;
-        Some(ObjectWindow {
-            offset: from,
-            length: file.length().saturating_sub(from),
-        })
+    pub fn bytes_of_no_record(
+        &self,
+        file: &Object<'_>,
+    ) -> Result<Option<ObjectWindow>, InputError> {
+        let Some(from) = self
+            .bytes_of_no_record_from
+            .filter(|from| *from < file.length())
+        else {
+            return Ok(None);
+        };
+        Ok(behind_the_blanks(file, from)?.map(|blanks| ObjectWindow {
+            offset: blanks.first_other_byte_at,
+            length: file.length().saturating_sub(blanks.first_other_byte_at),
+        }))
     }
 
     pub const fn leave_something_unread(&self) -> bool {

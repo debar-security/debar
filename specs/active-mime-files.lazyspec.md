@@ -15,7 +15,7 @@ What a scan finds in an ActiveMime file, the packed form in which Word, Excel an
 - The file is a list of records, and the packed data of each record that holds some starts where that record says, behind the signature of signed macros, whatever the length of that signature and whatever it holds.
 - Where no zlib data starts at the place a record of macros says, the first that starts in the 4 KiB behind the signature is unpacked.
 - What starts as zlib data where Word or Excel usually puts it, or else at the first such place in the file's first 4 KiB, is unpacked as well where no record's packed data covers it.
-- Bytes behind the packed data or behind the last record that belong to no record are an object as well.
+- Bytes behind the packed data or behind the last record that belong to no record are an object as well, from the first of them that is no zero byte and no white space.
 - The file's own bytes are matched as before, and a detection in them is reported whatever the file packs.
 - What it packs is extra content (`specs/extra-content.lazyspec.md`): a limit that leaves it out is named, and a comparison report leaves it out unless given `--unproved-extra-content`.
 

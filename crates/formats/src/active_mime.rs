@@ -82,6 +82,10 @@ impl OpenedByAMarkAlone for ActiveMimeFiles {
         object.read_at(0, &mut start)?;
         Ok(start == *MARK)
     }
+
+    fn its_first_bytes_are_its_mark(&self) -> bool {
+        true
+    }
 }
 
 struct WhatAFilePacks<'o> {
@@ -166,8 +170,11 @@ impl WhatAFilePacks<'_> {
         if places.leave_something_unread() {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
-        let Some(window) = places
+        let read = places
             .bytes_of_no_record(&self.file)
+            .map_err(ModuleError::Input);
+        let Some(window) = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?
+            .flatten()
             .filter(|window| window.length > LARGEST_OBJECT_LEFT_UNSCANNED)
         else {
             return Ok(());

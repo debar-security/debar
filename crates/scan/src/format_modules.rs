@@ -4,6 +4,7 @@ use debar_formats::{
     OpenedByAMarkAlone, Settled, Stage, StoreError, ToldInSeveralWays,
 };
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
 use crate::report::ScanFailure;
 
@@ -41,6 +42,18 @@ impl<'r> FormatModules<'r> {
             for_any_kind,
             ..self
         }
+    }
+
+    pub(crate) fn starts_with_a_mark_of_no_kind(
+        self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        for marked in self.for_any_kind {
+            if marked.its_first_bytes_are_its_mark() && marked.is_marked(object)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn opened_by_a_mark_alone(self) -> impl Iterator<Item = &'r dyn OpenedByAMarkAlone> {

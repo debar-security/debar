@@ -204,6 +204,15 @@ fn files_packing_the_body() -> Vec<(&'static str, Vec<u8>)> {
             .concat(),
         ),
         (
+            "with a file behind white space and zero bytes",
+            [
+                active_mime_file(b"harmless words").unwrap(),
+                b"\r\n \0\0\0".to_vec(),
+                gzipped(BODY),
+            ]
+            .concat(),
+        ),
+        (
             "with a file behind its data",
             [active_mime_file(b"harmless words").unwrap(), gzipped(BODY)].concat(),
         ),
