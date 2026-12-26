@@ -118,6 +118,7 @@ Test.WordStarts:0:*:535455*(B)565758
 Test.TestedAndMatched:0:*:616263(W){0-1}2d646566
 Test.BesideALoneByte:0:*:676869(W)[1-2]6a
 Test.AfterALoneByte:0:*:6b[1-2](W)6c6d6e
+Test.BeginsWithALetterOrDigit:0:*:6f7071{1}!(W)727374
 ";
 
 #[test]
@@ -146,6 +147,12 @@ fn a_boundary_class_at_the_edge_of_a_part_of_a_body_is_tested_beside_that_part()
         (b"k-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
         (b"kx-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
         (b"k-xlmn", None),
+        (
+            b"opq.xrst",
+            Some("Test.BeginsWithALetterOrDigit.UNOFFICIAL"),
+        ),
+        (b"opqxrst", None),
+        (b"opq..rst", None),
     ] {
         assert_eq!(
             detected(&directory, &compiled.image, &file_with(100, 40, body)),

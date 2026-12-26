@@ -1,3 +1,4 @@
+use crate::macro_turns::TurnsSeen;
 use crate::measured_cache::StateMade;
 use crate::verification::{Examined, Kept};
 
@@ -33,7 +34,9 @@ const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
-const INSTRUCTIONS_FOR_A_MATCH_TAKING_ITS_TURN: u64 = 3_800;
+const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP: u64 = 220;
+const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN: u64 = 350;
+const INSTRUCTIONS_FOR_A_TURN_COMPLETING_A_BODY: u64 = 1_150;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
 const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED: u64 = 10;
@@ -61,7 +64,7 @@ pub(crate) enum CandidateWork {
     Placed { signatures: u64 },
     Found { candidates: u64 },
     TypeFound,
-    MatchesTakingTurns { matches: u64 },
+    TurnsOfMacros(TurnsSeen),
     Examined(Examined),
     Verified { examined: Examined, kept: Kept },
 }
@@ -107,8 +110,17 @@ impl CandidateWork {
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
-            Self::MatchesTakingTurns { matches } => parts_for_instructions(
-                matches.saturating_mul(INSTRUCTIONS_FOR_A_MATCH_TAKING_ITS_TURN),
+            Self::TurnsOfMacros(seen) => parts_for_instructions(
+                seen.by_groups
+                    .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP)
+                    .saturating_add(
+                        seen.by_chains
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN),
+                    )
+                    .saturating_add(
+                        seen.completing_a_body
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_COMPLETING_A_BODY),
+                    ),
             ),
             Self::Examined(examined) => parts_for_instructions(examined.instructions()),
             Self::Verified { examined, kept } => {

@@ -18,7 +18,7 @@ What a scan reports for a file holding the bytes an extended signature describes
 
 ## A Boundary Class At The Edge Of A Part Of A Body Is Tested Beside That Part
 
-- `(B)`, `(L)` or `(W)` as the first element of a part asks that the byte before the part is a word boundary, ends a line or is no letter or digit; as the last element, that the bytes after the part are. `!` before one at the end of a part asks that they are not.
+- `(B)`, `(L)` or `(W)` as the first element of a part asks that the byte before the part is a word boundary, ends a line or is no letter or digit; as the last element, that the bytes after the part are. `!` before one at the end of a part asks that they are not. `!` before one at the start of a part makes it a byte of that part, matched where the byte is none of the class.
 - The bytes tested belong to no part: they count in the distance to the next part, and the next part may begin with them.
 - Beside a lone byte at a distance, `aa[n-m]`, the class is tested beside the rest of the part, not beside the lone byte.
 

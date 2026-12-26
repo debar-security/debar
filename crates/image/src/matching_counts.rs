@@ -15,10 +15,13 @@ pub struct MatchingCounts {
     pub armed_programs: u64,
     pub armed_at_one_position: u64,
     pub macro_subsignatures: u64,
-    pub macro_matches_held_at_most: u64,
+    pub parts_before_macros: u64,
+    pub macro_matches_at_one_start: u64,
+    pub macro_match_reach: u64,
+    pub window_overlap: u64,
 }
 
-pub(crate) const COUNTED_FIELDS: usize = 12;
+pub(crate) const COUNTED_FIELDS: usize = 15;
 
 impl MatchingCounts {
     #[must_use]
@@ -44,7 +47,13 @@ impl MatchingCounts {
             armed_at_one_position: pattern
                 .map_or(0, |view| u64::from(view.armed_at_one_position())),
             macro_subsignatures: macros.map_or(0, |view| widened(view.macro_count())),
-            macro_matches_held_at_most: macros.map_or(0, MacroSubsignatures::matches_held_at_most),
+            parts_before_macros: macros.map_or(0, |view| widened(view.part_count())),
+            macro_matches_at_one_start: macros
+                .map_or(0, |view| u64::from(view.matches_at_one_start())),
+            macro_match_reach: macros.map_or(0, |view| u64::from(view.match_reach())),
+            window_overlap: pattern
+                .and_then(PatternGroup::report_windows)
+                .map_or(0, |windows| u64::from(windows.overlap)),
         }
     }
 
@@ -54,7 +63,10 @@ impl MatchingCounts {
             .fields()
             .zip(other.fields())
             .map(|(one, another)| one.saturating_add(another));
-        Self::from_fields(fields)
+        Self {
+            window_overlap: self.window_overlap.max(other.window_overlap),
+            ..Self::from_fields(fields)
+        }
     }
 
     #[must_use]
@@ -77,7 +89,10 @@ impl MatchingCounts {
             self.armed_programs,
             self.armed_at_one_position,
             self.macro_subsignatures,
-            self.macro_matches_held_at_most,
+            self.parts_before_macros,
+            self.macro_matches_at_one_start,
+            self.macro_match_reach,
+            self.window_overlap,
         ]
         .into_iter()
     }
@@ -96,7 +111,10 @@ impl MatchingCounts {
             armed_programs: next(),
             armed_at_one_position: next(),
             macro_subsignatures: next(),
-            macro_matches_held_at_most: next(),
+            parts_before_macros: next(),
+            macro_matches_at_one_start: next(),
+            macro_match_reach: next(),
+            window_overlap: next(),
         }
     }
 }

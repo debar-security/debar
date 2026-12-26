@@ -25,7 +25,7 @@ What a scan reports for a file whose content a logical signature describes.
 ## A Subsignature's Modifiers Match As The Signature Format Defines Them
 
 - `i` matches letters in either case.
-- `w` matches each byte followed by a zero byte, without widening gaps.
+- `w` matches each byte followed by a zero byte, without widening gaps. With it `(W)` at an edge asks that no letter or digit followed by a zero byte is there; where the file ends right after a letter or digit, that one counts too.
 - `a` with `w` also matches the bytes as written.
 - `f` matches only where no letter or digit is beside the match.
 
@@ -64,6 +64,8 @@ What a scan reports for a file whose content a logical signature describes.
 
 ## A Macro Subsignature Counts The Matches Of The Subsignature Before It That A Body Of Its Group Follows
 
-- A macro, `${minimum-maximum}group$`, belongs to the subsignature written before it. A body belongs to a group when a line of an extended signature file for the same target gives it at the offset `$group$`; it is reported under no name of its own. Groups may hold the same body: each then has it.
-- A match of that subsignature is tested once a second one is found, and once more at the end of the file: it holds when the last body of the group found so far starts between the minimum and the maximum of bytes after the start of the match. A match that holds adds one to the macro's count; one that does not is taken from the count of its subsignature.
+- A macro, `${minimum-maximum}group$`, belongs to the subsignature written before it. A body belongs to a group when a line of an extended signature file for the same target gives it at the offset `$group$`; it is reported under no name of its own. Lines may give the same body to several groups, or to a group and a name: each then has it.
+- A group is given where the part of its bodies found last starts. The first part of a body counts wherever it is found. A later part counts once another body, one with a name, one before a macro or one that marks a file type, has been found as far as the part before it, whether or not the first part of its own body is there.
+- The first match of the subsignature is the one tested until it fails. It is tested each time a later match is found, and once more at the end of the file: it holds when the place the group was given last lies between the minimum and the maximum of bytes after its start. A test that holds adds one to the macro's count; one that does not takes one from the count of the subsignature, and the later match is tested from then on.
+- A match of a body in several parts starts where its first part does. Of several places of the first part, that is the one the second part, where it was found last, is in reach of.
 - Of one match alone a macro counts nothing, and a macro written first in its signature never counts.

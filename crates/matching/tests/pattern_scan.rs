@@ -916,6 +916,63 @@ fn exact_bytes(bytes: &[u8]) -> impl Iterator<Item = PatternElement> + '_ {
         .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
 }
 
+#[test]
+fn a_test_inside_a_body_that_reaches_past_its_ends_sees_the_bytes_there_at_every_chunk_size() {
+    let far_test = |bytes: &[u8]| ContextTest {
+        sequences: vec![bytes.iter().map(|byte| ByteSet::of([*byte])).collect()],
+        negated: false,
+        satisfied_at_object_edge: false,
+        seen_where_the_object_ends_inside_it: false,
+    };
+    let with_a_test_after = |first: &[u8], test: PatternElement, rest: &[u8]| Pattern {
+        before: None,
+        elements: exact_bytes(first)
+            .chain([test])
+            .chain(exact_bytes(rest))
+            .collect(),
+        after: None,
+    };
+    let model = Model {
+        names: vec!["Test.Before".to_owned(), "Test.After".to_owned()],
+        patterns: vec![
+            with_a_test_after(
+                b"a",
+                PatternElement::PrecededBy(far_test(b"0123456789a")),
+                b"bcd",
+            ),
+            with_a_test_after(
+                b"efg",
+                PatternElement::FollowedBy(far_test(b"h9876543210")),
+                b"h",
+            ),
+        ],
+        placements: vec![Placement::Anywhere; 2],
+    };
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    for (object, found) in [
+        (
+            &b"....................0123456789abcd................................"[..],
+            &["Test.Before"][..],
+        ),
+        (
+            b"....................1123456789abcd................................",
+            &[],
+        ),
+        (b"....................efgh9876543210", &["Test.After"]),
+        (b"....................efgh987654321", &[]),
+    ] {
+        for chunk in 1..=object.len() {
+            assert_eq!(
+                engine_detections(&image, object, &[chunk], true),
+                found,
+                "chunk {chunk}, object {}",
+                object.escape_ascii()
+            );
+        }
+    }
+}
+
 fn two_parts(first: &[u8], minimum: u32, maximum: Option<u32>, second: &[u8]) -> Model {
     let mut elements: Vec<PatternElement> = exact_bytes(first).collect();
     elements.push(PatternElement::PartBreak { minimum, maximum });

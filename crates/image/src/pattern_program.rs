@@ -146,6 +146,20 @@ pub struct Segment {
     after: Option<ContextTest>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum SegmentElement<'s> {
+    Byte(MaskedByte),
+    OneOf(&'s ByteSet),
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PlacedElement<'s> {
+    pub element: SegmentElement<'s>,
+    pub nearest: u32,
+    pub farthest: u32,
+}
+
 impl Segment {
     #[must_use]
     pub fn anchor_windows(&self) -> Vec<[u8; LONG_ANCHOR_LENGTH]> {
@@ -226,7 +240,48 @@ impl Segment {
         reach
     }
 
-    fn context_reach_after(&self) -> u32 {
+    #[must_use]
+    pub fn on_its_own(self) -> Self {
+        Self {
+            gap_before: 0,
+            gap_most: None,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn placed_elements(&self) -> Vec<PlacedElement<'_>> {
+        let mut placed = Vec::new();
+        let mut nearest: u32 = 0;
+        let mut farthest: u32 = 0;
+        let mut place = |element, (shortest, longest): (u32, u32)| {
+            placed.push(PlacedElement {
+                element,
+                nearest,
+                farthest,
+            });
+            nearest = nearest.saturating_add(shortest);
+            farthest = farthest.saturating_add(longest);
+        };
+        for step in &self.steps {
+            match step {
+                Step::Bytes(run) => {
+                    for byte in run {
+                        place(SegmentElement::Byte(*byte), (1, 1));
+                    }
+                }
+                Step::OneOf(set) => place(SegmentElement::OneOf(set), (1, 1)),
+                Step::Gap { .. } | Step::Choice(_) | Step::NoneOf { .. } => {
+                    place(SegmentElement::Other, step_span(step).unwrap_or((0, 0)));
+                }
+                Step::PrecededBy(_) | Step::FollowedBy(_) => {}
+            }
+        }
+        placed
+    }
+
+    #[must_use]
+    pub fn context_reach_after(&self) -> u32 {
         let mut shortest_so_far: u32 = 0;
         let mut reach = context_reach(self.after.as_ref());
         for step in self.steps.iter().rev() {
@@ -661,6 +716,19 @@ pub struct ProgramPlace {
     pub predecessor_found_on_its_own: bool,
     pub successor_gap_unbounded: bool,
     pub successor_found_on_its_own: bool,
+}
+
+impl ProgramPlace {
+    pub const fn on_its_own(signature: u32) -> Self {
+        Self {
+            signature,
+            segment: 0,
+            segment_count: 1,
+            predecessor_found_on_its_own: false,
+            successor_gap_unbounded: false,
+            successor_found_on_its_own: false,
+        }
+    }
 }
 
 pub fn encode(segment: &Segment, place: &ProgramPlace) -> Result<Vec<u8>, PatternNotCompiled> {
@@ -1119,5 +1187,51 @@ fn read_step(bytes: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
             Ok((StepView::FollowedBy(test), rest))
         }
         _ => Err(ProgramMalformed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn test_of(length: usize) -> ContextTest {
+        ContextTest {
+            sequences: vec![vec![ByteSet::of(*b"x"); length]],
+            negated: false,
+            satisfied_at_object_edge: false,
+            seen_where_the_object_ends_inside_it: false,
+        }
+    }
+
+    #[test]
+    fn a_segment_reaches_as_far_past_its_ends_as_the_tests_inside_it_do() {
+        let bytes = |text: &[u8]| -> Vec<PatternElement> {
+            text.iter()
+                .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                .collect()
+        };
+        let mut elements = bytes(b"a");
+        elements.push(PatternElement::PrecededBy(test_of(4)));
+        elements.extend(bytes(b"bcd"));
+        elements.push(PatternElement::FollowedBy(test_of(9)));
+        elements.extend(bytes(b"ef"));
+        let pattern = Pattern {
+            before: Some(test_of(2)),
+            elements,
+            after: Some(test_of(5)),
+        };
+        let segments = segments_of(&pattern, MatchedContent::AnyBytes).unwrap();
+        let reaches: Vec<(u32, u32)> = segments
+            .iter()
+            .map(|segment| {
+                (
+                    segment.context_reach_before(),
+                    segment.context_reach_after(),
+                )
+            })
+            .collect();
+        assert_eq!(reaches, [(3, 7)]);
     }
 }

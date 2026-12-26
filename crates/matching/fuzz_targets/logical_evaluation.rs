@@ -17,6 +17,7 @@ use debar_platform::input::ObjectBytes;
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SUBSIGNATURES: [&[u8]; 4] = [b"abc", b"bcab", b"cabca", b"ABC"];
 const BODIES_OF_GROUPS: [&[u8]; 4] = [b"ca", b"bca", b"abcab", b"cc"];
+const BODIES_BESIDE: [&[u8]; 2] = [b"aabbcc", b"caacbb"];
 const GROUPS: u8 = 2;
 const WINDOW_OVERLAP: u32 = 6;
 const DEEPEST: u32 = 6;
@@ -83,12 +84,14 @@ enum Shape {
     Whole,
     InParts,
     InPartsOfVaryingLength,
+    InThreePartsTheLastAnywhereBehind,
 }
 
 fn shape_from(choices: &mut Choices<'_>) -> Shape {
-    match choices.next() % 4 {
+    match choices.next() % 5 {
         0 => Shape::InParts,
         1 => Shape::InPartsOfVaryingLength,
+        2 => Shape::InThreePartsTheLastAnywhereBehind,
         _ => Shape::Whole,
     }
 }
@@ -107,6 +110,15 @@ fn subsignature(bytes: &[u8], folded: bool, shape: Shape) -> ContentSubsignature
             })
         })
         .collect();
+    if shape == Shape::InThreePartsTheLastAnywhereBehind && elements.len() > 4 {
+        elements.insert(
+            4,
+            PatternElement::PartBreak {
+                minimum: 1,
+                maximum: None,
+            },
+        );
+    }
     if shape != Shape::Whole && elements.len() > 2 {
         elements.insert(
             2,
@@ -169,6 +181,26 @@ fn add_bodies_of_groups(builder: &mut ImageBuilder, choices: &mut Choices<'_>) -
                     report_rank: 0,
                     pattern,
                     outcome: PatternOutcome::SeenByMacros(group),
+                })
+                .ok()?;
+        }
+    }
+    for body in BODIES_BESIDE {
+        if choices.next().is_multiple_of(2) {
+            continue;
+        }
+        for pattern in &subsignature(body, false, shape_from(choices)).patterns {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: GENERIC,
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern,
+                    outcome: PatternOutcome::Detection {
+                        name: "Fuzz.Beside",
+                        indicator: Indicator::Strong,
+                    },
                 })
                 .ok()?;
         }

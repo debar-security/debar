@@ -262,6 +262,19 @@ fn add_a_macro_and_the_bodies_of_its_group(builder: &mut ImageBuilder) {
         elements: exact(text),
         after: None,
     };
+    let in_two_parts = |first: &[u8], second: &[u8]| {
+        let mut elements = exact(first);
+        elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: Some(9),
+        });
+        elements.extend(exact(second));
+        Pattern {
+            before: None,
+            elements,
+            after: None,
+        }
+    };
     let _ = builder.add_logical_signature(&LogicalSignature {
         outcome: LogicalOutcome::Detection,
         group: GENERIC,
@@ -272,7 +285,7 @@ fn add_a_macro_and_the_bodies_of_its_group(builder: &mut ImageBuilder) {
         subsignatures: &[
             Subsignature::Content(ContentSubsignature {
                 placement: Placement::Anywhere,
-                patterns: vec![pattern(b" a")],
+                patterns: vec![in_two_parts(b" a", b"uz")],
             }),
             Subsignature::Macro(MacroSubsignature {
                 group,
@@ -282,13 +295,13 @@ fn add_a_macro_and_the_bodies_of_its_group(builder: &mut ImageBuilder) {
         ],
         conditions: &LogicalConditions::default(),
     });
-    for body in [&b"fu"[..], b"ab"] {
+    for body in [pattern(b"fu"), in_two_parts(b"ab", b"zz")] {
         let _ = builder.add_pattern_signature(&PatternSignature {
             group: GENERIC,
             category: Category::Malware,
             placement: Placement::Anywhere,
             report_rank: 0,
-            pattern: &pattern(body),
+            pattern: &body,
             outcome: PatternOutcome::SeenByMacros(group),
         });
     }

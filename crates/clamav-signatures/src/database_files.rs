@@ -611,19 +611,16 @@ impl Loader<'_> {
                     .copied()
                     .unwrap_or(0),
             );
+        self.image
+            .see_parts_beside(GENERIC_GROUP, TYPE_RECOGNITION_GROUP);
         let groups: Vec<SignatureGroup> = self.longest_parts.keys().copied().collect();
         for group in groups {
             let own = self.longest_parts.get(&group).copied().unwrap_or(0);
-            let overlap = if group == TYPE_RECOGNITION_GROUP || group == GENERIC_GROUP {
-                generic_overlap
-            } else {
-                own
-            };
             self.image.set_report_windows(
                 group,
                 ReportWindows {
                     length: SCAN_WINDOW_LENGTH,
-                    overlap,
+                    overlap: own.max(generic_overlap),
                 },
             );
             self.image.set_part_memory(

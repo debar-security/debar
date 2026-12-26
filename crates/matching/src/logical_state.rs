@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::ops::Range;
 
 use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
     LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
-    LogicalSignatureRecord, MatchingPass, NameId, ObjectKind, SignatureGroup, UnwantedCategory,
+    LogicalSignatureRecord, MacroBodyId, MacrosMalformed, MatchingPass, NameId, ObjectKind,
+    SignatureGroup, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
-use crate::macro_turns::MacroTurns;
+use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsTaken};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
 
 const BITS_PER_WORD: u32 = u64::BITS;
@@ -309,8 +311,74 @@ impl<'m> LogicalState<'m> {
         set_bit_in(&mut self.left_incomplete, id.0);
     }
 
+    fn macros_malformed(&self, reason: MacrosMalformed) -> PatternScanError {
+        PatternScanError::Image(ImageError::MacrosMalformed {
+            group: self.group,
+            reason,
+        })
+    }
+
     pub(crate) fn macros(&mut self) -> Option<&mut MacroTurns<'m>> {
         self.macros.as_deref_mut()
+    }
+
+    pub(crate) fn macros_see_parts_beside(&self) -> bool {
+        self.macros
+            .as_ref()
+            .is_some_and(|macros| macros.see_parts_beside())
+    }
+
+    pub(crate) fn leave_incomplete_without(
+        &mut self,
+        body: MacroBodyId,
+    ) -> Result<(), PatternScanError> {
+        let waiting = self
+            .macros
+            .as_ref()
+            .map(|macros| macros.signatures_waiting_for(body))
+            .transpose()
+            .map_err(|reason| self.macros_malformed(reason))?;
+        for signature in waiting.into_iter().flatten() {
+            self.leave_incomplete(signature);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn meet_for_macros(
+        &mut self,
+        anchor: u64,
+        body: MacroBodyId,
+        matches: &[Range<u64>],
+    ) -> Result<TurnsSeen, PatternScanError> {
+        let mut seen = self.take_turns_of_macros(|macros| macros.take_turns_before(anchor))?;
+        for matched in matches {
+            seen = seen.and(self.take_turns_of_macros(|macros| macros.meet(body, matched))?);
+        }
+        Ok(seen)
+    }
+
+    pub(crate) fn end_the_walk_of_macros(&mut self) -> Result<TurnsSeen, PatternScanError> {
+        self.take_turns_of_macros(MacroTurns::take_every_turn)
+    }
+
+    fn take_turns_of_macros(
+        &mut self,
+        take: impl FnOnce(&mut MacroTurns<'m>) -> Result<TurnsTaken, MacrosMalformed>,
+    ) -> Result<TurnsSeen, PatternScanError> {
+        let Some(macros) = self.macros.as_deref_mut() else {
+            return Ok(TurnsSeen::default());
+        };
+        let taken = take(macros).map_err(|reason| self.macros_malformed(reason))?;
+        for body in taken.completed {
+            let matches = match body.parts {
+                PartsMatched::One => CountedMatches::EachStart(vec![body.start]),
+                PartsMatched::Many => CountedMatches::Completion {
+                    first_part_start: Some(body.start),
+                },
+            };
+            self.count(body.signature, body.index, &matches, MatchingPass::Main)?;
+        }
+        Ok(taken.seen)
     }
 
     pub(crate) fn a_macro_follows(&self, id: LogicalSignatureId, index: u16) -> bool {
@@ -319,14 +387,7 @@ impl<'m> LogicalState<'m> {
             .is_some_and(|macros| macros.follow(id, index))
     }
 
-    pub(crate) fn wants_each_first_start(
-        &self,
-        id: LogicalSignatureId,
-        index: u16,
-    ) -> Result<bool, PatternScanError> {
-        if self.a_macro_follows(id, index) {
-            return Ok(true);
-        }
+    pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
         let record = self
             .view
             .signature(id)
@@ -396,7 +457,7 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
-        if runs_a_program(&record) || self.a_macro_follows(id, index) {
+        if runs_a_program(&record) {
             return Ok(Some(StartsLeftToCount {
                 left: usize::MAX,
                 recorded: &[],
@@ -593,12 +654,17 @@ impl<'m> LogicalState<'m> {
         if u32::from(index) >= record.subsignature_count {
             return Ok(false);
         }
-        Ok(self
+        let found_by_its_own_pattern = self
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?
             .pattern
-            .is_some())
+            .is_some();
+        let found_for_a_macro = self
+            .macros
+            .as_ref()
+            .is_some_and(|macros| macros.follow_a_body(id, index));
+        Ok(found_by_its_own_pattern || found_for_a_macro)
     }
 
     fn matches_of(

@@ -196,12 +196,12 @@ fn a_malformed_file_type_line_fails_the_compile() {
 }
 
 #[test]
-fn every_group_overlaps_its_windows_by_the_longest_part_loaded_into_it() {
+fn every_group_overlaps_its_windows_by_the_longest_part_loaded_into_it_or_for_every_target() {
     let files = [
         DatabaseFile {
             name: "a.ndb",
             contents:
-                b"Test.Short:0:*:414243444546\nTest.Pe:1:*:41424344{200-300}4142434445464748\n",
+                b"Test.Short:0:*:414243444546\nTest.Pe:1:*:41424344{200-300}4142434445464748\nTest.Html:3:*:414243444546474841424344454647484142434445464748\n",
         },
         DatabaseFile {
             name: "b.ldb",
@@ -227,7 +227,8 @@ fn every_group_overlaps_its_windows_by_the_longest_part_loaded_into_it() {
     };
 
     assert_eq!(overlap(0), 20);
-    assert_eq!(overlap(1), 8);
+    assert_eq!(overlap(1), 20);
+    assert_eq!(overlap(3), 24);
 }
 
 fn four_thousand_ninety_six_alternatives() -> String {
