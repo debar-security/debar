@@ -1,5 +1,6 @@
 pub(crate) mod resource_pages;
 mod resource_tree;
+mod string_chains;
 mod version_blocks;
 
 use std::collections::BTreeSet;

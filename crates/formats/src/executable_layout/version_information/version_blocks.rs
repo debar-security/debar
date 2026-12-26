@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use debar_platform::input::InputError;
 
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
+use crate::executable_layout::version_information::string_chains::{
+    Followed, StringChains, Walked,
+};
 
 const VERSION_INFO_KEY: &str = "VS_VERSION_INFO";
 const VERSION_INFO_FIXED_BYTES: u16 = 0x34;
@@ -15,7 +18,7 @@ const STRING_FILE_INFO_KEY: &str = "StringFileInfo";
 const STRING_FILE_INFO_TABLES_AT: u64 = 0x24;
 const STRING_TABLE_STRINGS_AT: u64 = 24;
 const BLOCK_KEY_AT: u64 = 6;
-const SHORTEST_BLOCK_REMAINDER: u64 = 6;
+pub const SHORTEST_BLOCK_REMAINDER: u64 = 6;
 const SHORTEST_STRING: u64 = 16;
 const SHORTEST_VALUE: u64 = 2;
 const BLOCK_ALIGNMENT: u64 = 4;
@@ -24,21 +27,7 @@ const VALUE_LENGTH_AT: u64 = 2;
 pub struct VersionBlocks<'p, 'o> {
     pages: &'p mut ResourcePages<'o>,
     keys: BTreeSet<u64>,
-    names_read: BTreeSet<u64>,
-    strings_passed: BTreeMap<u64, Passed>,
-    walks: Vec<Walked>,
-}
-
-#[derive(Clone, Copy)]
-struct Passed {
-    towards: u64,
-    by_walk: usize,
-}
-
-#[derive(Clone, Copy)]
-enum Walked {
-    Finished,
-    Stopped,
+    strings: StringChains,
 }
 
 impl<'p, 'o> VersionBlocks<'p, 'o> {
@@ -46,9 +35,7 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
         Self {
             pages,
             keys: BTreeSet::new(),
-            names_read: BTreeSet::new(),
-            strings_passed: BTreeMap::new(),
-            walks: Vec::new(),
+            strings: StringChains::default(),
         }
     }
 
@@ -143,47 +130,30 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
 
     fn strings(&mut self, first: u64, length: u64) -> Result<Walked, InputError> {
         let end = first.saturating_add(length);
-        let by_walk = self.walks.len();
-        let walked = self.strings_not_yet_passed(
-            first,
-            Passed {
-                towards: end,
-                by_walk,
-            },
-        )?;
-        self.walks.push(walked);
-        Ok(walked)
-    }
-
-    fn strings_not_yet_passed(
-        &mut self,
-        mut string: u64,
-        walk: Passed,
-    ) -> Result<Walked, InputError> {
+        self.pages.charge_records(1)?;
+        let mut place = self.strings.place_of(first);
         loop {
-            let remaining = walk.towards.saturating_sub(string);
-            if remaining <= SHORTEST_BLOCK_REMAINDER {
-                return Ok(Walked::Finished);
-            }
             self.pages.charge_records(1)?;
-            let passed_before = self.strings_passed.insert(string, walk);
-            if let Some(before) = passed_before
-                && before.towards == walk.towards
-                && let Some(walked) = self.walks.get(before.by_walk)
-            {
-                return Ok(*walked);
+            match self.strings.followed(place, end) {
+                Followed::ToItsEnd(walked) => return Ok(walked),
+                Followed::Into(joined) => place = joined,
+                Followed::ToAnUnreadString(string) => {
+                    let length = self
+                        .pages
+                        .u16_at(string)?
+                        .map(|declared| aligned_to_blocks(u64::from(declared)))
+                        .filter(|length| *length > SHORTEST_STRING);
+                    let Some(length) = length else {
+                        self.strings.no_string_follows(place);
+                        return Ok(Walked::Stopped);
+                    };
+                    if length > end.saturating_sub(string) {
+                        return Ok(Walked::Stopped);
+                    }
+                    self.keep_key_of_string(string, length)?;
+                    place = self.strings.a_string_follows(place, length);
+                }
             }
-            let Some(declared) = self.pages.u16_at(string)? else {
-                return Ok(Walked::Stopped);
-            };
-            let length = aligned_to_blocks(u64::from(declared));
-            if length > remaining || length <= SHORTEST_STRING {
-                return Ok(Walked::Stopped);
-            }
-            if self.names_read.insert(string) {
-                self.keep_key_of_string(string, length)?;
-            }
-            string = string.saturating_add(length);
         }
     }
 

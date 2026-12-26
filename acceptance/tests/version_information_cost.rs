@@ -25,8 +25,10 @@ const DATA_ENTRY_BYTES: usize = 16;
 const HEADER_BYTES: usize = 200;
 const HEADER_AT: usize = 8;
 const RESOURCES_IN_A_WINDOW: usize = 160;
+const RESOURCES_OVER_FEWER_STRINGS: usize = 300;
 const SHORT_STRING_BYTES: usize = 20;
 const SHORT_STRINGS_IN_A_WINDOW: usize = 1_600;
+const FEWER_SHORT_STRINGS: usize = 250;
 const LONG_STRING_BYTES: u16 = 0x4000;
 
 struct Window {
@@ -47,17 +49,18 @@ fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
 }
 
 fn nested_resources(
+    count: usize,
     strings: &[u8],
     ends_before: impl Fn(usize) -> usize,
     skips: impl Fn(usize) -> usize,
 ) -> Window {
-    let strings_at = HEADER_BYTES * RESOURCES_IN_A_WINDOW;
+    let strings_at = HEADER_BYTES * count;
     let mut bytes = vec![0; strings_at];
     bytes.extend_from_slice(strings);
     let mut resources = Vec::new();
-    for resource in 0..RESOURCES_IN_A_WINDOW {
+    for resource in 0..count {
         let start = HEADER_BYTES * resource + HEADER_AT;
-        let end = bytes.len() - 4 * ends_before(resource);
+        let end = bytes.len() - ends_before(resource);
         let file_info = start + 0x5c;
         let table = file_info + 0x24;
         let first_string = table + 24;
@@ -84,12 +87,12 @@ fn nested_resources(
     Window { bytes, resources }
 }
 
-fn short_strings() -> Vec<u8> {
+fn short_strings(count: usize) -> Vec<u8> {
     let mut string = block_header(SHORT_STRING_BYTES, 1, "A");
     string.extend([0, 0]);
     string.extend(utf16("B"));
     string.resize(SHORT_STRING_BYTES, 0);
-    string.repeat(SHORT_STRINGS_IN_A_WINDOW)
+    string.repeat(count)
 }
 
 fn long_strings() -> Vec<u8> {
@@ -159,7 +162,12 @@ fn windows(count: usize, window: impl Fn() -> Window) -> Vec<Window> {
 }
 
 fn one_resource_listed(times: usize) -> Window {
-    let mut window = nested_resources(&short_strings(), |_| 0, |_| 0);
+    let mut window = nested_resources(
+        RESOURCES_IN_A_WINDOW,
+        &short_strings(SHORT_STRINGS_IN_A_WINDOW),
+        |_| 0,
+        |_| 0,
+    );
     window.resources = vec![window.resources[0]; times];
     window
 }
@@ -169,22 +177,56 @@ fn reading_version_information_is_charged_what_it_costs() {
     let shapes = [
         Shape::new("resources nested over the same strings", 2, |count| {
             program(
-                &windows(count, || nested_resources(&short_strings(), |_| 0, |_| 0)),
+                &windows(count, || {
+                    nested_resources(
+                        RESOURCES_IN_A_WINDOW,
+                        &short_strings(SHORT_STRINGS_IN_A_WINDOW),
+                        |_| 0,
+                        |_| 0,
+                    )
+                }),
                 1,
             )
         }),
         Shape::new("resources each with an end of its own", 1, |count| {
             program(
                 &windows(count, || {
-                    nested_resources(&short_strings(), |resource| resource, |_| 0)
+                    nested_resources(
+                        RESOURCES_IN_A_WINDOW,
+                        &short_strings(SHORT_STRINGS_IN_A_WINDOW),
+                        |resource| 4 * resource,
+                        |_| 0,
+                    )
                 }),
                 1,
             )
         }),
+        Shape::new(
+            "resources that end at one of two strings in turn",
+            16,
+            |count| {
+                program(
+                    &windows(count, || {
+                        nested_resources(
+                            RESOURCES_OVER_FEWER_STRINGS,
+                            &short_strings(FEWER_SHORT_STRINGS),
+                            |resource| SHORT_STRING_BYTES * (resource % 2),
+                            |_| 0,
+                        )
+                    }),
+                    1,
+                )
+            },
+        ),
         Shape::new("strings that lie over one another", 1, |count| {
             program(
                 &windows(count, || {
-                    nested_resources(&long_strings(), |_| 0, |resource| 4 * resource)
+                    nested_resources(
+                        RESOURCES_IN_A_WINDOW,
+                        &long_strings(),
+                        |_| 0,
+                        |resource| 4 * resource,
+                    )
                 }),
                 1,
             )
