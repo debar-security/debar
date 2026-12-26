@@ -5665,12 +5665,9 @@ fn with_an_entry_nothing_leads_to(nodes: &[Node], name: &str) -> Vec<u8> {
     document
 }
 
-#[test]
-fn a_project_or_word_document_no_storage_leads_to_is_named() {
-    const REQUIREMENT: &str = "A Project Or Word Document No Storage Leads To Is Named";
-    let scans = MacroScans::of("ole2-macros-nothing-leads-to");
-    let limits = |document: &[u8]| scans.verdict_and_limits(document, &[]);
-    let plain_stream = Node::stream("Plain", b"hello");
+type NothingLeadsTo = (&'static str, Vec<Node>, &'static str, bool);
+
+fn projects_with_an_entry_nothing_leads_to() -> Vec<NothingLeadsTo> {
     let cache = Node::stream(
         "_VBA_PROJECT",
         &vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]),
@@ -5693,14 +5690,11 @@ fn a_project_or_word_document_no_storage_leads_to_is_named() {
         "_VBA_PROJECT",
         &vba_project_stream_caching(CacheNumbers::LittleEndian, &[]),
     );
-    let word = |stream: &[u8]| vec![plain_stream.clone(), Node::stream("WordDocument", stream)];
-    let with_a_macro =
-        word_document_with_macros(WordVersion::Six, &[], &[enciphered(HARMLESS_SOURCE, 7)]);
     let project = |held: &[&Node]| {
         let held = held.iter().copied().cloned().collect();
-        vec![plain_stream.clone(), Node::storage("VBA", held)]
+        vec![Node::stream("Plain", b"hello"), Node::storage("VBA", held)]
     };
-    for (what, nodes, name, is_named) in [
+    vec![
         ("a project", project(&[&cache, &one]), "VBA", true),
         (
             "a project whose text gives its modules",
@@ -5757,6 +5751,19 @@ fn a_project_or_word_document_no_storage_leads_to_is_named() {
             "_VBA_PROJECT",
             false,
         ),
+    ]
+}
+
+#[test]
+fn a_project_or_word_document_no_storage_leads_to_is_named() {
+    const REQUIREMENT: &str = "A Project Or Word Document No Storage Leads To Is Named";
+    let scans = MacroScans::of("ole2-macros-nothing-leads-to");
+    let limits = |document: &[u8]| scans.verdict_and_limits(document, &[]);
+    let plain_stream = Node::stream("Plain", b"hello");
+    let word = |stream: &[u8]| vec![plain_stream.clone(), Node::stream("WordDocument", stream)];
+    let with_a_macro =
+        word_document_with_macros(WordVersion::Six, &[], &[enciphered(HARMLESS_SOURCE, 7)]);
+    let of_word_documents = [
         (
             "a Word document with a macro",
             word(&with_a_macro),
@@ -5769,7 +5776,11 @@ fn a_project_or_word_document_no_storage_leads_to_is_named() {
             "WordDocument",
             false,
         ),
-    ] {
+    ];
+    for (what, nodes, name, is_named) in projects_with_an_entry_nothing_leads_to()
+        .into_iter()
+        .chain(of_word_documents)
+    {
         let expected = if is_named {
             incomplete_for("damaged-structure")
         } else {
