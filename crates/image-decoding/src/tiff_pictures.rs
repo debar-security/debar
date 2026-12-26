@@ -16,7 +16,6 @@ use crate::pixel_colours::{grey_of_rgb, level_of_unit_float, narrowed};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{
     NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after,
-    held_beyond_what_a_size_counts,
 };
 
 const LITTLE_ENDIAN_MARK: [u8; 2] = *b"II";
@@ -65,7 +64,7 @@ const COMPRESSIONS_STARTING_A_DECODER_EACH_CHUNK: [u16; 3] = [
 ];
 const JPEG_START_LENGTH: u64 = 2;
 const JPEG_END_LENGTH: usize = 2;
-const GROWTH_OF_THE_DECODERS_COPY: u64 = 2;
+const HELD_COPIES_OF_A_JPEG_CHUNK: u64 = 3;
 
 pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     reader: R,
@@ -92,7 +91,7 @@ pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     let mut decoder = decoder.with_limits(bounds.decoder_limits());
     let chunking = Chunking::of(&mut decoder, &payer, &picture)?;
     let plan = ShrinkingPlan::new(picture.size, true);
-    let held_bytes = directory_bytes.saturating_add(chunking.held_bytes(&picture, &plan, memory));
+    let held_bytes = directory_bytes.saturating_add(chunking.held_bytes(&picture, &plan));
     allowance_after(memory, held_bytes)?;
     payer.borrow_mut().pay(PictureWork {
         kernel_evaluations: plan.kernel_evaluations(),
@@ -727,7 +726,7 @@ impl Chunking {
         u64::from(self.rows.min(picture.size.height))
     }
 
-    fn held_bytes(&self, picture: &Picture, plan: &ShrinkingPlan, memory: Option<u64>) -> u64 {
+    fn held_bytes(&self, picture: &Picture, plan: &ShrinkingPlan) -> u64 {
         let samples = picture.samples;
         let chunk = samples
             .row_bytes(self.cropped_columns(picture))
@@ -749,7 +748,7 @@ impl Chunking {
         } else {
             0
         };
-        plan.working_bytes(memory)
+        plan.working_bytes()
             .saturating_add(chunk)
             .saturating_add(band)
             .saturating_add(padded_row)
@@ -959,9 +958,10 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
         let merged_length = u64::try_from(tables_kept.len())
             .unwrap_or(u64::MAX)
             .saturating_add(from_the_chunk);
-        let the_decoders_copy = merged_length.saturating_mul(GROWTH_OF_THE_DECODERS_COPY);
-        let held_with_the_copy = self.held_bytes.saturating_add(the_decoders_copy);
-        allowance_after(self.memory, held_with_the_copy)?;
+        let held_with_the_chunk = self
+            .held_bytes
+            .saturating_add(merged_length.saturating_mul(HELD_COPIES_OF_A_JPEG_CHUNK));
+        allowance_after(self.memory, held_with_the_chunk)?;
         let mut merged = Vec::new();
         merged
             .try_reserve_exact(usize_of(merged_length))
@@ -983,16 +983,13 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
         self.payer
             .borrow_mut()
             .pay(marks.read_times(READINGS_OF_A_JPEG_CHUNK))?;
-        let held_with_the_copy = held_with_the_copy.saturating_add(held_beyond_what_a_size_counts(
-            self.memory,
-            merged_length.saturating_add(marks.records_kept_bytes()),
-        ));
-        allowance_after(self.memory, held_with_the_copy)?;
+        let held_with_the_chunk = held_with_the_chunk.saturating_add(marks.records_kept_bytes());
+        allowance_after(self.memory, held_with_the_chunk)?;
         let Some(largest) = largest else {
             return Ok(());
         };
         let need = largest.held_bytes.saturating_add(JPEG_DECODER_FIXED_BYTES);
-        allowance_after(self.memory, held_with_the_copy.saturating_add(need))?;
+        allowance_after(self.memory, held_with_the_chunk.saturating_add(need))?;
         self.payer.borrow_mut().pay(PictureWork {
             decoded_pixels: largest.decoded_pixels,
             blocks_scanned: largest.blocks_scanned,

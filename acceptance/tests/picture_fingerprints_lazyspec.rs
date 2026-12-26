@@ -43,9 +43,9 @@ use jpegs::{
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, chunk,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
-    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, grid,
-    other_png, png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound,
-    sha256_hex, study_fixture, study_fixtures, with_bytes_appended,
+    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
+    png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
+    study_fixture, study_fixtures, with_bytes_appended,
 };
 use serde_json::{Value, json};
 use tiffs::{
@@ -157,9 +157,9 @@ fn detected_in(directory: &Path, image: &Path, file: &[u8]) -> Vec<String> {
 
 fn tall_grey_png(interlaced: bool) -> Vec<u8> {
     let rows: Rows = (0..20_000_u32)
-        .map(|y| (0..64_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
+        .map(|y| (0..256_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
         .collect();
-    png(64, 20_000, 0, 8, &rows, interlaced, &[])
+    png(256, 20_000, 0, 8, &rows, interlaced, &[])
 }
 
 #[test]
@@ -760,6 +760,26 @@ fn a_picture_is_decoded_only_when_a_loaded_signature_tests_its_fingerprint() {
     );
 }
 
+fn pngs_of_large_metadata() -> [(&'static str, Vec<u8>); 2] {
+    let rows: Rows = (0..64_u32)
+        .map(|y| (0..96_u32).map(|x| vec![(x + y) % 256]).collect())
+        .collect();
+    let after = |chunks: &[u8]| png(96, 64, 0, 8, &rows, false, chunks);
+    let plain = after(&[]);
+    let mut header = plain[16..29].to_vec();
+    header.resize(METADATA_BYTES, 0);
+    [
+        (
+            "metadata.png",
+            after(&chunk(b"eXIf", &vec![0; METADATA_BYTES])),
+        ),
+        (
+            "header.png",
+            [&plain[..8], &chunk(b"IHDR", &header), &plain[33..]].concat(),
+        ),
+    ]
+}
+
 #[test]
 fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is_named() {
     const REQUIREMENT: &str = "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named";
@@ -776,6 +796,21 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
+    for (name, picture) in pngs_of_large_metadata() {
+        let record = native(
+            &compiled.image,
+            &directory,
+            &picture,
+            &["--memory.picture-or-script=64MiB"],
+        );
+        assert_eq!(
+            not_scanned(&record),
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
 }
 
 fn tiff_of_a_tile_padded_to(columns: u32, samples: u16) -> Vec<u8> {
@@ -879,16 +914,9 @@ fn a_png_the_system_refuses_memory_for_its_metadata_ends_its_own_scan_not_the_ru
     let (directory, compiled) = databases("picture-metadata-refused");
     let run_of_files = directory.join("run");
     std::fs::create_dir(&run_of_files).unwrap();
-    let rows = grid(96, 64, |x, y| (x + y) % 256)
-        .into_iter()
-        .map(|row| row.into_iter().map(|value| vec![value]).collect())
-        .collect();
-    let metadata = chunk(b"eXIf", &vec![0; METADATA_BYTES]);
-    write_file(
-        &run_of_files.join("metadata.png"),
-        &png(96, 64, 0, 8, &rows, false, &metadata),
-    )
-    .unwrap();
+    for (name, picture) in pngs_of_large_metadata() {
+        write_file(&run_of_files.join(name), &picture).unwrap();
+    }
     write_file(&run_of_files.join("text"), BODY).unwrap();
     let output = Command::new("sh")
         .env_clear()
@@ -915,16 +943,21 @@ fn a_png_the_system_refuses_memory_for_its_metadata_ends_its_own_scan_not_the_ru
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     records.sort_by_key(|record| record["path"].to_string());
-    let [picture, text] = records.as_slice() else {
+    let [pictures @ .., text] = records.as_slice() else {
         panic!("{REQUIREMENT}: {records:?}");
     };
+    assert_eq!(pictures.len(), 2, "{REQUIREMENT}: {pictures:?}");
     assert_eq!(text["verdict"], "detected", "{REQUIREMENT}: {text}");
-    assert_eq!(picture["verdict"], "incomplete", "{REQUIREMENT}: {picture}");
-    assert_eq!(
-        not_scanned(picture),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
-        "{REQUIREMENT}: {picture}"
-    );
+    for picture in pictures {
+        assert_eq!(picture["verdict"], "incomplete", "{REQUIREMENT}: {picture}");
+        assert_eq!(
+            not_scanned(picture),
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
+            "{REQUIREMENT}: {picture}"
+        );
+    }
 }
 
 #[test]
@@ -935,19 +968,19 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(false),
-        &["--memory.picture-or-script=256KiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(streamed["verdict"], "clean", "{REQUIREMENT}: {streamed}");
     assert_eq!(
         not_scanned(&streamed),
         Vec::<Value>::new(),
-        "{REQUIREMENT}: 64 x 20000 pixels within 256 KiB: {streamed}"
+        "{REQUIREMENT}: 256 x 20000 pixels within 1 MiB: {streamed}"
     );
     let held = native(
         &compiled.image,
         &directory,
         &tall_grey_png(true),
-        &["--memory.picture-or-script=256KiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&held),

@@ -165,8 +165,10 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
             .unwrap_or_else(PoisonError::into_inner)
     });
     match format {
-        PictureFormat::Png => caught(|| png_pictures::png_fingerprint(reader, memory, pay))
-            .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
+        PictureFormat::Png => {
+            caught(|| png_pictures::png_fingerprint(reader, object_length, memory, pay))
+                .unwrap_or(Err(NoFingerprint::DecoderPanicked))
+        }
         PictureFormat::Gif => {
             caught(|| gif_pictures::gif_fingerprint(reader, object_length, memory, pay))
                 .unwrap_or(Err(NoFingerprint::DecoderPanicked))
@@ -183,10 +185,6 @@ fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerpri
         Some(memory) => memory.checked_sub(need).filter(|left| *left > 0),
     }
     .ok_or(NoFingerprint::Refused(Refusal::MemoryLimit))
-}
-
-fn held_beyond_what_a_size_counts(memory: Option<u64>, bytes: u64) -> u64 {
-    if memory.is_none() { bytes } else { 0 }
 }
 
 fn granted_by_the_system(bytes: u64) -> bool {

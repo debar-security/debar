@@ -27,33 +27,45 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 static ONE_LIMIT_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-const LEAST_THE_SYSTEM_GRANTS: usize = 1 << 20;
+const LEAST_THE_SYSTEM_GRANTS: usize = 1 << 12;
 const MOST_THE_SYSTEM_GRANTS: usize = 256 << 20;
 const PROFILE_BYTES: usize = 48 << 20;
 const LARGE_PART_BYTES: usize = (1 << 20) + 9;
+const WHOLE_BUFFER_BYTES: usize = 1 << 20;
+const SHORT_TEXT_BYTES: usize = 100_000;
+const SHORT_TEXTS: usize = 15;
+const PROFILE_AT_THE_REFERENCE_BOUND_BYTES: usize = 511 << 20;
+const PROFILE_THAT_COULD_INFLATE_PAST_THE_REFERENCE_BOUND_BYTES: usize = 540_000;
+const COLOUR_PROFILES_THAT_DOUBLE_THEIR_LIST: usize = (1 << 16) + 9;
+const SHORTEST_COLOUR_PROFILE_KEPT: &[u8] = b"\xff\xe2\0\x11ICC_PROFILE\0\x01\x01a";
 const SMALL_PARTS: usize = 40_000;
 const MANY_ENTRIES: u16 = 30_000;
 const ICC_PROFILE: u16 = 34_675;
 const REFUSED: Result<u64, NoFingerprint<()>> = Err(NoFingerprint::Refused(Refusal::MemoryLimit));
 
-fn fingerprint_unbounded(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
+fn fingerprint_within(bytes: &[u8], memory: Option<u64>) -> Result<u64, NoFingerprint<()>> {
     picture_fingerprint(
         PictureFormat::recognised(bytes.len() as u64, bytes).unwrap(),
         Cursor::new(bytes),
         bytes.len() as u64,
-        None,
+        memory,
         |_| Ok(()),
     )
 }
 
+fn fingerprint_unbounded(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
+    fingerprint_within(bytes, None)
+}
+
 fn fingerprint_where_the_system_grants(
     bytes: &[u8],
+    memory: Option<u64>,
     granted: usize,
 ) -> Result<u64, NoFingerprint<()>> {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(granted))
         .unwrap();
-    let outcome = fingerprint_unbounded(bytes);
+    let outcome = fingerprint_within(bytes, memory);
     ALLOCATOR.set_limit(usize::MAX).unwrap();
     outcome
 }
@@ -80,12 +92,63 @@ fn png_with_an_inflated_profile() -> Vec<u8> {
     png_after(&pictures::chunk(b"iCCP", &profile))
 }
 
+fn png_with_a_long_header(chunks: &[u8]) -> Vec<u8> {
+    let png = png_after(chunks);
+    let (header, after) = png.split_at(33);
+    let mut fields = header.get(16..29).unwrap().to_vec();
+    fields.resize(LARGE_PART_BYTES, 0);
+    let mark = header.get(..8).unwrap();
+    [mark, &pictures::chunk(b"IHDR", &fields), after].concat()
+}
+
+fn pngs_whose_metadata_is_held_together() -> Vec<(String, Vec<u8>)> {
+    let filling = |kept: usize, copied: usize| {
+        [
+            pictures::chunk(b"eXIf", &vec![0; kept]),
+            pictures::chunk(b"bKGD", &vec![0; copied]),
+        ]
+        .concat()
+    };
+    let header_buffer = LARGE_PART_BYTES.next_power_of_two();
+    let texts = pictures::chunk(b"iTXt", b"a\0\0\0\0\0").repeat(SMALL_PARTS);
+    let profile = vec![b'a'; PROFILE_THAT_COULD_INFLATE_PAST_THE_REFERENCE_BOUND_BYTES];
+    [
+        ("a png of a long header", png_with_a_long_header(&[])),
+        (
+            "a png after an eXIf that fills the header's buffer and a bKGD that doubles it",
+            png_with_a_long_header(&filling(header_buffer, 2 * header_buffer)),
+        ),
+        (
+            "a png after an eXIf and a bKGD that each fill their buffer",
+            png_after(&filling(WHOLE_BUFFER_BYTES, WHOLE_BUFFER_BYTES)),
+        ),
+        (
+            "a png after small texts the reference's bound counts",
+            png_after(&[pictures::chunk(b"iCCP", &profile), texts].concat()),
+        ),
+        (
+            "a png with an inflated profile",
+            png_with_an_inflated_profile(),
+        ),
+    ]
+    .map(|(name, bytes)| (name.to_owned(), bytes))
+    .into()
+}
+
+fn tall_png() -> Vec<u8> {
+    let rows = pictures::grid(96, 8_000, |x, y| (x * 3 + y * 7) % 256)
+        .into_iter()
+        .map(|row| row.into_iter().map(|value| vec![value]).collect())
+        .collect();
+    pictures::png(96, 8_000, 0, 8, &rows, false, &[])
+}
+
 fn wide_png_of_deep_pixels() -> Vec<u8> {
-    let rows = pictures::grid(60_000, 40, |x, y| (x * 3 + y * 7) % 65_536)
+    let rows = pictures::grid(43_200, 40, |x, y| (x * 3 + y * 7) % 65_536)
         .into_iter()
         .map(|row| row.into_iter().map(|value| vec![value; 4]).collect())
         .collect();
-    pictures::png(60_000, 40, 6, 16, &rows, false, &[])
+    pictures::png(43_200, 40, 6, 16, &rows, false, &[])
 }
 
 fn pngs_with_every_chunk_large() -> Vec<(String, Vec<u8>)> {
@@ -162,7 +225,14 @@ fn gifs_with_every_extension_large() -> Vec<(String, Vec<u8>)> {
 
 fn jpegs_and_tiffs_with_every_segment_repeated() -> Vec<(String, Vec<u8>)> {
     let mut every = Vec::new();
-    for (name, segment) in jpegs::segments_of_every_kind() {
+    let shortest_profile = (
+        "the shortest colour profiles kept",
+        SHORTEST_COLOUR_PROFILE_KEPT.repeat(COLOUR_PROFILES_THAT_DOUBLE_THEIR_LIST),
+    );
+    for (name, segment) in jpegs::segments_of_every_kind()
+        .into_iter()
+        .chain([shortest_profile])
+    {
         let segments = jpegs::repeated_to(&segment, LARGE_PART_BYTES);
         for (coding, jpeg) in [
             ("of one scan", jpegs::colour(96, 64, (2, 2))),
@@ -230,9 +300,10 @@ fn tiffs_with_every_value_list_long() -> Vec<(String, Vec<u8>)> {
     every
 }
 
-fn wide_pictures() -> Vec<(String, Vec<u8>)> {
+fn wide_and_tall_pictures() -> Vec<(String, Vec<u8>)> {
     [
         ("a wide png of deep pixels", wide_png_of_deep_pixels()),
+        ("a tall png", tall_png()),
         (
             "a wide bmp",
             bmps::true_colour(bmps::INFO_HEADER, 60_000, 40, 24).encoded(),
@@ -263,10 +334,6 @@ fn pictures_of_every_format() -> Vec<(String, Vec<u8>)> {
             (
                 "a wide png",
                 pictures::damaged_png_just_under_the_reference_bound(),
-            ),
-            (
-                "a png with an inflated profile",
-                png_with_an_inflated_profile(),
             ),
             (
                 "a bmp declaring much",
@@ -304,47 +371,89 @@ fn a_picture_whose_memory_the_system_refuses_is_refused_and_the_process_goes_on(
         let whole = fingerprint_unbounded(&bytes);
         let mut granted = LEAST_THE_SYSTEM_GRANTS;
         while granted <= MOST_THE_SYSTEM_GRANTS {
-            let outcome = fingerprint_where_the_system_grants(&bytes, granted);
+            let outcome = fingerprint_where_the_system_grants(&bytes, None, granted);
             assert!(
                 outcome == whole || outcome == REFUSED,
                 "{name}: {outcome:?} where the system grants {granted} bytes, not {whole:?}"
             );
-            granted = granted.saturating_add(granted / 8);
+            granted = granted.saturating_add(granted / 4);
         }
     }
 }
 
+fn assert_no_more_is_held_than_was_counted(
+    name: &str,
+    bytes: &[u8],
+    memory: impl Fn(usize) -> Option<u64>,
+) {
+    let within = |granted| fingerprint_where_the_system_grants(bytes, memory(granted), granted);
+    let mut refused = 0;
+    let mut granted = LEAST_THE_SYSTEM_GRANTS;
+    while within(granted) == REFUSED {
+        refused = granted;
+        granted *= 2;
+    }
+    while refused > 0 && granted - refused > granted / 1_024 {
+        let between = refused.midpoint(granted);
+        if within(between) == REFUSED {
+            refused = between;
+        } else {
+            granted = between;
+        }
+    }
+    assert_eq!(
+        within(granted),
+        fingerprint_unbounded(bytes),
+        "{name}: within the {granted} bytes counted"
+    );
+}
+
 #[test]
-fn a_picture_holds_no_more_than_the_system_was_asked_for() {
+fn a_picture_holds_no_more_than_was_counted_before_at_any_size_and_unbounded() {
     let _held = ONE_LIMIT_AT_A_TIME.lock().unwrap();
     for (name, bytes) in pngs_with_every_chunk_large()
         .into_iter()
+        .chain(pngs_whose_metadata_is_held_together())
         .chain(gifs_with_every_extension_large())
         .chain(jpegs_and_tiffs_with_every_segment_repeated())
         .chain(tiffs_with_every_value_list_long())
-        .chain(wide_pictures())
+        .chain(wide_and_tall_pictures())
     {
-        let whole = fingerprint_unbounded(&bytes);
-        let mut refused = 0;
-        let mut granted = LEAST_THE_SYSTEM_GRANTS;
-        while fingerprint_where_the_system_grants(&bytes, granted) == REFUSED {
-            refused = granted;
-            granted = granted.saturating_add(granted / 8);
-        }
-        while refused > 0 && granted - refused > granted / 1_024 {
-            let between = refused.midpoint(granted);
-            if fingerprint_where_the_system_grants(&bytes, between) == REFUSED {
-                refused = between;
-            } else {
-                granted = between;
-            }
-        }
-        assert_eq!(
-            fingerprint_where_the_system_grants(&bytes, granted),
-            whole,
-            "{name}: the system grants the {granted} bytes asked for"
-        );
+        assert_no_more_is_held_than_was_counted(&name, &bytes, |_| None);
+        assert_no_more_is_held_than_was_counted(&name, &bytes, |size| Some(size as u64));
     }
+}
+
+#[test]
+fn a_png_is_fingerprinted_within_a_size_its_texts_alone_would_pass() {
+    let _held = ONE_LIMIT_AT_A_TIME.lock().unwrap();
+    let texts = pictures::chunk(b"iTXt", b"a\0\0\0\0\0").repeat(SMALL_PARTS);
+    let size = 1 << 20;
+    assert_eq!(
+        fingerprint_where_the_system_grants(&png_after(&texts), Some(size as u64), size),
+        fingerprint_unbounded(&png_after(&[])),
+    );
+}
+
+#[test]
+fn texts_debar_does_not_keep_still_count_towards_the_reference_bound() {
+    let _held = ONE_LIMIT_AT_A_TIME.lock().unwrap();
+    let mut profile = b"profile\0\0".to_vec();
+    profile.extend(tiffs::deflated(&vec![
+        0;
+        PROFILE_AT_THE_REFERENCE_BOUND_BYTES
+    ]));
+    let profile = pictures::chunk(b"iCCP", &profile);
+    let text = [b"a\0", &vec![b'a'; SHORT_TEXT_BYTES][..]].concat();
+    let texts = pictures::chunk(b"tEXt", &text).repeat(SHORT_TEXTS);
+    assert_eq!(
+        fingerprint_unbounded(&png_after(&profile)),
+        fingerprint_unbounded(&png_after(&[])),
+    );
+    assert_eq!(
+        fingerprint_unbounded(&png_after(&[profile, texts].concat())),
+        Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound)),
+    );
 }
 
 #[test]
@@ -355,6 +464,7 @@ fn a_tiff_whose_row_needs_more_than_any_system_grants_is_refused() {
             assert_eq!(
                 fingerprint_where_the_system_grants(
                     &tile_of_a_padded_row(columns, samples),
+                    None,
                     4 << 30
                 ),
                 REFUSED,

@@ -5,7 +5,6 @@ use std::ops::Range;
 use crate::cosine_transform::SIDE;
 use crate::fingerprint_bits::ShrunkenPicture;
 use crate::float_conversions::{saturated_byte, saturated_whole, single_of_count};
-use crate::held_beyond_what_a_size_counts;
 use crate::kernel_sine::kernel_sine;
 
 const SHRUNKEN_SIDE: u32 = 32;
@@ -16,7 +15,6 @@ const ROWS_ADDED_AT_ONCE: usize = 4;
 const COLUMNS_ADDED_AT_ONCE: usize = 512;
 const ROWS_WAITING: u64 = 4;
 const ROWS_OPENED_TOGETHER: u32 = 4;
-const LIST_OF_OPEN_ROWS_BYTES: u64 = 8 * 1024;
 const _: () = assert!(ROWS_ADDED_AT_ONCE == 4 && ROWS_WAITING == 4 && ROWS_OPENED_TOGETHER == 4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,11 +131,11 @@ fn total_length(spans: &[Span; SIDE]) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-fn most_open_at_once(spans: &[Span; SIDE], rows_opened_together: u32) -> (u64, u64) {
+fn most_open_at_once(spans: &[Span; SIDE]) -> (u64, u64) {
     let mut most_rows = 0_u64;
     let mut most_weights = 0_u64;
     for (opening, span) in spans.iter().enumerate() {
-        let into_the_rows = span.first.checked_rem(rows_opened_together).unwrap_or(0);
+        let into_the_rows = span.first.checked_rem(ROWS_OPENED_TOGETHER).unwrap_or(0);
         let opened_from = span.first.saturating_sub(into_the_rows);
         let open = spans
             .iter()
@@ -243,25 +241,14 @@ impl ShrinkingPlan {
         }
     }
 
-    pub(crate) fn working_bytes(&self, memory: Option<u64>) -> u64 {
-        let counted = self.working_bytes_opening(1);
-        let held = self
-            .working_bytes_opening(ROWS_OPENED_TOGETHER)
-            .saturating_add(LIST_OF_OPEN_ROWS_BYTES);
-        counted.saturating_add(held_beyond_what_a_size_counts(
-            memory,
-            held.saturating_sub(counted),
-        ))
-    }
-
-    fn working_bytes_opening(&self, rows_opened_together: u32) -> u64 {
+    pub(crate) fn working_bytes(&self) -> u64 {
         let width = u64::from(self.size.width);
         let across_weights = total_length(&self.across_spans).saturating_mul(BYTES_PER_SUM);
         match self.path {
             Path::Empty => 0,
             Path::Copied => SHRUNKEN_PIXELS,
             Path::Streamed => {
-                let (rows, weights) = most_open_at_once(&self.downward_spans, rows_opened_together);
+                let (rows, weights) = most_open_at_once(&self.downward_spans);
                 rows.saturating_mul(width)
                     .saturating_mul(BYTES_PER_SUM)
                     .saturating_add(ROWS_WAITING.saturating_mul(width))

@@ -23,7 +23,7 @@ const FIVE_BIT_FIELDS: [u32; 3] = [0x7c00, 0x03e0, 0x001f];
 const RGB_BYTES: u64 = 3;
 const RGBA_BYTES: u64 = 4;
 const ROW_BLOCK_BYTES: u64 = 64 * 1024;
-const PALETTE_AND_LITERAL_BYTES: u64 = 2 * 1024;
+const LITERAL_AND_OPEN_ROWS_BYTES: u64 = 2 * 1024;
 const LARGEST_CHANNEL_BITS: u32 = 8;
 
 pub(crate) fn bmp_fingerprint<R: BufRead + Seek, E>(
@@ -397,9 +397,12 @@ fn read_palette<R: Read + Seek, E>(
             FILE_HEADER_LENGTH.saturating_add(u64::from(declared.header_length)),
         ))
         .map_err(|_| NoFingerprint::Damaged)?;
-    let mut palette = vec![0_u8; usize_of(u64::from(entries)).saturating_mul(entry_bytes)];
+    let mut every_entry = [0_u8; PALETTE_ENTRIES * 4];
+    let palette = every_entry
+        .get_mut(..usize_of(u64::from(entries)).saturating_mul(entry_bytes))
+        .unwrap_or_default();
     reader
-        .read_exact(&mut palette)
+        .read_exact(palette)
         .map_err(|_| NoFingerprint::Damaged)?;
     let mut greys = [0_u8; PALETTE_ENTRIES];
     for (slot, entry) in greys.iter_mut().zip(palette.chunks_exact(entry_bytes)) {
@@ -438,10 +441,10 @@ fn streamed_fingerprint<R: BufRead + Seek, E>(
     let plan = ShrinkingPlan::new(size, true);
     allowance_after(
         memory,
-        plan.working_bytes(memory)
+        plan.working_bytes()
             .saturating_add(block_bytes)
             .saturating_add(u64::from(size.width))
-            .saturating_add(PALETTE_AND_LITERAL_BYTES),
+            .saturating_add(LITERAL_AND_OPEN_ROWS_BYTES),
     )?;
     paid(
         pay,
@@ -552,8 +555,8 @@ fn held_fingerprint<R: Read + Seek, E>(
     let plan = ShrinkingPlan::new(size, false);
     allowance_after(
         memory,
-        plan.working_bytes(memory)
-            .saturating_add(PALETTE_AND_LITERAL_BYTES),
+        plan.working_bytes()
+            .saturating_add(LITERAL_AND_OPEN_ROWS_BYTES),
     )?;
     paid(
         pay,

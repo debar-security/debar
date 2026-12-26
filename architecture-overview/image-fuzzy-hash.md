@@ -56,7 +56,7 @@ Every scanned byte is hostile (Constitution §8). The signatures observe three b
 
 1. **The header first.** The decoder for the format is opened and reads only its header: width, height and the colour type it will produce (for GIF, the logical screen, always RGBA). Opening reads a bounded prefix of the object.
 2. **The size bound the signatures observe.** A picture refused for its size (more than 512 MiB of decoded picture; about 256 MiB for TIFF; a GIF frame larger than what the screen leaves of that bound) gets no hash in Debar either, though Debar would not need that memory, since hashing it would observe something no signature was written against (Constitution §2).
-3. **Memory.** Debar's need is a formula per format and path (below), computed with checked arithmetic, an overflow "too large". A picture whose need is more than what remains of `memory.picture-or-script` is not decoded. The decoders are given limits no looser than this, so an allocation the header did not predict fails inside the decoder.
+3. **Memory.** Debar's need is a formula per format and path (below), computed with checked arithmetic, an overflow "too large". A picture whose need is more than what remains of `memory.picture-or-script` is not decoded. Whatever a decoder keeps is counted before it is kept, at every size of that setting and at `unbounded`, where the system is asked for the need in a way that can fail; a PNG's header chunk is counted before the decoder reads it. The decoders are given limits no looser than this, so an allocation the header did not predict fails inside the decoder. The PNG decoder leaves texts and the colour profile out of memory, unless they could pass the size bound of step 2, where they decide whether the reference hashes the picture.
 4. **Work.** Debar computes the decode's charge (below), and a decode the remaining scan work cannot pay for is not started.
 
 A picture refused at step 3 or 4 is a limit reached (below), never a decode attempted and abandoned.
@@ -69,7 +69,7 @@ What each decoder gives, and what Debar holds:
 
 | Format, path | What the decoder gives | What Debar holds | Pixels unchanged because |
 | --- | --- | --- | --- |
-| PNG, not interlaced | rows | the band, and the decoder's two raw rows and scratch row | the reader is set up and its rows converted exactly as the image crate's own whole-picture path does, so each row is the same pixels |
+| PNG, not interlaced | rows | the band, and up to six raw rows the decoder has inflated and not yet given, in a buffer that can hold three times that while it grows | the reader is set up and its rows converted exactly as the image crate's own whole-picture path does, so each row is the same pixels |
 | PNG, interlaced (Adam7) | the seven passes' rows, in pass order | the grey picture, one byte a pixel | each pass row's pixels are converted where the whole-picture path would place them |
 | GIF, first frame not interlaced | lines in order | the band, and the LZW state | the screen is composed per line as the image crate composes it: zero outside the frame, the frame's RGBA inside; a fill cut short is the same error |
 | GIF, first frame interlaced | lines in interlace order | the frame's grey values, one byte a pixel | as for PNG |
