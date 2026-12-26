@@ -897,17 +897,16 @@ fn hold_nothing_uncharged(cases: impl FnOnce() -> Vec<Case>) {
     let mut over = Vec::new();
     for case in cases() {
         let measured = walked_within(case.module, case.kind, &case.file, None);
-        println!(
-            "{}: {} bytes uncharged, {} charged to the reading, {} parts, {:?}",
-            case.name,
-            measured.most_uncharged,
-            measured.most_charged_to_the_reading,
-            measured.parts.len(),
-            measured.limits
-        );
         assert!(!measured.parts.is_empty(), "{} hands nothing on", case.name);
         if measured.most_uncharged > HELD_OUTSIDE_EVERY_BOUND {
-            over.push(format!("{}: {}", case.name, measured.most_uncharged));
+            over.push(format!(
+                "{}: {} bytes uncharged, {} charged to the reading, {} parts, {:?}",
+                case.name,
+                measured.most_uncharged,
+                measured.most_charged_to_the_reading,
+                measured.parts.len(),
+                measured.limits
+            ));
         }
     }
     assert!(over.is_empty(), "held beside every bound: {over:#?}");
