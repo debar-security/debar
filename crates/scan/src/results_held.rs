@@ -5,7 +5,7 @@ use debar_platform::terminal::acted_on_by_a_terminal;
 
 use crate::detection_name::DetectionName;
 use crate::evidence::{Alerting, Repeats};
-use crate::not_scanned::{ContentNotScanned, WhatWasNotScanned};
+use crate::not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::report::{LayerId, LimitEvent, MadeOrder, ObjectFact, OmittedContent, Reported};
 use crate::settings::Matching;
@@ -325,13 +325,19 @@ impl ResultsHeld {
         }
     }
 
+    pub(crate) fn tell_of_content_not_scanned(
+        &self,
+        what: &WhatWasNotScanned,
+        cause: NotScannedCause,
+    ) -> bool {
+        self.not_scanned
+            .iter()
+            .any(|listed| listed.what == *what && listed.cause == cause)
+    }
+
     pub(crate) fn list_content_not_scanned(&mut self, left: ContentNotScanned) {
         self.some_content_was_not_scanned = true;
-        if self
-            .not_scanned
-            .iter()
-            .any(|listed| listed.what == left.what && listed.cause == left.cause)
-        {
+        if self.tell_of_content_not_scanned(&left.what, left.cause) {
             return;
         }
         let has_room = match &left.what {

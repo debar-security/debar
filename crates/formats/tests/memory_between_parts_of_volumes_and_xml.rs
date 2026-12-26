@@ -304,6 +304,7 @@ fn the_links_of_a_text_and_the_text_are_held_in_the_reading() {
         let links = links_in(
             text,
             CharacterReferences::NamedAndNumeric,
+            ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &memory,
         )
@@ -325,6 +326,7 @@ fn links_there_is_no_room_for_are_left_out_by_name_and_those_before_them_are_kep
         let links = links_in(
             filled_with("<html>", "<a href=x title=y>"),
             CharacterReferences::NamedAndNumeric,
+            ContentBeingScanned::Required,
             &WorkMeter::unlimited(),
             &BoundedMemory::bounded_by(most),
         )

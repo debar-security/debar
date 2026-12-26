@@ -183,7 +183,10 @@ fn collect_the_style_of(
 ) -> Result<(), ModuleError> {
     let mut chunks = PageInChunks::new(
         page.clone(),
-        &PageReading::passing_over_scripts(context.content_switches().character_references),
+        &PageReading::passing_over_scripts(
+            context.content_switches().character_references,
+            context.content_being_scanned(),
+        ),
     );
     while chunks.normalise_a_chunk(Reread::Yes)? {
         style.collect(chunks.style_text())?;

@@ -44,7 +44,7 @@ What a scan finds inside an ALZ archive, and how each file in it is tested, as a
 ## An ALZ Behind Another's End Is Opened
 
 - The files of an ALZ archive behind another's end mark are scanned.
-- An ALZ that cannot be read there, and the four bytes that start any other record of an ALZ or of an EGG, name `damaged-structure`; other bytes there leave no finding.
+- An ALZ that cannot be read there, and the four bytes that start any other record of an ALZ or of an EGG, name `damaged-structure`; other bytes there leave no finding, but what stands directly there in a format Debar knows is scanned or named (`specs/content-behind-an-end.lazyspec.md`).
 
 ## An ALZ File A Limit Refuses Is Named
 

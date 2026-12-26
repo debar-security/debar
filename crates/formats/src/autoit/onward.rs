@@ -2,8 +2,8 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::memmem;
 
-use crate::autoit::charge_instructions;
 use crate::autoit::members::{MARK, Version};
+use crate::charged_instructions::charge_instructions;
 use crate::object::Object;
 
 const FIRST_WINDOW_BYTES: u64 = 128;

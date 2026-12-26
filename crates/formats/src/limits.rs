@@ -133,6 +133,7 @@ impl Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    InTheLinesAt { limit: Limit, place: u64 },
     CuttingShort(Limit),
     BeyondTheReference(Limit),
     ByTheReferenceAlone(Limit),

@@ -30,6 +30,7 @@ use crate::module::{
     PartSource, Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub use programs::{INSTALL_SHIELD_PROGRAMS, InstallShieldPrograms};
 
@@ -42,6 +43,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&INSTALL_SHIELD_PACKAGES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [

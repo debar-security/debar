@@ -1951,6 +1951,180 @@ fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
     }
 }
 
+fn sheet_beginning_at(at: usize) -> Vec<u8> {
+    let mut data = sheet(b"Macro1", 1, 1);
+    data[..4].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
+    data
+}
+
+struct WorkbookOfOneSheet {
+    bytes: Vec<u8>,
+    ends_its_sheet_at: usize,
+}
+
+fn workbook_of_one_sheet(
+    drawing_group: &[u8],
+    sheet_begins_at: Option<usize>,
+) -> WorkbookOfOneSheet {
+    let beginning = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
+    let end = biff_record(END_OF_FILE, &[]);
+    let globals = beginning.len() + sheet_beginning_at(0).len() + 4 + drawing_group.len() + 4;
+    let named = biff_record(
+        SHEET,
+        &sheet_beginning_at(sheet_begins_at.unwrap_or(globals)),
+    );
+    let chart = [beginning.clone(), end.clone()].concat();
+    let bytes = [
+        &beginning,
+        &named,
+        drawing_group,
+        &end,
+        &beginning,
+        &chart,
+        &end,
+    ]
+    .concat();
+    WorkbookOfOneSheet {
+        ends_its_sheet_at: bytes.len(),
+        bytes,
+    }
+}
+
+fn bytes_that_are_no_records() -> [Vec<u8>; 3] {
+    [
+        biff_record(0x0099, &[0; 20])[..14].to_vec(),
+        [&[0, 0, 0xff, 0xff][..], &[7; 300]].concat(),
+        [
+            biff_record(END_OF_FILE, &[]),
+            vec![0, 0, 0, 0xa0],
+            vec![0; 40],
+        ]
+        .concat(),
+    ]
+}
+
+#[test]
+fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pictures_back() {
+    const REQUIREMENT: &str =
+        "Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back";
+    let store = office_art(0xf, 1, 0xf001, &png_record());
+    let drawing_group = biff_record(DRAWING_GROUP, &office_art(0xf, 0, 0xf000, &store));
+    let whole = workbook_of_one_sheet(&drawing_group, None);
+    let (directory, compiled) = databases_with(
+        "ole2-xlm-bytes-behind-the-last-sheet",
+        &[
+            ("listing.ndb", LISTING_MARKERS),
+            ("picture.hdb", &md5_line(PNG_PICTURE, "Test.Picture")),
+        ],
+    );
+    let both = ["Test.ListingHeader.UNOFFICIAL", "Test.Picture.UNOFFICIAL"];
+
+    for (index, behind) in bytes_that_are_no_records().iter().enumerate() {
+        let document = |workbook: &[u8]| ole2_document(&[Node::stream("Workbook", workbook)]);
+        let with_bytes_behind = document(&[&whole.bytes, &behind[..]].concat());
+
+        for read in [
+            with_bytes_behind.clone(),
+            with_a_letter_behind_the_name("Workbook", &with_bytes_behind),
+        ] {
+            let (names, findings) = detected_natively(&directory, &compiled.image, &read);
+            assert_eq!(names, both, "{REQUIREMENT}: {index}");
+            assert_eq!(limits_named(&findings), [""; 0], "{REQUIREMENT}: {index}");
+        }
+
+        let as_the_reference_reads = objects(&directory, &compiled.image, &with_bytes_behind, &[]);
+        assert!(
+            detections(&as_the_reference_reads[0]).is_empty(),
+            "{REQUIREMENT}: {index}"
+        );
+        assert_eq!(
+            as_the_reference_reads[0]["limits"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {index}"
+        );
+
+        let in_the_last_sheet = whole.ends_its_sheet_at - 8;
+        let cut_into = [&whole.bytes[..in_the_last_sheet], &behind[..]].concat();
+        let names_a_sheet_behind =
+            workbook_of_one_sheet(&drawing_group, Some(whole.ends_its_sheet_at + 4)).bytes;
+        let ends_before_it_begins = [
+            &biff_record(END_OF_FILE, &[])[..],
+            &biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            &biff_record(DRAWING_GROUP, &store)[..8],
+        ]
+        .concat();
+        for damaged in [
+            cut_into,
+            [&names_a_sheet_behind, &behind[..]].concat(),
+            ends_before_it_begins,
+        ] {
+            let (names, findings) =
+                detected_natively(&directory, &compiled.image, &document(&damaged));
+            assert!(names.is_empty(), "{REQUIREMENT}: {index}: {names:?}");
+            assert_eq!(
+                limits_named(&findings),
+                ["damaged-structure"],
+                "{REQUIREMENT}: {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_workbook_with_bytes_behind_its_last_sheet_that_lies_in_two_places_is_named() {
+    const REQUIREMENT: &str =
+        "Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back";
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    let whole = workbook_of_one_sheet(&[], None).bytes;
+    let (directory, compiled) = databases_with(
+        "ole2-xlm-workbook-in-two-places",
+        &[("listing.ndb", LISTING_MARKERS)],
+    );
+    for behind in bytes_that_are_no_records() {
+        let workbook = [&whole, &behind[..]].concat();
+        let mut held = workbook.clone();
+        held.resize(8192, 0);
+        let mut in_the_mini_stream = [
+            biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            biff_record(END_OF_FILE, &[]),
+        ]
+        .concat();
+        in_the_mini_stream.resize(workbook.len(), 0);
+        let mut document = (1..16)
+            .find_map(|mini_sectors_before| {
+                let (document, layout) = ole2_document_with_layout(&[
+                    Node::stream("Before", &vec![0x20; mini_sectors_before * 64]),
+                    Node::stream("Held", &held),
+                    Node::stream("Workbook", &in_the_mini_stream),
+                ]);
+                let [held_at, workbook_at] = [2, 3]
+                    .map(|entry| entry_field(&document, layout, entry, DIRECTORY_START_FIELD));
+                (held_at == workbook_at).then_some(document)
+            })
+            .unwrap();
+        document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+            .copy_from_slice(&64u32.to_le_bytes());
+        let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+        assert_eq!(names, ["Test.ListingHeader.UNOFFICIAL"], "{REQUIREMENT}");
+        assert_eq!(
+            limits_named(&findings),
+            ["damaged-structure"],
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
+    let named: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = document
+        .windows(named.len())
+        .position(|bytes| bytes == named)
+        .unwrap();
+    let mut document = document.to_vec();
+    document[at + named.len()] = b'X';
+    document
+}
+
 const PNG_PICTURE: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
 

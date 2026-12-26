@@ -125,6 +125,10 @@ impl<T> ChargedList<T> {
         self.items.dedup_by(|next, before| joined(before, next));
     }
 
+    pub fn retain(&mut self, is_kept: impl FnMut(&T) -> bool) {
+        self.items.retain(is_kept);
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
     }

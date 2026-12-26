@@ -6,7 +6,7 @@ use udf_image::{DELETED, UdfFile, UdfNode, Volume, udf_image};
 
 use super::iso_9660::structure_before;
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -18,7 +18,7 @@ pub const FORMAT: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadOrNamed,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
         pairs: &[],
     },

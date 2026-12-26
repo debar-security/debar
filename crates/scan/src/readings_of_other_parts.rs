@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use debar_formats::{Accounts, GrowingRoom, ObjectWindow};
 
-use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
-use crate::report::{LayerId, LimitEvent};
+use crate::report::LayerId;
 
 const ROOM_FOR_A_PLACE: u64 = 128;
 const UNITS_FOR_A_PLACE: u64 = 32;
@@ -36,17 +35,9 @@ struct Reading {
     places_not_scanned: usize,
 }
 
-const DAMAGE_HELD_BACK_BYTES: u64 = ROOM_A_GROWN_LIST_TAKES * widened(size_of::<DamageHeldBack>());
-
-struct DamageHeldBack {
-    reading: ReadingId,
-    damage: LimitEvent,
-}
-
 pub(crate) struct ReadingsOfOtherParts {
     readings: Vec<Reading>,
     places_not_scanned: BTreeMap<PlaceInAContainer, ReadingId>,
-    held_back: Vec<DamageHeldBack>,
     room: GrowingRoom,
 }
 
@@ -55,7 +46,6 @@ impl ReadingsOfOtherParts {
         Self {
             readings: Vec::new(),
             places_not_scanned: BTreeMap::new(),
-            held_back: Vec::new(),
             room: accounts.memory().growing_room(),
         }
     }
@@ -103,31 +93,7 @@ impl ReadingsOfOtherParts {
         }
     }
 
-    pub(crate) fn holds_back(&mut self, reading: ReadingId, damage: LimitEvent) -> bool {
-        if self
-            .held_back
-            .iter()
-            .any(|held| held.reading == reading && held.damage == damage)
-        {
-            return true;
-        }
-        let has_room = self.room.grown_by(DAMAGE_HELD_BACK_BYTES);
-        if has_room {
-            self.held_back.push(DamageHeldBack { reading, damage });
-        }
-        has_room
-    }
-
-    pub(crate) fn damage_to_name(&mut self) -> Vec<LimitEvent> {
-        let held_back = std::mem::take(&mut self.held_back);
-        held_back
-            .into_iter()
-            .filter(|held| !self.all_of_it_was_scanned_by_other_parts(held.reading))
-            .map(|held| held.damage)
-            .collect()
-    }
-
-    fn all_of_it_was_scanned_by_other_parts(&self, reading: ReadingId) -> bool {
+    pub(crate) fn all_of_it_was_scanned_by_other_parts(&self, reading: ReadingId) -> bool {
         let mut around = Some(reading);
         while let Some(ReadingId(at)) = around {
             let Some(reading) = self.readings.get(at) else {

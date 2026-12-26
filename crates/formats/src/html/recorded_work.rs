@@ -10,7 +10,7 @@ use super::{
     produce_a_view,
 };
 use crate::byte_store::ProducedInMemory;
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::held_bytes::BoundedMemory;
 use crate::html::page_chunks::PageInChunks;
 use crate::html::tag_arguments::ScriptTagMemory;
@@ -154,6 +154,7 @@ fn scripts_normalised() -> PageReading {
     PageReading {
         references: CharacterReferences::NamedAndNumeric,
         script_tags: ScriptTagMemory::within(&BoundedMemory::default()),
+        content: ContentBeingScanned::Required,
         scripts: ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound::NONE,
@@ -162,7 +163,10 @@ fn scripts_normalised() -> PageReading {
 }
 
 fn scripts_passed_over() -> PageReading {
-    PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric)
+    PageReading::passing_over_scripts(
+        CharacterReferences::NamedAndNumeric,
+        ContentBeingScanned::Required,
+    )
 }
 
 fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {

@@ -2,6 +2,7 @@
 
 mod account_of_an_object;
 mod archives_ending_the_object;
+mod behind_the_end;
 mod byte_store;
 mod carried_bytes;
 mod detection_name;
@@ -12,6 +13,7 @@ mod format_modules;
 mod layers;
 mod ledger;
 mod matched_content;
+mod names_held_back;
 mod not_scanned;
 mod noted_by_offset;
 mod object_bytes;
@@ -23,12 +25,14 @@ mod program_runs;
 mod readings_of_other_parts;
 mod report;
 mod results_held;
+mod room_for_names;
 mod scan;
 mod scan_end;
 mod scan_time;
 mod section_digests;
 mod settings;
 mod sightings;
+mod texts_read;
 mod typing;
 
 pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault, UnprovedExtraContent};

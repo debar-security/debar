@@ -7,13 +7,15 @@ use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
+use crate::mail::line_decoding::Decoding;
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
-    MailboxSeparators, Markers, Message, is_folded_into, read_a_header, read_inner_message,
+    MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
+    read_inner_message,
 };
 use crate::mail::notable_lines::{Notable, NotableLines};
-use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
+use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };
@@ -292,13 +294,15 @@ impl<'r, 'o> Walker<'r, 'o> {
         self.body(Part::new(inner), None, 0).map(Some)
     }
 
-    fn planned(self, status: Status) -> Plan {
+    fn planned(mut self, status: Status) -> Plan {
         let (folder_scanned, limit) = match status {
             Status::Done | Status::AttachmentsNotSaved | Status::Unexpected => (true, None),
             Status::Failed => (false, None),
             Status::TooDeep => (false, Some(Limit::DeepestLevel)),
             Status::TooManyFiles => (false, Some(Limit::MostFiles)),
         };
+        self.limits_reached
+            .retain(|reached| Some(*reached) != limit);
         Plan {
             at_once: self.at_once.into_items(),
             folder: self.folder.into_items(),
@@ -325,12 +329,14 @@ impl<'r, 'o> Walker<'r, 'o> {
         level: u32,
     ) -> Result<Status, InputError> {
         if level > self.deepest_level {
+            self.reached(Limit::DeepestLevel);
             return Ok(Status::TooDeep);
         }
         if self
             .most_files
             .is_some_and(|most| most > 0 && self.files >= most)
         {
+            self.reached(Limit::MostFiles);
             return Ok(Status::TooManyFiles);
         }
         let mut status = Status::Done;
@@ -737,6 +743,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             }
             current = lines.next_line()?;
         }
+        charge_the_names_compared(self.object, &mut part)?;
         Ok(Message {
             headers: part,
             body: body_from.map(|from| Span { from, to: body_to }),
@@ -885,6 +892,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
         let exports = export_encodings(&mut part.message.headers, &mut yenc);
+        charge_the_names_compared(self.object, &mut part.message.headers)?;
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
         }
@@ -916,6 +924,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
         let exports = export_encodings(&mut part.message.headers, &mut yenc);
+        charge_the_names_compared(self.object, &mut part.message.headers)?;
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
         }
