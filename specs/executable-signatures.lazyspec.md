@@ -58,6 +58,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A trusted embedded certificate signs another only when the other's validity starts within its own.
 - Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-work`, never against `limits.scan-work`.
 - They read the scanned file outside `limits.reads-per-scanned-byte`.
+- Within one scan, the same signature over the same digest under the same key is verified once, so the certificates many executables share cost their verification once; what is remembered is held in what a judgement leaves free of `memory.certificate-trust`, and gives way to a judgement that needs its room.
 - Once `limits.certificate-trust-work` is spent, the executable is untrusted and scanned as any other, and no limit is named.
 - Once `limits.certificate-trust-work` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, and an executable trusted by its signature leaves the rest of its share to what follows it, so whatever is blocked or detected outside such an executable with it off is blocked or detected with it on.

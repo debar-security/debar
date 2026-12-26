@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 
 #[path = "../tests/modules/signature_judged_alone.rs"]
+#[allow(dead_code)]
 mod signature_judged_alone;
 
 use std::error::Error;
 use std::path::Path;
 
+use debar_formats::TrustMemory;
 use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{CertificateUses, TrustingRule, WorkMeter};
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::read_file;
-use signature_judged_alone::judged_alone;
+use signature_judged_alone::{judged_in_a_scan, trust_through};
 
 const HEX: u32 = 16;
 
@@ -23,8 +25,8 @@ fn bytes_of(hex: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let given = arguments();
-    let [file, subject, modulus, exponent] = given.as_slice() else {
-        return Err("usage: signature_trust_cost FILE SUBJECT-DIGEST MODULUS EXPONENT\n  Judges a Windows executable under one rule that trusts the authority of that name\n  and key, all in hexadecimal, and prints the work charged for listing its certificates and for trust.".into());
+    let [subject, modulus, exponent, files @ ..] = given.as_slice() else {
+        return Err("usage: signature_trust_cost SUBJECT-DIGEST MODULUS EXPONENT FILE...\n  Judges Windows executables, as one scan does, under one rule that trusts the authority of\n  that name and key, all in hexadecimal, and prints the work charged for listing their\n  certificates and for trust, and whether every one is trusted.".into());
     };
     let rule = TrustingRule {
         subject: bytes_of(&subject.to_string_lossy())?
@@ -41,13 +43,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         not_before: SecondsSinceTheEpoch(0),
     };
     let (listing_work, trust_work) = (WorkMeter::unlimited(), WorkMeter::unlimited());
-    let trusted = judged_alone(
-        read_file(Path::new(file))?,
-        vec![rule],
-        &listing_work,
-        &trust_work,
-    )
-    .map_err(|error| format!("{error:?}"))?;
+    let trust = trust_through(vec![rule], &trust_work, TrustMemory::bounded_by(None));
+    let mut trusted = true;
+    for file in files {
+        trusted &= judged_in_a_scan(read_file(Path::new(file))?, &trust, &listing_work)
+            .map_err(|error| format!("{error:?}"))?
+            .trusted;
+    }
     println!(
         "{} units for listing, {} for trust, {}",
         listing_work.spent(),

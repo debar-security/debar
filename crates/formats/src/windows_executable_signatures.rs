@@ -9,11 +9,11 @@ use sha2::{Digest as _, Sha256};
 use crate::accounts::AccountsForItself;
 use crate::authenticode::{
     CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
-    ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
+    ListedCertificate, ReadCertificate, RoomToHold, TrustMemory, TrustStore,
 };
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::{ModuleContext, SignatureTrust};
-use crate::held_bytes::{BoundedMemory, ChargedRoom};
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -279,14 +279,7 @@ fn judged(
         memory: &held.trust.memory,
         refused: Cell::new(false),
     };
-    let judgement = list.judge(
-        object,
-        &object.work(),
-        &held.held,
-        &held.trust.rules,
-        held.trust.moment,
-        &room,
-    )?;
+    let judgement = list.judge(object, &object.work(), &held.held, &held.trust, &room)?;
     if room.refused.get() {
         context.trust_declined_for(Limit::SignatureTrustMemory);
     }
@@ -294,7 +287,7 @@ fn judged(
 }
 
 struct RoomTrustHolds<'m> {
-    memory: &'m BoundedMemory,
+    memory: &'m TrustMemory,
     refused: Cell<bool>,
 }
 

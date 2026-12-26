@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged,
-    WINDOWS_EXECUTABLE_SIGNATURES,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    ProducedBytesHeld, Production, Reached, Room, SignatureTrust, StoreError, StoreFault,
+    TrustJudged, TrustMemory, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{TrustingRule, TrustingRules, WorkMeter};
@@ -61,12 +61,29 @@ impl ObjectBytes for Kept {
     }
 }
 
-pub fn judged_alone(
-    executable: Vec<u8>,
+pub struct Judged {
+    pub trusted: bool,
+    pub named_the_trust_memory: bool,
+}
+
+pub fn trust_through(
     rules: Vec<TrustingRule>,
+    work: &WorkMeter,
+    memory: TrustMemory,
+) -> SignatureTrust {
+    SignatureTrust {
+        rules: Rc::new(TrustingRules::listed_newest_first(rules)),
+        moment: Some(JUDGED_AT),
+        work: work.clone(),
+        memory,
+    }
+}
+
+pub fn judged_in_a_scan(
+    executable: Vec<u8>,
+    trust: &SignatureTrust,
     listing_work: &WorkMeter,
-    trust_work: &WorkMeter,
-) -> Result<bool, ModuleError> {
+) -> Result<Judged, ModuleError> {
     let mut context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -98,12 +115,7 @@ pub fn judged_alone(
         &BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
-    .with_signature_trust(Some(SignatureTrust {
-        rules: Rc::new(TrustingRules::listed_newest_first(rules)),
-        moment: Some(JUDGED_AT),
-        work: trust_work.clone(),
-        memory: BoundedMemory::default(),
-    }));
+    .with_signature_trust(Some(trust.clone()));
     let mut listed = WINDOWS_EXECUTABLE_SIGNATURES
         .open(Object::held(executable, listing_work.clone()), &mut context)?;
     let mut trusted = false;
@@ -115,5 +127,11 @@ pub fn judged_alone(
             trusted = matches!(judgement.judged(&mut context)?, TrustJudged::Trusted { .. });
         }
     }
-    Ok(trusted)
+    drop(listed);
+    Ok(Judged {
+        trusted,
+        named_the_trust_memory: context
+            .into_refusals()
+            .contains(&Reached::DecliningTrust(Limit::SignatureTrustMemory)),
+    })
 }

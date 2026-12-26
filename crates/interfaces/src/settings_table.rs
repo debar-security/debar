@@ -850,10 +850,10 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             },
-            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified; a signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
+            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified. What a judgement leaves free remembers which signatures the scan has already verified, so that one shared by many executables is verified once; these give way to a judgement that needs their room, and forgetting them never names the limit. A signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to judge a Windows executable's signature",
-                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the signatures remembered as verified, 99 bytes each, are held until the scan ends; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

@@ -152,7 +152,7 @@ pub use accounts::{
     everything_in,
 };
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
-pub use authenticode::HELD_CERTIFICATE_BYTES;
+pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,

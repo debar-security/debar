@@ -13,6 +13,7 @@ use crate::authenticode::certificates::{
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
+use crate::authenticode::trust_memory::TrustMemory;
 use crate::held_bytes::ChargedRoom;
 
 const KEY_DIGEST_LENGTH: usize = 32;
@@ -206,6 +207,7 @@ impl AuthorisedKey<'_> {
         algorithm: DigestAlgorithm,
         digest: &[u8],
         work: &WorkMeter,
+        memory: &TrustMemory,
     ) -> Reading<bool> {
         Ok(match self {
             Self::OfItsRule(rule) => signature_verifies(
@@ -217,6 +219,7 @@ impl AuthorisedKey<'_> {
                 algorithm,
                 digest,
                 work,
+                memory,
             )?,
             Self::SignedIntoItsCertificate { modulus, exponent } => signature_verifies(
                 &PublicKey { modulus, exponent },
@@ -224,21 +227,15 @@ impl AuthorisedKey<'_> {
                 algorithm,
                 digest,
                 work,
+                memory,
             )?,
         })
     }
 }
 
-struct TriedKey {
-    of_the_entry_at: usize,
-    verified: bool,
-    _room: ChargedRoom,
-}
-
 struct WithoutItsIssuer {
     index: usize,
     entries_asked: usize,
-    keys_tried: Vec<TriedKey>,
 }
 
 impl WithoutItsIssuer {
@@ -246,7 +243,6 @@ impl WithoutItsIssuer {
         Self {
             index,
             entries_asked: 0,
-            keys_tried: Vec::new(),
         }
     }
 }
@@ -275,6 +271,7 @@ pub struct TrustStore<'r, 'h, 'e> {
     held: &'h [HeldCertificate],
     encoded: &'h Encoded<'e>,
     certificates: Span,
+    memory: &'h TrustMemory,
 }
 
 impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
@@ -295,12 +292,14 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         held: &'h [HeldCertificate],
         encoded: &'h Encoded<'e>,
         certificates: Span,
+        memory: &'h TrustMemory,
     ) -> Reading<Self> {
         let mut store = Self {
             back_to_front: Vec::with_capacity(rules.len().saturating_add(held.len())),
             held,
             encoded,
             certificates,
+            memory,
         };
         store.charge_comparisons(rules.len().saturating_mul(held.len()))?;
         let standing_for_no_embedded_certificate = |rule: &&TrustingRule| {
@@ -374,7 +373,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
 
     fn holds(&self, certificate: HeldCertificate, uses: CertificateUses) -> Reading<bool> {
         self.charge_comparisons(self.back_to_front.len())?;
-        Ok(self.front_to_back().any(|(_, entry)| match entry {
+        Ok(self.front_to_back().any(|entry| match entry {
             Entry::Rule(_) => false,
             Entry::Held {
                 index,
@@ -402,7 +401,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         self.charge_comparisons(not_yet_asked)?;
         let mut child: Option<SignedParts> = None;
         let mut best: Option<(u8, CertificateUses)> = None;
-        for (at, entry) in self.front_to_back().take(not_yet_asked) {
+        for entry in self.front_to_back().take(not_yet_asked) {
             let parent = entry.uses();
             if !parent.certificate_signing
                 || !self.may_issue(entry, certificate)
@@ -419,16 +418,8 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             let Some(signed) = &child else {
                 continue;
             };
-            match self.key_verifies(
-                (at, entry),
-                &signed.signature,
-                signed.algorithm,
-                &signed.digest,
-                &mut unplaced.keys_tried,
-            )? {
-                Some(true) => {}
-                Some(false) => continue,
-                None => return Ok(None),
+            if !self.key_verifies(entry, &signed.signature, signed.algorithm, &signed.digest)? {
+                continue;
             }
             let wanted = certificate.uses;
             if (!wanted.code_signing || parent.code_signing)
@@ -468,8 +459,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             return Ok(None);
         }
         self.charge_comparisons(self.back_to_front.len())?;
-        let mut keys_tried = Vec::new();
-        for (at, entry) in self.front_to_back() {
+        for entry in self.front_to_back() {
             let uses = entry.uses();
             let allowed = match purpose {
                 Purpose::CodeSigning => uses.code_signing,
@@ -482,21 +472,17 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             if !allowed || held.issuer != issuer || held.serial != serial {
                 continue;
             }
-            match self.key_verifies((at, entry), signature, algorithm, digest, &mut keys_tried)? {
-                Some(true) => {
-                    return Ok(Some(Signer {
-                        validity: held.validity_readings(),
-                    }));
-                }
-                Some(false) => {}
-                None => return Ok(None),
+            if self.key_verifies(entry, signature, algorithm, digest)? {
+                return Ok(Some(Signer {
+                    validity: held.validity_readings(),
+                }));
             }
         }
         Ok(None)
     }
 
-    fn front_to_back(&self) -> impl Iterator<Item = (usize, &Entry<'r>)> {
-        self.back_to_front.iter().enumerate().rev()
+    fn front_to_back(&self) -> impl Iterator<Item = &Entry<'r>> {
+        self.back_to_front.iter().rev()
     }
 
     fn may_issue(&self, entry: &Entry<'_>, certificate: HeldCertificate) -> bool {
@@ -524,52 +510,23 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
 
     fn key_verifies(
         &self,
-        (at, entry): (usize, &Entry<'_>),
+        entry: &Entry<'_>,
         signature: &[u8],
         algorithm: DigestAlgorithm,
         digest: &[u8],
-        keys_tried: &mut Vec<TriedKey>,
-    ) -> Reading<Option<bool>> {
-        self.charge_comparisons(keys_tried.len())?;
-        let tried = keys_tried.iter().find(|tried| {
-            self.back_to_front
-                .get(tried.of_the_entry_at)
-                .is_some_and(|earlier| self.hold_the_same_key(earlier, entry))
-        });
-        if let Some(tried) = tried {
-            return Ok(Some(tried.verified));
-        }
-        let bytes_kept = u64::try_from(size_of::<TriedKey>()).unwrap_or(u64::MAX);
-        let Some(room) = self.encoded.room_for(bytes_kept) else {
-            return Ok(None);
-        };
+    ) -> Reading<bool> {
         let work = self.encoded.work();
-        let verified = match entry {
-            Entry::Rule(rule) => {
-                AuthorisedKey::OfItsRule(rule).verifies(signature, algorithm, digest, work)
+        match entry {
+            Entry::Rule(rule) => AuthorisedKey::OfItsRule(rule).verifies(
+                signature,
+                algorithm,
+                digest,
+                work,
+                self.memory,
+            ),
+            Entry::Held { key, .. } => {
+                key.verifies(signature, algorithm, digest, work, self.memory)
             }
-            Entry::Held { key, .. } => key.verifies(signature, algorithm, digest, work),
-        }?;
-        keys_tried.push(TriedKey {
-            of_the_entry_at: at,
-            verified,
-            _room: room,
-        });
-        Ok(Some(verified))
-    }
-
-    fn hold_the_same_key(&self, one: &Entry<'_>, other: &Entry<'_>) -> bool {
-        match (one, other) {
-            (Entry::Rule(one), Entry::Rule(other)) => {
-                one.exponent == other.exponent
-                    && without_leading_zeros(&one.modulus) == without_leading_zeros(&other.modulus)
-            }
-            (Entry::Held { index: one, .. }, Entry::Held { index: other, .. }) => self
-                .held
-                .get(*one)
-                .zip(self.held.get(*other))
-                .is_some_and(|(one, other)| one.key == other.key),
-            (Entry::Rule(_), Entry::Held { .. }) | (Entry::Held { .. }, Entry::Rule(_)) => false,
         }
     }
 

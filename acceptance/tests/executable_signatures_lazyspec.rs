@@ -1315,6 +1315,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     );
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
+    many_programs_of_one_signer_are_trusted_in_one_archive(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
     untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     untrusted_beside_a_spill_space_note(REQUIREMENT, &chain);
@@ -1894,19 +1895,87 @@ const COSTLY_EXPONENT_BYTES: usize = 128;
 const COSTLY_ISSUERS: u8 = 20;
 const HASH_DETECTION: &str = "Test.WholeFile.UNOFFICIAL";
 
-fn costly_to_judge_yet_valid(chain: &Chain) -> Vec<u8> {
-    let costly_issuers: Vec<Certificate> = (0..COSTLY_ISSUERS)
-        .map(|serial| {
-            let mut issuer = chain.intermediate.clone();
-            issuer.serial = vec![0x40 + serial];
-            issuer.exponent = vec![0xff; COSTLY_EXPONENT_BYTES];
-            issuer
+const PROGRAMS_OF_ONE_SIGNER: usize = 400;
+const COSTLY_ISSUERS_THEY_SHARE: u8 = 4;
+const LONGEST_EXPONENT_VERIFIED: [u8; 5] = [0x00, 0xff, 0xff, 0xff, 0xff];
+const TRUST_WORK_FOR_HALF_OF_THEM_JUDGED_APART: &str = "1s";
+const TRUST_MEMORY_FOR_FEW_OF_THEIR_SIGNATURES: &str = "12KiB";
+
+fn many_programs_of_one_signer_are_trusted_in_one_archive(requirement: &str, chain: &Chain) {
+    let mut issuers = issuers_of_the_signer_under_another_exponent(
+        chain,
+        COSTLY_ISSUERS_THEY_SHARE,
+        &LONGEST_EXPONENT_VERIFIED,
+    );
+    for (number, issuer) in issuers.iter_mut().enumerate() {
+        issuer.modulus[2 + number] ^= 0x01;
+    }
+    issuers.push(chain.intermediate.clone());
+    let mut embedded: Vec<&Certificate> = vec![&chain.leaf];
+    embedded.extend(issuers.iter());
+    let signed_data = SignedData::embedding(&embedded);
+    let programs: Vec<Vec<u8>> = (0..PROGRAMS_OF_ONE_SIGNER)
+        .map(|number| {
+            let mut program = unsigned_executable();
+            program[TAMPERED_AT..TAMPERED_AT + size_of::<usize>()]
+                .copy_from_slice(&number.to_be_bytes());
+            executable_signed_by(signed_data.clone(), &by_the_leaf(chain), program)
         })
         .collect();
+    let members: Vec<Member> = programs
+        .iter()
+        .map(|program| Member::deflated("signed.exe", program))
+        .collect();
+    let archive = zip_archive(&members);
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-many-programs",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    for memory in ["256KiB", TRUST_MEMORY_FOR_FEW_OF_THEIR_SIGNATURES] {
+        let scanned = native_scan(
+            &compiled.image,
+            &directory,
+            &[
+                format!(
+                    "--limits.certificate-trust-work={TRUST_WORK_FOR_HALF_OF_THEM_JUDGED_APART}"
+                ),
+                format!("--memory.certificate-trust={memory}"),
+            ],
+            &archive,
+        );
+        assert!(
+            scanned["verdict"] == "clean" && scanned["findings"] == serde_json::json!([]),
+            "{requirement}: every one of {PROGRAMS_OF_ONE_SIGNER} programs by one signer is trusted in {TRUST_WORK_FOR_HALF_OF_THEM_JUDGED_APART} of trust work and {memory} of trust memory: {scanned}"
+        );
+    }
+}
+
+fn costly_to_judge_yet_valid(chain: &Chain) -> Vec<u8> {
+    let costly_issuers = issuers_of_the_signer_under_another_exponent(
+        chain,
+        COSTLY_ISSUERS,
+        &[0xff; COSTLY_EXPONENT_BYTES],
+    );
     let mut embedded: Vec<&Certificate> = vec![&chain.leaf];
     embedded.extend(costly_issuers.iter());
     embedded.push(&chain.intermediate);
     signed_with(&embedded, &by_the_leaf(chain))
+}
+
+fn issuers_of_the_signer_under_another_exponent(
+    chain: &Chain,
+    count: u8,
+    exponent: &[u8],
+) -> Vec<Certificate> {
+    (0..count)
+        .map(|serial| {
+            let mut issuer = chain.intermediate.clone();
+            issuer.serial = vec![0x40 + serial];
+            issuer.exponent = exponent.to_vec();
+            issuer
+        })
+        .collect()
 }
 
 const TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT: &str = "1ms";

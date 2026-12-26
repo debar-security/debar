@@ -5,7 +5,7 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use acceptance::authenticode_signing::{
@@ -148,18 +148,24 @@ impl Judging {
         }
     }
 
-    fn written(&self, executable: &[u8]) -> PathBuf {
-        let input = self.directory.join("signed-executable");
-        write_file(&input, executable).unwrap();
-        input
+    fn written(&self, executables: &[Vec<u8>]) -> Vec<PathBuf> {
+        executables
+            .iter()
+            .enumerate()
+            .map(|(number, executable)| {
+                let input = self.directory.join(format!("signed-executable-{number}"));
+                write_file(&input, executable).unwrap();
+                input
+            })
+            .collect()
     }
 
-    fn judged_by(mut judge: Command, input: &Path, authority: &Authority) -> Judged {
+    fn judged_by(mut judge: Command, inputs: &[PathBuf], authority: &Authority) -> Judged {
         let printed = run(judge
-            .arg(input)
             .arg(lowercase_hex(&Sha1::digest(name_contents(AUTHORITY))))
             .arg(lowercase_hex(&authority.modulus))
-            .arg(lowercase_hex(&authority.exponent)))
+            .arg(lowercase_hex(&authority.exponent))
+            .args(inputs))
         .unwrap();
         let printed = String::from_utf8(printed).unwrap();
         let (units_for_listing, judged) =
@@ -172,21 +178,21 @@ impl Judging {
         }
     }
 
-    fn judged(&self, executable: &[u8], authority: &Authority) -> Judged {
+    fn judged(&self, executables: &[Vec<u8>], authority: &Authority) -> Judged {
         Self::judged_by(
             Command::new(&self.example),
-            &self.written(executable),
+            &self.written(executables),
             authority,
         )
     }
 
-    fn counted(&self, executable: &[u8], authority: &Authority) -> (u64, u64) {
+    fn counted(&self, executables: &[Vec<u8>], authority: &Authority) -> (u64, u64) {
         let profile = self.directory.join("callgrind.out");
         let mut counting = instruction_counter("callgrind");
         counting
             .arg(format!("--callgrind-out-file={}", profile.display()))
             .arg(&self.example);
-        let judged = Self::judged_by(counting, &self.written(executable), authority);
+        let judged = Self::judged_by(counting, &self.written(executables), authority);
         let instructions = std::fs::read_to_string(&profile)
             .unwrap()
             .lines()
@@ -228,6 +234,11 @@ fn judging_a_signature_is_charged_what_it_costs() {
         ),
         ("an authority embedded eight times", key(4096), beside(8)),
         (
+            "an authority embedded a hundred times",
+            key(4096),
+            beside(100),
+        ),
+        (
             "certificates older than each authority beside them",
             key(4096),
             Embedded {
@@ -250,8 +261,8 @@ fn judging_a_signature_is_charged_what_it_costs() {
             )
         };
         let (from, to) = (
-            judging.counted(&embedding(8), &authority),
-            judging.counted(&embedding(16), &authority),
+            judging.counted(&[embedding(8)], &authority),
+            judging.counted(&[embedding(16)], &authority),
         );
         let units = to.1.saturating_sub(from.1).max(1);
         let per_unit = to.0.saturating_sub(from.0) / units;
@@ -266,13 +277,33 @@ fn judging_a_signature_is_charged_what_it_costs() {
 }
 
 #[test]
+fn judging_the_same_signatures_again_in_a_scan_is_charged_what_it_costs() {
+    let judging = Judging::into("signature-trust-cost-again");
+    let authority = Authority::of_bits(4096, FERMAT_FOUR);
+    let embedding = executable_embedding(&certificates_no_authority_signed(
+        8,
+        authority.modulus.len(),
+        WHILE_THE_AUTHORITY_IS_VALID,
+    ));
+    let judged_times = |times: usize| judging.counted(&vec![embedding.clone(); times], &authority);
+    let (from, to) = (judged_times(8), judged_times(16));
+    let per_unit = (to.0 - from.0) / (to.1 - from.1);
+    println!("signatures judged again: {per_unit} instructions a unit of work");
+    assert!(
+        (LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK)
+            .contains(&per_unit),
+        "{per_unit}"
+    );
+}
+
+#[test]
 fn an_authority_s_key_is_tried_once_on_a_certificate_however_often_the_authority_is_embedded() {
     let judging = Judging::into("signature-trust-tries");
     let authority = Authority::of_bits(4096, FERMAT_FOUR);
     let units = |renewals: usize, certificates: usize| {
         judging
             .judged(
-                &executable_embedding(
+                &[executable_embedding(
                     &[
                         authority.renewed(renewals),
                         certificates_no_authority_signed(
@@ -282,7 +313,7 @@ fn an_authority_s_key_is_tried_once_on_a_certificate_however_often_the_authority
                         ),
                     ]
                     .concat(),
-                ),
+                )],
                 &authority,
             )
             .units_for_trust
@@ -343,14 +374,14 @@ fn a_chain_listed_against_its_order_beside_certificates_of_no_authority_is_trust
     };
     assert!(
         judging
-            .judged(&executable(&certificates), &root_authority())
+            .judged(&[executable(&certificates)], &root_authority())
             .trusted,
         "authorities first"
     );
     certificates.reverse();
     assert!(
         judging
-            .judged(&executable(&certificates), &root_authority())
+            .judged(&[executable(&certificates)], &root_authority())
             .trusted,
         "the signer first"
     );

@@ -2,9 +2,11 @@ use debar_matching::{CertificateWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use num_bigint::BigUint;
 use num_traits::{CheckedEuclid as _, CheckedMul as _};
+use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::LONGEST_MODULUS;
+use crate::authenticode::trust_memory::{CheckIdentity, TrustMemory};
 
 const SHORTEST_PADDED_BLOCK: usize = 11;
 const LEAST_PADDING: usize = 8;
@@ -40,6 +42,7 @@ pub fn signature_verifies(
     algorithm: DigestAlgorithm,
     digest: &[u8],
     work: &WorkMeter,
+    memory: &TrustMemory,
 ) -> Result<bool, InputError> {
     let modulus = without_leading_zeros(key.modulus);
     let signature = without_leading_zeros(signature);
@@ -61,6 +64,13 @@ pub fn signature_verifies(
     {
         return Ok(false);
     }
+    let check = check_identity(
+        [identifier(algorithm), modulus, exponent, signature, digest],
+        work,
+    )?;
+    if let Some(verified) = memory.remembered(check) {
+        return Ok(verified);
+    }
     let Some(recovered) = raised_modulo(signature, exponent, modulus, work)? else {
         return Ok(false);
     };
@@ -69,8 +79,34 @@ pub fn signature_verifies(
     } else {
         recovered.to_bytes_be()
     };
-    Ok(padded_payload(&recovered, modulus.len())
-        .is_some_and(|payload| digest_info_holds(payload, algorithm, digest)))
+    let verified = padded_payload(&recovered, modulus.len())
+        .is_some_and(|payload| digest_info_holds(payload, algorithm, digest));
+    memory.remember(check, verified);
+    Ok(verified)
+}
+
+fn check_identity(fields: [&[u8]; 5], work: &WorkMeter) -> Result<CheckIdentity, InputError> {
+    work.charge_setup_within_the_budget(SetupWork::Certificate(
+        CertificateWork::CheckRemembered {
+            bytes: fields.iter().map(|field| field.len()).sum(),
+        },
+    ))?;
+    let mut identity = Sha256::new();
+    for field in fields {
+        identity.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+        identity.update(field);
+    }
+    Ok(CheckIdentity(identity.finalize().into()))
+}
+
+const fn identifier(algorithm: DigestAlgorithm) -> &'static [u8] {
+    match algorithm {
+        DigestAlgorithm::Sha1 => &SHA1_IDENTIFIER,
+        DigestAlgorithm::Md5 => &MD5_IDENTIFIER,
+        DigestAlgorithm::Sha256 => &SHA256_IDENTIFIER,
+        DigestAlgorithm::Sha384 => &SHA384_IDENTIFIER,
+        DigestAlgorithm::Sha512 => &SHA512_IDENTIFIER,
+    }
 }
 
 fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
@@ -157,18 +193,7 @@ fn digest_info_holds(payload: &[u8], algorithm: DigestAlgorithm, digest: &[u8]) 
     let Some(after_identifier) = 4usize.checked_add(identifier_length) else {
         return false;
     };
-    let Some(identifier) = payload.get(4..after_identifier) else {
-        return false;
-    };
-    let expected: &[u8] = match (identifier_length, algorithm) {
-        (9, DigestAlgorithm::Sha1) => &SHA1_IDENTIFIER,
-        (12, DigestAlgorithm::Md5) => &MD5_IDENTIFIER,
-        (13, DigestAlgorithm::Sha256) => &SHA256_IDENTIFIER,
-        (13, DigestAlgorithm::Sha384) => &SHA384_IDENTIFIER,
-        (13, DigestAlgorithm::Sha512) => &SHA512_IDENTIFIER,
-        _ => return false,
-    };
-    if identifier != expected {
+    if payload.get(4..after_identifier) != Some(identifier(algorithm)) {
         return false;
     }
     payload.get(after_identifier) == Some(&OCTET_STRING)
@@ -192,6 +217,7 @@ mod tests {
 
     use super::{PublicKey, signature_verifies};
     use crate::authenticode::algorithms::DigestAlgorithm;
+    use crate::authenticode::trust_memory::TrustMemory;
 
     fn work_to_verify(modulus_bytes: usize, exponent: &[u8]) -> u64 {
         let mut modulus = vec![0xff; modulus_bytes];
@@ -209,6 +235,7 @@ mod tests {
             DigestAlgorithm::Sha256,
             &[0; 32],
             &work,
+            &TrustMemory::bounded_by(None),
         )
         .unwrap();
         assert!(!verified);
