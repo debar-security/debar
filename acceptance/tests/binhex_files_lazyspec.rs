@@ -984,4 +984,9 @@ Content-Type: multipart/mixed; boundary=b\n\n"
         let native = scanner.native(&mail(&part(headers, file)), &[]);
         assert_eq!(native.named, ["binhex-file"], "{requirement}: {case}");
     }
+    let next_part = b"--b\nContent-Type: text/plain\n\nwords after it\n";
+    for empty in [b"".as_slice(), b"\n\n"] {
+        let native = scanner.native(&mail(&part(&stated, &[empty, next_part].concat())), &[]);
+        assert_eq!(native.verdict, "clean", "{requirement}: empty: {native:?}");
+    }
 }

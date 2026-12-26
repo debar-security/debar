@@ -1101,7 +1101,10 @@ impl<'o> GenerousReader<'o> {
         }
         if self.binhex_file_follows && !line.text.trim_ascii().is_empty() {
             self.binhex_file_follows = false;
-            self.binhex_file_starts_at(line.start, context);
+            let the_part_is_empty = matches!(self.at, At::Headers(_));
+            if !the_part_is_empty {
+                self.binhex_file_starts_at(line.start, context);
+            }
         }
         let unquoted = without_marks_of_a_quoted_line(&line.text);
         let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;
