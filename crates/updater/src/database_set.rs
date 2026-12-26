@@ -3,7 +3,7 @@ use std::time::Duration;
 use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS, mirrored_databases};
 
 use crate::UpdateSettings;
-use crate::generations::Generation;
+use crate::generations::{Generation, HeldDatabase};
 use crate::staging::TakenDatabase;
 use crate::update_error::UpdateError;
 
@@ -99,17 +99,29 @@ impl DatabaseSet {
             let already_held = held.iter().any(|held| {
                 held.record.name == record.name
                     && held.record.version == record.version
-                    && !held.signature_is_refused
+                    && held.refused_signature.is_none()
             });
             if !already_held {
                 taken.push(database);
             }
         }
-        let kept: Vec<DatabaseRecord> = held
-            .into_iter()
-            .map(|held| held.record)
-            .filter(|record| !taken.iter().any(|taken| taken.record.name == record.name))
-            .collect();
+        let mut kept = Vec::new();
+        for HeldDatabase {
+            record,
+            refused_signature,
+        } in held
+        {
+            if taken.iter().any(|taken| taken.record.name == record.name) {
+                continue;
+            }
+            if let Some(signature) = refused_signature {
+                return Err(UpdateError::HeldSignatureRefused {
+                    database: record.name,
+                    signature,
+                });
+            }
+            kept.push(record);
+        }
         for record in &kept {
             refuse_unless_the_format_lists(record)?;
             refuse_below_a_floor(

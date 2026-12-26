@@ -293,7 +293,9 @@ impl<'a> PreparedMirrors<'a> {
                 }
             };
             match held {
-                Some(held) if offered == held.record.version && !held.signature_is_refused => {
+                Some(held)
+                    if offered == held.record.version && held.refused_signature.is_none() =>
+                {
                     continue;
                 }
                 Some(held) if offered < held.record.version => {

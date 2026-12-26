@@ -50,7 +50,13 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - A generation in use may hold a signature file that is longer than 64 KiB or cannot be read, as one an earlier release accepted. The next update from a folder or a mirror that offers the same version of that database takes it again and publishes a new generation.
 - An older version of the database is refused as before.
-- From a source without that database the update is refused, naming the database, and `image.path` is left as it was.
+- From a source without that database the update is refused, naming the held signature file and what to do, and `image.path` is left as it was. This holds also where `update.optional-databases` names the database.
+
+## A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next
+
+- It is passed over also where `update.optional-databases` names the database, with a warning, and a later mirror that has it gives it again.
+- When no mirror has it the update is refused, naming the held signature file and what to do, and `image.path` is left as it was.
+- The update after one that took it again finds nothing new.
 
 ## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried
 
@@ -97,7 +103,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
 - A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
 - With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it.
-- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
+- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike, unless its held signature file is now refused. A mirror answering anything for it but that it is not found fails as for any other database.
 - A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age

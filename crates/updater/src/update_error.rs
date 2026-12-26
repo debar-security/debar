@@ -45,6 +45,10 @@ pub enum UpdateError {
         floor_from: FloorSource,
     },
     NoDatabases,
+    HeldSignatureRefused {
+        database: String,
+        signature: PathBuf,
+    },
     MissingDatabases {
         missing: Vec<&'static str>,
     },
@@ -112,6 +116,7 @@ impl UpdateError {
             | Self::NotAListedDatabase { .. }
             | Self::BelowItsFloor { .. }
             | Self::NoDatabases
+            | Self::HeldSignatureRefused { .. }
             | Self::MissingDatabases { .. }
             | Self::NoSignedTime
             | Self::NoSignedTimeFor { .. }
@@ -185,6 +190,14 @@ impl fmt::Display for UpdateError {
             Self::NoDatabases => write!(
                 formatter,
                 "the source holds no whole signed database and there is no current generation"
+            ),
+            Self::HeldSignatureRefused {
+                database,
+                signature,
+            } => write!(
+                formatter,
+                "{}, the signature file of the {database} in use, is now refused, and the source does not offer that database to replace it; take the update from a source that holds {database}, such as a folder given with --from",
+                signature.display()
             ),
             Self::MissingDatabases { missing } => write!(
                 formatter,

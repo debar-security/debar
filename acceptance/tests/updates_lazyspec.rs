@@ -1611,6 +1611,69 @@ fn a_held_detached_signature_that_is_now_refused_is_replaced_by_the_publisher_s_
     }
 }
 
+#[test]
+fn a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_for_the_next() {
+    const REQUIREMENT: &str =
+        "A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next";
+    let mut deployment = Deployment::new("held-signature-not-offered", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    deployment.given_part_of_the_set = false;
+    spoil_the_held_signature(&deployment, false);
+    let spoiled = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+    let serving = |files: &[&'static str]| {
+        mirror_serving(
+            files
+                .iter()
+                .map(|file| (*file, Served::File(pinned(file))))
+                .collect(),
+        )
+    };
+    let without_bytecode = serving(&["daily.cvd", "daily-28165.cvd.sign"]);
+    let with_every_one = serving(&[
+        "daily.cvd",
+        "daily-28165.cvd.sign",
+        "bytecode.cvd",
+        "bytecode-339.cvd.sign",
+    ]);
+    let named_optional = ["--update.optional-databases=bytecode,main"];
+    let names_what_to_do = |output: &Output| {
+        let said = text(&output.stderr);
+        said.contains(spoiled.to_str().unwrap())
+            && said.contains("take the update from a source that holds bytecode")
+    };
+
+    let before = deployment.published();
+    let no_other = deployment.update_from_mirrors(&[&without_bytecode.address], &named_optional);
+    assert_refused_and_unchanged(&deployment, &no_other, before, REQUIREMENT);
+    assert!(names_what_to_do(&no_other), "{REQUIREMENT}: {no_other:?}");
+
+    let mirrors = [
+        without_bytecode.address.as_str(),
+        with_every_one.address.as_str(),
+    ];
+    let mended = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(
+        mended.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {mended:?}"
+    );
+    assert!(names_what_to_do(&mended), "{REQUIREMENT}: {mended:?}");
+    assert_eq!(
+        fs::read(in_the_generation_in_use(
+            &deployment,
+            "databases/bytecode-339.cvd.sign"
+        ))
+        .unwrap(),
+        pinned("bytecode-339.cvd.sign"),
+        "{REQUIREMENT}"
+    );
+    let published = deployment.published();
+    let next = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+}
+
 const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
 const MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE: u64 = 10_000_000_000;
 const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
