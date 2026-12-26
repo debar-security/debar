@@ -400,6 +400,7 @@ pub struct ContainerEntry {
     pub real_size: u64,
     pub encrypted: bool,
     pub position: u64,
+    pub stated_check: Option<u32>,
 }
 
 #[derive(Debug)]

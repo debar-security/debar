@@ -200,6 +200,7 @@ impl<'o> Entries<'o> {
                 real_size: self.carried_size,
                 encrypted: false,
                 position: self.position,
+                stated_check: None,
             },
             room: room_for_the_member(context),
         })

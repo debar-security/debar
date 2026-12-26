@@ -278,6 +278,7 @@ impl<'o> Walking<'o> {
                 real_size: size,
                 encrypted: self.encrypted,
                 position: u64::from(record.index),
+                stated_check: None,
             }));
             if let Extraction::Bytes(bytes) = extraction {
                 pending.push_back(ModuleOutput::Part(Part {

@@ -226,6 +226,7 @@ pub fn local_record_at(
         real_size: local_sizes.real,
         encrypted: flags & ENCRYPTED != 0,
         position,
+        stated_check: Some(fields.u32_at(14)),
     };
     let rejected = |entry, because| Ok(LocalParse::Rejected { entry, because });
     if flags & MASKED_HEADER != 0 {
@@ -438,6 +439,7 @@ pub fn central_record_at(
         real_size: sizes.real,
         encrypted: fields.u16_at(8) & ENCRYPTED != 0,
         position,
+        stated_check: Some(fields.u32_at(16)),
     };
     let after_name = name_at.saturating_add(name_length);
     if length <= after_name.saturating_add(extra_length) {

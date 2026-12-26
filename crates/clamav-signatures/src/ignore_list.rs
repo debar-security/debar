@@ -44,13 +44,13 @@ impl IgnoreList {
     }
 
     #[must_use]
-    pub fn ignores(&self, name: &[u8], line_without_ending: &[u8]) -> bool {
+    pub fn ignores(&self, name: &[u8], digested: &[u8]) -> bool {
         self.entries.get(normalised(name)).is_some_and(|ignored| {
             ignored.every_line
                 || (!ignored.line_digests.is_empty()
                     && ignored
                         .line_digests
-                        .contains(&<[u8; 16]>::from(Md5::digest(line_without_ending))))
+                        .contains(&<[u8; 16]>::from(Md5::digest(digested))))
         })
     }
 }

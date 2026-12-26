@@ -11,13 +11,13 @@ use debar_formats::{
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
     SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
-    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TriggerFacts,
-    TrustJudged, TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
-    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
-    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
-    run_program_charged, stands_unopened, unopened_format,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -3442,6 +3442,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             real_size: entry.real_size,
             encrypted: entry.encrypted,
             position: entry.position,
+            stated_check: entry.stated_check,
         };
         if self.observer.records_sightings() {
             self.sighted(Sight::Entry(EntrySeen::of(&tested)));
@@ -3676,6 +3677,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if self.feature_switched_off(EngineFeature::DocumentScript)? {
             switches.normalised_text = NormalisedText::LeftOut;
+        }
+        if self
+            .image
+            .object_kinds()?
+            .and_then(|kinds| kinds.text_normalisation())
+            .is_some_and(|text| text.of_texts_found_to_be_pages)
+        {
+            switches.texts_found_to_be_pages = TextsFoundToBePages::MatchedAsNormalisedTextToo;
         }
         if self.feature_switched_off(EngineFeature::OtherLzw)? {
             switches.lzw_streams = LzwStreams::LeftEncoded;
