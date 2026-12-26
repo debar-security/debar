@@ -4496,9 +4496,10 @@ fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_
 }
 
 #[test]
-fn only_the_information_beside_a_package_says_that_it_was_decrypted() {
-    const REQUIREMENT: &str = "Only The Information Beside A Package Says That It Was Decrypted";
-    default_password::assert_only_its_own_information_opens_a_package(REQUIREMENT);
+fn every_name_in_the_directory_decides_whether_a_protected_document_was_decrypted() {
+    const REQUIREMENT: &str =
+        "Every Name In The Directory Decides Whether A Protected Document Was Decrypted";
+    default_password::assert_a_decoy_only_adds_content(REQUIREMENT);
 }
 
 #[test]

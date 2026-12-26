@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::little_endian::Fields;
+use crate::ole2::protected_part::ProtectedPart;
 use crate::ole2::sectors::{ChainOf, Sector, Sectors, Span};
 use crate::ole2::stream_bytes::StreamChain;
 
@@ -39,6 +40,7 @@ pub struct DirectoryEntry {
     pub right: Option<EntryIndex>,
     pub child: Option<EntryIndex>,
     pub chain: StreamChain,
+    pub protected_part: Option<ProtectedPart>,
 }
 
 pub struct RawEntry {
@@ -124,6 +126,14 @@ impl RawEntry {
         (!name.is_empty()).then_some(name)
     }
 
+    pub fn chain(&self) -> StreamChain {
+        chain_of(&Fields::of(&self.bytes))
+    }
+
+    pub fn protected_part(&self) -> Option<ProtectedPart> {
+        protected_part_in(&self.bytes)
+    }
+
     pub fn entry(&self, index: EntryIndex) -> DirectoryEntry {
         entry_from(&self.bytes, index)
     }
@@ -145,11 +155,21 @@ fn entry_from(raw: &[u8], index: EntryIndex) -> DirectoryEntry {
         left: linked(fields.u32_at(LEFT_AT)),
         right: linked(fields.u32_at(RIGHT_AT)),
         child: linked(fields.u32_at(CHILD_AT)),
-        chain: StreamChain {
-            start: i32::from_ne_bytes(fields.u32_at(START_AT).to_ne_bytes()),
-            declared_size: fields.u32_at(SIZE_AT),
-        },
+        chain: chain_of(&fields),
+        protected_part: protected_part_in(raw),
     }
+}
+
+fn chain_of(entry: &Fields<'_>) -> StreamChain {
+    StreamChain {
+        start: i32::from_ne_bytes(entry.u32_at(START_AT).to_ne_bytes()),
+        declared_size: entry.u32_at(SIZE_AT),
+    }
+}
+
+fn protected_part_in(raw: &[u8]) -> Option<ProtectedPart> {
+    let (units, _) = raw.as_chunks::<2>();
+    ProtectedPart::begins_the_name(units.get(..UNITS_OF_A_NAME)?)
 }
 
 fn linked(field: u32) -> Option<EntryIndex> {

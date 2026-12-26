@@ -3,7 +3,7 @@ mod default_password_document;
 mod documents_own_reading;
 mod references_reading;
 
-pub use documents_own_reading::assert_only_its_own_information_opens_a_package;
+pub use documents_own_reading::assert_a_decoy_only_adds_content;
 pub use references_reading::assert_the_reference_decrypts;
 use references_reading::{
     assert_the_streams_of_a_hangul_document_are_still_inflated,
@@ -48,6 +48,7 @@ fn databases(test: &str, more: &[(&str, &str)]) -> (ScratchDirectory, CompiledIm
     (directory, compiled)
 }
 
+#[derive(Debug)]
 struct Scanned {
     found: Vec<String>,
     left_out: Vec<String>,
@@ -58,23 +59,60 @@ fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> Scanned {
     let input = directory.join("scanned");
     write_file(&input, contents).unwrap();
     let result = native_scan(image, &["--matching.every-match=true"], &input).unwrap();
-    let texts = |list: &str, keys: &[&str]| {
-        let mut texts: Vec<String> = result[list]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|entry| keys.iter().find_map(|key| entry[*key].as_str()))
-            .map(str::to_owned)
-            .collect();
-        texts.sort();
-        texts.dedup();
-        texts
-    };
-    Scanned {
-        found: texts("detections", &["name"]),
-        left_out: texts("findings", &["what", "limit"]),
-        verdict: result["verdict"].as_str().unwrap().to_owned(),
+    Scanned::of(&result)
+}
+
+impl Scanned {
+    fn of(result: &Value) -> Self {
+        let texts = |list: &str, keys: &[&str]| {
+            let mut texts: Vec<String> = result[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|entry| keys.iter().find_map(|key| entry[*key].as_str()))
+                .map(str::to_owned)
+                .collect();
+            texts.sort();
+            texts.dedup();
+            texts
+        };
+        Self {
+            found: texts("detections", &["name"]),
+            left_out: texts("findings", &["what", "limit"]),
+            verdict: result["verdict"].as_str().unwrap().to_owned(),
+        }
     }
+}
+
+fn left_unsaid_in(
+    directory: &Path,
+    image: &Path,
+    documents: &[(String, Vec<u8>)],
+    is_said: impl Fn(&Scanned) -> bool,
+) -> Vec<String> {
+    let inputs = directory.join("scanned-together");
+    std::fs::create_dir(&inputs).unwrap();
+    let mut scan = Command::new(&release_binaries().unwrap().debar);
+    scan.args(["scan", "--matching.every-match=true", "--image"])
+        .arg(image);
+    for (number, (_, document)) in documents.iter().enumerate() {
+        let input = inputs.join(format!("{number:05}"));
+        write_file(&input, document).unwrap();
+        scan.arg(input);
+    }
+    let output = scan.output().unwrap();
+    let results: Vec<Scanned> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| Scanned::of(&serde_json::from_str(line).unwrap()))
+        .collect();
+    assert_eq!(results.len(), documents.len());
+    documents
+        .iter()
+        .zip(&results)
+        .filter(|(_, result)| !is_said(result))
+        .map(|((case, _), result)| format!("{case}: {result:?}"))
+        .collect()
 }
 
 fn hashes_reported(directory: &Path, image: &Path, contents: &[u8], beyond: bool) -> Vec<String> {
@@ -133,7 +171,7 @@ fn deciphered_as_a_package(stored: &[u8]) -> Vec<u8> {
 }
 
 pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
-    let plain = marked("a package", 5001);
+    let plain = marked("a package", 4993);
     let small = text("a small stream", 300);
     let hash = hash_line(&plain, "Test.WholePackage");
     let (directory, compiled) = databases("default-password", &[("whole.hsb", &hash)]);
@@ -182,7 +220,7 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
         ..Information::default()
     };
     let ciphered = [
-        &5001u64.to_le_bytes()[..],
+        &4993u64.to_le_bytes()[..],
         &default_password_document::enciphered_blocks(&salted.key, &plain),
     ]
     .concat();
@@ -273,14 +311,14 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
     );
     assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
 
-    let stated = [text("cut to its length", 7000), vec![0; 24]].concat();
+    let stated = [text("cut to its length", 7008), vec![0; 16]].concat();
     let breaking = text("a stream of an odd length", 4096 + 8 + 9);
     let protected = document(&[
         ("EncryptionInfo", &information),
         ("Breaking", &breaking),
-        ("EncryptedPackage", &package_stating(7000, &stated)),
+        ("EncryptedPackage", &package_stating(7008, &stated)),
     ]);
-    for (length, name) in [(7000, "Test.Cut"), (7024, "Test.Whole")] {
+    for (length, name) in [(7008, "Test.Cut"), (7024, "Test.Whole")] {
         let hash = hash_line(&stated[..length], name);
         let (directory, compiled) = databases(
             &format!("default-password-{length}"),
@@ -371,7 +409,14 @@ fn packages_not_decrypted_whole() -> Vec<Named> {
             "too short to state its length",
             default_password_document(&[0; 7], &[]),
         ),
-        ("no package", default_password_document(&[], &[])),
+        ("an empty package", default_password_document(&[], &[])),
+        (
+            "information and no package",
+            document(&[
+                ("EncryptionInfo", &Information::default().bytes()),
+                ("Notes", &plain),
+            ]),
+        ),
     ]
 }
 

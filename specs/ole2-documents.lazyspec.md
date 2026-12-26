@@ -144,9 +144,9 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## An Office Document Protected With The Default Password Is Scanned Decrypted
 
-- A document's encrypted package is decrypted where the encryption information beside it states AES with 128-bit keys and SHA-1 and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`): the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. What it gives is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
+- A document's encrypted package is decrypted where the document's encryption information states AES with 128-bit keys and SHA-1 and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`): the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. What it gives is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
 - That is so also where the document is read for its macros or its workbook listing.
-- A document every encrypted package of which was decrypted whole names nothing for them. Where what only native mode reads is left out of a scan, the document is named as one that was not decrypted.
+- A document whose encryption information was all opened, and every encrypted package of which was decrypted whole, names nothing for them. Where what only native mode reads is left out of a scan, the document is named as one that was not decrypted.
 
 ## A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It
 
@@ -154,12 +154,13 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Information there that the default password does not open names `encrypted-document`.
 - What is decrypted this way is scanned; it never says that the document was decrypted.
 
-## Only The Information Beside A Package Says That It Was Decrypted
+## Every Name In The Directory Decides Whether A Protected Document Was Decrypted
 
-- A document's own reading takes each stream named `EncryptedPackage` with every stream named `EncryptionInfo` of the same storage, wherever their bytes lie and however short they are. The verifier is read where the information states that its header ends, and is tried only with the 16 bytes of salt the format fixes.
-- A package without information beside it, or one beside any information the default password does not open, leaves the document named `encrypted-document`, whatever other information the document holds.
-- The information of at most eight streams is tried in one document. A package beside any other is not decrypted, and the document is named `encrypted-document`.
-- A package both readings decrypt to the same bytes is decrypted and scanned once, and the key of one salt is derived once in a document.
+- A document's own reading takes as encryption information, and as an encrypted package, what every entry of its directory names whose name begins with `EncryptionInfo` or `EncryptedPackage`, in any letter case: whatever length the entry states for its name, whatever its type, also where it is marked unused, whatever storage holds it, and whether anything links to it or not. Where the header calls other streams short than the format does, both places are read.
+- Every such package is decrypted with every key such information gives, and what each gives is scanned. A package both readings decrypt to the same bytes is decrypted and scanned once, and the key of one salt is derived once in a document.
+- The document is named `encrypted-document` unless it names information and a package, the default password opens all of the information, and every package was read and decrypted whole with every key. Neither what else a document holds nor how its entries are linked takes the name away.
+- The verifier is read where the information states that its header ends, and is tried only with the 16 bytes of salt the format fixes.
+- The information in at most eight places is tried in one document. A document with more is named `encrypted-document`.
 
 ## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
 

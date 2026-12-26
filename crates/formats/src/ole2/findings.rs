@@ -28,10 +28,6 @@ const MACRO_SHEET: u8 = 1;
 const DRAWING_GROUP: u16 = 0xeb;
 const BIFF_HEADER_BYTES: usize = 4;
 const BIFF_READ_BYTES: usize = 4096;
-pub const ENCRYPTED_PACKAGE_STREAM: &str = "encryptedpackage";
-pub const ENCRYPTION_INFORMATION_STREAM: &str = "encryptioninfo";
-const ENCRYPTION_STREAM_NAMES: [&str; 2] =
-    [ENCRYPTION_INFORMATION_STREAM, ENCRYPTED_PACKAGE_STREAM];
 const WORD_LIKE_NAMES: [&str; 2] = ["worddocument", "powerpoint document"];
 const WORD_IDENTIFIER: u16 = 0xa5ec;
 const WORD_FLAGS_AT: usize = 10;
@@ -205,10 +201,6 @@ impl Findings {
         self.workbook.has_macro_sheets || self.workbook.has_drawing_group
     }
 
-    pub fn note_an_entrys_name(&mut self, name: &str) {
-        self.package.is_named |= ENCRYPTION_STREAM_NAMES.contains(&name);
-    }
-
     pub fn and(self, other: Self) -> Self {
         Self {
             project: ProjectSigns {
@@ -239,7 +231,7 @@ impl Findings {
         let Some(name) = entry.name.as_deref() else {
             return Ok(());
         };
-        if ENCRYPTION_STREAM_NAMES.contains(&name) {
+        if entry.protected_part.is_some_and(|part| part.name() == name) {
             self.package.is_named = true;
             return Ok(());
         }

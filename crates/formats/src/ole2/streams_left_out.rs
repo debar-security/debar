@@ -14,7 +14,9 @@ use crate::ole2::deciphered_stream::StreamsDeciphered;
 use crate::ole2::default_password::KeysOfTheDefaultPassword;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
-use crate::ole2::encrypted_packages::{EncryptedPackages, PackageStep, ReadBefore};
+use crate::ole2::encrypted_packages::{
+    EncryptedPackages, PackageStep, PartsNamed, ReadBefore, SectorsReadBothWays,
+};
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
@@ -158,6 +160,7 @@ pub struct StreamsLeftOut<'o> {
     storages: Option<Box<StoragesLeftOut<'o>>>,
     deciphered_looked_through_to: Option<StreamChain>,
     packages: Packages<'o>,
+    parts_named: PartsNamed,
     hangul_streams: HangulStreamsLeftOut,
     hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
@@ -297,6 +300,7 @@ impl<'o> StreamsLeftOut<'o> {
             storages: None,
             deciphered_looked_through_to: None,
             packages: Packages::NotLookedFor,
+            parts_named: PartsNamed::none_yet(memory),
             hangul_streams: HangulStreamsLeftOut::none_yet(memory),
             hangul_document: None,
             projects: None,
@@ -452,14 +456,12 @@ impl<'o> StreamsLeftOut<'o> {
     ) -> Result<bool, ModuleError> {
         let mut packages = match std::mem::replace(&mut self.packages, Packages::LookedThrough) {
             Packages::LookedThrough => return Ok(false),
-            Packages::NotLookedFor if !self.findings.package.is_named => return Ok(false),
             Packages::NotLookedFor => {
-                let units_read = UnitsRead::none_yet(
-                    &self.charge,
-                    bytes_that_may_be_read_again(&self.sectors, context.regenerated_reading()),
-                );
-                let directory = DirectoryInOrder::starting(&self.charge);
-                match EncryptedPackages::found_in(&self.sectors, directory, units_read)? {
+                let findings = self.by_the_reference.findings.and(self.findings);
+                if !findings.package.is_named {
+                    return Ok(false);
+                }
+                match self.packages_named(context)? {
                     Some(packages) => Box::new(packages),
                     None => return Ok(false),
                 }
@@ -475,13 +477,51 @@ impl<'o> StreamsLeftOut<'o> {
             otherwise: self.read_otherwise_by_the_reference.as_deref(),
         };
         let keys = &mut self.by_the_reference.keys;
-        match packages.next(&before, keys, context, pending)? {
+        match packages.next(&before, keys, &mut self.units_read, context, pending)? {
             PackageStep::On => self.packages = Packages::LeftToOpen(packages),
             PackageStep::Ended {
-                every_package_was_opened,
-            } => self.findings.package.was_opened = every_package_was_opened,
+                every_part_was_opened,
+            } => self.findings.package.was_opened = every_part_was_opened,
         }
         Ok(true)
+    }
+
+    fn packages_named(
+        &mut self,
+        context: &ModuleContext,
+    ) -> Result<Option<EncryptedPackages<'o>>, InputError> {
+        let memory = context.regenerated_reading();
+        self.units_read = UnitsRead::none_yet(
+            &self.charge,
+            bytes_that_may_be_read_again(&self.sectors, memory),
+        );
+        let mut parts = std::mem::replace(&mut self.parts_named, PartsNamed::none_yet(memory));
+        let mut by_the_headers_cutoff = None;
+        if let Some(as_the_reference_reads) = &self.read_otherwise_by_the_reference {
+            let geometry = as_the_reference_reads.geometry();
+            let by_the_cutoff = geometry.read_by_the_format_but_for_the_cutoff();
+            if !by_the_cutoff.reads_as(geometry) {
+                let directory = DirectoryInOrder::starting(&self.charge);
+                parts.note_those_in(directory, as_the_reference_reads)?;
+            }
+            if !by_the_cutoff.reads_as(self.sectors.geometry()) {
+                let Some(sectors) = self.sectors.read_beyond_the_reference_as(
+                    Box::new(by_the_cutoff),
+                    context.work(),
+                    memory,
+                ) else {
+                    self.sectors.note_reading_refused();
+                    return Ok(None);
+                };
+                sectors.follow_the_mini_stream_to_its_end()?;
+                by_the_headers_cutoff = Some(Rc::new(sectors));
+            }
+        }
+        let sectors = SectorsReadBothWays {
+            as_the_format_does: Rc::clone(&self.sectors),
+            by_the_headers_cutoff,
+        };
+        Ok(Some(EncryptedPackages::of(sectors, parts)))
     }
 
     fn next_hangul_stream(
@@ -589,6 +629,8 @@ impl<'o> StreamsLeftOut<'o> {
             self.lost_something = true;
             return Ok(());
         };
+        let part = self.parts_named.note(&raw, &self.sectors);
+        self.findings.package.is_named |= part.is_some();
         if raw.is_unused() {
             return Ok(());
         }
@@ -602,7 +644,6 @@ impl<'o> StreamsLeftOut<'o> {
         }
         let name = raw.whole_name();
         if let Some(name) = &name {
-            self.findings.note_an_entrys_name(name);
             self.hangul_streams.note_an_entrys_name(name);
         }
         match entry.entry_type {

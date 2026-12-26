@@ -214,9 +214,18 @@ pub fn assert_what_two_readings_put_at_one_place_is_scanned_both_ways(requiremen
 }
 
 pub fn read_in_two_places(
+    named: (&str, &[u8]),
+    by_the_header: &[u8],
+    name_of_the_information: &str,
+) -> Vec<u8> {
+    read_in_two_places_beside(named, by_the_header, name_of_the_information, &[])
+}
+
+pub fn read_in_two_places_beside(
     (name, by_the_format): (&str, &[u8]),
     by_the_header: &[u8],
     name_of_the_information: &str,
+    beside: &[(&str, &[u8])],
 ) -> Vec<u8> {
     const MINI_SECTOR: usize = 64;
     const FIRST_SECTOR_THE_HEADER_GIVES: usize = 8;
@@ -244,6 +253,7 @@ pub fn read_in_two_places(
     }
     streams.push((name_of_the_information, &information));
     streams.push(("Behind", &behind));
+    streams.extend(beside);
     layout.document(&streams)
 }
 

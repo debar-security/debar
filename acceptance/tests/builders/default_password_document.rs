@@ -197,6 +197,56 @@ impl Default for Layout {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct EntryChange {
+    pub name_size: Option<u16>,
+    pub kind: Option<u8>,
+    pub next: Option<u32>,
+    pub chain: Option<(u32, u32)>,
+}
+
+pub fn chain_of_an_entry(document: &[u8], entry: usize) -> (u32, u32) {
+    let at = place_of_an_entry(document, entry);
+    (number_at(document, at + 116), number_at(document, at + 120))
+}
+
+pub fn with_an_entry_changed(mut document: Vec<u8>, entry: usize, change: EntryChange) -> Vec<u8> {
+    let at = place_of_an_entry(&document, entry);
+    let mut write = |within: usize, bytes: &[u8]| {
+        document[at + within..][..bytes.len()].copy_from_slice(bytes);
+    };
+    if let Some(name_size) = change.name_size {
+        write(64, &name_size.to_le_bytes());
+    }
+    if let Some(kind) = change.kind {
+        write(66, &[kind]);
+    }
+    if let Some(next) = change.next {
+        write(72, &next.to_le_bytes());
+    }
+    if let Some((start, size)) = change.chain {
+        write(116, &start.to_le_bytes());
+        write(120, &size.to_le_bytes());
+    }
+    document
+}
+
+fn place_of_an_entry(document: &[u8], entry: usize) -> usize {
+    let place = |sector: u32| (usize::try_from(sector).unwrap() + 1) * SECTOR;
+    let table_entries = SECTOR / 4;
+    let mut sector = number_at(document, 0x30);
+    for _ in 0..entry / (SECTOR / ENTRY) {
+        let held = usize::try_from(sector).unwrap();
+        let table = number_at(document, 0x4c + 4 * (held / table_entries));
+        sector = number_at(document, place(table) + 4 * (held % table_entries));
+    }
+    place(sector) + ENTRY * (entry % (SECTOR / ENTRY))
+}
+
+fn number_at(document: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(document[at..at + 4].try_into().unwrap())
+}
+
 struct Entry<'n> {
     name: &'n str,
     kind: u8,
