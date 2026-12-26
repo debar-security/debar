@@ -636,6 +636,29 @@ fn a_byte_comparison_reads_after_the_last_match_of_its_subsignature() {
 }
 
 #[test]
+fn a_byte_comparison_leaves_a_match_at_a_windows_end_to_the_next_window() {
+    let windows = Some(ReportWindows {
+        length: 64,
+        overlap: 8,
+    });
+    let image = image_of(
+        &[comparison(
+            4,
+            ByteEncoding::Binary(ByteOrder::Big),
+            vec![ValueComparison::Greater(512)],
+        )],
+        windows,
+    );
+    let mut content = vec![b'.'; 128];
+    content[10..16].copy_from_slice(b"MARK\x02\x01");
+    content[64..68].copy_from_slice(b"MARK");
+    assert_ne!(
+        detected_with(&image, &content, None, None),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_byte_comparison_reads_only_within_the_first_window() {
     let windows = Some(ReportWindows {
         length: 64,

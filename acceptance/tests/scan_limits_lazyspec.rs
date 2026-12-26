@@ -3147,33 +3147,39 @@ mod expression_search_cost {
 
     struct Signature {
         described: &'static str,
+        conditions: &'static str,
         written: fn(usize) -> String,
         repeated: &'static str,
     }
 
-    const SIGNATURES_THAT_SEARCH_NOTHING: [Signature; 6] = [
+    const SIGNATURES_THAT_SEARCH_NOTHING: [Signature; 7] = [
         Signature {
             described: "an expression waiting for more matches than the file holds",
+            conditions: "",
             written: |number| format!("0&1;4d41524b;0>5/needle{number}[a-z]+x/"),
             repeated: "some words ",
         },
         Signature {
             described: "an expression waiting for text the file lacks",
+            conditions: "",
             written: |number| format!("0&1&2;4d41524b;ffeeddccbbaa99;0&1/needle{number}[a-z]+x/"),
             repeated: "some words ",
         },
         Signature {
             described: "an expression waiting while every match is counted",
+            conditions: "",
             written: |number| format!("0&1;4d41524b;0>50000/needle{number}[a-z]+x/"),
             repeated: "MARK ",
         },
         Signature {
             described: "text counted at every match",
+            conditions: "",
             written: |number| format!("0>{};4d41524b", 50_000 + number),
             repeated: "MARK ",
         },
         Signature {
             described: "an expression waiting for many texts the file lacks",
+            conditions: "",
             written: |number| {
                 let texts = (0..62).fold(String::new(), |texts, text| {
                     texts + &format!(";ffee{number:04x}{text:02x}cc")
@@ -3189,19 +3195,31 @@ mod expression_search_cost {
         },
         Signature {
             described: "bytes compared behind text the file holds",
+            conditions: "",
             written: |number| format!("0&1;4d41524b;0(>>{number}#ib2#>70000)"),
+            repeated: "some words ",
+        },
+        Signature {
+            described: "a signature that holds with no match, for a file of another size",
+            conditions: "Engine:81-255,FileSize:1-2,",
+            written: |number| format!("0=0;ffeeddcc{number:04x}bb"),
             repeated: "some words ",
         },
     ];
 
-    fn compiled(written: impl Fn(usize) -> String, signatures: usize, into: &Path) -> PathBuf {
+    fn compiled(
+        conditions: &str,
+        written: impl Fn(usize) -> String,
+        signatures: usize,
+        into: &Path,
+    ) -> PathBuf {
         let databases = into.join("databases");
         std::fs::create_dir_all(&databases).unwrap();
         let mut lines = String::new();
         for number in 0..signatures {
             writeln!(
                 lines,
-                "Test.Expression{number};Target:0;{}",
+                "Test.Expression{number};{conditions}Target:0;{}",
                 written(number)
             )
             .unwrap();
@@ -3248,10 +3266,10 @@ mod expression_search_cost {
                     shape.options
                 )
             };
-            let image = compiled(written, EXPRESSIONS, &directory);
+            let image = compiled("", written, EXPRESSIONS, &directory);
             let once = measured(&image, shape.repeated, FILE_BYTES, &directory);
             let twice_the_file = measured(&image, shape.repeated, 2 * FILE_BYTES, &directory);
-            let image = compiled(written, 2 * EXPRESSIONS, &directory);
+            let image = compiled("", written, 2 * EXPRESSIONS, &directory);
             let twice_the_expressions = measured(&image, shape.repeated, FILE_BYTES, &directory);
             for (doubled, twice) in [
                 ("file", twice_the_file),
@@ -3274,7 +3292,12 @@ mod expression_search_cost {
             .iter()
             .filter_map(|signature| {
                 let measured_with = |signatures| {
-                    let image = compiled(signature.written, signatures, &directory);
+                    let image = compiled(
+                        signature.conditions,
+                        signature.written,
+                        signatures,
+                        &directory,
+                    );
                     measured(&image, signature.repeated, BYTES_OF_MATCHES, &directory)
                 };
                 past_its_charge(

@@ -393,15 +393,17 @@ fn first_ends_read_once<'m>(
         if !armed_to_run(trigger, state) {
             continue;
         }
-        let Some(record) = expression_to_search(
-            group,
-            plug_ins,
-            (index, trigger),
-            state,
-            request,
-            object_length,
-            work,
-        )?
+        let Some(record) = work.uncharged_while(|| {
+            expression_to_search(
+                group,
+                plug_ins,
+                (index, trigger),
+                state,
+                request,
+                object_length,
+                work,
+            )
+        })?
         else {
             continue;
         };
