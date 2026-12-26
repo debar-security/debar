@@ -354,31 +354,7 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
     );
 
     let data = [[0x90, 1, 2, 3].as_slice(), &[0; 100], FOR_DATA].concat();
-    let rar = rar_archive(Format::Rar4, &[rar_archive::Entry::file("a.bin", &data)]);
-    let rar_behind = [recording_holding(&[]), rar].concat();
-    let page_inside = recording_holding(&[b"<html><body>", FOR_WEB_PAGES, b"</body></html>"]);
-    for not_opened in [&rar_behind, &page_inside] {
-        let objects = objects_in(not_opened);
-        assert_eq!(objects.len(), 1, "{REQUIREMENT}: {objects:?}");
-        assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{REQUIREMENT}");
-    }
-    assert!(found_in(&page_inside).is_empty(), "{REQUIREMENT}: a page");
-    let page_typed_otherwise = page_inside.strip_prefix(b"ID3").unwrap();
-    assert_eq!(
-        native_scan(&directory, &compiled.image, page_typed_otherwise, &[]).detections,
-        ["Test.WebPage.UNOFFICIAL"],
-        "{REQUIREMENT}: the same page typed as one"
-    );
-    let zip_behind = [
-        recording_holding(&[]),
-        zip_archive(&[Member::deflated("a.bin", &data)]),
-    ]
-    .concat();
-    assert_eq!(
-        native_scan(&directory, &compiled.image, &zip_behind, &[]).detections,
-        ["Test.Data.UNOFFICIAL"],
-        "{REQUIREMENT}: a ZIP archive that ends the file is opened"
-    );
+    what_lies_in_it_is_not_opened(REQUIREMENT, &directory, &compiled.image, &data);
     what_it_lies_in_counts(
         REQUIREMENT,
         &directory,
@@ -386,6 +362,42 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
         &archive_listed_as_one,
     );
     its_detections_wait_for_the_other_objects(REQUIREMENT, &directory, &compiled.image, &data);
+}
+
+fn what_lies_in_it_is_not_opened(requirement: &str, directory: &Path, image: &Path, data: &[u8]) {
+    let objects_in = |contents: &[u8]| {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        comparison_report_objects(image, &["--every-match"], &input, directory).unwrap()
+    };
+    let rar = rar_archive(Format::Rar4, &[rar_archive::Entry::file("a.bin", data)]);
+    let rar_behind = [recording_holding(&[]), rar].concat();
+    let page_inside = recording_holding(&[b"<html><body>", FOR_WEB_PAGES, b"</body></html>"]);
+    for not_opened in [&rar_behind, &page_inside] {
+        let objects = objects_in(not_opened);
+        assert_eq!(objects.len(), 1, "{requirement}: {objects:?}");
+        assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{requirement}");
+    }
+    assert!(
+        detections(&objects_in(&page_inside)[0]).is_empty(),
+        "{requirement}: a page"
+    );
+    let page_typed_otherwise = page_inside.strip_prefix(b"ID3").unwrap();
+    assert_eq!(
+        native_scan(directory, image, page_typed_otherwise, &[]).detections,
+        ["Test.WebPage.UNOFFICIAL"],
+        "{requirement}: the same page typed as one"
+    );
+    let zip_behind = [
+        recording_holding(&[]),
+        zip_archive(&[Member::deflated("a.bin", data)]),
+    ]
+    .concat();
+    assert_eq!(
+        native_scan(directory, image, &zip_behind, &[]).detections,
+        ["Test.Data.UNOFFICIAL"],
+        "{requirement}: a ZIP archive that ends the file is opened"
+    );
 }
 
 fn what_it_lies_in_counts(
