@@ -926,6 +926,7 @@ impl<'o> GenerousReader<'o> {
             context.a_part_ends_at_its_delimiter(part.from, content_ends);
         }
         self.end_what_is_open(starts, content_ends, context)?;
+        self.binhex_file_follows &= !every_reader_ends_it_here;
         let closed = self.sections.reached(delimiter);
         name_the_sections_never_read(&closed, context);
         self.at = match delimiter.kind {
@@ -1101,10 +1102,7 @@ impl<'o> GenerousReader<'o> {
         }
         if self.binhex_file_follows && !line.text.trim_ascii().is_empty() {
             self.binhex_file_follows = false;
-            let the_part_is_empty = matches!(self.at, At::Headers(_));
-            if !the_part_is_empty {
-                self.binhex_file_starts_at(line.start, context);
-            }
+            self.binhex_file_starts_at(line.start, context);
         }
         let unquoted = without_marks_of_a_quoted_line(&line.text);
         let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;

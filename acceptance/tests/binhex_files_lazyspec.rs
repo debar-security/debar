@@ -985,8 +985,19 @@ Content-Type: multipart/mixed; boundary=b\n\n"
         assert_eq!(native.named, ["binhex-file"], "{requirement}: {case}");
     }
     let next_part = b"--b\nContent-Type: text/plain\n\nwords after it\n";
-    for empty in [b"".as_slice(), b"\n\n"] {
-        let native = scanner.native(&mail(&part(&stated, &[empty, next_part].concat())), &[]);
-        assert_eq!(native.verdict, "clean", "{requirement}: empty: {native:?}");
+    for behind_it in [next_part.as_slice(), b""] {
+        for empty in [b"".as_slice(), b"\n\n"] {
+            let native = scanner.native(&mail(&part(&stated, &[empty, behind_it].concat())), &[]);
+            assert_eq!(native.verdict, "clean", "{requirement}: empty: {native:?}");
+        }
     }
+    let first_line = whole.windows(2).position(|two| two == b"\n:").unwrap();
+    let without_notice = &whole[first_line + 1..];
+    let message = "Content-Type: message/rfc822\nContent-Transfer-Encoding: binhex\n";
+    let native = scanner.native(&mail(&part(message, without_notice)), &[]);
+    assert_eq!(
+        native.named,
+        ["binhex-file"],
+        "{requirement}: without its notice"
+    );
 }
