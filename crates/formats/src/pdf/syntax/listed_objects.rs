@@ -190,11 +190,10 @@ impl RowsOfAStream {
         &self,
         document: &D,
         numbered_below: u64,
-        take: &mut dyn FnMut(u64, u64),
+        take: &mut dyn FnMut(u64, u64) -> Option<()>,
     ) -> Option<()> {
         let Some(sections_at) = self.sections_at else {
-            take(0, numbered_below);
-            return Some(());
+            return take(0, numbered_below);
         };
         let mut sections = Lexer::within(document, sections_at, document.length());
         if sections.next() != Ok(Some(Token::ArrayOpen)) {
@@ -204,7 +203,7 @@ impl RowsOfAStream {
             match sections.next() {
                 Ok(Some(Token::ArrayClose)) => return Some(()),
                 Ok(Some(Token::Count(first))) => match sections.next() {
-                    Ok(Some(Token::Count(count))) => take(first, count),
+                    Ok(Some(Token::Count(count))) => take(first, count)?,
                     _ => return None,
                 },
                 _ => return None,
@@ -335,6 +334,7 @@ mod tests {
             let listed = rows_laid_out_by(document, 0).and_then(|layout| {
                 layout.each_section(document, 7, &mut |first, count| {
                     sections.push((first, count));
+                    Some(())
                 })
             });
             assert_eq!(listed.map(|()| sections), expected, "{dictionary}");

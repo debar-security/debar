@@ -158,8 +158,7 @@ fn open<'o>(
     let mut opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
     if let Some(opened) = &mut opened_encryption {
         opened.is_confirmed = header == 0
-            && CrossReferences::of(&document)
-                .name_only_the_encryption_at(opened.handler_start, &table)?;
+            && CrossReferences::of(&document).name_only_the_encryption_at(opened.handler_start)?;
     }
     document.take_failure()?;
     Ok(Some(OpenDocument {
