@@ -17,14 +17,14 @@ use crate::seven_zip::folder_bytes::{FolderSource, PackedStream, packs_from};
 use crate::seven_zip::folder_on_demand::{
     FolderOnDemand, FolderToDecode, Member, MemberBytes, end_of_the_last,
 };
+use crate::seven_zip::folders::Folders;
 use crate::seven_zip::folders_of_nothing::account_for_a_folder_no_file_leads_to;
-use crate::seven_zip::header_reader::BesideTheList;
+use crate::seven_zip::header_meter::HeaderMeter;
+use crate::seven_zip::header_reader::{BesideTheList, Unread};
 use crate::seven_zip::opening::{
     Archive, LARGEST_ALLOCATION, Opened, START_HEADER_BYTES, StartHeader, opened, start_header,
 };
 use crate::seven_zip::walk::{Content, FileRecord, Walk};
-
-const WALKED_RECORD_BYTES: usize = 32;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -41,6 +41,7 @@ enum State<'o> {
 
 struct Walking<'o> {
     archive: Archive,
+    meter: HeaderMeter,
     walk: Walk,
     folder_packs: Vec<Option<FolderPacks>>,
     open_folder: Option<OpenFolder<'o>>,
@@ -140,10 +141,12 @@ impl Entries<'_> {
                         BesideTheList::Content => accounts.content_was_left_out(),
                     }
                 }
-                let folder_packs = folder_packs(&archive);
+                let meter = HeaderMeter::charging(self.object.work());
+                let folder_packs = folder_packs(&archive, &meter)?;
                 self.state = State::Walking(Box::new(Walking {
                     archive,
-                    walk: Walk::default(),
+                    walk: Walk::paid_through(meter.clone()),
+                    meter,
                     folder_packs,
                     open_folder: None,
                     encrypted: false,
@@ -188,7 +191,10 @@ fn named_where_a_scan_says_what_it_left_out(context: &mut ModuleContext) {
     }
 }
 
-fn folder_packs(archive: &Archive) -> Vec<Option<FolderPacks>> {
+fn folder_packs(
+    archive: &Archive,
+    meter: &HeaderMeter,
+) -> Result<Vec<Option<FolderPacks>>, InputError> {
     let pack_sizes = archive
         .header
         .streams
@@ -202,11 +208,7 @@ fn folder_packs(archive: &Archive) -> Vec<Option<FolderPacks>> {
         starts.push(start);
         start = start.wrapping_add(*size);
     }
-    archive
-        .header
-        .streams
-        .folders
-        .iter()
+    Ok(folders_walked(&archive.header.streams.folders, meter)?
         .map(|folder| {
             let index = first_pack_stream;
             first_pack_stream = first_pack_stream.saturating_add(folder.pack_streams.len());
@@ -216,7 +218,22 @@ fn folder_packs(archive: &Archive) -> Vec<Option<FolderPacks>> {
                 offset: *starts.get(index)?,
             })
         })
-        .collect()
+        .collect())
+}
+
+fn folders_walked<'f>(
+    folders: &'f Folders,
+    meter: &HeaderMeter,
+) -> Result<std::slice::Iter<'f, Folder>, InputError> {
+    folders.walked(meter).map_err(|_| InputError::WorkSpent)
+}
+
+fn file_after(walk: &mut Walk, archive: &Archive) -> Result<Option<FileRecord>, InputError> {
+    match walk.next_file(&archive.header) {
+        Ok(record) => Ok(record),
+        Err(Unread::WorkSpent) => Err(InputError::WorkSpent),
+        Err(Unread::Damaged | Unread::BeyondTheAllowance) => Ok(None),
+    }
 }
 
 impl<'o> Walking<'o> {
@@ -227,7 +244,7 @@ impl<'o> Walking<'o> {
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Option<()>, ModuleError> {
         loop {
-            let Ok(Some(record)) = self.walk.next_file(&self.archive.header) else {
+            let Some(record) = file_after(&mut self.walk, &self.archive)? else {
                 self.leave_the_open_folder(context)?;
                 if let Some(accounts) = context.accounts() {
                     self.account_for_folders_no_file_leads_to(object, accounts, context)?;
@@ -368,7 +385,10 @@ impl<'o> Walking<'o> {
         context: &ModuleContext,
     ) -> Result<(), InputError> {
         let folders = &self.archive.header.streams.folders;
-        for (folder, packs) in folders.iter().zip(&self.folder_packs) {
+        let Ok(folders) = folders_walked(folders, &self.meter) else {
+            return Ok(());
+        };
+        for (folder, packs) in folders.zip(&self.folder_packs) {
             if folder.unpack_stream_count != 0 {
                 continue;
             }
@@ -394,7 +414,6 @@ impl<'o> Walking<'o> {
 
     fn members_of(
         &self,
-        object: &Object<'_>,
         folder: u32,
         folder_length: u64,
         first: &FileRecord,
@@ -422,8 +441,7 @@ impl<'o> Walking<'o> {
                 Some(_) => break,
                 None => {}
             }
-            object.charge_decoded(WALKED_RECORD_BYTES)?;
-            record = walk.next_file(&self.archive.header).ok().flatten();
+            record = file_after(&mut walk, &self.archive)?;
         }
         Ok(members)
     }
@@ -436,13 +454,7 @@ impl<'o> Walking<'o> {
         first: &FileRecord,
         context: &mut ModuleContext,
     ) -> Result<FolderContent<'o>, ModuleError> {
-        let Some(folder) = self
-            .archive
-            .header
-            .streams
-            .folders
-            .get(usize::try_from(index).unwrap_or(usize::MAX))
-        else {
+        let Some(folder) = self.archive.header.streams.folders.folder(index) else {
             context.reached_silently(Limit::DamagedStructure);
             return Ok(FolderContent::NotDecoded);
         };
@@ -464,7 +476,7 @@ impl<'o> Walking<'o> {
             Some(source) if decoding != Decoding::Fails => (source, false),
             Some(_) | None => (FolderSource::failing(length), true),
         };
-        let members = self.members_of(object, index, length, first, context)?;
+        let members = self.members_of(index, length, first, context)?;
         let mut within_the_solid_blocks = context.keep_a_solid_block();
         if within_the_solid_blocks
             .reserve(end_of_the_last(&members))
