@@ -51,7 +51,6 @@ pub(crate) enum Arrival {
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
     View,
-    OwnBytesOnlyDebarMatches,
     Embedded(Embedding),
     Retyped,
 }
@@ -59,7 +58,7 @@ pub(crate) enum Arrival {
 impl Arrival {
     const fn taken_up(self) -> SetupWork {
         match self {
-            Self::View | Self::OwnBytesOnlyDebarMatches => SetupWork::ViewTakenUp,
+            Self::View => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
@@ -77,27 +76,18 @@ impl Arrival {
             | Self::OwnBytesOnly
             | Self::NormalisedPart
             | Self::View => true,
-            Self::TopLevel | Self::OwnBytesOnlyDebarMatches | Self::Embedded(_) | Self::Retyped => {
-                false
-            }
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
 
-    const fn is_read_from_the_object_above(self) -> bool {
-        matches!(
-            self,
-            Self::View | Self::NormalisedPart | Self::OwnBytesOnlyDebarMatches
-        )
+    const fn holds_text_made_from_a_layer(self) -> bool {
+        matches!(self, Self::View | Self::NormalisedPart)
     }
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
-            Self::Embedded(_)
-            | Self::OwnBytesOnly
-            | Self::OwnBytesOnlyDebarMatches
-            | Self::View
-            | Self::NormalisedPart => false,
+            Self::Embedded(_) | Self::OwnBytesOnly | Self::View | Self::NormalisedPart => false,
         }
     }
 
@@ -110,7 +100,6 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::View
-            | Self::OwnBytesOnlyDebarMatches
             | Self::Embedded(_)
             | Self::Retyped => None,
         }
@@ -282,7 +271,6 @@ impl<'o> Layer<'o> {
                 | Arrival::PartAnotherOpensAs(_)
                 | Arrival::NormalisedPart
                 | Arrival::View
-                | Arrival::OwnBytesOnlyDebarMatches
                 | Arrival::Embedded(_) => parent.within.of_a_part(),
             }),
             places_once_decoded: PlacesOnceDecoded::default(),
@@ -598,7 +586,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| !layer.arrival.is_read_from_the_object_above())
+            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
     }
 
     fn placed_at(&self) -> Option<usize> {

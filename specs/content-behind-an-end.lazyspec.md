@@ -23,3 +23,9 @@ What a scan makes of a file that goes on where the format at its start has ended
 - An LHA archive whose first header holds by its own sum, a tar archive whose first header holds by its own checksum, and a file that ends in a DMG image's trailer are opened as such although their first bytes, or a page, program or document stored first in them, make the file types take them for something else. What they start as is opened all the same.
 - So is an LHA archive whose first file is compressed by `-pm1-` or `-pm2-`, which the file types do not recognise.
 - What Debar alone finds this way is extra content.
+
+## An Archive Behind A File Typed As Never Scanned Is Looked For As Behind A Picture
+
+- An archive or disk image that stands anywhere behind the start of a file the database types as never scanned, such as an MP3 or Ogg recording or an SQLite database, is opened or named as the same one behind a picture is, on its own and inside an archive.
+- A format whose mark counts only at a file's start, or only in text and other data, is not looked for behind either, such as a BinHex or InstallShield file, a Symbian 9 package or a compiled AutoIt script (`docs/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end.md`).
+- The file keeps its type, and what is found there is extra content.

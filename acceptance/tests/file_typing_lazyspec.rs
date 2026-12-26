@@ -277,8 +277,8 @@ fn native_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str
 }
 
 #[test]
-fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
-    const REQUIREMENT: &str = "A File Typed As Never Scanned Is Matched As Data And Not Opened";
+fn a_file_typed_as_never_scanned_is_matched_as_data() {
+    const REQUIREMENT: &str = "A File Typed As Never Scanned Is Matched As Data";
     let hashed = recording_holding(&[b"only its hash is listed"]);
     let listed_as_false_positive = recording_holding(&[FOR_ANY_TYPE, b"and trusted"]);
     let archive_listed_as_one = zip_archive(&[Member::deflated(
@@ -354,7 +354,7 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
     );
 
     let data = [[0x90, 1, 2, 3].as_slice(), &[0; 100], FOR_DATA].concat();
-    what_lies_in_it_is_not_opened(REQUIREMENT, &directory, &compiled.image, &data);
+    archives_in_it_are_opened_and_pages_are_not(REQUIREMENT, &directory, &compiled.image, &data);
     what_it_lies_in_counts(
         REQUIREMENT,
         &directory,
@@ -364,7 +364,12 @@ fn a_file_typed_as_never_scanned_is_matched_as_data_and_not_opened() {
     its_detections_wait_for_the_other_objects(REQUIREMENT, &directory, &compiled.image, &data);
 }
 
-fn what_lies_in_it_is_not_opened(requirement: &str, directory: &Path, image: &Path, data: &[u8]) {
+fn archives_in_it_are_opened_and_pages_are_not(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    data: &[u8],
+) {
     let objects_in = |contents: &[u8]| {
         let input = directory.join("input");
         write_file(&input, contents).unwrap();
@@ -373,9 +378,9 @@ fn what_lies_in_it_is_not_opened(requirement: &str, directory: &Path, image: &Pa
     let rar = rar_archive(Format::Rar4, &[rar_archive::Entry::file("a.bin", data)]);
     let rar_behind = [recording_holding(&[]), rar].concat();
     let page_inside = recording_holding(&[b"<html><body>", FOR_WEB_PAGES, b"</body></html>"]);
-    for not_opened in [&rar_behind, &page_inside] {
-        let objects = objects_in(not_opened);
-        assert_eq!(objects.len(), 1, "{requirement}: {objects:?}");
+    for (contents, objects_seen) in [(&rar_behind, 3), (&page_inside, 1)] {
+        let objects = objects_in(contents);
+        assert_eq!(objects.len(), objects_seen, "{requirement}: {objects:?}");
         assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{requirement}");
     }
     assert!(
