@@ -1379,6 +1379,40 @@ fn a_first_part_placed_over_a_range_reaches_the_next_part_from_each_of_its_place
 }
 
 #[test]
+fn a_byte_beside_a_part_is_no_part_of_the_distance_to_another_part_or_of_an_offset() {
+    let beside = |side| {
+        PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte: MaskedByte::exactly(b'('),
+            nearest: 1,
+            farthest: 2,
+        })
+    };
+    let mut before = vec![beside(Side::Before)];
+    before.extend(exact_bytes(b"XYZZ"));
+    let mut after: Vec<PatternElement> = exact_bytes(b"XYZZ").collect();
+    after.push(beside(Side::After));
+    let model = one_part_before_ab(
+        before,
+        3,
+        6,
+        Placement::FromStart {
+            distance: 6,
+            shift: 0,
+        },
+    );
+    assert_found_alike_read_again(&model, b"....(.XYZZ...ab..", &["Test.Chain"]);
+    assert_found_alike_read_again(&model, b"...(..XYZZ...ab..", &["Test.Chain"]);
+    assert_found_alike_read_again(&model, b".....(XYZZ...ab..", &[]);
+    assert_found_alike_read_again(&model, b"......(.XYZZ...ab..", &[]);
+    let model = one_part_before_ab(after, 3, 6, Placement::Anywhere);
+    assert_found_alike_read_again(&model, b"..XYZZ.(.ab..", &["Test.Chain"]);
+    assert_found_alike_read_again(&model, b"..XYZZ..(...ab..", &["Test.Chain"]);
+    assert_found_alike_read_again(&model, b"..XYZZ..(....ab..", &[]);
+    assert_found_alike_read_again(&model, b"..XYZZ(..ab..", &[]);
+}
+
+#[test]
 fn a_candidate_waiting_far_ahead_is_verified_from_its_bytes_read_again() {
     const REACH: u32 = 1 << 20;
     let in_parts = two_parts(b"PQRS", 0, None, b"TU");

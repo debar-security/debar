@@ -188,30 +188,95 @@ fn a_signature_for_one_kind_of_object_is_not_reported_on_another_kind() {
 }
 
 #[test]
-fn a_body_whose_parts_are_a_bounded_distance_apart_is_missed_where_the_reference_scanner_misses_it()
-{
-    const REQUIREMENT: &str = "A Body Whose Parts Are A Bounded Distance Apart Is Missed Where The Reference Scanner Misses It";
+fn a_body_whose_parts_are_a_bounded_distance_apart_is_detected_from_every_occurrence_of_a_part_in_reach()
+ {
+    const REQUIREMENT: &str = "A Body Whose Parts Are A Bounded Distance Apart Is Detected From Every Occurrence Of A Part In Reach";
     let (directory, compiled) = databases_with(
         "pattern-part-memory",
-        &[("local.ndb", "Test.Parts:0:*:41424344{40-100}5a5a5a5a\n")],
+        &[(
+            "local.ndb",
+            "Test.Parts:0:*:41424344{40-100}5a5a5a5a\n\
+             Test.Lengths:0:*:45464748(4950|495051525354){2-4}59595959\n\
+             Test.Offsets:0:2,40:4b4b4b4b{2-4}58585858\n",
+        )],
     );
     let image = &compiled.image;
-    for (too_close, expected) in [(0, true), (7, true), (8, false), (10, false)] {
-        let mut contents = b"ABCD".to_vec();
-        contents.extend(vec![b'.'; 300]);
-        contents.extend_from_slice(b"ABCD");
-        let second = contents.len() + 90;
-        contents.resize(second - 4 * too_close, b'.');
-        for _ in 0..too_close {
-            contents.extend_from_slice(b"ABCD");
+    let name = |name: &str| vec![format!("{name}.UNOFFICIAL")];
+    for too_close in [0, 7, 8, 10] {
+        for (in_reach, expected) in [(true, name("Test.Parts")), (false, vec![])] {
+            let mut contents = vec![b'.'; 300];
+            if in_reach {
+                contents.extend_from_slice(b"ABCD");
+            }
+            let second = 300 + 4 + 90;
+            contents.resize(second - 4 * too_close, b'.');
+            for _ in 0..too_close {
+                contents.extend_from_slice(b"ABCD");
+            }
+            contents.extend_from_slice(b"ZZZZ");
+            contents.extend(vec![b'.'; 10]);
+            assert_eq!(
+                detected(&directory, image, &contents),
+                expected,
+                "{REQUIREMENT}: {too_close} occurrences too close, one in reach: {in_reach}"
+            );
         }
-        contents.extend_from_slice(b"ZZZZ");
-        contents.extend(vec![b'.'; 10]);
-        let found = detected(&directory, image, &contents);
+    }
+    for (contents, expected) in [
+        (&b"..EFGHIP...YYYY.."[..], name("Test.Lengths")),
+        (b"..EFGHIPQRST...YYYY..", name("Test.Lengths")),
+        (b"..EFGHIPQRSTYYYY..", name("Test.Lengths")),
+        (b"..EFGHIPQRST.YYYY..", vec![]),
+        (b"...KKKKKKKKKKKK...XXXX..", name("Test.Offsets")),
+        (b"...KKKKKKKKKKKK.....XXXX..", vec![]),
+        (b"...KKKK.KKKK.KKKK..XXXX..", name("Test.Offsets")),
+        (b"KKKK...XXXX..", vec![]),
+    ] {
         assert_eq!(
-            !found.is_empty(),
+            detected(&directory, image, contents),
             expected,
-            "{REQUIREMENT}: {too_close} occurrences too close"
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn a_lone_byte_at_a_distance_beside_a_part_is_outside_the_part() {
+    const REQUIREMENT: &str = "A Lone Byte At A Distance Beside A Part Is Outside The Part";
+    let (directory, compiled) = databases_with(
+        "pattern-lone-byte",
+        &[(
+            "local.ndb",
+            "Test.Later:0:*:41424344{4-6}28[1-2]5a5a5a5a\n\
+             Test.Earlier:0:*:45464748[1-2]29{4-6}59595959\n\
+             Test.Offset:0:6:28[1-2]4b4b4b4b\n",
+        )],
+    );
+    let image = &compiled.image;
+    let name = |name: &str| vec![format!("{name}.UNOFFICIAL")];
+    for (contents, expected) in [
+        (&b"..ABCD..(.ZZZZ.."[..], name("Test.Later")),
+        (b"..ABCD...(..ZZZZ..", name("Test.Later")),
+        (b"..ABCD....(.ZZZZ..", name("Test.Later")),
+        (b"..ABCD.....(.ZZZZ..", vec![]),
+        (b"..ABCD.(.ZZZZ..", vec![]),
+        (b"..ABCD....(ZZZZ..", vec![]),
+        (b"..ABCD.(...ZZZZ..", vec![]),
+        (b"..EFGH.)..YYYY..", name("Test.Earlier")),
+        (b"..EFGH..)...YYYY..", name("Test.Earlier")),
+        (b"..EFGH.).....YYYY..", vec![]),
+        (b"..EFGH)....YYYY..", vec![]),
+        (b"....(.KKKK..", name("Test.Offset")),
+        (b"...(..KKKK..", name("Test.Offset")),
+        (b"......(.KKKK..", vec![]),
+        (b".....(KKKK..", vec![]),
+    ] {
+        assert_eq!(
+            detected(&directory, image, contents),
+            expected,
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
         );
     }
 }
