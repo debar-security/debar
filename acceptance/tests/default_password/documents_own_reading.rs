@@ -12,7 +12,7 @@ use super::{
 };
 
 const MOST_TRIED: usize = 8;
-const SHORT_BY_THE_FORMAT: usize = 4096;
+const EXTRA_CONTENT: &str = "extra-content";
 
 fn under_another_password() -> Information {
     Information {
@@ -32,13 +32,6 @@ fn with_another_salt() -> Information {
 fn under_another_salt(plain: &[u8]) -> Vec<u8> {
     let length = u64::try_from(plain.len()).unwrap();
     package_under(&KEY_WITH_ANOTHER_SALT, length, plain)
-}
-
-fn agile_information() -> Vec<u8> {
-    let mut agile = [4u16, 4, 0x40, 0].map(u16::to_le_bytes).concat();
-    agile.extend(b"<?xml version=\"1.0\"?><encryption/>");
-    agile.resize(700, b' ');
-    agile
 }
 
 pub fn the_same_document_in_storages(
@@ -146,83 +139,43 @@ fn documents_opened(plain: &[u8]) -> Vec<Named> {
     opened
 }
 
-fn documents_misleading(plain: &[u8]) -> Vec<Named> {
+fn documents_not_opened(plain: &[u8]) -> Vec<Named> {
     let length = u64::try_from(plain.len()).unwrap();
-    let information = Information::default().bytes();
-    let another = under_another_password().bytes();
-    let ciphered = package(plain);
-    let not_opened = package_under(&KEY_OF_ANOTHER_PASSWORD, length, plain);
-    let planted = |real: &[u8]| {
-        document(&[
-            ("Notes", &information),
-            ("EncryptionInfo", real),
-            ("EncryptedPackage", &not_opened),
-        ])
-    };
+    let before = text("before", 900);
     let opened_by_what_its_name_ends_at = Information {
         behind_the_name: Information::default().verifier(),
         ..under_another_password()
-    };
+    }
+    .bytes();
     let with_a_salt_the_format_does_not_allow = Information {
         salt_size: 100,
         key: KEY_WITH_A_SALT_OF_100_BYTES,
         ..Information::default()
-    };
-    let of_another_version = Information {
-        version: [3, 3],
-        ..Information::default()
-    };
-    let opened_too_often = the_same_document_in_storages(MOST_TRIED + 1, &information, &ciphered);
+    }
+    .bytes();
+    let another = under_another_password().bytes();
+    let information = Information::default().bytes();
+    let ciphered = package(plain);
+    let mut opened_after_as_many_as_are_tried =
+        vec![("EncryptionInfo", another.as_slice()); MOST_TRIED];
+    opened_after_as_many_as_are_tried.extend([
+        ("EncryptionInfo", information.as_slice()),
+        ("EncryptedPackage", ciphered.as_slice()),
+    ]);
     vec![
         (
-            "another password behind planted information",
-            planted(&another),
-        ),
-        (
-            "another method behind planted information",
-            planted(&agile_information()),
-        ),
-        (
-            "no information beside the package",
-            document(&[("Notes", &information), ("EncryptedPackage", &not_opened)]),
-        ),
-        (
-            "a storage of information without a package",
-            document(&[
-                ("EncryptionInfo", &information),
-                ("EncryptedPackage", &ciphered),
-                ("Held/EncryptionInfo", &agile_information()),
-            ]),
-        ),
-        (
-            "two pieces of information in one storage",
-            document(&[
-                ("EncryptionInfo", &information),
-                ("EncryptionInfo", &another),
-                ("EncryptedPackage", &not_opened),
-            ]),
-        ),
-        (
-            "a second package under another password",
-            document(&[
-                ("EncryptionInfo", &information),
-                ("EncryptedPackage", &ciphered),
-                ("Held/EncryptionInfo", &another),
-                ("Held/EncryptedPackage", &not_opened),
-            ]),
-        ),
-        (
             "a verifier where the header does not end",
-            protected_document(&opened_by_what_its_name_ends_at, &not_opened, &[]),
+            document(&[
+                ("Before", &before),
+                ("EncryptionInfo", &opened_by_what_its_name_ends_at),
+                ("EncryptedPackage", &ciphered),
+            ]),
         ),
         (
             "a longer salt than the format allows",
             document(&[
-                ("Before", &text("before", 900)),
-                (
-                    "EncryptionInfo",
-                    &with_a_salt_the_format_does_not_allow.bytes(),
-                ),
+                ("Before", &before),
+                ("EncryptionInfo", &with_a_salt_the_format_does_not_allow),
                 (
                     "EncryptedPackage",
                     &package_under(&KEY_WITH_A_SALT_OF_100_BYTES, length, plain),
@@ -230,14 +183,13 @@ fn documents_misleading(plain: &[u8]) -> Vec<Named> {
             ]),
         ),
         (
-            "another version",
-            protected_document(&of_another_version, &ciphered, &[]),
+            "more information than is tried",
+            document(&opened_after_as_many_as_are_tried),
         ),
-        ("more information than is tried", opened_too_often),
     ]
 }
 
-pub fn assert_a_decoy_only_adds_content(requirement: &str) {
+pub fn assert_every_package_is_tried(requirement: &str) {
     for length in [900, 6001, 600_000] {
         let plain = marked("a package", length);
         let hash = hash_line(&plain, "Test.WholePackage");
@@ -254,7 +206,7 @@ pub fn assert_a_decoy_only_adds_content(requirement: &str) {
             );
             assert_eq!(
                 result.left_out,
-                Vec::<String>::new(),
+                [ENCRYPTED],
                 "{requirement}: {case}: {length}"
             );
         }
@@ -268,16 +220,11 @@ pub fn assert_a_decoy_only_adds_content(requirement: &str) {
         ]);
         let result = scanned(&directory, &compiled.image, &short_to_the_header);
         assert_eq!(result.found.len(), 2, "{requirement}: {length}");
-        assert_eq!(
-            result.left_out.iter().any(|named| named == ENCRYPTED),
-            length >= SHORT_BY_THE_FORMAT,
-            "{requirement}: {length}: {:?}",
-            result.left_out
-        );
+        assert!(result.is_named_encrypted(), "{requirement}: {result:?}");
     }
 
-    let (directory, compiled) = databases("default-password-misleading", &[]);
-    for (case, document) in documents_misleading(&text("a package", 6000)) {
+    let (directory, compiled) = databases("default-password-not-opened", &[]);
+    for (case, document) in documents_not_opened(&marked("a package", 6000)) {
         let result = scanned(&directory, &compiled.image, &document);
         assert_eq!(result.left_out, [ENCRYPTED], "{requirement}: {case}");
         assert_eq!(result.verdict, "incomplete", "{requirement}: {case}");
@@ -285,10 +232,9 @@ pub fn assert_a_decoy_only_adds_content(requirement: &str) {
 
     assert_every_disguise_is_seen_through(requirement);
     assert_one_key_opens_a_package_once(requirement);
-    assert_a_package_that_is_not_read_again_is_named(requirement);
-    assert_packages_without_room_to_note_are_named(requirement);
-    assert_a_name_in_the_other_directory_counts(requirement);
-
+    assert_a_package_not_read_again_names_the_limit(requirement);
+    assert_packages_without_room_name_the_limit(requirement);
+    assert_the_search_alone_names_nothing_encrypted(requirement);
     assert_what_the_header_puts_elsewhere_is_read(requirement);
 
     let own = marked("the package itself", 1008);
@@ -319,7 +265,7 @@ pub fn assert_a_decoy_only_adds_content(requirement: &str) {
         ["Test.AsDecrypted.UNOFFICIAL", "Test.Mark.UNOFFICIAL"],
         "{requirement}"
     );
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,12 +340,12 @@ fn assert_every_disguise_is_seen_through(requirement: &str) {
     }
     let (directory, compiled) = databases("default-password-hidden", &[]);
     let not_found = left_unsaid_in(&directory, &compiled.image, &hidden, |result| {
-        result.found == ["Test.Mark.UNOFFICIAL"]
+        result.found == ["Test.Mark.UNOFFICIAL"] && result.is_named_encrypted()
     });
     assert!(not_found.is_empty(), "{requirement}: {not_found:#?}");
     let (directory, compiled) = databases("default-password-ciphered", &[]);
     let not_named = left_unsaid_in(&directory, &compiled.image, &left_ciphered, |result| {
-        result.verdict == "incomplete" && result.left_out.iter().any(|named| named == ENCRYPTED)
+        result.verdict == "incomplete" && result.is_named_encrypted()
     });
     assert!(not_named.is_empty(), "{requirement}: {not_named:#?}");
 }
@@ -475,7 +421,7 @@ fn assert_one_key_opens_a_package_once(requirement: &str) {
     );
 }
 
-fn assert_a_package_that_is_not_read_again_is_named(requirement: &str) {
+fn assert_a_package_not_read_again_names_the_limit(requirement: &str) {
     const PACKAGES: usize = 40;
     let information = Information::default().bytes();
     let package = package_stating(100, &text("a package", 200_000));
@@ -492,6 +438,7 @@ fn assert_a_package_that_is_not_read_again_is_named(requirement: &str) {
             document,
             package + 2,
             EntryChange {
+                kind: Some(0),
                 chain: Some((start, shorter)),
                 ..EntryChange::default()
             },
@@ -503,57 +450,54 @@ fn assert_a_package_that_is_not_read_again_is_named(requirement: &str) {
     let result = native_scan(&compiled.image, &["--memory.extra-content=1MiB"], &input).unwrap();
     let result = Scanned::of(&result);
     assert!(
-        result.left_out.iter().any(|named| named == ENCRYPTED),
+        result.left_out.iter().any(|named| named == EXTRA_CONTENT),
         "{requirement}: {result:?}"
     );
 }
 
-fn assert_a_name_in_the_other_directory_counts(requirement: &str) {
-    const LARGE_SECTOR: usize = 4096;
-    const SMALL_TABLE_ENTRIES: usize = 128;
-    const END: u32 = 0xffff_fffe;
-    let place = |sector: usize| (sector + 1) * LARGE_SECTOR;
-    let number = |sector: usize| u32::try_from(sector).unwrap().to_le_bytes();
-    let mut document = Layout {
-        sector: LARGE_SECTOR,
-        ..Layout::default()
-    }
-    .document(&[
-        ("EncryptionInfo", &Information::default().bytes()),
-        ("EncryptedPackage", &package(&text("a package", 600_000))),
-        ("Notes", &text("notes", 700)),
+fn assert_the_search_alone_names_nothing_encrypted(requirement: &str) {
+    let ciphered = package(&marked("a package", 6000));
+    let information = Information::default().bytes();
+    let longer_names = document(&[
+        ("EncryptionInfoOfAnother", &information),
+        ("EncryptedPackageOfAnother", &ciphered),
     ]);
-    let written = |document: &[u8], at: usize| {
-        let field = document[at..at + 4].try_into().unwrap();
-        usize::try_from(u32::from_le_bytes(field)).unwrap()
-    };
-    let table = place(written(&document, 0x4c));
-    let old_directory = place(written(&document, 0x30));
-    let mut directory = document[old_directory..][..LARGE_SECTOR].to_vec();
-    directory[3 * 128 + 72..][..4].copy_from_slice(&number(4));
-    let mut only_the_small_tables_lead_here = vec![0; LARGE_SECTOR];
-    let mut entry = directory[128..256].to_vec();
-    entry[72..76].copy_from_slice(&[0xff; 4]);
-    entry[120..124].fill(0);
-    only_the_small_tables_lead_here[..128].copy_from_slice(&entry);
-    let directory_at = document.len() / LARGE_SECTOR - 1;
-    assert!(directory_at > SMALL_TABLE_ENTRIES);
-    let mut small_table = vec![0xff; LARGE_SECTOR];
-    small_table[4 * (directory_at % SMALL_TABLE_ENTRIES)..][..4]
-        .copy_from_slice(&number(directory_at + 2));
-    document[table + 4 * directory_at..][..4].copy_from_slice(&END.to_le_bytes());
-    document[0x30..0x34].copy_from_slice(&number(directory_at));
-    let second_table = 0x4c + 4 * (directory_at / SMALL_TABLE_ENTRIES);
-    document[0x2c..0x30].copy_from_slice(&number(2));
-    document[second_table..][..4].copy_from_slice(&number(directory_at + 1));
-    document.extend([directory, small_table, only_the_small_tables_lead_here].concat());
-    let (directory, compiled) = databases("default-password-other-directory", &[]);
-    let result = scanned(&directory, &compiled.image, &document);
-    assert_eq!(
-        result.left_out,
-        [ENCRYPTED],
-        "{requirement}: a name in the directory only small tables lead to"
+    let mut deleted = document(&[
+        ("Notes", &text("notes", 700)),
+        ("EncryptionInfo", &information),
+        ("EncryptedPackage", &ciphered),
+    ]);
+    deleted = with_an_entry_changed(
+        deleted,
+        1,
+        EntryChange {
+            next: Some(u32::MAX),
+            ..EntryChange::default()
+        },
     );
+    for entry in [2, 3] {
+        deleted = with_an_entry_changed(
+            deleted,
+            entry,
+            EntryChange {
+                kind: Some(0),
+                ..EntryChange::default()
+            },
+        );
+    }
+    let (directory, compiled) = databases("default-password-search", &[]);
+    for (case, document) in [("longer names", longer_names), ("deleted", deleted)] {
+        let result = scanned(&directory, &compiled.image, &document);
+        assert_eq!(
+            result.found,
+            ["Test.Mark.UNOFFICIAL"],
+            "{requirement}: {case}"
+        );
+        assert!(
+            !result.is_named_encrypted(),
+            "{requirement}: {case}: {result:?}"
+        );
+    }
 }
 
 fn assert_what_the_header_puts_elsewhere_is_read(requirement: &str) {
@@ -587,7 +531,7 @@ fn assert_what_the_header_puts_elsewhere_is_read(requirement: &str) {
     );
 }
 
-fn assert_packages_without_room_to_note_are_named(requirement: &str) {
+fn assert_packages_without_room_name_the_limit(requirement: &str) {
     const UNIT: usize = 64;
     const UNITS_IN_A_STREAM: usize = 60;
     const STREAMS: usize = 50;
@@ -616,13 +560,13 @@ fn assert_packages_without_room_to_note_are_named(requirement: &str) {
     let (directory, compiled) = databases("default-password-room", &[]);
     let input = directory.join("many");
     write_file(&input, &document).unwrap();
-    for (memory, is_named) in [("64KiB", true), ("16MiB", false)] {
+    for (memory, is_left_out) in [("64KiB", true), ("16MiB", false)] {
         let memory = format!("--memory.extra-content={memory}");
         let result = native_scan(&compiled.image, &[&memory], &input).unwrap();
         let result = Scanned::of(&result);
         assert_eq!(
-            result.left_out.iter().any(|named| named == ENCRYPTED),
-            is_named,
+            result.left_out.iter().any(|named| named == EXTRA_CONTENT),
+            is_left_out,
             "{requirement}: {memory}: {result:?}"
         );
     }

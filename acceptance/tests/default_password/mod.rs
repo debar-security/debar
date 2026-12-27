@@ -3,7 +3,7 @@ mod default_password_document;
 mod documents_own_reading;
 mod references_reading;
 
-pub use documents_own_reading::assert_a_decoy_only_adds_content;
+pub use documents_own_reading::assert_every_package_is_tried;
 pub use references_reading::assert_the_reference_decrypts;
 use references_reading::{
     assert_the_streams_of_a_hangul_document_are_still_inflated,
@@ -64,6 +64,10 @@ fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> Scanned {
 }
 
 impl Scanned {
+    fn is_named_encrypted(&self) -> bool {
+        self.left_out.iter().any(|named| named == ENCRYPTED)
+    }
+
     fn of(result: &Value) -> Self {
         let texts = |list: &str, keys: &[&str]| {
             let mut texts: Vec<String> = result[list]
@@ -184,7 +188,7 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
         ["Test.Mark.UNOFFICIAL", "Test.WholePackage.UNOFFICIAL"],
         "{requirement}"
     );
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
     assert_eq!(
         hashes_reported(&directory, &compiled.image, &protected, false),
         sorted_hashes(&[&Information::default().bytes(), &plain, &small]),
@@ -203,7 +207,8 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
 
     let harmless = default_password_document(&package(&text("harmless", 6000)), &[]);
     let result = scanned(&directory, &compiled.image, &harmless);
-    assert_eq!(result.verdict, "clean", "{requirement}");
+    assert_eq!(result.verdict, "incomplete", "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 
     let workbook = zip_archive(&[
         Member::deflated("[Content_Types].xml", b"<Types/>"),
@@ -213,7 +218,7 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
     let held = default_password_document(&package(&workbook), &[]);
     let result = scanned(&directory, &compiled.image, &held);
     assert_eq!(result.found, ["Test.Mark.UNOFFICIAL"], "{requirement}");
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 
     let salted = Information {
         salt_size: 100,
@@ -235,7 +240,7 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
     let beside_macros = default_password_document(&package(&plain), &[("WordDocument", &small)]);
     let result = scanned(&directory, &compiled.image, &beside_macros);
     assert_eq!(result.found.len(), 2, "{requirement}: beside macros");
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 }
 
 pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
@@ -257,7 +262,7 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
     let protected = default_password_document(&package(&plain), &[("Beside", &beside)]);
     let result = scanned(&directory, &compiled.image, &protected);
     assert_eq!(result.found, both, "{requirement}");
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
     let information = Information::default().bytes();
     let noise = deciphered_as_a_package(&beside);
     assert_eq!(
@@ -289,7 +294,7 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
         ]);
         let result = scanned(&directory, &compiled.image, &protected);
         assert_eq!(result.found, all_three, "{requirement}: {ending_the_walk}");
-        assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+        assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
         assert_eq!(
             hashes_reported(&directory, &compiled.image, &protected, false),
             sorted_hashes(&[&information]),
@@ -310,7 +315,7 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
         ["Test.Mark.UNOFFICIAL", "Test.StoredPackage.UNOFFICIAL"],
         "{requirement}: a package never encrypted"
     );
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 
     let stated = [text("cut to its length", 7008), vec![0; 16]].concat();
     let breaking = text("a stream of an odd length", 4096 + 8 + 9);
@@ -331,14 +336,14 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
             [format!("{name}.UNOFFICIAL")],
             "{requirement}"
         );
-        assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+        assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
     }
 
     let hidden_behind = package_stating(4500, &marked("behind the length", 12_000));
     let protected = default_password_document(&hidden_behind, &[]);
     let result = scanned(&directory, &compiled.image, &protected);
     assert_eq!(result.found, ["Test.Mark.UNOFFICIAL"], "{requirement}");
-    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
 }
 
 fn zlib(contents: &[u8]) -> Vec<u8> {
@@ -350,6 +355,13 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
 
 type Built<'b> = &'b dyn Fn(usize) -> Vec<u8>;
 type Named = (&'static str, Vec<u8>);
+
+fn agile_information() -> Vec<u8> {
+    let mut agile = [4u16, 4, 0x40, 0].map(u16::to_le_bytes).concat();
+    agile.extend(b"<?xml version=\"1.0\"?><encryption/>");
+    agile.resize(700, b' ');
+    agile
+}
 
 fn documents_not_decrypted() -> Vec<Named> {
     let ciphered = package(&text("a package", 6000));
@@ -383,6 +395,13 @@ fn documents_not_decrypted() -> Vec<Named> {
                 algorithm: 0x6801,
                 ..Information::default()
             }),
+        ),
+        (
+            "the encryption newer versions write",
+            document(&[
+                ("EncryptionInfo", &agile_information()),
+                ("EncryptedPackage", &ciphered),
+            ]),
         ),
     ]
 }
@@ -431,7 +450,7 @@ fn packages_not_decrypted_whole() -> Vec<Named> {
     ]
 }
 
-pub fn assert_what_is_not_decrypted_is_named(requirement: &str) {
+pub fn assert_a_protected_document_is_named(requirement: &str) {
     let (directory, compiled) = databases("default-password-named", &[]);
     for (case, document) in documents_not_decrypted()
         .into_iter()
@@ -439,9 +458,8 @@ pub fn assert_what_is_not_decrypted_is_named(requirement: &str) {
     {
         let result = scanned(&directory, &compiled.image, &document);
         assert!(
-            result.left_out.iter().any(|named| named == ENCRYPTED),
-            "{requirement}: {case}: {:?}",
-            result.left_out
+            result.is_named_encrypted(),
+            "{requirement}: {case}: {result:?}"
         );
         assert_ne!(result.verdict, "clean", "{requirement}: {case}");
     }

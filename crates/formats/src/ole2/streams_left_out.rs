@@ -15,7 +15,7 @@ use crate::ole2::default_password::KeysOfTheDefaultPassword;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::encrypted_packages::{
-    EncryptedPackages, PackageStep, PartsNamed, ReadBefore, SectorsReadBothWays,
+    EncryptedPackages, PartsNamed, ReadBefore, SectorsReadBothWays,
 };
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
@@ -486,8 +486,7 @@ impl<'o> StreamsLeftOut<'o> {
         let mut packages = match std::mem::replace(&mut self.packages, Packages::LookedThrough) {
             Packages::LookedThrough => return Ok(false),
             Packages::NotLookedFor => {
-                let findings = self.by_the_reference.findings.and(self.findings);
-                if !findings.package.is_named {
+                if !self.parts_named.may_hold_a_package_to_open() {
                     return Ok(false);
                 }
                 match self.packages_named(context)? {
@@ -506,11 +505,8 @@ impl<'o> StreamsLeftOut<'o> {
             otherwise: self.read_otherwise_by_the_reference.as_deref(),
         };
         let keys = &mut self.by_the_reference.keys;
-        match packages.next(&before, keys, &mut self.units_read, context, pending)? {
-            PackageStep::On => self.packages = Packages::LeftToOpen(packages),
-            PackageStep::Ended {
-                every_part_was_opened,
-            } => self.findings.package.was_opened = every_part_was_opened,
+        if packages.next(&before, keys, &mut self.units_read, context, pending)? {
+            self.packages = Packages::LeftToOpen(packages);
         }
         Ok(true)
     }
@@ -524,15 +520,12 @@ impl<'o> StreamsLeftOut<'o> {
             &self.charge,
             bytes_that_may_be_read_again(&self.sectors, memory),
         );
-        let mut parts = std::mem::replace(&mut self.parts_named, PartsNamed::none_yet(memory));
+        let parts = std::mem::replace(&mut self.parts_named, PartsNamed::none_yet(memory));
         let mut by_the_headers_cutoff = None;
         if let Some(as_the_reference_reads) = &self.read_otherwise_by_the_reference {
-            let geometry = as_the_reference_reads.geometry();
-            let by_the_cutoff = geometry.read_by_the_format_but_for_the_cutoff();
-            if !by_the_cutoff.reads_as(geometry) {
-                let directory = DirectoryInOrder::starting(&self.charge);
-                parts.note_those_in(directory, as_the_reference_reads)?;
-            }
+            let by_the_cutoff = as_the_reference_reads
+                .geometry()
+                .read_by_the_format_but_for_the_cutoff();
             if !by_the_cutoff.reads_as(self.sectors.geometry()) {
                 let Some(sectors) = self.sectors.read_beyond_the_reference_as(
                     Box::new(by_the_cutoff),
@@ -658,8 +651,7 @@ impl<'o> StreamsLeftOut<'o> {
             self.lost_something = true;
             return Ok(());
         };
-        let part = self.parts_named.note(&raw, &self.sectors);
-        self.findings.package.is_named |= part.is_some();
+        self.parts_named.note(&raw, &self.sectors);
         if raw.is_unused() {
             return Ok(());
         }
@@ -673,6 +665,7 @@ impl<'o> StreamsLeftOut<'o> {
         }
         let name = raw.whole_name();
         if let Some(name) = &name {
+            self.findings.note_an_entrys_name(name);
             self.hangul_streams.note_an_entrys_name(name);
         }
         match entry.entry_type {

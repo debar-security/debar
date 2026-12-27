@@ -2,8 +2,8 @@ use super::default_password_document::{
     Information, KEY_OF_ANOTHER_PASSWORD, Layout, SECTOR, document,
 };
 use super::{
-    ENCRYPTED, databases, deciphered_as_a_package, hash_line, hashes_reported, marked, scanned,
-    sorted_hashes, text, zlib,
+    databases, deciphered_as_a_package, hash_line, hashes_reported, marked, scanned, sorted_hashes,
+    text, zlib,
 };
 
 const ENTRY: usize = 128;
@@ -177,7 +177,7 @@ pub fn assert_the_reference_decrypts(requirement: &str) {
     };
     let locked = document(&[("Notes", &another.bytes()), ("Text", &stream)]);
     let result = scanned(&directory, &compiled.image, &locked);
-    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
+    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
 }
 
 pub fn assert_what_two_readings_put_at_one_place_is_scanned_both_ways(requirement: &str) {

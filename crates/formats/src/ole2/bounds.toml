@@ -46,7 +46,7 @@ observed = "knowledge/format-modules-ole2.md"
 [[bound]]
 path = "crates/formats/src/ole2/encrypted_packages.rs"
 name = "MOST_INFORMATION_TRIED"
-format = "MS-OFFCRYPTO gives a document one EncryptionInfo stream and one EncryptedPackage; a document with more information than is tried stays named encrypted-document"
+format = "MS-OFFCRYPTO gives a document one EncryptionInfo stream and one EncryptedPackage; a document that names any is named encrypted-document, and what more information would open is scanned as it is stored"
 
 [[bound]]
 path = "crates/formats/src/ole2/walk.rs"

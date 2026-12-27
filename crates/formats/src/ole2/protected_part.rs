@@ -11,7 +11,7 @@ pub enum ProtectedPart {
 impl ProtectedPart {
     const EACH: [Self; 2] = [Self::Information, Self::Package];
 
-    pub const fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Information => "encryptioninfo",
             Self::Package => "encryptedpackage",

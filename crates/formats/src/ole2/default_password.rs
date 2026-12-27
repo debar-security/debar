@@ -52,31 +52,25 @@ const HASHED_BLOCK_BYTES: usize = 64;
 const PADDING_HASHED_AT_ONCE: usize = 4096;
 const INNER_MASK: u8 = 0x36;
 
-pub enum Protection {
-    NotStated,
-    ByAnotherPassword,
-    ByTheDefaultPassword(Rc<BlockCipher>),
-}
-
-pub fn protection_the_reference_reads(
+pub fn cipher_where_the_reference_reads_it(
     document: &Object<'_>,
     geometry: &Geometry,
     keys: &mut KeysOfTheDefaultPassword,
     work: &WorkMeter,
-) -> Result<Protection, InputError> {
+) -> Result<Option<Rc<BlockCipher>>, InputError> {
     let at = SECTORS_BEFORE_THE_INFORMATION.saturating_mul(geometry.sector_bytes());
     if !read_within(document, at, INFORMATION_BYTES)?
         .is_some_and(|information| states_aes_with_128_bits(&Fields::of(&information)))
     {
-        return Ok(Protection::NotStated);
+        return Ok(None);
     }
     let name_at = at.saturating_add(INFORMATION_BYTES);
     let Some(verifier_at) = end_of_the_name(document, name_at, work)? else {
-        return Ok(Protection::NotStated);
+        return Ok(None);
     };
     match verifier_at_place(document, verifier_at)? {
-        Some(verifier) => protection_verified_by(&verifier, keys, work),
-        None => Ok(Protection::NotStated),
+        Some(verifier) => cipher_verified_by(&verifier, keys, work),
+        None => Ok(None),
     }
 }
 
@@ -91,17 +85,17 @@ pub fn end_of_the_stated_header(information: &dyn ObjectBytes) -> Result<Option<
         .then(|| BYTES_BEFORE_THE_HEADER.saturating_add(u64::from(fields.u32_at(HEADER_SIZE_AT)))))
 }
 
-pub fn protection_the_format_states(
+pub fn cipher_the_format_states(
     information: &dyn ObjectBytes,
     verifier_at: u64,
     keys: &mut KeysOfTheDefaultPassword,
     work: &WorkMeter,
-) -> Result<Protection, InputError> {
+) -> Result<Option<Rc<BlockCipher>>, InputError> {
     match verifier_at_place(information, verifier_at)? {
         Some(verifier) if verifier.salted.size == SALT_SIZE_OF_THE_FORMAT => {
-            protection_verified_by(&verifier, keys, work)
+            cipher_verified_by(&verifier, keys, work)
         }
-        Some(_) | None => Ok(Protection::NotStated),
+        Some(_) | None => Ok(None),
     }
 }
 
@@ -112,17 +106,13 @@ fn verifier_at_place(
     Ok(read_within(information, at, VERIFIER_BYTES)?.and_then(|bytes| Verifier::read_from(&bytes)))
 }
 
-fn protection_verified_by(
+fn cipher_verified_by(
     verifier: &Verifier,
     keys: &mut KeysOfTheDefaultPassword,
     work: &WorkMeter,
-) -> Result<Protection, InputError> {
+) -> Result<Option<Rc<BlockCipher>>, InputError> {
     let cipher = keys.salted_with(verifier.salted, work)?;
-    Ok(if verifier.is_opened_by(&cipher) {
-        Protection::ByTheDefaultPassword(cipher)
-    } else {
-        Protection::ByAnotherPassword
-    })
+    Ok(verifier.is_opened_by(&cipher).then_some(cipher))
 }
 
 #[derive(Default)]

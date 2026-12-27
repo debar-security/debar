@@ -4670,10 +4670,10 @@ fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_
 }
 
 #[test]
-fn every_name_in_the_directory_decides_whether_a_protected_document_was_decrypted() {
+fn every_package_the_directory_names_is_tried_with_the_default_password() {
     const REQUIREMENT: &str =
-        "Every Name In The Directory Decides Whether A Protected Document Was Decrypted";
-    default_password::assert_a_decoy_only_adds_content(REQUIREMENT);
+        "Every Package The Directory Names Is Tried With The Default Password";
+    default_password::assert_every_package_is_tried(REQUIREMENT);
 }
 
 #[test]
@@ -4684,7 +4684,7 @@ fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decry
 }
 
 #[test]
-fn an_encrypted_package_that_is_not_decrypted_whole_is_named() {
-    const REQUIREMENT: &str = "An Encrypted Package That Is Not Decrypted Whole Is Named";
-    default_password::assert_what_is_not_decrypted_is_named(REQUIREMENT);
+fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
+    const REQUIREMENT: &str = "A Protected Document Is Named Whether Or Not It Is Decrypted";
+    default_password::assert_a_protected_document_is_named(REQUIREMENT);
 }

@@ -95,19 +95,11 @@ impl StreamsDeciphered {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatedLength {
-    Fits,
-    LeavesBytesOut,
-    PastTheEnd,
-}
-
 pub struct DecipheredStream<'o> {
     stream: ChainedStream<'o>,
     cipher: Rc<BlockCipher>,
     work: WorkMeter,
     length: u64,
-    stated_length: StatedLength,
     accounts: Option<Accounts>,
 }
 
@@ -127,40 +119,28 @@ impl<'o> DecipheredStream<'o> {
             work,
             accounts: accounts.cloned(),
             length: 0,
-            stated_length: StatedLength::Fits,
         };
-        let whole_blocks = deciphered.deciphered_bytes();
-        deciphered.length = stated.unwrap_or(0).min(whole_blocks);
-        deciphered.stated_length = match stated.and_then(|stated| whole_blocks.checked_sub(stated))
-        {
-            None => StatedLength::PastTheEnd,
-            Some(left_out) if left_out > LONGEST_PADDING => StatedLength::LeavesBytesOut,
-            Some(_) => StatedLength::Fits,
-        };
+        deciphered.length = stated.unwrap_or(0).min(deciphered.deciphered_bytes());
         Ok(deciphered)
     }
 
     pub fn with_what_its_length_leaves_out(&self) -> Option<Self> {
-        match self.stated_length {
-            StatedLength::Fits | StatedLength::PastTheEnd => None,
-            StatedLength::LeavesBytesOut => Some(Self {
-                stream: self.stream.read_apart()?,
-                cipher: Rc::clone(&self.cipher),
-                work: self.work.clone(),
-                length: self.deciphered_bytes(),
-                stated_length: StatedLength::LeavesBytesOut,
-                accounts: self.accounts.clone(),
-            }),
+        let whole = self.deciphered_bytes();
+        if whole.saturating_sub(self.length) <= LONGEST_PADDING {
+            return None;
         }
+        Some(Self {
+            stream: self.stream.read_apart()?,
+            cipher: Rc::clone(&self.cipher),
+            work: self.work.clone(),
+            length: whole,
+            accounts: self.accounts.clone(),
+        })
     }
 
     fn deciphered_bytes(&self) -> u64 {
         let ciphered = self.stream.length().saturating_sub(STATED_LENGTH_BYTES);
         ciphered.saturating_sub(ciphered % BLOCK_BYTES)
-    }
-
-    pub const fn stated_length(&self) -> StatedLength {
-        self.stated_length
     }
 
     fn read(

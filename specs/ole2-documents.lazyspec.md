@@ -152,21 +152,21 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - A document's encrypted package is decrypted where the document's encryption information states AES with 128-bit keys and SHA-1 and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`): the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. What it gives is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
 - That is so also where the document is read for its macros or its workbook listing.
-- A document whose encryption information was all opened, and every encrypted package of which was decrypted whole, names nothing for them. Where what only native mode reads is left out of a scan, the document is named as one that was not decrypted.
+- What is decrypted is scanned beside the document; it never takes the name `encrypted-document` away ("A Protected Document Is Named Whether Or Not It Is Decrypted").
 
 ## A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It
 
 - Information that begins four sector sizes from the document's start is read there, whatever stream holds it, as the reference scanner reads it. Where the default password opens it, every stream of at least the size the header calls short is decrypted, whatever its name, unless the document is read for its macros or its workbook listing; its shorter streams are scanned as they are stored.
-- Information there that the default password does not open names `encrypted-document`.
-- What is decrypted this way is scanned; it never says that the document was decrypted.
+- Information there that the default password does not open changes nothing: the document is scanned as if there were none.
+- What is decrypted this way is scanned; neither it nor information there names the document.
 
-## Every Name In The Directory Decides Whether A Protected Document Was Decrypted
+## Every Package The Directory Names Is Tried With The Default Password
 
 - A document's own reading takes as encryption information, and as an encrypted package, what every entry of its directory names whose name begins with `EncryptionInfo` or `EncryptedPackage`, in any letter case: whatever length the entry states for its name, whatever its type, also where it is marked unused, whatever storage holds it, and whether anything links to it or not. Where the header calls other streams short than the format does, both places are read.
 - Every such package is decrypted with every key such information gives, and what each gives is scanned. A package both readings decrypt to the same bytes is decrypted and scanned once, and the key of one salt is derived once in a document.
-- The document is named `encrypted-document` unless it names information and a package, the default password opens all of the information, and every package was read and decrypted whole with every key. Neither what else a document holds nor how its entries are linked takes the name away.
+- This search only adds what is decrypted to what is scanned. What it finds by a name the two are not known by, or in an entry marked unused, does not name the document `encrypted-document`.
 - The verifier is read where the information states that its header ends, and is tried only with the 16 bytes of salt the format fixes.
-- The information in at most eight places is tried in one document. A document with more is named `encrypted-document`.
+- The information in at most eight places is tried in one document. What more of it would open is scanned as it is stored.
 
 ## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
 
@@ -174,10 +174,10 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Where an encrypted package holds more than the length it states, native mode scans it both cut to that length and with all it decrypts to.
 - Where the last bytes of a stream end the reference scanner's walk, native mode scans that stream and those behind it as extra content.
 
-## An Encrypted Package That Is Not Decrypted Whole Is Named
+## A Protected Document Is Named Whether Or Not It Is Decrypted
 
-- A document protected with another password, another algorithm or a longer key names `encrypted-document`.
-- So does one the default password opens whose encrypted package is cut short, states more bytes than it holds, or is too short to state its length, and one that names encryption information and holds no package.
+- A document whose directory names an `EncryptionInfo` or an `EncryptedPackage`, in any letter case, names `encrypted-document`, so with nothing detected it is `incomplete`: under another password, another algorithm or a longer key, and also where the default password opens it and its package was scanned decrypted. An ordinary workbook saved under the default password is therefore `incomplete`, never `clean`.
+- What was decrypted is no measure of what a document holds: its parts can be named and placed in ways another program reads otherwise.
 
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 
@@ -185,7 +185,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Native mode reads a VBA project whatever streams the document holds beside it, and whatever else links to its entries: the entries joined to one another as siblings are one storage's, a module not among them is looked for by its name in the whole document, and each stream of that name gives its text, also beside a stream the reference scanner reads for the module.
 - The projects one storage holds are matched as one text, holding each module stream once however many modules or projects name it. A stream already in another storage's text is not written again, and `damaged-structure` is named.
 - A project with a module whose stream is nowhere in the document, or whose streams do not decompress, names `damaged-structure`.
-- A password-protected document that was not decrypted is named as `encrypted-document` whichever entry says that it is.
+- A password-protected document is named as `encrypted-document` whichever entry says that it is.
 - A comparison report holds none of it; `debar comparison-report --unproved-extra-content` adds it.
 
 ## A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says

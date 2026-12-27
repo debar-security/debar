@@ -40,7 +40,6 @@ pub struct DirectoryEntry {
     pub right: Option<EntryIndex>,
     pub child: Option<EntryIndex>,
     pub chain: StreamChain,
-    pub protected_part: Option<ProtectedPart>,
 }
 
 pub struct RawEntry {
@@ -131,7 +130,8 @@ impl RawEntry {
     }
 
     pub fn protected_part(&self) -> Option<ProtectedPart> {
-        protected_part_in(&self.bytes)
+        let (units, _) = self.bytes.as_chunks::<2>();
+        ProtectedPart::begins_the_name(units.get(..UNITS_OF_A_NAME)?)
     }
 
     pub fn entry(&self, index: EntryIndex) -> DirectoryEntry {
@@ -156,7 +156,6 @@ fn entry_from(raw: &[u8], index: EntryIndex) -> DirectoryEntry {
         right: linked(fields.u32_at(RIGHT_AT)),
         child: linked(fields.u32_at(CHILD_AT)),
         chain: chain_of(&fields),
-        protected_part: protected_part_in(raw),
     }
 }
 
@@ -165,11 +164,6 @@ fn chain_of(entry: &Fields<'_>) -> StreamChain {
         start: i32::from_ne_bytes(entry.u32_at(START_AT).to_ne_bytes()),
         declared_size: entry.u32_at(SIZE_AT),
     }
-}
-
-fn protected_part_in(raw: &[u8]) -> Option<ProtectedPart> {
-    let (units, _) = raw.as_chunks::<2>();
-    ProtectedPart::begins_the_name(units.get(..UNITS_OF_A_NAME)?)
 }
 
 fn linked(field: u32) -> Option<EntryIndex> {
