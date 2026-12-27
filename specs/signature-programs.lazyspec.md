@@ -94,6 +94,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program
 
 - A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing itself, even a name it had chosen.
+- A run that asks about an option by a name held in a variable of the running function, giving it a length no text can have, fails.
 - A file with no detection on which a run fails is `incomplete`, never `clean`, and its result names the program in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `program-fault`.
 
 ## limits.program-work Bounds The Program Work Of One Run
@@ -158,6 +159,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Is Told Whether Its Object Was Given, Found Inside Another Or Unpacked
 
 - An object is one that was given, one found as an executable at some offset inside another object, or one an unpacker rebuilt from a packed executable.
+- An executable only Debar looks for, such as one behind the end of a PDF, ZIP, RAR, 7z or CAB file, is not found so: it answers as the object it lies in does.
 - Whatever is found or written in an object, by a format, by a program or only by Debar, answers as that object does, unless it is itself found so or unpacked: the nearest answers.
 - The answer does not depend on `memory.produced-bytes`, nor on whether the object waited for the rest of the scan.
 

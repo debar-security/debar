@@ -162,6 +162,7 @@ pub enum HostCall {
     DescribeHost,
     CheckIconGroupNames,
     CheckTextAndRefuse,
+    CheckTextOfALengthTextsHave,
     RecogniseNumber,
     RecogniseNumberPair,
     DescribeScanSettings,
@@ -487,6 +488,7 @@ pub struct HandBackAnswers {
     pub scanned: u32,
     pub too_deep: u32,
     pub passed_over: u32,
+    pub passed_over_from: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -570,6 +572,7 @@ pub struct HostAnswers {
     pub origins: OriginAnswers,
     pub number: NumbersRecognised,
     pub number_pair: NumbersRecognised,
+    pub length_no_text_has: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -681,7 +684,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 41] = [
+const HOST_CALLS: [HostCall; 42] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -701,6 +704,7 @@ const HOST_CALLS: [HostCall; 41] = [
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
     HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::RecogniseNumber,
     HostCall::RecogniseNumberPair,
     HostCall::DescribeScanSettings,
@@ -1554,6 +1558,7 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
         .u32(answers.scanned)
         .u32(answers.too_deep)
         .u32(answers.passed_over)
+        .u32(answers.passed_over_from)
         .bytes(&rules.hooks.host_description)?;
     let kinds = &rules.hooks.content_kinds;
     fields
@@ -1626,6 +1631,7 @@ fn put_host_answers(
         }
         fields.u32(test.recognised).u32(test.otherwise);
     }
+    fields.u32(answers.length_no_text_has);
     Ok(())
 }
 
@@ -1969,6 +1975,7 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             scanned: fields.u32()?,
             too_deep: fields.u32()?,
             passed_over: fields.u32()?,
+            passed_over_from: fields.u32()?,
         },
         host_description: fields.bytes()?.to_vec(),
         content_kinds: content_kinds_of(fields)?,
@@ -1983,6 +1990,7 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             },
             number: numbers_recognised_of(fields)?,
             number_pair: numbers_recognised_of(fields)?,
+            length_no_text_has: fields.u32()?,
         },
     })
 }

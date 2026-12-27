@@ -116,6 +116,10 @@ impl LentRegions {
         }
     }
 
+    pub fn holds(&self, index: u32) -> bool {
+        index < self.count
+    }
+
     pub fn lookup_work(&self, index: u32) -> u64 {
         if self.remembered(index).is_some() {
             REMEMBERED_WORK
@@ -125,7 +129,7 @@ impl LentRegions {
     }
 
     pub fn region(&self, store: &dyn ProgramBuffers, index: u32) -> Result<Lent, RunStop> {
-        if index >= self.count {
+        if !self.holds(index) {
             return Ok(Lent::NotThisNumber);
         }
         let region = if let Some(region) = self.remembered(index) {

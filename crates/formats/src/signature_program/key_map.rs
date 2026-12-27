@@ -1,6 +1,6 @@
 use super::key_places::{EMPTY, FIRST_PLACES, KeyPlaces, mixed};
 use super::lent_regions::{LentRegion, Loan};
-use super::memory::Pointer;
+use super::memory::{Pointer, room_in};
 use super::stored_blocks::{Block, BlockSize, StoredBlocks};
 use super::{ByteWork, Run, RunStop, malformed};
 use crate::program_buffers::ProgramBuffer;
@@ -506,24 +506,23 @@ fn copy_from_the_program(
 ) -> Result<(), RunStop> {
     run.charge_work(PIECE_WORK)?;
     run.charge_bytes(ByteWork::TableWrite, u64::from(length))?;
-    if usize::try_from(length).is_ok_and(|length| length < LONG_PIECE) {
-        copied_through::<PIECE>(run, from, length, to)
-    } else {
-        copied_through::<LONG_PIECE>(run, from, length, to)
-    }
+    let mut held = std::mem::take(&mut run.piece);
+    let done = copied_through(&mut held, run, from, length, to);
+    run.piece = held;
+    done
 }
 
-fn copied_through<const HELD: usize>(
+fn copied_through(
+    held: &mut Vec<u8>,
     run: &Run<'_>,
     from: Pointer,
     length: u32,
     to: Block,
 ) -> Result<(), RunStop> {
-    let mut bounce = [0u8; HELD];
     let mut done = 0u32;
     while done < length {
         let left = usize::try_from(length.saturating_sub(done)).map_err(|_| malformed())?;
-        let piece = bounce.get_mut(..left.min(HELD)).ok_or_else(malformed)?;
+        let piece = room_in(held, left.min(LONG_PIECE))?;
         run.memory.read(moved(from, done), piece)?;
         to.moved(u64::from(done))?.write(run, piece)?;
         done = done.saturating_add(u32::try_from(piece.len()).map_err(|_| malformed())?);

@@ -54,7 +54,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 41] = [
+const HOST_CALLS: [HostCall; 42] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -74,6 +74,7 @@ const HOST_CALLS: [HostCall; 41] = [
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
     HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::RecogniseNumber,
     HostCall::RecogniseNumberPair,
     HostCall::DescribeScanSettings,
@@ -316,6 +317,7 @@ fn host_answers() -> HostAnswers {
             recognised: 1,
             otherwise: 2,
         },
+        length_no_text_has: 0x100,
     }
 }
 

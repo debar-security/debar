@@ -1100,6 +1100,36 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_only_asking_what_has_no_effect_is_inert() {
+        for call in [
+            "pdf_get_dumpedobjid",
+            "engine_scan_options_ex",
+            "test1",
+            "test2",
+            "trace_directory",
+            "trace_scope",
+            "trace_source",
+            "trace_op",
+            "trace_value",
+            "trace_ptr",
+            "json_get_object",
+            "json_get_type",
+            "json_get_array_length",
+            "json_get_array_idx",
+            "json_get_string_length",
+            "json_get_string",
+            "json_get_boolean",
+            "json_get_int",
+        ] {
+            let asking = acting_unconditionally(|entry, block| {
+                entry.call_api(block, call, Vec::new());
+                entry.returns_constant(block, 0);
+            });
+            assert!(inert(&asking), "{call}");
+        }
+    }
+
+    #[test]
     fn a_hook_naming_by_an_answer_that_differs_from_scan_to_scan_is_not_inert_and_one_only_asking_is()
      {
         for call in [
