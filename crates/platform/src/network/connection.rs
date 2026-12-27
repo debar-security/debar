@@ -475,7 +475,7 @@ mod tests {
         let body = super::super::body::receive_body(
             &mut connection,
             &head,
-            &super::super::body::Taken::Whole,
+            super::super::Wanted::Whole,
             &mut budget,
         )
         .unwrap();

@@ -82,6 +82,10 @@ impl FirstLeafOfTheAttributes {
         Ok(leaf)
     }
 
+    pub const fn bytes_held(&self) -> usize {
+        self.node.capacity()
+    }
+
     pub fn value_of(&self, number: u32) -> Option<Vec<u8>> {
         let found = self.found.as_slice();
         let first = found.partition_point(|found| found.number < number);

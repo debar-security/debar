@@ -22,7 +22,15 @@ use sha2::{Digest as _, Sha256};
 mod encrypted_pdf;
 
 use encrypted_pdf::{
-    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, pdf_with_a_security_handler,
+    Ending, Handler, HandlerWritten, LastTrailer, Part, Stored, encrypted_pdf,
+    pdf_whose_security_handler_is_written, pdf_with_a_security_handler,
+};
+
+#[path = "builders/pdf_of_many_objects.rs"]
+mod pdf_of_many_objects;
+
+use pdf_of_many_objects::{
+    Laid, OBJECTS_THE_REFERENCE_READS, ObjectStream, object_stream_ending_with,
 };
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
@@ -30,6 +38,7 @@ const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
 const SCRIPT_BODY: &[u8] = b"PDFSCRIPTBODY";
 const PAGE_TEXT: &[u8] = b"hello pdf page";
+const NAMES_A_SCRIPT_AND_A_CONTENT: &[u8] = b"<< /Contents 99 0 R /JavaScript 5 0 R >>";
 const CONTAINED_BODY: &[u8] = b"CONTAINEDBODY";
 const CONTAINED_TEXT: &[u8] = b"contained text";
 const OBFUSCATED_NAME: &str = "Heuristics.PDF.ObfuscatedNameObject";
@@ -39,10 +48,11 @@ fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let bodies = format!(
-        "Test.Stream:0:*:{}\nTest.Script:0:*:{}\nTest.PageText:7:*:{}\n",
+        "Test.Stream:0:*:{}\nTest.Script:0:*:{}\nTest.PageText:7:*:{}\nTest.NamingObject:0:1:{}\n",
         lowercase_hex(STREAM_BODY),
         lowercase_hex(SCRIPT_BODY),
         lowercase_hex(PAGE_TEXT),
+        lowercase_hex(NAMES_A_SCRIPT_AND_A_CONTENT),
     );
     let contained = format!(
         "Test.InPdf;Engine:51-255,Container:CL_TYPE_PDF,Target:0;0;{}\n\
@@ -603,12 +613,17 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
 
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
     saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
-    an_encryption_the_cross_reference_does_not_lead_to_is_told(
-        REQUIREMENT,
-        &directory,
-        &compiled.image,
-    );
-    an_encryption_other_programs_may_not_find_is_told(REQUIREMENT, &directory, &compiled.image);
+    an_encryption_programs_may_read_otherwise_is_told(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn an_encryption_programs_may_read_otherwise_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    an_encryption_the_cross_reference_does_not_lead_to_is_told(requirement, directory, image);
+    an_encryption_other_programs_may_not_find_is_told(requirement, directory, image);
+    settings_of_an_encryption_the_format_reads_otherwise_are_told(requirement, directory, image);
 }
 
 fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
@@ -800,6 +815,272 @@ fn an_encryption_other_programs_may_not_find_is_told(
         let case = format!("{requirement}: named {case}");
         finds_and_names(image, &input, &[], is_named, &case);
     }
+}
+
+const SETTINGS_READ_ALIKE: [(&str, Handler, &str, &str); 8] = [
+    (
+        "beside others",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/Contact (a \\(b\\)) /Kept [<< /Mine 5 0 R >> null -1.5] /V 4",
+    ),
+    (
+        "behind a comment",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "%of the format\n/V 4",
+    ),
+    (
+        "with the streams' filter for attached files",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 4 /EFF /StdCF",
+    ),
+    (
+        "with a second filter",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF << /Mine << /CFM /V2 >>",
+    ),
+    (
+        "without a filter of strings",
+        Handler::AesOfRevision4,
+        "/StrF /StdCF",
+        "",
+    ),
+    (
+        "without white space",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF /StrF",
+        "/StmF/StdCF/StrF",
+    ),
+    (
+        "with a number in other digits",
+        Handler::Rc4OfRevision3,
+        "/Length 128",
+        "/Length 0128",
+    ),
+    (
+        "with keys by reference that do not count",
+        Handler::AesOfRevision6,
+        "/Perms <",
+        "/Mine 5 0 R /Perms <",
+    ),
+];
+
+const SETTINGS_READ_OTHERWISE: [(&str, Handler, &str, &str); 27] = [
+    (
+        "a key with an escape",
+        Handler::AesOfRevision4,
+        "/StmF",
+        "/Stm#46",
+    ),
+    (
+        "a filter's name with an escape",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /St#64CF",
+    ),
+    (
+        "a method with an escape",
+        Handler::AesOfRevision4,
+        "/AESV2",
+        "/AES#562",
+    ),
+    (
+        "a key in a comment",
+        Handler::AesOfRevision4,
+        "/CF",
+        "%/StmF /Identity\n/CF",
+    ),
+    (
+        "a key in a string",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Contact (/StmF /Identity) /CF",
+    ),
+    (
+        "a key in another dictionary",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept << /StmF /Identity >> /CF",
+    ),
+    (
+        "a key as a value",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/SubFilter /StmF /Mine /Name /CF",
+    ),
+    (
+        "the start of a longer key",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/StmFs /Identity /CF",
+    ),
+    (
+        "a key given twice",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /StdCF /StmF /Identity",
+    ),
+    (
+        "a filter given twice",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF << /StdCF << /CFM /V2 >>",
+    ),
+    (
+        "a method given twice",
+        Handler::AesOfRevision4,
+        "/CFM /AESV2",
+        "/CFM /AESV2 /CFM /V2",
+    ),
+    (
+        "a filter by reference",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF 1 0 R",
+    ),
+    (
+        "permissions by reference",
+        Handler::Rc4OfRevision3,
+        "/P -4",
+        "/P -4 0 R",
+    ),
+    (
+        "the filters by reference",
+        Handler::AesOfRevision4,
+        "/CF <<",
+        "/CF 1 0 R /Kept <<",
+    ),
+    (
+        "a line end of two bytes",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF\r\n/StdCF",
+    ),
+    (
+        "a byte only some programs take for white space",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF\0/StdCF",
+    ),
+    (
+        "another filter for attached files",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 4 /EFF /Identity",
+    ),
+    (
+        "a filter that is not there",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/StmF /Mine",
+    ),
+    (
+        "the filter of no cipher given one",
+        Handler::AesOfRevision4,
+        ">> >> /StmF /StdCF",
+        ">> /Identity << /CFM /AESV2 >> >> /StmF /Identity",
+    ),
+    (
+        "no method",
+        Handler::AesOfRevision4,
+        "/CFM /AESV2",
+        "/CFM /None",
+    ),
+    (
+        "the method of another version",
+        Handler::AesOfRevision6,
+        "/CFM /AESV3",
+        "/CFM /AESV2",
+    ),
+    (
+        "a version without filters",
+        Handler::AesOfRevision4,
+        "/V 4",
+        "/V 2",
+    ),
+    (
+        "a version with filters",
+        Handler::Rc4OfRevision3,
+        "/V 2",
+        "/V 4",
+    ),
+    (
+        "another handler",
+        Handler::Rc4OfRevision3,
+        "/Filter /Standard",
+        "/Filter /Mine /SubFilter /Standard",
+    ),
+    (
+        "an array closed as a dictionary",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept [ >> /CF",
+    ),
+    (
+        "a dictionary closed as an array",
+        Handler::AesOfRevision4,
+        "/StmF /StdCF",
+        "/Kept << ] /StmF /StdCF /Kept [ >>",
+    ),
+    (
+        "a stray mark for a value",
+        Handler::AesOfRevision4,
+        "/CF",
+        "/Kept ) /CF",
+    ),
+];
+
+fn settings_of_an_encryption_the_format_reads_otherwise_are_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let read_alike = SETTINGS_READ_ALIKE.map(|case| (case, false));
+    let read_otherwise = SETTINGS_READ_OTHERWISE.map(|case| (case, true));
+    let written_in_their_own_way = read_alike.into_iter().chain(read_otherwise).map(
+        |((case, handler, from, to), is_named)| {
+            (case, handler, HandlerWritten::Changed(from, to), is_named)
+        },
+    );
+    let opened_to_two_keys = [Handler::AesOfRevision5, Handler::AesOfRevision6].map(|handler| {
+        let written = HandlerWritten::OpenedByAnEmptyOwnerPasswordToAnotherKey;
+        ("two keys", handler, written, true)
+    });
+    let as_usual =
+        EVERY_HANDLER.map(|handler| ("as usual", handler, HandlerWritten::AsUsual, false));
+    for (case, handler, written, is_named) in written_in_their_own_way
+        .chain(opened_to_two_keys)
+        .chain(as_usual)
+    {
+        let input = directory.join("settings-of-an-encryption.pdf");
+        write_file(&input, &pdf_holding_an_unfiltered_file(handler, written)).unwrap();
+        let case = format!("{requirement}: {handler:?} with {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
+        let verdict = native_verdict(image, &input).unwrap().verdict;
+        let expected = if is_named { "incomplete" } else { "clean" };
+        assert_eq!(verdict, expected, "{case}");
+    }
+}
+
+fn pdf_holding_an_unfiltered_file(handler: Handler, written: HandlerWritten<'_>) -> Vec<u8> {
+    let parts = [
+        Part::Plain(b"<< /Type /Catalog >>".as_slice()),
+        Part::Stream {
+            dictionary: "/Type /EmbeddedFile",
+            data: &text_holding(b"nothing to find", "a quiet file"),
+        },
+    ];
+    pdf_whose_security_handler_is_written(
+        handler,
+        written,
+        b"",
+        &parts,
+        Stored::Enciphered,
+        Ending::StartOfTheCrossReferenceAndEndOfFile,
+    )
 }
 
 fn quiet_encrypted_pdf(ending: Ending) -> Vec<u8> {
@@ -3895,5 +4176,511 @@ fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {
                 "{requirement}: {keys:?} {options:?}"
             );
         }
+    }
+}
+
+const HEX_SCRIPT: &str = "<< /S /JavaScript /JS <504446534352495054424f4459> >>";
+const SCRIPT_FOUND: &str = "Test.Script.UNOFFICIAL";
+const NAMING_OBJECT_FOUND: &str = "Test.NamingObject";
+const PAGE_TEXT_FOUND: &str = "Test.PageText.UNOFFICIAL";
+const FAR: usize = OBJECTS_THE_REFERENCE_READS + 10;
+
+fn laid(first: &[(u32, &[u8])], between: usize, last: &[(u32, &[u8])]) -> Vec<u8> {
+    let owned = |objects: &[(u32, &[u8])]| {
+        objects
+            .iter()
+            .map(|(number, object)| (*number, object.to_vec()))
+            .collect()
+    };
+    Laid {
+        first: owned(first),
+        between,
+        last: owned(last),
+        trailer: "/Root 1 0 R",
+    }
+    .out()
+}
+
+fn flated(held: &ObjectStream) -> Vec<u8> {
+    let ObjectStream {
+        first,
+        members,
+        text,
+    } = held;
+    stream(
+        &format!("/Type/ObjStm /N {members} /First {first} /Filter /FlateDecode"),
+        &zlib(text),
+    )
+}
+
+fn stored(held: &ObjectStream) -> Vec<u8> {
+    let ObjectStream {
+        first,
+        members,
+        text,
+    } = held;
+    stream(&format!("/Type/ObjStm /N {members} /First {first}"), text)
+}
+
+fn encrypted_with_a_script_behind(between: usize) -> Vec<u8> {
+    encrypted_around(between, &[], &[Part::Script(SCRIPT_BODY)])
+}
+
+fn encrypted_around(between: usize, first: &[Part<'_>], last: &[Part<'_>]) -> Vec<u8> {
+    let handler = Handler::AesOfRevision4;
+    let of_the_handler_alone = encrypted_pdf(handler, b"", &[]);
+    let of_the_handler_alone = String::from_utf8(of_the_handler_alone).unwrap();
+    let dictionary = of_the_handler_alone
+        .split_once("1 0 obj\n")
+        .and_then(|(_, rest)| rest.split_once("\nendobj"))
+        .unwrap()
+        .0;
+    let number_of_the_handler = first.len() + between + last.len() + 2;
+    let catalogue_then_handler =
+        format!("<< /Type /Catalog >>\nendobj\n{number_of_the_handler} 0 obj\n{dictionary}");
+    let mut parts = vec![Part::Plain(catalogue_then_handler.as_bytes())];
+    parts.extend(first.iter().copied());
+    parts.extend((0..between).map(|_| Part::Plain(b"<< /Quiet 1 >>")));
+    parts.extend(last.iter().copied());
+    encrypted_pdf(handler, b"", &parts)
+}
+
+type DocumentBehind = Box<dyn Fn(usize) -> Vec<u8>>;
+
+const CATALOGUE: (u32, &[u8]) = (1, b"<< /Type /Catalog >>");
+
+type CaseBehind = (&'static str, &'static str, DocumentBehind);
+
+fn scripts_behind_other_objects() -> Vec<CaseBehind> {
+    vec![
+        (
+            "a script",
+            SCRIPT_FOUND,
+            Box::new(|between| laid(&[CATALOGUE], between, &[(5, HEX_SCRIPT.as_bytes())])),
+        ),
+        (
+            "a script in an object stream",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, between, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE], 0, &[(5, &flated(&held))])
+            }),
+        ),
+        (
+            "a script in an object stream with no filter",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, between, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE], 0, &[(5, &stored(&held))])
+            }),
+        ),
+        (
+            "a script in the second object stream",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let quiet = object_stream_ending_with(10, between, &[]);
+                let held = object_stream_ending_with(10 + between, 3, &[HEX_SCRIPT]);
+                laid(
+                    &[CATALOGUE],
+                    0,
+                    &[(5, &flated(&quiet)), (6, &flated(&held))],
+                )
+            }),
+        ),
+        (
+            "a script in an object stream among other objects",
+            SCRIPT_FOUND,
+            Box::new(|between| {
+                let held = object_stream_ending_with(10, 3, &[HEX_SCRIPT]);
+                laid(&[CATALOGUE, (5, &flated(&held))], between, &[])
+            }),
+        ),
+        (
+            "a script in an encrypted document",
+            SCRIPT_FOUND,
+            Box::new(encrypted_with_a_script_behind),
+        ),
+    ]
+}
+
+fn objects_naming_one_across_other_objects() -> Vec<CaseBehind> {
+    const CONTENT: &[u8] = b"BT /F1 12 Tf 72 712 Td\n[(Hello) -250 ( PDF   Page)] TJ\nET\n";
+    const NAMES_THE_SCRIPT: &[u8] = b"<< /JavaScript 5 0 R >>";
+    const NAMES_THE_CONTENT: &[u8] = b"<< /Type /Page /Contents 5 0 R >>";
+    let content = || stream("/Filter /FlateDecode", &zlib(CONTENT));
+    let script = || stream("/Filter /LZWDecode", &lzw(&[], SCRIPT_BODY));
+    vec![
+        (
+            "a page and its content",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[CATALOGUE],
+                    between,
+                    &[(4, NAMES_THE_CONTENT), (5, &content())],
+                )
+            }),
+        ),
+        (
+            "the content of an earlier page",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| laid(&[(4, NAMES_THE_CONTENT)], between, &[(5, &content())])),
+        ),
+        (
+            "the page of an earlier content",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| laid(&[(5, &content())], between, &[(4, NAMES_THE_CONTENT)])),
+        ),
+        (
+            "the page of a later content in an object stream",
+            PAGE_TEXT_FOUND,
+            Box::new(move |between| {
+                let page = std::str::from_utf8(NAMES_THE_CONTENT).unwrap();
+                let held = object_stream_ending_with(10, 3, &[page]);
+                laid(&[(4, &flated(&held)), (5, &content())], between, &[])
+            }),
+        ),
+        (
+            "the script an earlier object names",
+            SCRIPT_FOUND,
+            Box::new(move |between| laid(&[(4, NAMES_THE_SCRIPT)], between, &[(5, &script())])),
+        ),
+        (
+            "the object that names a later script",
+            NAMING_OBJECT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[(4, NAMES_A_SCRIPT_AND_A_CONTENT)],
+                    between,
+                    &[(5, &script())],
+                )
+            }),
+        ),
+        (
+            "the later of two objects of the number of a script",
+            SCRIPT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[(5, b"(quiet)"), (4, NAMES_THE_SCRIPT)],
+                    between,
+                    &[(5, &script())],
+                )
+            }),
+        ),
+        (
+            "the object that names an earlier script",
+            SCRIPT_FOUND,
+            Box::new(move |between| laid(&[(5, &script())], between, &[(4, NAMES_THE_SCRIPT)])),
+        ),
+        (
+            "an escaped name",
+            OBFUSCATED_NAME,
+            Box::new(|between| {
+                laid(
+                    &[CATALOGUE],
+                    between,
+                    &[(5, b"<< /S /J#61vaScript /JS (var x = 1;) >>")],
+                )
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn everything_in_a_pdf_is_read_however_many_objects_it_has() {
+    const REQUIREMENT: &str = "Everything In A PDF Is Read, However Many Objects It Has";
+    const NEAR: usize = 10;
+    let (directory, compiled) = databases("pdf-many-objects");
+    let compared = |contents: &[u8], options: &[&str]| {
+        all_detections(&objects(&directory, &compiled.image, contents, options))
+    };
+    let holds = |found: &[String], sought: &str| found.iter().any(|name| name.starts_with(sought));
+
+    for (case, sought, document) in scripts_behind_other_objects()
+        .into_iter()
+        .chain(objects_naming_one_across_other_objects())
+    {
+        for between in [NEAR, FAR] {
+            let found = compared(&document(between), &["--unproved-extra-content"]);
+            assert!(
+                holds(&found, sought),
+                "{REQUIREMENT}: {case} behind {between} objects: {found:?}"
+            );
+        }
+        let as_the_reference_reads = compared(&document(FAR), &[]);
+        assert!(
+            !holds(&as_the_reference_reads, sought),
+            "{REQUIREMENT}: {case} in a comparison report: {as_the_reference_reads:?}"
+        );
+    }
+
+    what_does_not_fit_the_memory_for_reading_again_is_named(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+    the_first_object_past_the_count_is_read(REQUIREMENT, &directory, &compiled.image);
+    what_is_handed_on_does_not_depend_on_where_the_count_falls(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+    a_quiet_pdf_is_clean_and_names_nothing(REQUIREMENT, &directory, &compiled.image);
+    an_encryption_stated_past_the_count_is_named(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn what_does_not_fit_the_memory_for_reading_again_is_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT: &str = "--memory.container-reading=9088KiB";
+    const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT: &str = "--memory.container-reading=12MiB";
+    let document = laid(
+        &[(1, b"<< /Type /Catalog >>")],
+        FAR,
+        &[(5, HEX_SCRIPT.as_bytes())],
+    );
+    for room in [
+        NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT,
+        ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT,
+    ] {
+        let bounded =
+            acceptance::native_scan::native_scan(directory, image, &document, &[room]).unwrap();
+        assert_eq!(
+            bounded.verdict, "incomplete",
+            "{requirement}: {room}: {bounded:?}"
+        );
+        assert_eq!(
+            bounded.named,
+            ["container-reading"],
+            "{requirement}: {room}"
+        );
+    }
+    let given_room =
+        acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+    assert_eq!(given_room.detections, [SCRIPT_FOUND], "{requirement}");
+    assert!(given_room.named.is_empty(), "{requirement}: {given_room:?}");
+}
+
+fn the_first_object_past_the_count_is_read(requirement: &str, directory: &Path, image: &Path) {
+    const LAST_BEFORE_THE_COUNT: usize = OBJECTS_THE_REFERENCE_READS;
+    const FIRST_PAST_THE_COUNT: usize = OBJECTS_THE_REFERENCE_READS + 1;
+    let in_the_document = |place: usize| laid(&[], place - 1, &[(5, HEX_SCRIPT.as_bytes())]);
+    let in_an_object_stream = |place: usize| {
+        let held = object_stream_ending_with(10, place - 2, &[HEX_SCRIPT]);
+        laid(&[(5, &flated(&held))], 0, &[])
+    };
+    for place in [LAST_BEFORE_THE_COUNT, FIRST_PAST_THE_COUNT] {
+        for (home, document) in [
+            ("the document", in_the_document(place)),
+            ("an object stream", in_an_object_stream(place)),
+        ] {
+            let case = format!("{requirement}: a script as object {place}, in {home}");
+            let native =
+                acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+            assert_eq!(native.detections, [SCRIPT_FOUND], "{case}");
+            assert!(native.named.is_empty(), "{case}: {native:?}");
+            let compared = all_detections(&objects(directory, image, &document, &[]));
+            assert_eq!(
+                compared.iter().any(|name| name == SCRIPT_FOUND),
+                place == LAST_BEFORE_THE_COUNT,
+                "{case}: {compared:?}"
+            );
+        }
+    }
+}
+
+fn a_quiet_pdf_is_clean_and_names_nothing(requirement: &str, directory: &Path, image: &Path) {
+    let content = stream("/Filter /FlateDecode", &zlib(b"BT (A quiet page) Tj ET"));
+    let picture = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode",
+        b"\xff\xd8\xff\xd9",
+    );
+    let unfiltered = stream("", b"BT (Another quiet page) Tj ET");
+    let members = flated(&object_stream_ending_with(10, 3, &[]));
+    let document = laid(
+        &[(1, b"<< /Type /Catalog >>")],
+        2 * FAR - 100,
+        &[
+            (4, b"<< /Type /Page /Contents 5 0 R >>"),
+            (5, &content),
+            (6, &picture),
+            (7, &unfiltered),
+            (8, &members),
+        ],
+    );
+    let quiet = acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+    assert_eq!(quiet.verdict, "clean", "{requirement}: {quiet:?}");
+    assert!(quiet.named.is_empty(), "{requirement}: {quiet:?}");
+}
+
+fn stream_whose_length_is_object(number: u32, dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let mut object = format!("<< {dictionary} /Length {number} 0 R >>\nstream\n").into_bytes();
+    object.extend_from_slice(data);
+    object.extend_from_slice(b"\nendstream");
+    object
+}
+
+type DocumentAcross = Box<dyn Fn(usize) -> Vec<u8>>;
+
+fn documents_whose_marks_cross_the_count() -> Vec<(&'static str, DocumentAcross)> {
+    const NAMES_A_CONTENT_AND_A_SCRIPT: &[u8] =
+        b"<< /Told (once) /Contents 999 0 R /JavaScript 5 0 R >>";
+    let across_a_member = |member: &'static str| -> DocumentAcross {
+        let held = flated(&object_stream_ending_with(20, 0, &[member]));
+        Box::new(move |between| {
+            laid(
+                &[(4, NAMES_A_CONTENT_AND_A_SCRIPT), (6, &held)],
+                between,
+                &[(5, HEX_SCRIPT.as_bytes())],
+            )
+        })
+    };
+    let unfiltered = STREAM_BODY.len().to_string().into_bytes();
+    vec![
+        (
+            "an object a member of an object stream names a script",
+            across_a_member("<< /JavaScript 4 0 R >>"),
+        ),
+        (
+            "an object a member of an object stream names an address",
+            across_a_member("<< /URI 4 0 R >>"),
+        ),
+        (
+            "an enciphered stream a later object names an address",
+            Box::new(|between| {
+                let enciphered = Part::Stream {
+                    dictionary: "",
+                    data: STREAM_BODY,
+                };
+                let names_it = Part::Plain(b"<< /URI 2 0 R >>");
+                encrypted_around(between, &[enciphered], &[names_it])
+            }),
+        ),
+        (
+            "an unfiltered stream whose length and whose name as an address stand later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(
+                    &[(4, &measured)],
+                    between,
+                    &[(5, &unfiltered), (6, b"<< /URI 4 0 R >>")],
+                )
+            }),
+        ),
+        (
+            "an unfiltered stream whose length stands nowhere and whose name as an address stands later",
+            Box::new(|between| {
+                let measured = stream_whose_length_is_object(999, "", STREAM_BODY);
+                laid(&[(4, &measured)], between, &[(6, b"<< /URI 4 0 R >>")])
+            }),
+        ),
+    ]
+}
+
+fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcross)> {
+    let unfiltered = STREAM_BODY.len().to_string().into_bytes();
+    let coded = zlib(STREAM_BODY);
+    let coded_length = coded.len().to_string().into_bytes();
+    let coded_twice = lowercase_hex(&coded) + ">";
+    let coded_twice_length = coded_twice.len().to_string().into_bytes();
+    let members = object_stream_ending_with(20, 2, &[HEX_SCRIPT]);
+    let members_length = members.text.len().to_string().into_bytes();
+    let layout = format!(
+        "/Type/ObjStm /N {} /First {}",
+        members.members, members.first
+    );
+    let length_in_a_member = object_stream_ending_with(5, 0, &[&STREAM_BODY.len().to_string()]);
+    let holding_the_length = flated(&length_in_a_member);
+    vec![
+        (
+            "an unfiltered stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(&[(4, &measured)], between, &[(5, &unfiltered)])
+            }),
+        ),
+        (
+            "an unfiltered stream whose length stands in an object stream before it",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(&[(6, &holding_the_length), (4, &measured)], between, &[])
+            }),
+        ),
+        (
+            "a Flate stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "/Filter /FlateDecode", &coded);
+                laid(&[(4, &measured)], between, &[(5, &coded_length)])
+            }),
+        ),
+        (
+            "a Flate stream in hexadecimal whose length stands later",
+            Box::new(move |between| {
+                let filters = "/Filter [/ASCIIHexDecode /FlateDecode]";
+                let measured = stream_whose_length_is_object(5, filters, coded_twice.as_bytes());
+                laid(&[(4, &measured)], between, &[(5, &coded_twice_length)])
+            }),
+        ),
+        (
+            "an object stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, &layout, &members.text);
+                laid(&[(4, &measured)], between, &[(5, &members_length)])
+            }),
+        ),
+    ]
+}
+
+fn what_is_handed_on_does_not_depend_on_where_the_count_falls(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const A_FEW: usize = 10;
+    let handed_on = |contents: &[u8]| -> Vec<String> {
+        objects(directory, image, contents, &["--unproved-extra-content"])
+            .iter()
+            .filter(|object| object["depth"] != 0)
+            .map(|object| object["sha256"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (case, document) in documents_whose_marks_cross_the_count()
+        .into_iter()
+        .chain(documents_whose_lengths_cross_the_count())
+    {
+        let behind_few = handed_on(&document(A_FEW));
+        let behind_many = handed_on(&document(FAR));
+        assert!(!behind_few.is_empty(), "{requirement}: {case}");
+        for object in &behind_few {
+            assert!(
+                behind_many.contains(object),
+                "{requirement}: {case}: {behind_few:?} behind few objects, {behind_many:?} behind many"
+            );
+        }
+        if case.contains("Flate") {
+            assert_eq!(behind_many, behind_few, "{requirement}: {case}");
+        }
+    }
+}
+
+fn an_encryption_stated_past_the_count_is_named(requirement: &str, directory: &Path, image: &Path) {
+    const PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER: usize = 40_000;
+    let filler = " ".repeat(PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER);
+    for between in [10, FAR + PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER] {
+        let enciphered = b"<< /S /JavaScript /JS <8f1c2a77e0> >>";
+        let mut document = laid(&[CATALOGUE], between, &[(5, enciphered)]);
+        document.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 7 0 R >>\n%");
+        document.extend_from_slice(filler.as_bytes());
+        document.extend_from_slice(b"\nstartxref\n0\n%%EOF\n");
+        let scanned =
+            acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+        assert_eq!(scanned.verdict, "incomplete", "{requirement}: {scanned:?}");
+        assert_eq!(
+            scanned.named,
+            ["encrypted-document"],
+            "{requirement}: {between}"
+        );
     }
 }

@@ -16,6 +16,8 @@ const AES_128_KEY_BYTES_OF_REVISION_4: usize = 16;
 const REHASHES_FROM_REVISION_3: usize = 50;
 const REKEYINGS_OF_THE_USER_CHECK: u8 = 19;
 const USER_CHECK_BYTES_FROM_REVISION_3: usize = 16;
+const HASHES_BYTES_BEFORE_REVISION_5: usize = 32;
+const HASHES_BYTES_FROM_REVISION_5: usize = 48;
 const HASH_BYTES: usize = 32;
 const HASH_BLOCK_BYTES: u64 = 128;
 const VALIDATION_SALT: std::ops::Range<usize> = 32..40;
@@ -35,6 +37,29 @@ pub enum Revision {
     Six,
 }
 
+impl Revision {
+    pub const fn hashes_bytes(self) -> usize {
+        match self {
+            Self::Two | Self::Three { .. } | Self::Four { .. } => HASHES_BYTES_BEFORE_REVISION_5,
+            Self::Five | Self::Six => HASHES_BYTES_FROM_REVISION_5,
+        }
+    }
+}
+
+pub struct FileKey {
+    pub bytes: Vec<u8>,
+    pub is_the_only_one: bool,
+}
+
+impl FileKey {
+    fn beside(bytes: Vec<u8>, other: Option<&[u8]>) -> Self {
+        Self {
+            is_the_only_one: other.is_none_or(|other| other == bytes),
+            bytes,
+        }
+    }
+}
+
 pub struct KeyMaterial<'k> {
     pub revision: Revision,
     pub owner: &'k [u8],
@@ -48,10 +73,10 @@ pub struct KeyMaterial<'k> {
 pub fn file_key_of_the_empty_password(
     material: &KeyMaterial<'_>,
     work: &WorkMeter,
-) -> Result<Option<Vec<u8>>, InputError> {
+) -> Result<Option<FileKey>, InputError> {
     match material.revision {
         Revision::Two | Revision::Three { .. } | Revision::Four { .. } => {
-            rc4_era_key(material, work)
+            Ok(rc4_era_key(material, work)?.map(|key| FileKey::beside(key, None)))
         }
         Revision::Five => revision_5_key(material, work),
         Revision::Six => revision_6_key(material, work),
@@ -147,62 +172,78 @@ fn sha256(input: &[u8], work: &WorkMeter) -> Result<Vec<u8>, InputError> {
     Ok(Sha256::digest(input).to_vec())
 }
 
+type HashOfAnEmptyPassword = fn(&[u8], &[u8], &WorkMeter) -> Result<Vec<u8>, InputError>;
+
 fn revision_5_key(
     material: &KeyMaterial<'_>,
     work: &WorkMeter,
-) -> Result<Option<Vec<u8>>, InputError> {
-    let (Some(validation_salt), Some(key_salt), Some(validation)) = (
-        material.user.get(VALIDATION_SALT),
-        material.user.get(KEY_SALT),
-        material.user.get(..HASH_BYTES),
-    ) else {
+) -> Result<Option<FileKey>, InputError> {
+    let Some(of_the_user) = key_of_the_user(material, revision_5_hash, work)? else {
         return Ok(None);
     };
-    if validation != sha256(validation_salt, work)?.as_slice() {
-        return Ok(None);
-    }
-    let intermediate = sha256(key_salt, work)?;
-    let Some(user_key) = material.user_key else {
-        return Ok(None);
-    };
-    unwrapped_file_key(&intermediate, user_key, work)
+    let of_the_owner = key_of_the_owner(material, revision_5_hash, work)?;
+    Ok(Some(FileKey::beside(of_the_user, of_the_owner.as_deref())))
 }
 
 fn revision_6_key(
     material: &KeyMaterial<'_>,
     work: &WorkMeter,
+) -> Result<Option<FileKey>, InputError> {
+    let of_the_owner = key_of_the_owner(material, revision_6_hash, work)?;
+    let of_the_user = key_of_the_user(material, revision_6_hash, work)?;
+    Ok(match of_the_owner {
+        Some(of_the_owner) => Some(FileKey::beside(of_the_owner, of_the_user.as_deref())),
+        None => of_the_user.map(|key| FileKey::beside(key, None)),
+    })
+}
+
+fn key_of_the_owner(
+    material: &KeyMaterial<'_>,
+    hash: HashOfAnEmptyPassword,
+    work: &WorkMeter,
 ) -> Result<Option<Vec<u8>>, InputError> {
-    let (Some(user_data), Some(owner_validation_salt), Some(owner_key_salt)) = (
+    let (Some(user_data), Some(owner_key)) = (
         material.user.get(..USER_HASH_DATA_BYTES),
-        material.owner.get(VALIDATION_SALT),
-        material.owner.get(KEY_SALT),
+        material.owner_key,
     ) else {
         return Ok(None);
     };
-    if let Some(owner_key) = material.owner_key
-        && material.owner.get(..HASH_BYTES)
-            == Some(revision_6_hash(owner_validation_salt, user_data, work)?.as_slice())
-    {
-        let intermediate = revision_6_hash(owner_key_salt, user_data, work)?;
-        if let Some(file_key) = unwrapped_file_key(&intermediate, owner_key, work)? {
-            return Ok(Some(file_key));
-        }
-    }
-    let (Some(validation_salt), Some(key_salt), Some(validation)) = (
-        material.user.get(VALIDATION_SALT),
-        material.user.get(KEY_SALT),
-        material.user.get(..HASH_BYTES),
-    ) else {
-        return Ok(None);
-    };
-    if validation != revision_6_hash(validation_salt, &[], work)?.as_slice() {
-        return Ok(None);
-    }
-    let intermediate = revision_6_hash(key_salt, &[], work)?;
+    key_wrapped_by(material.owner, user_data, owner_key, hash, work)
+}
+
+fn key_of_the_user(
+    material: &KeyMaterial<'_>,
+    hash: HashOfAnEmptyPassword,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
     let Some(user_key) = material.user_key else {
         return Ok(None);
     };
-    unwrapped_file_key(&intermediate, user_key, work)
+    key_wrapped_by(material.user, &[], user_key, hash, work)
+}
+
+fn key_wrapped_by(
+    hashes: &[u8],
+    user_data: &[u8],
+    wrapped: &[u8],
+    hash: HashOfAnEmptyPassword,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let (Some(validation), Some(validation_salt), Some(key_salt)) = (
+        hashes.get(..HASH_BYTES),
+        hashes.get(VALIDATION_SALT),
+        hashes.get(KEY_SALT),
+    ) else {
+        return Ok(None);
+    };
+    if validation != hash(validation_salt, user_data, work)?.as_slice() {
+        return Ok(None);
+    }
+    unwrapped_file_key(&hash(key_salt, user_data, work)?, wrapped, work)
+}
+
+fn revision_5_hash(salt: &[u8], user_data: &[u8], work: &WorkMeter) -> Result<Vec<u8>, InputError> {
+    sha256(&[salt, user_data].concat(), work)
 }
 
 fn unwrapped_file_key(
@@ -319,7 +360,9 @@ mod tests {
                 user_key: Some(&user_key),
             };
             assert_eq!(
-                file_key_of_the_empty_password(&material, &work).unwrap(),
+                file_key_of_the_empty_password(&material, &work)
+                    .unwrap()
+                    .map(|key| key.bytes),
                 Some(FILE_KEY.to_vec())
             );
         }

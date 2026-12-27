@@ -64,7 +64,7 @@ fn object_data_broken_by_empty_groups_after_every_byte_holds_no_more_than_unbrok
 }
 
 #[test]
-fn piece_metadata_counted_against_the_hold_keeps_millions_of_groups_within_the_scan_room() {
+fn the_records_of_millions_of_groups_stay_within_container_reading() {
     let directory = scratch_directory("rtf-group-records-held").unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -103,7 +103,7 @@ fn piece_metadata_counted_against_the_hold_keeps_millions_of_groups_within_the_s
             .as_array()
             .unwrap()
             .iter()
-            .any(|finding| finding["limit"] == "scan-size"),
+            .any(|finding| finding["limit"] == "container-reading"),
         "{result}"
     );
 }

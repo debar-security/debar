@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, CertificateWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha1::{Digest as _, Sha1};
 
@@ -241,6 +241,8 @@ impl<'o> Encoded<'o> {
             return Err(Unread::Structure);
         }
         let length = usize::try_from(length).map_err(|_| Unread::Structure)?;
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Certificate(CertificateWork::FieldRead))?;
         let mut bytes = vec![0u8; length];
         self.read(at, &mut bytes)?;
         Ok(bytes)

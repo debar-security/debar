@@ -61,8 +61,8 @@ impl Releases {
         self.released = 0;
     }
 
-    pub fn start_an_entry(&mut self) {
-        self.waiting.clear();
+    pub fn entry_ended(&mut self) {
+        self.waiting = VecDeque::new();
     }
 
     pub fn filters_waiting(&self) -> usize {

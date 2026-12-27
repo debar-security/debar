@@ -3,6 +3,7 @@ use debar_image::{FoundBy, ObjectKind};
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, everything_in};
 use crate::byte_store::{Production, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::gaps::{Gaps, holds_unlike_bytes, scanned_by_debar_alone, what_follows};
 use crate::install_shield::cabinet_files::{Extent, FileEnd, FileRead, FileReader};
 use crate::install_shield::cabinet_tables::{
     COMMON_HEADER_BYTES, CabinetTables, Listed, ListedFile,
@@ -10,7 +11,6 @@ use crate::install_shield::cabinet_tables::{
 use crate::install_shield::cabinet_volumes::{
     FIRST_VOLUME, FileData, FileStart, TablesRead, Volume, Volumes,
 };
-use crate::install_shield::gaps::{Gaps, holds_unlike_bytes, scanned_by_debar_alone, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::install_shield::setups::{
@@ -61,7 +61,6 @@ pub struct CabinetSet<'o> {
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     volumes: Volumes<'o>,
-    reader: FileReader<'o>,
     stands_alone: bool,
     evidence: EvidenceOfAnInstaller,
     strings_hold_more_than_paths: bool,
@@ -95,7 +94,6 @@ impl<'o> CabinetSet<'o> {
                 SecondOfANumber::IsKept,
             ),
             volumes: Volumes::of(object.clone()),
-            reader: FileReader::of(object.clone()),
             gaps_in_the_data: Gaps::in_the_window(ObjectWindow {
                 offset: 0,
                 length: 0,
@@ -285,8 +283,8 @@ impl<'o> CabinetSet<'o> {
         extent: Extent,
         context: &mut ModuleContext,
     ) -> Result<(FileRead, Box<dyn Production>), ModuleError> {
-        let (reader, volumes, cabinets) = (&mut self.reader, &mut self.volumes, &mut self.cabinets);
-        reader.write_at_most(most_written(context));
+        let (volumes, cabinets) = (&mut self.volumes, &mut self.cabinets);
+        let mut reader = FileReader::writing_at_most(most_written(context), self.object.clone());
         let mut production = context.produce()?;
         if !data.file.is_compressed {
             let read = reader.stored(data, volumes, cabinets, production.as_mut())?;
@@ -423,8 +421,8 @@ impl<'o> CabinetSet<'o> {
         if matches!(lies_in, UnlistedIn::BehindTheTablesOfTheCabinetBefore(_)) {
             let owed = context.content_owed();
             let Some((read, production)) = file_hidden_in(
+                &self.object,
                 &mut data,
-                &mut self.reader,
                 &mut self.volumes,
                 &mut self.cabinets,
                 context,
@@ -438,10 +436,10 @@ impl<'o> CabinetSet<'o> {
             context.reached_silently(Limit::DamagedStructure);
             return Ok(decoded_handed_on(data, read, production, owed, context));
         }
-        self.reader.write_at_most(most_written(context));
+        let mut reader = FileReader::writing_at_most(most_written(context), self.object.clone());
         let mut production = context.produce()?;
         let owed = context.content_owed();
-        let in_chunks = self.reader.in_chunks(
+        let in_chunks = reader.in_chunks(
             &mut data,
             &mut self.volumes,
             &mut self.cabinets,
@@ -468,7 +466,7 @@ impl<'o> CabinetSet<'o> {
         }
         let mut production = context.produce()?;
         data.read_again_from_the_start(context.accounts());
-        let read = self.reader.as_one_stream(
+        let read = reader.as_one_stream(
             &mut data,
             &mut self.volumes,
             &mut self.cabinets,
@@ -488,14 +486,14 @@ impl<'o> CabinetSet<'o> {
 type HiddenFile = (FileRead, Box<dyn Production>);
 
 fn file_hidden_in<'o>(
+    object: &Object<'o>,
     data: &mut FileData<'o>,
-    reader: &mut FileReader<'o>,
     volumes: &mut Volumes<'o>,
     cabinets: &mut KeptCabinets,
     context: &mut ModuleContext,
 ) -> Result<Option<HiddenFile>, ModuleError> {
     let length = data.left();
-    reader.write_at_most(most_written(context));
+    let mut reader = FileReader::writing_at_most(most_written(context), object.clone());
     let mut production = context.produce()?;
     let in_chunks = reader.in_chunks(
         data,
@@ -531,7 +529,6 @@ pub fn a_file_hides_behind_the_tables(
     tables: &TablesRead,
     context: &mut ModuleContext,
 ) -> Result<bool, ModuleError> {
-    let mut reader = FileReader::of(object.clone());
     let mut volumes = Volumes::of(object.clone());
     let mut cabinets =
         KeptCabinets::none_yet(context.regenerated_reading(), SecondOfANumber::IsKept);
@@ -539,7 +536,7 @@ pub fn a_file_hides_behind_the_tables(
         volume.where_a_file_may_hide_behind_its_tables(object, tables, context.accounts())?
     {
         let mut data = FileData::lying_in(object.clone(), window, None);
-        let hidden = file_hidden_in(&mut data, &mut reader, &mut volumes, &mut cabinets, context)?;
+        let hidden = file_hidden_in(object, &mut data, &mut volumes, &mut cabinets, context)?;
         if let Some((_, production)) = hidden {
             released_unfinished(production);
             return Ok(true);

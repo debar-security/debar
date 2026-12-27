@@ -137,6 +137,13 @@ impl<'o> StreamWindow<'o> {
         }
     }
 
+    pub fn metered_by(self, work: &WorkMeter) -> Self {
+        Self {
+            document: self.document.read_again_and_metered_by(work.clone()),
+            ..self
+        }
+    }
+
     pub const fn is_deciphered(&self) -> bool {
         self.cipher.is_some()
     }

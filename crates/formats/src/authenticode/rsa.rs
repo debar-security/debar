@@ -1,9 +1,12 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{CertificateWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use num_bigint::BigUint;
+use num_traits::{CheckedEuclid as _, CheckedMul as _};
+use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::LONGEST_MODULUS;
+use crate::authenticode::trust_memory::{CheckIdentity, TrustMemory};
 
 const SHORTEST_PADDED_BLOCK: usize = 11;
 const LEAST_PADDING: usize = 8;
@@ -11,8 +14,6 @@ const BLOCK_TYPE_ONE: u8 = 0x01;
 const PADDING: u8 = 0xff;
 const SEQUENCE: u8 = 0x30;
 const OCTET_STRING: u8 = 0x04;
-const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
-const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
 const SMALLEST_EXPONENT: u8 = 3;
 const LONGEST_EXPONENT: usize = 4;
 
@@ -41,6 +42,7 @@ pub fn signature_verifies(
     algorithm: DigestAlgorithm,
     digest: &[u8],
     work: &WorkMeter,
+    memory: &TrustMemory,
 ) -> Result<bool, InputError> {
     let modulus = without_leading_zeros(key.modulus);
     let signature = without_leading_zeros(signature);
@@ -62,21 +64,49 @@ pub fn signature_verifies(
     {
         return Ok(false);
     }
-    work.charge_bytes_within_the_budget(
-        ByteWork::Digested,
-        exponentiation_cost(modulus.len(), exponent.len()),
+    let check = check_identity(
+        [identifier(algorithm), modulus, exponent, signature, digest],
+        work,
     )?;
-    let recovered = BigUint::from_bytes_be(signature).modpow(
-        &BigUint::from_bytes_be(exponent),
-        &BigUint::from_bytes_be(modulus),
-    );
+    if let Some(verified) = memory.remembered(check) {
+        return Ok(verified);
+    }
+    let Some(recovered) = raised_modulo(signature, exponent, modulus, work)? else {
+        return Ok(false);
+    };
     let recovered = if recovered.bits() == 0 {
         Vec::new()
     } else {
         recovered.to_bytes_be()
     };
-    Ok(padded_payload(&recovered, modulus.len())
-        .is_some_and(|payload| digest_info_holds(payload, algorithm, digest)))
+    let verified = padded_payload(&recovered, modulus.len())
+        .is_some_and(|payload| digest_info_holds(payload, algorithm, digest));
+    memory.remember(check, verified);
+    Ok(verified)
+}
+
+fn check_identity(fields: [&[u8]; 5], work: &WorkMeter) -> Result<CheckIdentity, InputError> {
+    work.charge_setup_within_the_budget(SetupWork::Certificate(
+        CertificateWork::CheckRemembered {
+            bytes: fields.iter().map(|field| field.len()).sum(),
+        },
+    ))?;
+    let mut identity = Sha256::new();
+    for field in fields {
+        identity.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+        identity.update(field);
+    }
+    Ok(CheckIdentity(identity.finalize().into()))
+}
+
+const fn identifier(algorithm: DigestAlgorithm) -> &'static [u8] {
+    match algorithm {
+        DigestAlgorithm::Sha1 => &SHA1_IDENTIFIER,
+        DigestAlgorithm::Md5 => &MD5_IDENTIFIER,
+        DigestAlgorithm::Sha256 => &SHA256_IDENTIFIER,
+        DigestAlgorithm::Sha384 => &SHA384_IDENTIFIER,
+        DigestAlgorithm::Sha512 => &SHA512_IDENTIFIER,
+    }
 }
 
 fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
@@ -84,16 +114,38 @@ fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
         && exponent.len() <= LONGEST_EXPONENT
 }
 
-fn exponentiation_cost(modulus_bytes: usize, exponent_bytes: usize) -> u64 {
-    let modulus_bytes = u64::try_from(modulus_bytes).unwrap_or(u64::MAX);
-    let exponent_bits = u64::try_from(exponent_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(8);
-    exponent_bits
-        .saturating_mul(MODULAR_STEPS_PER_EXPONENT_BIT)
-        .saturating_mul(modulus_bytes)
-        .saturating_mul(modulus_bytes)
-        / MODULUS_BYTES_PER_DIGESTED_BYTE
+fn raised_modulo(
+    base: &[u8],
+    exponent: &[u8],
+    modulus: &[u8],
+    work: &WorkMeter,
+) -> Result<Option<BigUint>, InputError> {
+    let modulus_bytes = modulus.len();
+    let base = BigUint::from_bytes_be(base);
+    let exponent = BigUint::from_bytes_be(exponent);
+    let modulus = BigUint::from_bytes_be(modulus);
+    let multiplied = |power: &BigUint, by: &BigUint| -> Result<Option<BigUint>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::Certificate(
+            CertificateWork::MultipliedModulo { modulus_bytes },
+        ))?;
+        Ok(power
+            .checked_mul(by)
+            .and_then(|product| product.checked_rem_euclid(&modulus)))
+    };
+    let mut power = base.clone();
+    for bit in (0..exponent.bits().saturating_sub(1)).rev() {
+        let Some(squared) = multiplied(&power, &power)? else {
+            return Ok(None);
+        };
+        power = squared;
+        if exponent.bit(bit) {
+            let Some(raised) = multiplied(&power, &base)? else {
+                return Ok(None);
+            };
+            power = raised;
+        }
+    }
+    Ok(Some(power))
 }
 
 fn padded_payload(recovered: &[u8], key_length: usize) -> Option<&[u8]> {
@@ -141,18 +193,7 @@ fn digest_info_holds(payload: &[u8], algorithm: DigestAlgorithm, digest: &[u8]) 
     let Some(after_identifier) = 4usize.checked_add(identifier_length) else {
         return false;
     };
-    let Some(identifier) = payload.get(4..after_identifier) else {
-        return false;
-    };
-    let expected: &[u8] = match (identifier_length, algorithm) {
-        (9, DigestAlgorithm::Sha1) => &SHA1_IDENTIFIER,
-        (12, DigestAlgorithm::Md5) => &MD5_IDENTIFIER,
-        (13, DigestAlgorithm::Sha256) => &SHA256_IDENTIFIER,
-        (13, DigestAlgorithm::Sha384) => &SHA384_IDENTIFIER,
-        (13, DigestAlgorithm::Sha512) => &SHA512_IDENTIFIER,
-        _ => return false,
-    };
-    if identifier != expected {
+    if payload.get(4..after_identifier) != Some(identifier(algorithm)) {
         return false;
     }
     payload.get(after_identifier) == Some(&OCTET_STRING)
@@ -174,8 +215,9 @@ mod tests {
 
     use debar_matching::WorkMeter;
 
-    use super::{PublicKey, signature_verifies};
+    use super::{PublicKey, check_identity, signature_verifies};
     use crate::authenticode::algorithms::DigestAlgorithm;
+    use crate::authenticode::trust_memory::TrustMemory;
 
     fn work_to_verify(modulus_bytes: usize, exponent: &[u8]) -> u64 {
         let mut modulus = vec![0xff; modulus_bytes];
@@ -193,6 +235,7 @@ mod tests {
             DigestAlgorithm::Sha256,
             &[0; 32],
             &work,
+            &TrustMemory::bounded_by(None),
         )
         .unwrap();
         assert!(!verified);
@@ -219,5 +262,122 @@ mod tests {
             0,
             "a 33-bit exponent"
         );
+    }
+
+    const DIGEST: [u8; 32] = [7; 32];
+    const MODULUS: [u8; 64] = [
+        0xb4, 0xf6, 0x1a, 0x49, 0xcc, 0x35, 0x0c, 0x15, 0xb3, 0x58, 0x25, 0xb4, 0x83, 0xf9, 0xb1,
+        0x89, 0x89, 0x36, 0x73, 0xf0, 0x8d, 0xe1, 0x69, 0x96, 0xad, 0x76, 0x31, 0xb2, 0x87, 0xa7,
+        0xd1, 0xf8, 0x06, 0xe1, 0x8a, 0x22, 0x94, 0x72, 0x5e, 0x03, 0x8d, 0x6b, 0x50, 0x4a, 0x09,
+        0xd7, 0x72, 0xdb, 0xd0, 0x0b, 0xc8, 0x03, 0xb4, 0x00, 0x9d, 0x20, 0xa3, 0xe2, 0x7b, 0xb7,
+        0x98, 0x29, 0x3e, 0x23,
+    ];
+    const SIGNATURE_OF_THE_DIGEST: [u8; 64] = [
+        0x69, 0xd7, 0xc3, 0x15, 0x2c, 0x45, 0x06, 0x6a, 0x37, 0x9c, 0x20, 0x9d, 0xca, 0x78, 0xb8,
+        0x16, 0xc8, 0xe5, 0x98, 0xfd, 0x75, 0x33, 0x10, 0x5a, 0xbf, 0x8e, 0x54, 0x47, 0xb1, 0xf5,
+        0x7b, 0x1b, 0xdc, 0xee, 0x4d, 0xd0, 0x56, 0x47, 0xd1, 0xab, 0x69, 0xcc, 0x8e, 0x1c, 0x8c,
+        0x2e, 0x13, 0xcc, 0xb2, 0xdd, 0x8b, 0xce, 0x2f, 0xf9, 0x07, 0x33, 0xc9, 0x23, 0x66, 0xb7,
+        0xc6, 0x81, 0x41, 0x70,
+    ];
+
+    #[test]
+    fn a_byte_moved_from_one_field_to_the_next_makes_another_check() {
+        let identity =
+            |fields: [&[u8]; 5]| check_identity(fields, &WorkMeter::unlimited()).unwrap();
+        let bytes = [7; 10];
+        let split_at = |ends: [usize; 4]| {
+            let [first, second, third, fourth] = ends;
+            identity([
+                &bytes[..first],
+                &bytes[first..second],
+                &bytes[second..third],
+                &bytes[third..fourth],
+                &bytes[fourth..],
+            ])
+        };
+        let ends = [2, 4, 6, 8];
+        for moved in 0..ends.len() {
+            let mut others = ends;
+            others[moved] += 1;
+            assert_ne!(split_at(ends), split_at(others), "field {moved}");
+        }
+    }
+
+    #[test]
+    fn a_check_remembered_answers_no_check_that_differs_in_anything() {
+        let memory = TrustMemory::bounded_by(None);
+        let verifies =
+            |modulus: &[u8], exponent: &[u8], signature: &[u8], algorithm, digest: &[u8]| {
+                signature_verifies(
+                    &PublicKey { modulus, exponent },
+                    signature,
+                    algorithm,
+                    digest,
+                    &WorkMeter::unlimited(),
+                    &memory,
+                )
+                .unwrap()
+            };
+        let (exponent, sha256) = (&[0x01, 0x00, 0x01], DigestAlgorithm::Sha256);
+        let mut other_modulus = MODULUS;
+        other_modulus[32] ^= 1;
+        let mut other_signature = SIGNATURE_OF_THE_DIGEST;
+        other_signature[32] ^= 1;
+        for _ in 0..2 {
+            assert!(verifies(
+                &MODULUS,
+                exponent,
+                &SIGNATURE_OF_THE_DIGEST,
+                sha256,
+                &DIGEST
+            ));
+            for (modulus, exponent, signature, algorithm, digest, other) in [
+                (
+                    &other_modulus,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &DIGEST,
+                    "modulus",
+                ),
+                (
+                    &MODULUS,
+                    &[0x01, 0x00, 0x03],
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &DIGEST,
+                    "exponent",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &other_signature,
+                    sha256,
+                    &DIGEST,
+                    "signature",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    DigestAlgorithm::Sha512,
+                    &DIGEST,
+                    "algorithm",
+                ),
+                (
+                    &MODULUS,
+                    exponent,
+                    &SIGNATURE_OF_THE_DIGEST,
+                    sha256,
+                    &[8; 32],
+                    "digest",
+                ),
+            ] {
+                assert!(
+                    !verifies(modulus, exponent, signature, algorithm, digest),
+                    "another {other}"
+                );
+            }
+        }
     }
 }

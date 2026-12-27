@@ -2,6 +2,8 @@ use crate::rar::rar3_transforms::{Program, program_recognised};
 
 pub const MOST_FILTERS_WAITING: usize = 8193;
 const MOST_PROGRAMS: usize = 8193;
+pub const PROGRAMS_HELD_BYTES: usize =
+    MOST_PROGRAMS.next_power_of_two() * (size_of::<Program>() + size_of::<u32>());
 const NUMBER_GIVEN: u8 = 0x80;
 const START_PAST_THE_LONGEST_MATCH: u8 = 0x40;
 const LENGTH_GIVEN: u8 = 0x20;
@@ -47,6 +49,10 @@ impl FilterPrograms {
         self.programs.clear();
         self.lengths.clear();
         self.last_number = 0;
+    }
+
+    pub fn entry_ended(&mut self) {
+        self.record = Vec::new();
     }
 
     pub fn record(&mut self, flags: u8, bytes: &[u8], filters_waiting: usize) -> RecordRead {

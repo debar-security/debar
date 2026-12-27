@@ -6,25 +6,31 @@ use debar_platform::input::InputError;
 use crate::scan_stop::{ScanStop, StopReason};
 
 mod byte_work;
+mod certificate_work;
 mod decoding_work;
 mod instructions;
 mod lzfse_work;
 mod matching_work;
 mod page_work;
 mod picture_work;
+mod resource_work;
 mod rich_text_work;
 mod setup_work;
 mod seven_zip_header_work;
+mod unpacking_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
+pub use certificate_work::CertificateWork;
 pub use decoding_work::{Codec, Decoded, DecodingWork, FourStreamsJoined, RarFilter};
 pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
+pub use resource_work::ResourceWork;
 pub use rich_text_work::RichTextWork;
 pub use setup_work::SetupWork;
 pub use seven_zip_header_work::SevenZipHeaderWork;
+pub use unpacking_work::{UnpackingStep, UnpackingSteps};
 
 pub(crate) use instructions::PARTS_OF_A_UNIT;
 pub(crate) use matching_work::{

@@ -66,7 +66,10 @@ pub struct ObjectStreams<'o> {
     streams: ChargedList<StreamText<'o>>,
     held_beside_the_streams: GrowingRoom,
     refused_for_memory: bool,
-    reading_again: Option<usize>,
+    left_at_the_count: ChargedList<StreamLeftAtTheCount>,
+    next_left_at_the_count: usize,
+    one_left_at_the_count_had_no_room: bool,
+    reading_again: Option<u32>,
 }
 
 #[cfg(test)]
@@ -74,6 +77,20 @@ impl Default for ObjectStreams<'_> {
     fn default() -> Self {
         Self::within(&BoundedMemory::bounded_by(None))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamLeftAtTheCount {
+    holder: usize,
+    stream: u32,
+    layout: ObjectStreamLayout,
+    from: PlaceInAStream,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PlaceInAStream {
+    pair: u64,
+    counted: u64,
 }
 
 pub struct KeptObjectStream {
@@ -112,6 +129,9 @@ impl<'o> ObjectStreams<'o> {
             streams: ChargedList::within(memory),
             held_beside_the_streams: memory.growing_room(),
             refused_for_memory: false,
+            left_at_the_count: ChargedList::within(memory),
+            next_left_at_the_count: 0,
+            one_left_at_the_count_had_no_room: false,
             reading_again: None,
         }
     }
@@ -138,6 +158,104 @@ impl<'o> ObjectStreams<'o> {
         }
     }
 
+    fn find_objects_in<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        layout: ObjectStreamLayout,
+        found: &mut FoundObjects<'_>,
+    ) {
+        let Ok(stream) = u32::try_from(self.streams.len()) else {
+            self.refused_for_memory = true;
+            return;
+        };
+        let left = objects_found_in(text, layout, stream, PlaceInAStream::default(), found);
+        if let Some(from) = left {
+            let left = StreamLeftAtTheCount {
+                holder: found.holder,
+                stream,
+                layout,
+                from,
+            };
+            self.one_left_at_the_count_had_no_room |= !self.left_at_the_count.pushed(left);
+        }
+    }
+
+    pub fn one_was_left_at_the_count(&self) -> bool {
+        !self.left_at_the_count.is_empty() || self.one_left_at_the_count_had_no_room
+    }
+
+    pub const fn one_left_at_the_count_had_no_room(&self) -> bool {
+        self.one_left_at_the_count_had_no_room
+    }
+
+    pub fn next_left_at_the_count_before(&mut self, index: usize) -> Option<StreamLeftAtTheCount> {
+        self.next_left_at_the_count_if(|left| left.holder < index)
+    }
+
+    pub fn pass_over_the_one_left_whole_in(&mut self, index: usize) {
+        self.next_left_at_the_count_if(|left| {
+            left.holder == index && left.from == PlaceInAStream::default()
+        });
+    }
+
+    fn next_left_at_the_count_if(
+        &mut self,
+        is_wanted: impl Fn(&StreamLeftAtTheCount) -> bool,
+    ) -> Option<StreamLeftAtTheCount> {
+        let left = self
+            .left_at_the_count
+            .as_slice()
+            .get(self.next_left_at_the_count)
+            .copied()
+            .filter(is_wanted)?;
+        self.next_left_at_the_count = self.next_left_at_the_count.saturating_add(1);
+        Some(left)
+    }
+
+    pub fn meter_later_readings_by(&mut self, work: &WorkMeter, reading_memory: &BoundedMemory) {
+        self.streams.for_each_mut(|text| match text {
+            StreamText::DecodedAgain(decoded) => {
+                *decoded = Rc::new(decoded.metered_by(work, reading_memory));
+            }
+            StreamText::InTheDocument { .. } | StreamText::Kept(_) => {}
+        });
+    }
+
+    pub fn go_on_past_the_count(
+        &self,
+        left: StreamLeftAtTheCount,
+        document: &Object<'o>,
+        found: &mut FoundObjects<'_>,
+    ) -> Result<(), InputError> {
+        let StreamLeftAtTheCount {
+            stream,
+            layout,
+            from,
+            holder: _,
+        } = left;
+        let (text, decoded) = match numbered(&self.streams, stream) {
+            None => return Ok(()),
+            Some(StreamText::InTheDocument { offset, length }) => {
+                let Some(window) = document.window(*offset, *length) else {
+                    return Ok(());
+                };
+                (window, None)
+            }
+            Some(StreamText::Kept(kept)) => (Object::kept(kept.unit(), found.work.clone()), None),
+            Some(StreamText::DecodedAgain(decoded)) => {
+                let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(decoded);
+                (Object::kept(read_again, found.work.clone()), Some(decoded))
+            }
+        };
+        let text = DocumentBytes::new(text);
+        let _left_only_where_memory_is_refused =
+            objects_found_in(&text, layout, stream, from, found);
+        if let Some(decoded) = decoded {
+            decoded.release_reading();
+        }
+        text.take_failure()
+    }
+
     pub fn add_in_the_document(
         &mut self,
         document: &Object<'_>,
@@ -153,7 +271,7 @@ impl<'o> ObjectStreams<'o> {
             return Ok(());
         }
         let text = DocumentBytes::new(window);
-        objects_found_in(&text, layout, self.streams.len(), found);
+        self.find_objects_in(&text, layout, found);
         text.take_failure()?;
         self.kept(StreamText::InTheDocument { offset, length });
         Ok(())
@@ -169,7 +287,7 @@ impl<'o> ObjectStreams<'o> {
             return Ok(());
         }
         let text = DocumentBytes::new(Object::kept(kept.unit(), found.work.clone()));
-        objects_found_in(&text, layout, self.streams.len(), found);
+        self.find_objects_in(&text, layout, found);
         text.take_failure()?;
         self.kept(StreamText::Kept(kept));
         Ok(())
@@ -187,7 +305,7 @@ impl<'o> ObjectStreams<'o> {
         let decoded = Rc::new(decoded);
         let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(&decoded);
         let text = DocumentBytes::new(Object::kept(read_again, found.work.clone()));
-        objects_found_in(&text, layout, self.streams.len(), found);
+        self.find_objects_in(&text, layout, found);
         decoded.release_reading();
         text.take_failure()?;
         self.kept(StreamText::DecodedAgain(decoded));
@@ -196,7 +314,7 @@ impl<'o> ObjectStreams<'o> {
 
     pub fn text_of(
         &mut self,
-        stream: usize,
+        stream: u32,
         start: u64,
         size: u64,
         work: WorkMeter,
@@ -205,11 +323,11 @@ impl<'o> ObjectStreams<'o> {
             && let Some(StreamText::DecodedAgain(released)) = self
                 .reading_again
                 .take()
-                .and_then(|previous| self.streams.as_slice().get(previous))
+                .and_then(|previous| numbered(&self.streams, previous))
         {
             released.release_reading();
         }
-        let text = self.streams.as_slice().get(stream)?;
+        let text = numbered(&self.streams, stream)?;
         let whole = match text {
             StreamText::InTheDocument { length, .. } => *length,
             StreamText::Kept(kept) => kept.unit.length(),
@@ -238,7 +356,15 @@ impl<'o> ObjectStreams<'o> {
     }
 }
 
+fn numbered<'s, 'o>(
+    streams: &'s ChargedList<StreamText<'o>>,
+    stream: u32,
+) -> Option<&'s StreamText<'o>> {
+    streams.as_slice().get(usize::try_from(stream).ok()?)
+}
+
 pub struct FoundObjects<'f> {
+    pub holder: usize,
     pub table: &'f mut ObjectTable,
     pub signs: &'f mut DocumentSigns,
     pub work: WorkMeter,
@@ -247,22 +373,21 @@ pub struct FoundObjects<'f> {
 fn objects_found_in<T: Searchable + ?Sized>(
     text: &T,
     layout: ObjectStreamLayout,
-    stream: usize,
+    stream: u32,
+    from: PlaceInAStream,
     found: &mut FoundObjects<'_>,
-) {
+) -> Option<PlaceInAStream> {
     let length = Searchable::length(text);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
-        return;
+        return None;
     }
-    let mut pair = 0u64;
-    let mut counted = 0u64;
+    let mut place = from;
     let mut length_value_walk = LengthValueWalk::new(text);
-    for _ in 0..layout.count {
+    for _ in from.counted..layout.count {
         if found.table.is_full() {
-            break;
+            return found.table.is_at_the_count().then_some(place);
         }
-        let Some(object) =
-            next_in_stream(text, layout, &mut pair, &mut counted).filter(|_| !text.refused())
+        let Some(object) = next_in_stream(text, layout, &mut place).filter(|_| !text.refused())
         else {
             break;
         };
@@ -285,6 +410,7 @@ fn objects_found_in<T: Searchable + ?Sized>(
             break;
         }
     }
+    None
 }
 
 struct InStream {
@@ -296,11 +422,10 @@ struct InStream {
 fn next_in_stream<T: Searchable + ?Sized>(
     content: &T,
     layout: ObjectStreamLayout,
-    pair: &mut u64,
-    found: &mut u64,
+    place: &mut PlaceInAStream,
 ) -> Option<InStream> {
     let length = Searchable::length(content);
-    let mut at = *pair;
+    let mut at = place.pair;
     let number = read_count(content, at, length.saturating_sub(at))?;
     at = digits_end(content, at);
     at = structure_space_forward(content, at, layout.first);
@@ -309,11 +434,11 @@ fn next_in_stream<T: Searchable + ?Sized>(
         return None;
     }
     let start = layout.first.checked_add(offset)?;
-    *found = found.saturating_add(1);
+    place.counted = place.counted.saturating_add(1);
     at = digits_end(content, at);
-    *pair = structure_space_forward(content, at, layout.first);
-    let size = if *found < layout.count && at < length {
-        let mut next = *pair;
+    place.pair = structure_space_forward(content, at, layout.first);
+    let size = if place.counted < layout.count && at < length {
+        let mut next = place.pair;
         next = digits_end(content, next);
         next = structure_space_forward(content, next, layout.first);
         let next_offset = read_count(content, next, length.saturating_sub(next))?;
@@ -385,6 +510,7 @@ mod tests {
                 decoded(),
                 layout,
                 &mut FoundObjects {
+                    holder: 0,
                     table: &mut table,
                     signs: &mut DocumentSigns::default(),
                     work: WorkMeter::unlimited(),
@@ -442,6 +568,7 @@ mod tests {
             KeptObjectStream::new(kept(stream), AuxiliaryContentKept::default().keep()),
             layout,
             &mut FoundObjects {
+                holder: 0,
                 table,
                 signs: &mut DocumentSigns::default(),
                 work: work.clone(),
@@ -466,6 +593,7 @@ mod tests {
                 length,
                 layout,
                 &mut FoundObjects {
+                    holder: 0,
                     table,
                     signs: &mut DocumentSigns::default(),
                     work: work.clone(),
@@ -724,7 +852,9 @@ mod tests {
             &reaches_both,
             layout,
             0,
+            super::PlaceInAStream::default(),
             &mut FoundObjects {
+                holder: 0,
                 table: &mut table,
                 signs: &mut DocumentSigns::default(),
                 work: WorkMeter::unlimited(),
@@ -743,7 +873,9 @@ mod tests {
                 &text,
                 layout,
                 0,
+                super::PlaceInAStream::default(),
                 &mut FoundObjects {
+                    holder: 0,
                     table: &mut ObjectTable::default(),
                     signs: &mut DocumentSigns::default(),
                     work: WorkMeter::unlimited(),
