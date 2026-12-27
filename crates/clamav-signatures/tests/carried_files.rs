@@ -578,6 +578,19 @@ fn a_url_pattern_that_gives_no_text_to_look_up_is_refused() {
 }
 
 #[test]
+fn a_url_pattern_with_a_path_tail_after_two_bytes_loads() {
+    for pattern in ["rg([/?].*)", "rg([/?].*)?"] {
+        let line = format!("R:{pattern}\n");
+        let compiled = compile_files(&[("local.pdb", line.as_bytes())]).unwrap();
+        assert_eq!(
+            outcomes(&compiled, "local.pdb"),
+            [LineOutcome::Compiled],
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
 fn an_allowed_digest_loaded_first_shadows_the_same_digest_listed_later() {
     let compiled = compile_files(&[("local.gdb", b"S:W:abcd\nS:F:abcd\n")]).unwrap();
     assert_eq!(

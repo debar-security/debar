@@ -190,6 +190,21 @@ fn a_link_in_mail_shown_as_a_monitored_domain_it_does_not_lead_to_is_reported() 
     write_file(&input, message.as_bytes()).unwrap();
     let native = native_verdict(&lists.compiled.image, &input).unwrap();
     assert_eq!(native.verdict, "detected", "{REQUIREMENT}: by default");
+    path_tail_after_two_bytes_is_still_checked(REQUIREMENT);
+}
+
+fn path_tail_after_two_bytes_is_still_checked(requirement: &str) {
+    let short_before_the_tail = Lists::of(
+        "links-tail-after-two-bytes",
+        &[("own.pdb", "R:rg([/?].*)\n")],
+    );
+    for (shows, expected) in [("www.shown.org", Some(SPOOFED)), ("www.unlisted.com", None)] {
+        assert_eq!(
+            short_before_the_tail.found_for(ELSEWHERE, shows),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{requirement}: {shows} by a path tail after two bytes"
+        );
+    }
 }
 
 #[test]

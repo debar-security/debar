@@ -235,7 +235,10 @@ fn units_of_each_check(image: &[u8], checks: usize) -> Vec<u64> {
 
 const LONG_CHOICE: &str = "(?:[a-z]{40}[0-9]{40}){40}|[.]com/";
 const TOO_LARGE_FOR_THE_IMAGE: &str = "[.]com/|a.{60}[a-f].{60}[a-f].{60}";
+const TOO_LARGE_WITH_MANY_STATES: &str = "[.]com/|a.{60}[a-f].{60}[a-f].{60}|q{30000}";
 const MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 70;
+const FEWEST_INSTRUCTIONS_MAKING_ROOM_FOR_A_STATE: u64 = 5;
+const FEWEST_INSTRUCTIONS_MAKING_A_STATE: u64 = 2_000;
 const FEWEST_INSTRUCTIONS_COMPILING_A_STATE: u64 = 700;
 
 #[test]
@@ -249,6 +252,10 @@ fn an_expression_compiled_for_the_first_link_is_charged_once_by_its_size() {
             image_monitoring_expression(TOO_LARGE_FOR_THE_IMAGE, None),
             180,
         ),
+        (
+            image_monitoring_expression(TOO_LARGE_WITH_MANY_STATES, None),
+            30_000,
+        ),
     ] {
         let units = units_of_each_check(&image, 3);
         let compiling = units[0].saturating_sub(units[1]);
@@ -259,6 +266,41 @@ fn an_expression_compiled_for_the_first_link_is_charged_once_by_its_size() {
         );
         assert!(units[1].abs_diff(units[2]) <= 1, "{units:?}");
     }
+}
+
+#[test]
+fn each_later_search_is_charged_for_room_for_every_state_of_its_expression() {
+    for (few_states, many_states) in [
+        (
+            image_monitoring_expression("[.]com/", Some("[.]com/")),
+            image_monitoring_expression("[.]com/", Some("[.]com/|q{30000}")),
+        ),
+        (
+            image_monitoring_expression(TOO_LARGE_FOR_THE_IMAGE, None),
+            image_monitoring_expression(TOO_LARGE_WITH_MANY_STATES, None),
+        ),
+    ] {
+        let few = units_of_each_check(&few_states, 2)[1];
+        let many = units_of_each_check(&many_states, 2)[1];
+        assert!(
+            many.saturating_sub(few) * MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
+                >= 30_000 * FEWEST_INSTRUCTIONS_MAKING_ROOM_FOR_A_STATE,
+            "{few} {many}"
+        );
+    }
+}
+
+#[test]
+fn the_states_a_search_for_an_ending_makes_are_charged() {
+    let without = image_monitoring_expression("[.]com/", None);
+    let with = image_monitoring_expression("[.]com/", Some("[.]com/"));
+    let without = units_of_each_check(&without, 2)[1];
+    let with = units_of_each_check(&with, 2)[1];
+    assert!(
+        with.saturating_sub(without) * MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
+            >= 5 * FEWEST_INSTRUCTIONS_MAKING_A_STATE,
+        "{without} {with}"
+    );
 }
 
 #[test]
@@ -290,4 +332,29 @@ fn an_address_is_compared_with_the_text_it_must_end_with() {
             "{shows} by {ending}"
         );
     }
+}
+
+#[test]
+fn an_address_that_could_still_end_as_asked_is_taken_to_from_its_thirty_second_byte() {
+    let image = image_monitoring_expression("[.]com/", Some("q[a-z.]{40}[.]com/"));
+    let image = Image::open(&image).unwrap();
+    for (letters, bytes_looked_up, reported) in [(22, 31, false), (23, 32, true)] {
+        let shows = format!("www.{}.com", "a".repeat(letters));
+        assert_eq!(shows.len() + 1, bytes_looked_up);
+        assert_eq!(
+            finding(&image, "http://elsewhere.test/", &shows).is_some(),
+            reported,
+            "{shows}"
+        );
+    }
+}
+
+#[test]
+fn an_ending_of_more_states_than_a_search_usually_keeps_room_for_is_still_searched() {
+    let image = image_monitoring_expression("[.]com/", Some("[.]com/|q{150000}"));
+    let image = Image::open(&image).unwrap();
+    assert_eq!(
+        finding(&image, "http://elsewhere.test/", "www.bank.com"),
+        Some(LinkFinding::ShownAsAMonitoredDomain)
+    );
 }

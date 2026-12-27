@@ -71,6 +71,7 @@ fn forms_the_backtracking_or_the_linear_matcher_runs_compile() {
             r"((?<=(a))\1b)",
             r"(a(?<=(b)\2)b)",
             r"(?<m>(?<n>a)(?<=\k<n>)b)",
+            r"(a+)(?<=(?=\1)b)",
         ],
     );
 }
@@ -104,6 +105,8 @@ fn forms_debar_does_not_support_are_left_out_when_the_signature_format_loads_the
             "(?(DEFINE)(a))b",
             "(?(VERSION>=10)a|b)",
             "(?(?#c)(?<=a)b)",
+            "(?(*plb:a)b|c)",
+            "(?(*positive_lookbehind:a)b|c)",
             r"(?x)(?(?C1) \E(?#c)(*nla:a)b|c)",
             "(?(?#c)(?!a)(?(?=b)c)|d)",
             r"a\Kb",
