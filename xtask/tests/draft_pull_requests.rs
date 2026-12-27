@@ -20,6 +20,13 @@ const CHECKS: &str = "checks.yml";
 const STARTS_UNLESS_CANCELLED: &str = "!cancelled() && ";
 const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
 
+const UPLOADS: &str = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
+const JUDGE_OF_AMD64: &str = "check-amd64";
+const TESTS_THE_SCRIPTS_ONCE: &str =
+    "      - name: Test the goals dashboard's script and those of the workflows
+        run: python3 -I -m unittest discover -s goals -t goals
+";
+
 const WHEN_CHECKS_RUN: &str = r#"on:
   push:
     branches: [main]
@@ -345,6 +352,71 @@ fn the_jobs_that_share_work_hold_every_share_of_it() {
     }
 }
 
+fn shares_of(job: &Job) -> &str {
+    job.text
+        .lines()
+        .find(|line| line.starts_with("        part: ["))
+        .unwrap_or("no shares")
+}
+
+#[test]
+fn both_architectures_run_the_same_steps_each_on_its_own_machines() {
+    let jobs = jobs_of_the_checks();
+    let on = |architecture: &str| -> Vec<&Job> {
+        jobs.iter()
+            .filter(|job| job.key.ends_with(architecture))
+            .collect()
+    };
+    let (amd64, arm64) = (on("-amd64"), on("-arm64"));
+
+    assert_eq!(amd64.len(), 6);
+    assert_eq!(arm64.len(), amd64.len());
+    for (one, other) in amd64.into_iter().zip(arm64) {
+        let expected = one
+            .text
+            .replace(TESTS_THE_SCRIPTS_ONCE, "")
+            .replace(shares_of(one), shares_of(other))
+            .replace("ubuntu-24.04", "ubuntu-24.04-arm")
+            .replace("amd64", "arm64");
+        let expected = if one.key == JUDGE_OF_AMD64 {
+            expected.replace("runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04")
+        } else {
+            expected
+        };
+        assert_eq!(other.text.trim_end(), expected.trim_end());
+    }
+}
+
+#[test]
+fn a_test_that_fails_is_not_tried_again() {
+    let settings =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/nextest.toml"))
+            .unwrap();
+
+    assert!(!settings.contains("retries"));
+    assert!(
+        jobs_of_the_checks()
+            .iter()
+            .all(|job| !job.text.contains("--retries") && !job.text.contains("NEXTEST_"))
+    );
+}
+
+#[test]
+fn the_images_of_both_architectures_are_compared_last() {
+    let jobs = jobs_of_the_checks();
+    let compares = jobs
+        .iter()
+        .find(|job| job.name.contains("the same image on amd64 and arm64"))
+        .unwrap();
+
+    assert!(
+        compares
+            .text
+            .trim_end()
+            .ends_with("\n          test \"$amd64\" = \"$arm64\"")
+    );
+}
+
 #[test]
 fn a_merge_needs_every_test_to_have_run_in_exactly_one_share() {
     for (runner, architecture) in [("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")] {
@@ -358,6 +430,11 @@ fn a_merge_needs_every_test_to_have_run_in_exactly_one_share() {
             name_left_out_of_drafts(&format!("cargo xtask check ({runner})"))
         );
         assert!(judge.waits_for.contains(&shares.key));
+        let others = job(format!("other-tests-{architecture}"));
+        assert!(judge.waits_for.contains(&others.key));
+        assert!(others.text.trim_end().ends_with(&format!(
+            "      - run: ./in-toolchain cargo xtask tests --but-those-of-acceptance\n      - uses: {UPLOADS}\n        with:\n          name: tests-of-the-share-{architecture}-others\n          path: |\n            target/tests-of-the-share/listed.json\n            target/tests-of-the-share/junit.xml\n          if-no-files-found: error"
+        )));
         assert!(shares.text.contains(&format!(
             "          name: tests-of-the-share-{architecture}-${{{{ strategy.job-index }}}}\n          path: |\n            target/tests-of-the-share/listed.json\n            target/tests-of-the-share/junit.xml\n          if-no-files-found: error\n"
         )));
