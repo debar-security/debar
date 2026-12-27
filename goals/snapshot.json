@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T03:01:15Z",
+ "generatedAt": "2026-12-27T04:05:53Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -397,7 +397,7 @@
    "counts": {
     "open": 8,
     "closed14d": 15,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -459,9 +459,20 @@
      "url": "https://github.com/debar-security/debar/issues/991",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1145,
+      "title": "Decode bzip2 blocks marked as randomised wherever bzip2 is read",
+      "url": "https://github.com/debar-security/debar/pull/1145",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1038,
@@ -1199,7 +1210,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 20,
+    "open": 23,
     "closed14d": 40,
     "active": 8,
     "waiting": 0
@@ -1357,7 +1368,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1416,7 +1427,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1428,6 +1439,36 @@
      "number": 1144,
      "title": "A file stated to be an attached message can stay unopened and unnamed",
      "url": "https://github.com/debar-security/debar/issues/1144",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1146,
+     "title": "What stands behind the first end in a disk image that starts as another format is passed over, and nothing says so",
+     "url": "https://github.com/debar-security/debar/issues/1146",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1147,
+     "title": "An archive that begins inside a damaged ZIP member can be passed over, and nothing says so",
+     "url": "https://github.com/debar-security/debar/issues/1147",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1148,
+     "title": "What a program behind another file's end holds is not scanned, and is mostly not named",
+     "url": "https://github.com/debar-security/debar/issues/1148",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2713,7 +2754,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "none"
       }
      }
