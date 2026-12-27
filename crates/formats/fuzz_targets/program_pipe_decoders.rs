@@ -68,6 +68,9 @@ fn fuzzed(data: &[u8]) {
     let Some(([kind, window, piece], stream)) = data.split_first_chunk() else {
         return;
     };
+    if stream.is_empty() {
+        return;
+    }
     let kind = match kind % 3 {
         0 => INFLATE,
         1 => LZMA,
@@ -80,7 +83,7 @@ fn fuzzed(data: &[u8]) {
     let piece = usize::from(*piece)
         .max(1)
         .max(stream.len().div_ceil(PIECES));
-    let whole = decoded(kind, window, stream, stream.len().max(1));
+    let whole = decoded(kind, window, stream, stream.len());
     let by_pieces = decoded(kind, window, stream, piece);
     let (Some(whole), Some(by_pieces)) = (whole, by_pieces) else {
         return;
@@ -183,11 +186,7 @@ fn length_of(bytes: usize) -> u64 {
 fn decoded(kind: Kind, window: i32, stream: &[u8], piece: usize) -> Option<Decoded> {
     let mut script = Script::default();
     let room = u64::from(ROOM);
-    script.on_pipes(
-        PipeCall::MakePipe,
-        ANSWER_AT,
-        &[length_of(stream.len().max(1))],
-    );
+    script.on_pipes(PipeCall::MakePipe, ANSWER_AT, &[length_of(stream.len())]);
     script.on_pipes(PipeCall::MakePipe, ANSWER_AT, &[room]);
     script.on_pipes(PipeCall::PointToRoom, WHOLE_TARGET_AT, &[TARGET, room]);
     let first = piece.max(LZMA_HEADER).min(stream.len());

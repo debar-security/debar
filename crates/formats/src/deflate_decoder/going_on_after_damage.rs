@@ -11,7 +11,7 @@ use crate::fed_by_pieces::{Answered, FedByPieces, NotDecoded, Went};
 
 const BYTES_HELD: u64 = 102_400;
 const MADE_TOGETHER: usize = 4_096;
-const LONGEST_FIELD: usize = 4;
+const BYTES_FOR_A_FIELD: usize = 4;
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const GZIP_HEADER_IS_CHECKED: u8 = 0x02;
 const GZIP_EXTRA_FIELD: u8 = 0x04;
@@ -89,7 +89,7 @@ enum Stage {
 }
 
 struct Field {
-    bytes: [u8; LONGEST_FIELD],
+    bytes: [u8; BYTES_FOR_A_FIELD],
     held: usize,
 }
 
@@ -179,7 +179,7 @@ impl InflateGoingOn {
                 Stage::Header
             },
             field: Field {
-                bytes: [0; LONGEST_FIELD],
+                bytes: [0; BYTES_FOR_A_FIELD],
                 held: 0,
             },
             gzip_flags: 0,

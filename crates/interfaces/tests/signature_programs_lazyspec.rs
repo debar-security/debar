@@ -5,6 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../formats/tests/modules/bzip2_blocks.rs"]
+mod bzip2_blocks;
 #[path = "../../../acceptance/tests/builders/fsg_packed.rs"]
 #[allow(dead_code)]
 mod fsg_packed;
@@ -20,6 +22,7 @@ mod nspack_packed;
 #[path = "../../formats/tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
+use std::io::Write;
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
@@ -2705,25 +2708,34 @@ const NUMBERS_IN_THE_SET: u64 = 3_000;
 
 enum Given {
     Number(u64),
-    Bytes(&'static [u8]),
+    Bytes(Vec<u8>),
+    ThePointer,
 }
 
 enum TableStep {
-    Asks(TableCall, Vec<Given>, u64),
-    PointsToTheValue(u64),
+    Asks(HostCall, Vec<Given>, u64),
+    Points(HostCall, [u64; 2]),
     Reads(u8),
     Writes(u8),
 }
 
 fn asks(call: TableCall, numbers: &[u64], answer: u64) -> TableStep {
     let given = numbers.iter().map(|number| Given::Number(*number));
-    TableStep::Asks(call, given.collect(), answer)
+    TableStep::Asks(HostCall::OnSetsAndMaps(call), given.collect(), answer)
 }
 
-fn gives(call: TableCall, bytes: &'static [u8], answer: u64) -> TableStep {
+fn points_to_the_value(length: u64) -> TableStep {
+    TableStep::Points(HostCall::OnSetsAndMaps(TableCall::ValueFound), [0, length])
+}
+
+fn gives(call: TableCall, bytes: &[u8], answer: u64) -> TableStep {
     let length = u64::try_from(bytes.len()).unwrap();
-    let given = vec![Given::Bytes(bytes), Given::Number(length), Given::Number(0)];
-    TableStep::Asks(call, given, answer)
+    let given = vec![
+        Given::Bytes(bytes.to_vec()),
+        Given::Number(length),
+        Given::Number(0),
+    ];
+    TableStep::Asks(HostCall::OnSetsAndMaps(call), given, answer)
 }
 
 fn held_constant(function: &mut ProgramFunction, value: u64) -> Operand {
@@ -2739,7 +2751,7 @@ fn held_constant(function: &mut ProgramFunction, value: u64) -> Operand {
 fn asking_a_table(
     function: &mut ProgramFunction,
     globals: &mut Vec<u8>,
-    call: TableCall,
+    call: HostCall,
     given: &[Given],
     destination: u32,
 ) -> I {
@@ -2747,6 +2759,7 @@ fn asking_a_table(
     for given in given {
         let argument = match given {
             Given::Number(number) => passing(held_constant(function, *number), Width::Word),
+            Given::ThePointer => passing(Operand::Frame(ADDRESS_AT), Width::Double),
             Given::Bytes(bytes) => {
                 let at = u32::try_from(globals.len()).unwrap();
                 globals.extend_from_slice(bytes);
@@ -2758,7 +2771,7 @@ fn asking_a_table(
         function.arguments.push(argument);
     }
     I::Host {
-        call: HostCall::OnSetsAndMaps(call),
+        call,
         width: Width::Double,
         destination,
         arguments: ArgumentRange {
@@ -2792,10 +2805,9 @@ fn naming_when_its_tables_answer(steps: &[TableStep]) -> ProgramBody {
                 Width::Word,
                 *answer,
             ),
-            TableStep::PointsToTheValue(length) => {
-                let given = [Given::Number(0), Given::Number(*length)];
-                let call = TableCall::ValueFound;
-                let asks = asking_a_table(function, globals, call, &given, ADDRESS_AT);
+            TableStep::Points(call, given) => {
+                let given = given.map(Given::Number);
+                let asks = asking_a_table(function, globals, *call, &given, ADDRESS_AT);
                 (asks, HOLDS_AT, Width::Byte, 1)
             }
             TableStep::Reads(byte) => {
@@ -2868,13 +2880,13 @@ fn a_set_of_many_numbers(number: u64) -> Vec<TableStep> {
     steps
 }
 
-fn a_map_holding(value: &'static [u8]) -> Vec<TableStep> {
+fn a_map_holding(value: &[u8]) -> Vec<TableStep> {
     vec![
         asks(TableCall::MakeKeyMap, &[3, 0], 0),
         gives(TableCall::AddKey, b"key", 1),
         gives(TableCall::SetValueLastAdded, value, 0),
         gives(TableCall::FindKey, b"key", 1),
-        TableStep::PointsToTheValue(u64::try_from(value.len()).unwrap()),
+        points_to_the_value(u64::try_from(value.len()).unwrap()),
         TableStep::Reads(value[0]),
     ]
 }
@@ -2896,7 +2908,7 @@ fn a_signature_programs_sets_and_maps_answer_from_what_it_put_in_them_wherever_t
         gives(TableCall::SetValueLastAdded, b"VALUE", 0),
         TableStep::Reads(b'V'),
         TableStep::Writes(b'W'),
-        TableStep::PointsToTheValue(5),
+        points_to_the_value(5),
         TableStep::Reads(b'W'),
         asks(TableCall::LengthOfValueFound, &[0], 5),
         gives(TableCall::RemoveKey, b"key", 1),
@@ -2969,6 +2981,306 @@ fn a_signature_programs_sets_and_maps_answer_from_what_it_put_in_them_wherever_t
             (&finding["cause"], &finding["program"]),
             (&json!("program-fault"), &json!("tables.cbc")),
             "{requirement}: {case}: {line}"
+        );
+    }
+}
+
+fn on_pipes(call: PipeCall, numbers: &[u64], answer: u64) -> TableStep {
+    let given = numbers.iter().map(|number| Given::Number(*number));
+    TableStep::Asks(HostCall::OnPipes(call), given.collect(), answer)
+}
+
+fn on_streams(call: StreamCall, numbers: &[u64], answer: u64) -> TableStep {
+    let given = numbers.iter().map(|number| Given::Number(*number));
+    TableStep::Asks(HostCall::OnStreams(call), given.collect(), answer)
+}
+
+fn points(call: PipeCall, pipe: u64, length: u64) -> TableStep {
+    TableStep::Points(HostCall::OnPipes(call), [pipe, length])
+}
+
+fn finds_behind_the_pointer(bytes: &[u8]) -> TableStep {
+    let length = u64::try_from(bytes.len()).unwrap();
+    let given = vec![
+        Given::ThePointer,
+        Given::Number(length),
+        Given::Bytes(bytes.to_vec()),
+        Given::Number(length),
+    ];
+    TableStep::Asks(HostCall::FindInMemory, given, 0)
+}
+
+fn names_wherever_bytes_are_kept(requirement: &str, steps: &[TableStep], file: &[u8]) {
+    let image = image_asking_its_tables(steps);
+    let image = Image::open(&image).unwrap();
+    for most_produced_bytes_held in [None, Some(16 << 20), Some(0)] {
+        let settings = with_limits(&Limits {
+            most_produced_bytes_held,
+            ..Limits::default()
+        });
+        let scanned = Scanned::under(&image, file, &settings);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([TABLES_NAME]),
+            "{requirement}: memory.produced-bytes {most_produced_bytes_held:?}: {}",
+            scanned.native_line()
+        );
+    }
+}
+
+fn assert_ends_as_a_fault(requirement: &str, steps: &[TableStep], file: &[u8], limits: &Limits) {
+    let image = image_asking_its_tables(steps);
+    let image = Image::open(&image).unwrap();
+    let scanned = Scanned::under(&image, file, &with_limits(limits));
+    let line = scanned.native_line();
+    assert_eq!(names_reported(&scanned), json!([]), "{requirement}: {line}");
+    assert_eq!(line["verdict"], "incomplete", "{requirement}: {line}");
+    let finding = &line["findings"][0];
+    assert_eq!(
+        (&finding["cause"], &finding["program"]),
+        (&json!("program-fault"), &json!("tables.cbc")),
+        "{requirement}: {line}"
+    );
+}
+
+fn a_piece_written(pipe: u64, byte: u8) -> [TableStep; 3] {
+    [
+        points(PipeCall::PointToRoom, pipe, 1),
+        TableStep::Writes(byte),
+        on_pipes(PipeCall::BytesWereWritten, &[pipe, 1], 0),
+    ]
+}
+
+#[test]
+fn a_signature_programs_pipes_hand_on_what_was_written_to_them_in_order() {
+    let requirement = "A Signature Program's Pipes Hand On What Was Written To Them, In Order";
+    let file = file_holding(&[TABLES_MARK]);
+    let mark_at = u64::try_from(UNRELATED_TEXT.len()).unwrap();
+    let mark_length = u64::try_from(TABLES_MARK.len()).unwrap();
+    let mut steps = vec![on_pipes(PipeCall::MakePipe, &[9_000], 0)];
+    steps.extend(a_piece_written(0, b'f'));
+    steps.extend(a_piece_written(0, b's'));
+    steps.extend([
+        on_pipes(PipeCall::UnreadBytes, &[0], 2),
+        points(PipeCall::PointToUnread, 0, 2),
+        finds_behind_the_pointer(b"fs"),
+        on_pipes(PipeCall::BytesWereRead, &[0, 1], 0),
+        points(PipeCall::PointToUnread, 0, 1),
+        TableStep::Reads(b's'),
+        on_pipes(PipeCall::MakePipeOverInput, &[mark_at], 1),
+        points(PipeCall::PointToUnread, 1, mark_length),
+        finds_behind_the_pointer(TABLES_MARK),
+        TableStep::Writes(b'!'),
+        TableStep::Reads(b'!'),
+        points(PipeCall::PointToUnread, 1, mark_length),
+        finds_behind_the_pointer(TABLES_MARK),
+    ]);
+    names_wherever_bytes_are_kept(requirement, &steps, &file);
+
+    let finished = |then: Vec<TableStep>| {
+        let mut steps = vec![on_pipes(PipeCall::MakePipe, &[60_000], 0)];
+        steps.extend(a_piece_written(0, b'f'));
+        steps.push(on_pipes(PipeCall::FinishPipe, &[0], 0));
+        steps.extend(then);
+        steps
+    };
+    let still_read = finished(vec![TableStep::Reads(b'f')]);
+    names_wherever_bytes_are_kept(requirement, &still_read, &file);
+    let used_again = finished(vec![
+        on_pipes(PipeCall::MakePipe, &[60_000], 1),
+        TableStep::Reads(b'f'),
+    ]);
+    let room_for_one = Limits {
+        most_program_buffer_bytes: 1 << 16,
+        ..Limits::default()
+    };
+    assert_ends_as_a_fault(requirement, &used_again, &file, &room_for_one);
+
+    let mut past_what_was_asked = vec![on_pipes(PipeCall::MakePipe, &[9_000], 0)];
+    past_what_was_asked.extend(a_piece_written(0, b'f'));
+    past_what_was_asked.push(finds_behind_the_pointer(b"f\0"));
+    assert_ends_as_a_fault(requirement, &past_what_was_asked, &file, &Limits::default());
+}
+
+struct PackedText {
+    packed: Vec<u8>,
+    window: Option<u64>,
+    open: StreamCall,
+    decode: StreamCall,
+    close: StreamCall,
+    ended: u64,
+    answers_when_closed: u64,
+}
+
+const NO_NUMBER: u64 = 0xffff_ffff;
+const NO_WRAPPING: u64 = 0xffff_fff1;
+const ANY_WRAPPING: u64 = 47;
+const DECODED_LINE: &[u8] = b"a line of what the streams hold, one of many\n";
+
+fn deflated(text: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(text).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn deflated_as_zlib(text: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(text).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn packed_with_lzma(text: &[u8]) -> Vec<u8> {
+    let mut options = lzma_rust2::LzmaOptions::with_preset(6);
+    options.dict_size = 1 << 16;
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, true).unwrap();
+    writer.write_all(text).unwrap();
+    let mut packed = vec![writer.props()];
+    packed.extend((1u32 << 30).to_le_bytes());
+    packed.extend([0xff; 8]);
+    packed.extend(writer.finish().unwrap());
+    packed
+}
+
+fn packed_texts(text: &[u8]) -> Vec<PackedText> {
+    let inflated = |packed, window| PackedText {
+        packed,
+        window: Some(window),
+        open: StreamCall::OpenInflate,
+        decode: StreamCall::DecodeInflate,
+        close: StreamCall::CloseInflate,
+        ended: 1,
+        answers_when_closed: NO_NUMBER,
+    };
+    vec![
+        inflated(deflated(text), NO_WRAPPING),
+        inflated(deflated_as_zlib(text), ANY_WRAPPING),
+        PackedText {
+            packed: packed_with_lzma(text),
+            window: None,
+            open: StreamCall::OpenLzma,
+            decode: StreamCall::DecodeLzma,
+            close: StreamCall::CloseLzma,
+            ended: 2,
+            answers_when_closed: 0,
+        },
+        PackedText {
+            packed: bzip2_blocks::bzip2_of(&[text]),
+            window: None,
+            open: StreamCall::OpenBzip2,
+            decode: StreamCall::DecodeBzip2,
+            close: StreamCall::CloseBzip2,
+            ended: 4,
+            answers_when_closed: 0,
+        },
+    ]
+}
+
+fn file_ending_in_a_stream(stream: &[u8]) -> (Vec<u8>, u64) {
+    let mut file = file_holding(&[TABLES_MARK, &UNRELATED_TEXT.repeat(60)]);
+    let stream_at = length_of(&file);
+    file.extend([stream, UNRELATED_TEXT].concat());
+    (file, stream_at)
+}
+
+fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap()
+}
+
+fn opened(text: &PackedText, number: u64) -> TableStep {
+    let mut given = vec![0, 1];
+    given.extend(text.window);
+    on_streams(text.open, &given, number)
+}
+
+#[test]
+fn a_signature_program_decodes_deflate_lzma_and_bzip2_data_from_one_pipe_into_another() {
+    let requirement =
+        "A Signature Program Decodes Deflate, LZMA And Bzip2 Data From One Pipe Into Another";
+    let text = DECODED_LINE.repeat(3);
+    let whole = length_of(&text);
+    let (first, rest) = text.split_at(text.len() - 10);
+    for packed in packed_texts(&text) {
+        let (file, stream_at) = file_ending_in_a_stream(&packed.packed);
+        let steps = [
+            on_pipes(PipeCall::MakePipeOverInput, &[stream_at], 0),
+            on_pipes(PipeCall::MakePipe, &[length_of(first)], 1),
+            opened(&packed, 0),
+            on_streams(packed.decode, &[0], 0),
+            points(PipeCall::PointToUnread, 1, length_of(first)),
+            finds_behind_the_pointer(first),
+            on_pipes(PipeCall::BytesWereRead, &[1, length_of(first)], 0),
+            on_streams(packed.decode, &[0], packed.ended),
+            points(PipeCall::PointToUnread, 1, length_of(rest)),
+            finds_behind_the_pointer(rest),
+            on_streams(packed.close, &[0], packed.answers_when_closed),
+        ];
+        names_wherever_bytes_are_kept(requirement, &steps, &file);
+
+        let steps = [
+            on_pipes(PipeCall::MakePipeOverInput, &[stream_at], 0),
+            on_pipes(PipeCall::MakePipe, &[1 << 14], 1),
+            opened(&packed, 0),
+            on_streams(packed.decode, &[0], packed.ended),
+            on_pipes(PipeCall::UnreadBytes, &[1], whole),
+            points(PipeCall::PointToUnread, 1, whole),
+            finds_behind_the_pointer(&text),
+        ];
+        names_wherever_bytes_are_kept(requirement, &steps, &file);
+    }
+    damage_behind_a_flush_is_passed_over(requirement);
+}
+
+fn damage_behind_a_flush_is_passed_over(requirement: &str) {
+    let mut stream = vec![0x07; 3];
+    stream.extend([0, 0, 0, 0xff, 0xff]);
+    stream.extend(deflated(DECODED_LINE));
+    let (file, stream_at) = file_ending_in_a_stream(&stream);
+    let length = length_of(DECODED_LINE);
+    let steps = [
+        on_pipes(PipeCall::MakePipeOverInput, &[stream_at], 0),
+        on_pipes(PipeCall::MakePipe, &[1_000], 1),
+        on_streams(StreamCall::OpenInflate, &[0, 1, NO_WRAPPING], 0),
+        on_streams(StreamCall::DecodeInflate, &[0], 1),
+        on_pipes(PipeCall::UnreadBytes, &[1], length),
+        points(PipeCall::PointToUnread, 1, length),
+        finds_behind_the_pointer(DECODED_LINE),
+    ];
+    names_wherever_bytes_are_kept(requirement, &steps, &file);
+}
+
+fn pipes_and_decoders_count_against_the_programs_buffers(requirement: &str) {
+    for packed in packed_texts(DECODED_LINE) {
+        let (file, stream_at) = file_ending_in_a_stream(&packed.packed);
+        let mut steps = vec![
+            on_pipes(PipeCall::MakePipeOverInput, &[stream_at], 0),
+            on_pipes(PipeCall::MakePipe, &[1_000], 1),
+            opened(&packed, 0),
+            on_streams(packed.decode, &[0], packed.ended),
+        ];
+        let image = image_asking_its_tables(&steps);
+        let image = Image::open(&image).unwrap();
+        let within = |most_program_buffer_bytes| {
+            with_limits(&Limits {
+                most_program_buffer_bytes,
+                ..Limits::default()
+            })
+        };
+        let report = report_under(&image, &file, &within(1 << 14));
+        assert_eq!(limits_of(&report), [Limit::ProgramBuffers], "{requirement}");
+        assert_eq!(
+            names_reported(&Scanned::under(&image, &file, &within(1 << 18))),
+            json!([TABLES_NAME]),
+            "{requirement}: a decoder holds what its data needs, not what a header tells of"
+        );
+        steps.push(on_pipes(PipeCall::MakePipe, &[1 << 18], 2));
+        let image = image_asking_its_tables(&steps);
+        let image = Image::open(&image).unwrap();
+        let report = report_under(&image, &file, &within(1 << 18));
+        assert_eq!(
+            limits_of(&report),
+            [Limit::ProgramBuffers],
+            "{requirement}: a pipe counts with the decoder beside it"
         );
     }
 }
@@ -3092,6 +3404,7 @@ fn limits_program_buffers_bounds_the_buffers_signature_programs_hold_in_one_scan
     );
 
     sets_and_maps_count_against_the_programs_buffers(requirement);
+    pipes_and_decoders_count_against_the_programs_buffers(requirement);
     for (given, accepted) in [("unbounded", false), ("64KiB", true)] {
         let given = GivenSettings {
             settings_file: None,

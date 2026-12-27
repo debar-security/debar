@@ -133,10 +133,23 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A map gives the program a pointer to the value of the key it last found. While that value is held, the pointer reads what the value has become, and what the program writes through it is the value.
 - A run that uses such a pointer once its value is gone (removed from a map of values of any length, replaced by one its room does not hold, or finished with its map) ends there and reports nothing, and so does one that adds to, removes from or asks for a number in a set it has finished while a later set is still held, or uses a map made for a negative length. The program is named in a `not-scanned` finding with `cause` `program-fault`, and a file with no detection is `incomplete`, never `clean`.
 
+## A Signature Program's Pipes Hand On What Was Written To Them, In Order
+
+- A program may open a pipe of a length it chooses, or one over its object from a place it chooses. It asks for room and says how much of it it wrote, asks for what is unread and says how much of it it read, and its result is the same whatever `memory.produced-bytes` holds.
+- A pointer into a pipe reaches the bytes the program asked for and no others. What the program writes through a pointer into the object is seen through that pointer alone: the object is never changed.
+- The bytes of a finished pipe stay readable through the pointers the program has, until the run has no other room under `limits.program-buffers` for what it asks next. A run that uses such a pointer after that ends there and reports nothing, and the program is named in a `not-scanned` finding with `cause` `program-fault`; a file with no detection is `incomplete`, never `clean`.
+
+## A Signature Program Decodes Deflate, LZMA And Bzip2 Data From One Pipe Into Another
+
+- A program decodes a stream in as many calls as it likes, each taking what the one pipe holds and making what the other has room for, and gets the same bytes whatever pieces the stream comes in and whatever `memory.produced-bytes` holds.
+- Deflate data may lie in zlib's wrapping, in gzip's or in none, as the program says or, where it asks for that, as the data shows.
+- Behind damage, deflate data is decoded again from the next place where its packer flushed, without a check of the sums it holds.
+
 ## limits.program-buffers Bounds The Buffers Signature Programs Hold In One Scan
 
 - Each buffer counts against `limits.program-buffers` in whole 4 KiB pages, so many small buffers count as many pages.
 - What a program's sets and maps hold counts against it the same way, before it is held, and what a finished one held is used again by the next.
+- What a program's pipes and decoders hold counts against it the same way, before it is held; a decoder holds what its data has needed so far, whatever size the head of the data tells of.
 - An allocation that would take the scan's buffers past `limits.program-buffers` ends the run, which reports nothing, and `program-buffers` is named among the limits reached; the scan carries on.
 - A buffer longer than `limits.file-size` ends the run the same way, naming `file-size`.
 - A file with no detection on which a run ends so is `incomplete`, never `clean`.

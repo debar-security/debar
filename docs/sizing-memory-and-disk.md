@@ -110,7 +110,7 @@ Everything one scan keeps at once, in memory and spill together, is at most its 
 | (⌊`limits.depth` ÷ 2⌋ + 1) × `limits.file-size` | views, such as a web page's normalised text, one every other level | 9 × 104,857,600 = 943,718,400 |
 | `limits.file-size` | the source of one macro of an Office document, matched by itself | 104,857,600 |
 | `limits.scan-size` again | content a format keeps while it walks an object, such as a PDF's decoded object streams | 419,430,400 |
-| `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate, and their sets and maps | 134,217,728 |
+| `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate, and their sets, maps, pipes and decoders | 134,217,728 |
 | (`limits.depth` + 1) × 1 MiB | how far a decoder may write past a limit before it stops, once per level | 17,825,792 |
 | `limits.decoded-solid-archive-size` | solid archive folders (7z, LZX and Quantum CAB) and the compressed sections of Windows help files, kept decoded while their files are scanned | 2,147,483,648 |
 | **total** | | **4,186,963,968** |
