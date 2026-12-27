@@ -40,7 +40,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 ## Marks Of No ARJ Past The Recorded Count Name Nothing And Hide No ARJ
 
 - A file that holds more of an ARJ's marks by chance than the recorded count of objects, as long recordings do, is `clean` when no header of an ARJ holds behind any of them, whether it is a program, a picture, a recording or other data.
-- An ARJ behind those marks, whole or with a damaged main header, leaves the file `incomplete`, naming `object-found-past-the-recorded-count`, however many marks stand behind it as well. So does an archive of another format behind them.
+- An ARJ behind those marks, whole or with a damaged main header, leaves the file `incomplete`, naming `object-found-past-the-recorded-count`, however many marks stand behind it as well. So does an archive of another format behind them. An ARJ behind as many marks of other formats is named the same way.
 - The search for one stops at `limits.extra-content-work`, which is named.
 
 ## An ARJ File Debar Cannot Decode Is Named

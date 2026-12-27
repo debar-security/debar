@@ -875,6 +875,17 @@ fn marks_of_no_arj_past_the_recorded_count_name_nothing_and_hide_no_arj() {
             }
         }
     }
+    for mark in [
+        &b"MSCF\0\0\0\0 and nothing"[..],
+        b"7z\xbc\xaf'\x1c\0\x04\xff\xff\xff\xff junk",
+    ] {
+        let marks_alone = [&b"GIF89a"[..], &mark.repeat(10)].concat();
+        let seen = fixture.seen(&marks_alone);
+        assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}");
+        let seen = fixture.seen(&[&marks_alone, &whole[..]].concat());
+        assert_eq!(seen.content_named(), [(&what, &cause)], "{REQUIREMENT}");
+        assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+    }
     let hostile = [&b"GIF89a"[..], &marks(30), &marks_close_together(1_000_000)].concat();
     let seen = fixture.seen_with(&hostile, &[], &["--limits.extra-content-work=1ms"]);
     assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
