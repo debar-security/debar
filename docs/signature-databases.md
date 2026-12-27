@@ -14,7 +14,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
 | `.sdb` | extended signatures, which also change how every web page is matched, below |
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |
-| `.cdb` | signatures on the entries of archives and other containers |
+| `.cdb` | signatures on the entries of archives and other containers, and on the attachments of mail, [below](#container-signatures-for-mail) |
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
 | `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
@@ -64,6 +64,38 @@ Two kinds of signature program are accepted and never run, whoever signed them, 
 
 - **A program attached to a file's metadata** runs, in the scanner the format was written for, only with an option that is off by default and that Debar has not. The account names it, with `state` `never runs`.
 - **A program attached to the loading of the databases** detects nothing: all it can do is turn every other signature program off. Debar does not obey it, however many there are, so the others still run. `debar-compiler` and the `debar update` that publishes warn, naming each such program, whatever it asks for, one that asks for nothing to be turned off too, such as `warning: not obeyed: own.cbc`, and the update exits 0. The account names it, with `state` `not obeyed`. If you load one to keep programs from running, turn `matching.programs` off instead: every result then says what did not run.
+
+## Container signatures for mail
+
+A line of a `.cdb` file whose container is `CL_TYPE_MAIL`, `CL_TYPE_MHTML` or `*` is tested on the attachments of a mail message, and what matches is reported on the message. Each field is tested as follows.
+
+| Field | For an attachment |
+| --- | --- |
+| container size | the length of the whole message |
+| name | its file name, below, decoded, with `_` in place of every byte but an ASCII letter, a digit, `.` and `_`: `invoice (1).exe` is `invoice__1_.exe`. A dash and a space are never in it. Each byte of a letter outside ASCII first loses its highest bit, so `é` in UTF-8 is `C_`; but in a percent-encoded name (`filename*=utf-8''…`) each is `_` |
+| compressed size, real size | both the length of the decoded attachment |
+| encrypted | always 0 |
+| position | always 0, for every attachment |
+| CRC-32 | not tested |
+
+The name is the `filename` of the attachment's headers, or else their `name`. Four cases have a fixed name instead, even where a `name` is stated without a `filename`:
+
+- `unknown`: the headers hold a `Content-Disposition`. So an attachment with `Content-Type: application/pdf; name="a.pdf"` and `Content-Disposition: attachment` is `unknown`, not `a.pdf`.
+- `mixedtextportion`: HTML or encoded text shown in the message.
+- `textportion`: a message attached in an encoding, and the encoded text of a message without attachments.
+- `bounce`: a bounced message found in a text.
+
+An attachment that states neither is `attachment`.
+
+A name whose bytes hold 80 in hexadecimal is cut there, since that byte loses its only bit and nothing behind it is read. In UTF-8 this byte is in the Cyrillic `р`, in `À`, in dashes and curved quotation marks, among others: `name="Rechnung – 2024.exe"` is `Rechnung_b`. In `Content-Disposition` such a name also keeps its opening quotation mark, as `_`: `filename="Договор.exe"` is `_P_P_P3P_P2P_Q`. So an expression that starts with `^` or ends with `$` can miss such an attachment. A percent-encoded name is not cut.
+
+The names are held in the memory `memory.container-reading` allows, and only while a loaded signature has a name to test on mail. When that memory runs short the names are left out and the attachments still scanned; the result then says that this limit was reached.
+
+Not tested, since the scanner the format was written for does not test them: the content of a message without parts sent as 7bit or without a stated encoding, a uuencoded block, and a message attached without an encoding. What a message attached without an encoding holds is tested as its own attachments: the container size is the length of the attached message, and what matches is reported on it.
+
+The parts of an attached message that Debar scans as extra content are not tested either. That scanner does not test them in most messages, but in one malformed kind of message it does: there a container signature on such a part matches in that scanner and not in Debar. The part itself is still scanned with every other signature.
+
+A line for `CL_TYPE_MAIL` or `CL_TYPE_MHTML` that asks for an encrypted attachment, a position other than 0, or a compressed and a real size that cannot be equal can match nothing. It does not fail the compile, as it does not there: the account counts it under `never_reports` and lists its line.
 
 ## A database signed with an expired certificate
 
@@ -115,6 +147,10 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
 | `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
 | `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
+| `executable-parite-check`, `executable-kriz-check`, `executable-magistr-check`, `executable-polipos-check` | does not look for the marks of that file infector in Windows executables | nothing: only the line at the compile |
+| `other-riff` | does not check the headers of animated cursors | nothing: only the line at the compile |
+
+One alert Debar makes by itself has no switch, as in the scanner the format was written for: `Heuristics.BoundsCheck`, for a yC-packed executable whose unpacking would read past the last position a file can have. It is potentially unwanted, and is made whatever the lines above turn off, but for `unpack-yc`, without which such an executable is not unpacked at all.
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
@@ -142,7 +178,7 @@ An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the has
 
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, an archive entry signature with an encryption flag above 2, or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, a container signature for mail that no attachment can match, an archive entry signature with an encryption flag above 2, or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`), and `lines_not_compiled` lists the lines of a file that never report. A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

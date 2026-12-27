@@ -7,6 +7,9 @@
 )]
 
 #[allow(dead_code)]
+#[path = "builders/marked_executables.rs"]
+mod marked_executables;
+#[allow(dead_code)]
 #[path = "builders/yc_packed.rs"]
 mod yc_packed;
 
@@ -22,7 +25,10 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     release_binaries, run, scratch_directory, write_file,
 };
-use yc_packed::{MARKER, behind_an_empty_section, every_case, no_operations};
+use marked_executables::with_a_packing_section_placed_at;
+use yc_packed::{
+    Form, MARKER, behind_an_empty_section, every_case, first_decryptor, no_operations,
+};
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
@@ -368,6 +374,10 @@ fn a_yc_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_al
         "199 bytes after the entry point, which the reference scanner stops before",
         &short_after_the_entry,
     ));
+    let stub = yc_packed::stub(Form::One, 0xb97, &first_decryptor(), 0x40_218c);
+    let starting_at_four_gibibytes =
+        with_a_packing_section_placed_at(0_u32.wrapping_sub(0xc6), 0, &stub).bytes();
+    damaged.push(("a layer starting at 4 GiB", &starting_at_four_gibibytes));
     for (case, contents) in damaged {
         let found = objects(&directory, &compiled.image, contents, &[]);
         assert_eq!(

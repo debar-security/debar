@@ -32,6 +32,9 @@ use xtask::lint_tables::{
 };
 use xtask::published_crash_inputs::no_crash_inputs_published;
 use xtask::reference_mentions::mentions;
+use xtask::reference_pages::{
+    DOCUMENTED_COMMANDS, ProgramOutput, REFERENCE_DIRECTORY, RESULT_LINE_SCHEMA, reference_pages,
+};
 use xtask::release_archive::{JOBS_OPTION, RELEASE_ARCHIVE_DIRECTORY, build_release_archive};
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
 use xtask::semantic_version::{
@@ -92,9 +95,10 @@ enum Check {
     WorkflowAdvisories,
     FuzzTargets,
     SemanticVersion,
+    ReferencePages,
 }
 
-const EVERY_CHANGE: [Check; 14] = [
+const EVERY_CHANGE: [Check; 15] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
@@ -109,9 +113,10 @@ const EVERY_CHANGE: [Check; 14] = [
     Check::WorkflowAdvisories,
     Check::FuzzTargets,
     Check::SemanticVersion,
+    Check::ReferencePages,
 ];
 
-const EVERY_CHANGE_BUT_TESTS: [Check; 13] = [
+const EVERY_CHANGE_BUT_TESTS: [Check; 14] = [
     Check::Format,
     Check::Lints,
     Check::Dependencies,
@@ -125,6 +130,7 @@ const EVERY_CHANGE_BUT_TESTS: [Check; 13] = [
     Check::WorkflowAdvisories,
     Check::FuzzTargets,
     Check::SemanticVersion,
+    Check::ReferencePages,
 ];
 
 const WITHOUT_TESTS: &str = "--without-tests";
@@ -166,6 +172,7 @@ impl Check {
             Self::WorkflowAdvisories => "workflow-advisories",
             Self::FuzzTargets => "fuzz-targets",
             Self::SemanticVersion => "semantic-version",
+            Self::ReferencePages => "reference-pages",
         }
     }
 
@@ -221,6 +228,7 @@ impl Check {
             Self::Workflows => check_workflows_offline(root),
             Self::WorkflowAdvisories => check_workflow_advisories(root, false),
             Self::SemanticVersion => check_semantic_version(root),
+            Self::ReferencePages => check_reference_pages(root),
             Self::FuzzTargets => {
                 let checked = check_lint_tables_of_the_fuzz_tree(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
@@ -330,6 +338,7 @@ fn main() -> ExitCode {
         [task, option, jobs] if task == RELEASE_ARCHIVE && option == JOBS_OPTION => {
             write_release_archive(&root, Some(jobs.parse().map_err(|_| usage())?))
         }
+        [task] if task == "docs" => write_reference_pages(&root),
         [task] => match EVERY_CHANGE.iter().find(|check| check.name() == task) {
             Some(check) => check.run(&root),
             None => Err(usage()),
@@ -364,7 +373,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT [{BUILT_BEFORE}]  run one share of the tests, each share taking as long by {TEST_SECONDS}; {BUILT_BEFORE} runs what the next two built, here or on another machine, and builds nothing\n  tests {THE_OTHER_TESTS}  build and run the tests build-tests leaves out\n  build-tests    build the test programs of acceptance, and of the crates that must be built with it, into {BUILT_TESTS}\n  build-programs  build the release programs the tests start into {PACKED_PROGRAMS}\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS [{SHARD_OPTION} NUMBER/COUNT]]  run every fuzz target, or one share of them, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT [{BUILT_BEFORE}]  run one share of the tests, each share taking as long by {TEST_SECONDS}; {BUILT_BEFORE} runs what the next two built, here or on another machine, and builds nothing\n  tests {THE_OTHER_TESTS}  build and run the tests build-tests leaves out\n  build-tests    build the test programs of acceptance, and of the crates that must be built with it, into {BUILT_TESTS}\n  build-programs  build the release programs the tests start into {PACKED_PROGRAMS}\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS [{SHARD_OPTION} NUMBER/COUNT]]  run every fuzz target, or one share of them, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  docs           regenerate the reference pages under docs/reference from the debar program\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -657,9 +666,6 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
             "{FUZZ_DIRECTORY}/Cargo.lock is out of date: {reason}"
         ))
     })?;
-    eprintln!("==> build every fuzz target");
-    run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
-    fuzz_sources_are_unchanged_since(root, &checked)?;
     let listing = command_output(&fuzz, "cargo", &[&toolchain, "fuzz", "list"])?;
     let targets: Vec<&str> = listing
         .lines()
@@ -675,7 +681,23 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
         corpus_directory: &corpus_directory,
         seconds,
     };
-    let own = shard.map_or_else(|| targets.clone(), |shard| run.part_of(&targets, shard));
+    let own = if let Some(shard) = shard {
+        let own = run.part_of(&targets, shard);
+        eprintln!("==> build the fuzz targets of this share");
+        let broken = run.not_built(&own);
+        if !broken.is_empty() {
+            return Err(Failure(format!(
+                "fuzz targets that do not compile: {}",
+                broken.join(", ")
+            )));
+        }
+        own
+    } else {
+        eprintln!("==> build every fuzz target");
+        run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
+        targets
+    };
+    fuzz_sources_are_unchanged_since(root, &checked)?;
     let failed = run.failures(&own, std::thread::available_parallelism()?);
     if failed.is_empty() {
         Ok(())
@@ -1319,6 +1341,129 @@ fn repository_root() -> Result<PathBuf, Failure> {
         Err(Failure(format!(
             "{} holds no {XTASK_MANIFEST}, so it is not the Debar repository; run cargo xtask from inside it, not from a nested repository",
             root.display()
+        )))
+    }
+}
+
+const RELEASE_DEBAR: &str = "target/release/debar";
+
+fn debar_output(root: &Path, arguments: &[&str]) -> Result<String, Failure> {
+    let output = Command::new(root.join(RELEASE_DEBAR))
+        .args(arguments)
+        .env_clear()
+        .current_dir(root)
+        .output()
+        .map_err(|error| Failure(format!("cannot run {RELEASE_DEBAR}: {error}")))?;
+    if !output.status.success() {
+        return Err(Failure(format!(
+            "`debar {}` failed: {}\n{}",
+            arguments.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    String::from_utf8(output.stdout).map_err(|_| {
+        Failure(format!(
+            "`debar {}` printed text that is not UTF-8",
+            arguments.join(" ")
+        ))
+    })
+}
+
+fn generated_reference_pages(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
+    run_command(
+        root,
+        "cargo",
+        &["build", "--release", "--locked", "--bin", "debar"],
+    )?;
+    let mut command_help = BTreeMap::new();
+    for command in DOCUMENTED_COMMANDS {
+        command_help.insert(
+            command.to_owned(),
+            debar_output(root, &[command, "--help"])?,
+        );
+    }
+    let program = ProgramOutput {
+        settings_described: serde_json::from_str(&debar_output(
+            root,
+            &["settings", "--describe", "--format", "json"],
+        )?)?,
+        exit_codes: serde_json::from_str(&debar_output(
+            root,
+            &["exit-codes", "--format", "json"],
+        )?)?,
+        command_help,
+        result_line_schema: serde_json::from_str(&read_text(root, RESULT_LINE_SCHEMA)?)?,
+    };
+    Ok(reference_pages(&program)?)
+}
+
+fn committed_reference_pages(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
+    let mut pages = BTreeMap::new();
+    let mut directories = vec![root.join(REFERENCE_DIRECTORY)];
+    while let Some(directory) = directories.pop() {
+        if !directory.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|_| Failure(format!("{} is outside the repository", path.display())))?
+                    .to_string_lossy()
+                    .into_owned();
+                pages.insert(relative, std::fs::read_to_string(&path)?);
+            }
+        }
+    }
+    Ok(pages)
+}
+
+fn write_reference_pages(root: &Path) -> Result<(), Failure> {
+    let generated = generated_reference_pages(root)?;
+    for stale in committed_reference_pages(root)?
+        .keys()
+        .filter(|path| !generated.contains_key(*path))
+    {
+        std::fs::remove_file(root.join(stale))?;
+        eprintln!("removed {stale}");
+    }
+    for (path, page) in &generated {
+        let target = root.join(path);
+        if let Some(directory) = target.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        if std::fs::read_to_string(&target).ok().as_deref() != Some(page.as_str()) {
+            std::fs::write(&target, page)?;
+            eprintln!("wrote {path}");
+        }
+    }
+    Ok(())
+}
+
+fn check_reference_pages(root: &Path) -> Result<(), Failure> {
+    let generated = generated_reference_pages(root)?;
+    let committed = committed_reference_pages(root)?;
+    let mut differing: Vec<String> = generated
+        .iter()
+        .filter(|(path, page)| committed.get(*path) != Some(*page))
+        .map(|(path, _)| path.clone())
+        .collect();
+    differing.extend(
+        committed
+            .keys()
+            .filter(|path| !generated.contains_key(*path))
+            .cloned(),
+    );
+    if differing.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure(format!(
+            "the reference pages differ from what the debar program says; run `cargo xtask docs` and commit the result: {}",
+            differing.join(", ")
         )))
     }
 }

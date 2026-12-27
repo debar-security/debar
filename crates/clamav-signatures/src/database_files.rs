@@ -8,7 +8,7 @@ use debar_clamav_update_rules::{
 };
 use debar_image::{
     BuildError, Category, ContainerSignature, DatabaseRecord, EngineFeature, HashEntryId,
-    HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome,
+    HashPurpose, HashSignature, HashedSize, HookObjects, IconGroups, ImageBuilder, LogicalOutcome,
     LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
@@ -1623,15 +1623,23 @@ impl<'i> Loader<'i> {
             .or_insert_with(|| DatabaseProofSteps::for_one_database(self.proof_bounds));
         let proven_inert =
             program_inertness::proven_inert(parsed, self.proof_bounds, database_steps);
-        let (body, readiness, loaded) = if proven_inert {
+        let whether_it_ends_matters = parsed.kind.hook_objects() != HookObjects::None;
+        let (body, readiness, loaded) = if proven_inert && !whether_it_ends_matters {
             (None, ProgramReadiness::Inert, LoadedProgram::Compiled)
         } else {
             match program_lowering::lower(parsed, triggered) {
                 Lowering::Runnable(body) => (
                     Some(body),
-                    ProgramReadiness::Runnable,
+                    if proven_inert {
+                        ProgramReadiness::Inert
+                    } else {
+                        ProgramReadiness::Runnable
+                    },
                     LoadedProgram::Compiled,
                 ),
+                Lowering::NotYetRunnable(_) if proven_inert => {
+                    (None, ProgramReadiness::Inert, LoadedProgram::Compiled)
+                }
                 Lowering::NotYetRunnable(needs) => (
                     None,
                     ProgramReadiness::NotYetRunnable(needs.clone()),
