@@ -2,8 +2,7 @@ use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use debar::Outcome;
-use debar::for_the_debar_program::RESULTS_UNWRITABLE;
-use serde_json::{Value, json};
+use debar::for_the_debar_program::{RESULTS_UNWRITABLE, exit_codes_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanEnd {
@@ -276,20 +275,9 @@ impl Command {
 
 #[must_use]
 pub fn every_commands_exit_codes_json() -> String {
-    let commands: Vec<Value> = Command::EVERY
-        .iter()
-        .map(|command| {
-            let codes: Vec<Value> = command
-                .exit_codes()
-                .into_iter()
-                .map(|(code, meaning)| json!({ "code": code, "meaning": meaning }))
-                .collect();
-            json!({ "command": format!("debar {}", command.name()), "exit_codes": codes })
-        })
-        .collect();
-    let mut document = json!({ "commands": commands }).to_string();
-    document.push('\n');
-    document
+    exit_codes_json(
+        &Command::EVERY.map(|command| (format!("debar {}", command.name()), command.exit_codes())),
+    )
 }
 
 #[must_use]

@@ -299,7 +299,6 @@ name = "debar-command-line"
 version = "0.0.0"
 dependencies = [
  "debar",
- "serde_json",
 ]
 
 [[package]]
