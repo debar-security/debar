@@ -1055,7 +1055,11 @@ fn resources_inside_one_another(
                 &length.to_le_bytes(),
             )?;
         }
-        put(&mut nested, at.saturating_add(headers + 6), &utf16("F"))?;
+        put(
+            &mut nested,
+            at.saturating_add(headers).saturating_add(6),
+            &utf16("F"),
+        )?;
         pointed_at.push((at, left));
     }
     let listing = |start: usize| -> Outcome<Vec<u8>> {

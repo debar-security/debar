@@ -611,6 +611,58 @@ fn running_out_of_work_while_reading_icons_is_reported_and_no_icon_is_kept() -> 
     Ok(())
 }
 
+#[test]
+fn an_icon_is_charged_for_its_pixels_its_windows_and_its_colours() -> Outcome {
+    const INSTRUCTIONS_A_UNIT: u64 = 35;
+    let units_for = |side: u32, colours: u32| -> Outcome<u64> {
+        let rows = (0..side)
+            .map(|y| {
+                (0..side)
+                    .flat_map(|x| {
+                        let pixel = y.saturating_mul(side).saturating_add(x);
+                        let [_, _, _, shade] =
+                            pixel.checked_rem(colours).unwrap_or(0).to_be_bytes();
+                        [shade, 0, 0xFF]
+                    })
+                    .collect()
+            })
+            .collect();
+        let bitmap = Bitmap {
+            width: side,
+            height: side,
+            depth: 24,
+            palette: Vec::new(),
+            rows,
+        }
+        .bytes();
+        let program = icons_program(vec![(1, vec![1])], vec![(1, bitmap)])?;
+        let work = WorkMeter::unlimited();
+        let measured = executable_icons(
+            &program.as_slice(),
+            &work,
+            DEFAULT_ICON_GROUP_ENTRIES,
+            &BoundedMemory::default(),
+        )?;
+        assert!(!measured.icons.is_empty(), "{side} pixels a side");
+        Ok(work.spent())
+    };
+    for (side, colours, instructions) in [
+        (16, 1, 700_000),
+        (24, 1, 2_000_000),
+        (32, 1, 4_800_000),
+        (256, 1, 10_000_000),
+        (16, 256, 32_000_000),
+    ] {
+        let units = units_for(side, colours)?;
+        let per_unit: u64 = instructions / units;
+        assert!(
+            (INSTRUCTIONS_A_UNIT / 2..=INSTRUCTIONS_A_UNIT * 2).contains(&per_unit),
+            "{units} units for {colours} colours at {side} pixels a side"
+        );
+    }
+    Ok(())
+}
+
 fn first_name_in_two_languages(second_language_group: Vec<u8>) -> Outcome<Vec<u8>> {
     let tree = Directory::of(vec![
         Entry::Directory(

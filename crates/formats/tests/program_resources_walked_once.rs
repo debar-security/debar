@@ -13,7 +13,7 @@ use std::error::Error;
 
 use debar_formats::{
     BoundedMemory, Fact, INSTALLER_PAYLOADS, Limit, ModuleOutput, Reached,
-    RoomForVersionInformation, Settlement, Unsupported, executable_icons, executable_layout,
+    RoomForVersionInformation, Unsupported, executable_icons, executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{VersionInformationNeed, WorkMeter};

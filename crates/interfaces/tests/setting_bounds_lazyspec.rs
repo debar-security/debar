@@ -5340,7 +5340,7 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
 }
 
 const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
-const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
+const ONE_COLOURS_MEASURING_UNITS: u64 = 1_772;
 
 fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &str) {
     let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)

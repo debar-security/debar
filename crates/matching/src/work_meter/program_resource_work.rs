@@ -10,18 +10,38 @@ const INSTRUCTIONS_FOR_AN_ENTRY_WALKED: u64 = 18;
 const INSTRUCTIONS_FOR_A_PLACE_LOOKED_UP: u64 = 60;
 const INSTRUCTIONS_FOR_A_PLACE_MARKED: u64 = 110;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_A_KEY: u64 = 4;
+const INSTRUCTIONS_FOR_AN_ICON_PIXEL_DECODED: u64 = 80;
+const INSTRUCTIONS_FOR_AN_ICON_PIXEL_MEASURED: u64 = 1_000;
+const INSTRUCTIONS_FOR_AN_ICON_PIXEL_IN_A_WINDOW: u64 = 44;
+const INSTRUCTIONS_FOR_A_COLOUR_WEIGHED: u64 = 62_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramResourceWork {
-    Read { bytes: u64 },
-    PagesLookedAt { pages: usize },
+    Read {
+        bytes: u64,
+    },
+    PagesLookedAt {
+        pages: usize,
+    },
     ReadPastThePagesKept,
     AddressLookedUp,
     EntriesLookedFor,
-    EntriesWalked { entries: usize },
+    EntriesWalked {
+        entries: usize,
+    },
     PlaceLookedUp,
     PlaceMarked,
-    KeyRead { characters: usize },
+    KeyRead {
+        characters: usize,
+    },
+    IconDecoded {
+        pixels: usize,
+    },
+    IconMeasured {
+        pixels: usize,
+        pixels_in_windows: usize,
+    },
+    ColourWeighed,
 }
 
 impl ProgramResourceWork {
@@ -50,6 +70,19 @@ impl ProgramResourceWork {
             Self::KeyRead { characters } => {
                 as_count(characters).saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_A_KEY)
             }
+            Self::IconDecoded { pixels } => {
+                as_count(pixels).saturating_mul(INSTRUCTIONS_FOR_AN_ICON_PIXEL_DECODED)
+            }
+            Self::IconMeasured {
+                pixels,
+                pixels_in_windows,
+            } => as_count(pixels)
+                .saturating_mul(INSTRUCTIONS_FOR_AN_ICON_PIXEL_MEASURED)
+                .saturating_add(
+                    as_count(pixels_in_windows)
+                        .saturating_mul(INSTRUCTIONS_FOR_AN_ICON_PIXEL_IN_A_WINDOW),
+                ),
+            Self::ColourWeighed => INSTRUCTIONS_FOR_A_COLOUR_WEIGHED,
         }
     }
 }
@@ -70,6 +103,16 @@ mod tests {
             ProgramResourceWork::PlaceLookedUp,
             ProgramResourceWork::PlaceMarked,
             ProgramResourceWork::KeyRead { characters: 1 },
+            ProgramResourceWork::IconDecoded { pixels: 1 },
+            ProgramResourceWork::IconMeasured {
+                pixels: 1,
+                pixels_in_windows: 0,
+            },
+            ProgramResourceWork::IconMeasured {
+                pixels: 0,
+                pixels_in_windows: 1,
+            },
+            ProgramResourceWork::ColourWeighed,
         ] {
             assert!(step.parts() > 0, "{step:?}");
         }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use debar_image::ICON_METRIC_POINTS;
-use debar_matching::{ByteWork, IconSpread, MeasuredIcon, MeasuredPoint, WorkMeter};
+use debar_matching::{IconSpread, MeasuredIcon, MeasuredPoint, ProgramResourceWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::executable_layout::windows_executable_icons::distance_from_gray::{
@@ -17,9 +17,6 @@ const COLOURED_SHARE_ABOVE: u32 = 5;
 const EDGE_RANGE: u32 = 255;
 const BLACK_AND_WHITE_EDGE_PICKS: usize = ICON_METRIC_POINTS * 2;
 const NO_SUM_YET_LOWEST: u32 = u32::MAX;
-const DISTANCE_COST_BYTES: u64 = 161_792;
-const WINDOW_ITEM_COST_BYTES: u64 = 13;
-const GRIDS: u64 = 3;
 
 #[derive(Clone, Copy)]
 struct Pixel {
@@ -86,7 +83,10 @@ pub fn measured(
 ) -> Result<MeasuredIcon, InputError> {
     let side = icon.side;
     let window = side / 4;
-    work.charge_bytes_within_the_budget(ByteWork::Decoded, metric_pass_cost_bytes(side, window))?;
+    work.charge_program_resources_within_the_budget(ProgramResourceWork::IconMeasured {
+        pixels: icon.pixels.len(),
+        pixels_in_windows: pixels_in_windows(side, window),
+    })?;
     let pixels: Vec<Pixel> = icon.pixels.iter().copied().map(Pixel::of).collect();
     let saturation_weights: Vec<u32> = pixels
         .iter()
@@ -238,7 +238,9 @@ fn distances_of(
         let distance = match distances.entry((colour, rounding)) {
             Entry::Occupied(known) => *known.get(),
             Entry::Vacant(unknown) => {
-                work.charge_bytes_within_the_budget(ByteWork::Decoded, DISTANCE_COST_BYTES)?;
+                work.charge_program_resources_within_the_budget(
+                    ProgramResourceWork::ColourWeighed,
+                )?;
                 let [_, red, green, blue] = colour.to_be_bytes();
                 *unknown.insert(distance_from_gray(red, green, blue, rounding))
             }
@@ -406,15 +408,10 @@ fn later_three(picks: &[Pick]) -> [Pick; ICON_METRIC_POINTS] {
     })
 }
 
-fn metric_pass_cost_bytes(side: usize, window: usize) -> u64 {
-    let candidates = side
-        .saturating_sub(window)
-        .saturating_mul(side.saturating_sub(window).saturating_sub(1));
-    let items =
-        u64::try_from(candidates.saturating_mul(window.saturating_mul(window))).unwrap_or(u64::MAX);
-    items
-        .saturating_mul(GRIDS)
-        .saturating_mul(WINDOW_ITEM_COST_BYTES)
+fn pixels_in_windows(side: usize, window: usize) -> usize {
+    side.saturating_sub(window)
+        .saturating_mul(side.saturating_sub(window).saturating_sub(1))
+        .saturating_mul(window.saturating_mul(window))
 }
 
 const fn index_of(side: usize, x: usize, y: usize) -> usize {
