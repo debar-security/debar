@@ -123,10 +123,12 @@ mod tests {
             Some(times.waits[0].clone())
         );
         assert_eq!(times.waiting_for("http://other/", NOW), None);
-        assert_eq!(
-            times.waiting_for("http://mirror/", Duration::from_secs(1_086_400)),
-            None
-        );
+        for from_its_time_on in [1_086_400, 1_086_401] {
+            assert_eq!(
+                times.waiting_for("http://mirror/", Duration::from_secs(from_its_time_on)),
+                None
+            );
+        }
     }
 
     #[test]
