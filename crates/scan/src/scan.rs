@@ -5644,7 +5644,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if tested? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        let mut opened_beside_what_is_left = OpenedStretches::default();
+        let mut opened = opened;
         let (bytes, its_end) = match check {
+            Ok(HeaderCheck::HoldsFewerBytesThanItsHeader { length }) => {
+                opened = &mut opened_beside_what_is_left;
+                checked_extent(from, length)
+            }
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => (from, ItsEnd::NotStated),
             Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) => {
                 return Ok(Flow::Continue);
@@ -6038,6 +6044,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 HeaderCheck::NotNeeded
                 | HeaderCheck::HoldsToTheEnd
                 | HeaderCheck::Holds { .. }
+                | HeaderCheck::HoldsFewerBytesThanItsHeader { .. }
                 | HeaderCheck::LeavesOut(_),
             ) => modules.refined_kind(marked, &bytes, &mut each_entry),
         };

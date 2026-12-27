@@ -214,6 +214,10 @@ impl<'c, 'o> Tables<'c, 'o> {
         self.data_reserve
     }
 
+    fn declares_room_for_its_header(&self) -> bool {
+        usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
+    }
+
     fn declares_bytes_worth_scanning(&self) -> bool {
         u64::from(self.declared_length) > LARGEST_OBJECT_LEFT_UNSCANNED
     }
@@ -338,6 +342,7 @@ pub fn catalogue(
 
 pub enum HeaderAndTables {
     Whole { declared_length: u32 },
+    WholeButDeclaredTooShortForItsHeader { declared_length: u32 },
     WholeWithoutALengthOfItsOwn,
     Damaged,
     NoneOfACabinet,
@@ -349,8 +354,12 @@ pub fn header_and_tables(cabinet: &Object<'_>) -> Result<HeaderAndTables, InputE
     {
         return Ok(if tables.declared_length == 0 {
             HeaderAndTables::WholeWithoutALengthOfItsOwn
-        } else if tables.declares_bytes_worth_scanning() {
+        } else if tables.declares_room_for_its_header() {
             HeaderAndTables::Whole {
+                declared_length: tables.declared_length,
+            }
+        } else if tables.declares_bytes_worth_scanning() {
+            HeaderAndTables::WholeButDeclaredTooShortForItsHeader {
                 declared_length: tables.declared_length,
             }
         } else {

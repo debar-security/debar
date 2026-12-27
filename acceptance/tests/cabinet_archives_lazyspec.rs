@@ -376,6 +376,8 @@ Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
     );
 }
 
+const ONE_PAGE_DOCUMENT: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n";
+
 #[test]
 fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_reads() {
     const REQUIREMENT: &str =
@@ -411,7 +413,7 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
             length_without_room_for_the_header,
         );
         let declared = too_short[..length_without_room_for_the_header].to_vec();
-        let host = [stub(4096), too_short, stub(3000)].concat();
+        let host = [stub(4096), too_short.clone(), stub(3000)].concat();
         let its_case = format!(
             "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
         );
@@ -429,11 +431,23 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
             assert_eq!(cabinet["type"], "CL_TYPE_MSCAB", "{its_case}");
             assert_eq!(children_of(&found, cabinet).len(), 0, "{its_case}");
         }
+        let native = native_scan(&directory, &compiled.image, &host, &[]).unwrap();
+        assert_eq!(native.verdict, "incomplete", "{its_case}");
         assert!(
-            found
+            native
+                .named
                 .iter()
-                .any(|object| limits_of(object).contains("damaged-structure")),
-            "{its_case}"
+                .any(|named| named == "damaged-structure"),
+            "{its_case}: {:?}",
+            native.named
+        );
+
+        let behind_a_document = [ONE_PAGE_DOCUMENT, &too_short].concat();
+        let native = native_scan(&directory, &compiled.image, &behind_a_document, &[]).unwrap();
+        assert_eq!(
+            native.verdict, "detected",
+            "{its_case}, behind the end of a document: {:?}",
+            native.named
         );
     }
 
