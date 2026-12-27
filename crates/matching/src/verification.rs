@@ -898,7 +898,7 @@ fn context_holds(
         Side::After => position >= bytes.object_length,
     };
     if at_edge {
-        return Ok(test.satisfied_at_object_edge);
+        return Ok(test.satisfied_at_object_edge());
     }
     let mut seen = false;
     for sets in test.sequences() {
@@ -914,7 +914,7 @@ fn context_holds(
             bytes.slice(first, length).or_else(|| {
                 let left = bytes.object_length.checked_sub(first)?;
                 let left = usize::try_from(left).ok().filter(|left| *left < length)?;
-                test.seen_where_the_object_ends_inside_it
+                test.seen_where_the_object_ends_inside_it()
                     .then(|| bytes.slice(first, left))?
             })
         });
@@ -935,5 +935,5 @@ fn context_holds(
             seen = true;
         }
     }
-    Ok(seen != test.negated)
+    Ok(seen != test.negated())
 }

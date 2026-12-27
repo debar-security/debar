@@ -684,6 +684,10 @@ impl ProgramHeader {
     }
 }
 
+const CONTEXT_NEGATED: u8 = 1;
+const CONTEXT_SATISFIED_AT_OBJECT_EDGE: u8 = 1 << 1;
+const CONTEXT_SEEN_WHERE_THE_OBJECT_ENDS_INSIDE_IT: u8 = 1 << 2;
+
 const HAS_BEFORE: u32 = 1;
 const HAS_AFTER: u32 = 2;
 const HAS_GAP_MOST: u32 = 4;
@@ -854,9 +858,21 @@ fn encode_count(bytes: &mut Vec<u8>, count: usize) -> Result<(), PatternNotCompi
 }
 
 fn encode_context(bytes: &mut Vec<u8>, test: &ContextTest) -> Result<(), PatternNotCompiled> {
-    bytes.push(u8::from(test.negated));
-    bytes.push(u8::from(test.satisfied_at_object_edge));
-    bytes.push(u8::from(test.seen_where_the_object_ends_inside_it));
+    bytes.push(
+        [
+            (test.negated, CONTEXT_NEGATED),
+            (
+                test.satisfied_at_object_edge,
+                CONTEXT_SATISFIED_AT_OBJECT_EDGE,
+            ),
+            (
+                test.seen_where_the_object_ends_inside_it,
+                CONTEXT_SEEN_WHERE_THE_OBJECT_ENDS_INSIDE_IT,
+            ),
+        ]
+        .into_iter()
+        .fold(0, |rules, (held, rule)| rules | if held { rule } else { 0 }),
+    );
     encode_count(bytes, test.sequences.len())?;
     for sequence in &test.sequences {
         encode_count(bytes, sequence.len())?;
@@ -1003,14 +1019,27 @@ impl<'m> Runs<'m> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ContextView<'m> {
-    pub negated: bool,
-    pub satisfied_at_object_edge: bool,
-    pub seen_where_the_object_ends_inside_it: bool,
+    rules: u8,
     sequence_count: u16,
     bytes: &'m [u8],
 }
 
 impl<'m> ContextView<'m> {
+    #[must_use]
+    pub const fn negated(&self) -> bool {
+        self.rules & CONTEXT_NEGATED != 0
+    }
+
+    #[must_use]
+    pub const fn satisfied_at_object_edge(&self) -> bool {
+        self.rules & CONTEXT_SATISFIED_AT_OBJECT_EDGE != 0
+    }
+
+    #[must_use]
+    pub const fn seen_where_the_object_ends_inside_it(&self) -> bool {
+        self.rules & CONTEXT_SEEN_WHERE_THE_OBJECT_ENDS_INSIDE_IT != 0
+    }
+
     pub fn sequences(&self) -> impl Iterator<Item = Result<&'m [u8], ProgramMalformed>> + 'm {
         let mut rest = self.bytes;
         (0..self.sequence_count).map(move |_| {
@@ -1132,7 +1161,7 @@ fn read_u32(bytes: &[u8]) -> Result<(u32, &[u8]), ProgramMalformed> {
 }
 
 fn read_context(bytes: &[u8]) -> Result<(ContextView<'_>, &[u8]), ProgramMalformed> {
-    let (&[negated, edge, cut], rest) = bytes.split_first_chunk::<3>().ok_or(ProgramMalformed)?;
+    let (&rules, rest) = bytes.split_first().ok_or(ProgramMalformed)?;
     let (sequence_count, after_count) = read_u16(rest)?;
     let mut cursor = after_count;
     for _ in 0..sequence_count {
@@ -1148,9 +1177,7 @@ fn read_context(bytes: &[u8]) -> Result<(ContextView<'_>, &[u8]), ProgramMalform
         .ok_or(ProgramMalformed)?;
     Ok((
         ContextView {
-            negated: negated != 0,
-            satisfied_at_object_edge: edge != 0,
-            seen_where_the_object_ends_inside_it: cut != 0,
+            rules,
             sequence_count,
             bytes: after_count.get(..consumed).ok_or(ProgramMalformed)?,
         },
@@ -1185,6 +1212,18 @@ fn read_runs(bytes: &[u8]) -> Result<(Runs<'_>, &[u8]), ProgramMalformed> {
     ))
 }
 
+#[cold]
+#[inline(never)]
+fn read_context_step(tag: u8, rest: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
+    let placed = match tag {
+        TAG_PRECEDED_BY => StepView::PrecededBy,
+        TAG_FOLLOWED_BY => StepView::FollowedBy,
+        _ => return Err(ProgramMalformed),
+    };
+    let (test, rest) = read_context(rest)?;
+    Ok((placed(test), rest))
+}
+
 fn read_step(bytes: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
     let (tag, rest) = bytes.split_first().ok_or(ProgramMalformed)?;
     match *tag {
@@ -1215,14 +1254,6 @@ fn read_step(bytes: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
             let (excluded, rest) = read_runs(rest)?;
             Ok((StepView::NoneOf { width, excluded }, rest))
         }
-        TAG_PRECEDED_BY => {
-            let (test, rest) = read_context(rest)?;
-            Ok((StepView::PrecededBy(test), rest))
-        }
-        TAG_FOLLOWED_BY => {
-            let (test, rest) = read_context(rest)?;
-            Ok((StepView::FollowedBy(test), rest))
-        }
         TAG_BYTE_BEHIND | TAG_BYTE_AHEAD => {
             let ([value, mask], rest) = rest.split_first_chunk::<2>().ok_or(ProgramMalformed)?;
             let (nearest, rest) = read_u32(rest)?;
@@ -1244,7 +1275,7 @@ fn read_step(bytes: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
                 rest,
             ))
         }
-        _ => Err(ProgramMalformed),
+        tag => read_context_step(tag, rest),
     }
 }
 

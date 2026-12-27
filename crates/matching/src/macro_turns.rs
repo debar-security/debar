@@ -174,6 +174,7 @@ impl<'m> MacroTurns<'m> {
         self.macro_after((signature, index)).is_some()
     }
 
+    #[cold]
     pub(crate) fn count_of(&self, signature: LogicalSignatureId, index: u16) -> Option<u32> {
         let counted_here =
             self.follow(signature, index) || self.macros.macro_at(signature, index).is_some();

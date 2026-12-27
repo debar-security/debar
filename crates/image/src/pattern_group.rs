@@ -329,6 +329,14 @@ impl RecordedOutcome {
             }
         }
     }
+
+    #[must_use]
+    pub const fn is_seen_by_macros_alone(self) -> bool {
+        match self {
+            Self::SeenByMacros(_) | Self::PartBesideMacros { .. } => true,
+            Self::Detection(_) | Self::TypeFound(_) | Self::Subsignature { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -961,6 +969,18 @@ fn outcome_fields(outcome: RecordedOutcome) -> (u8, u32, u16, u16) {
     }
 }
 
+#[cold]
+fn outcome_beside_macros(code: u8, value: u32, segment: u16) -> Option<RecordedOutcome> {
+    match code {
+        OUTCOME_PART_BESIDE_MACROS => Some(RecordedOutcome::PartBesideMacros {
+            pattern: PatternSignatureId(value),
+            segment,
+        }),
+        OUTCOME_SEEN_BY_MACROS => Some(RecordedOutcome::SeenByMacros(MacroBodyId(value))),
+        _ => None,
+    }
+}
+
 fn outcome_of(
     code: u8,
     value: u32,
@@ -973,11 +993,6 @@ fn outcome_of(
             logical: LogicalSignatureId(value),
             index: subsignature,
         }),
-        OUTCOME_PART_BESIDE_MACROS => Some(RecordedOutcome::PartBesideMacros {
-            pattern: PatternSignatureId(value),
-            segment: subsignature,
-        }),
-        OUTCOME_SEEN_BY_MACROS => Some(RecordedOutcome::SeenByMacros(MacroBodyId(value))),
         OUTCOME_TYPE_FOUND => {
             let found = ObjectKind::from_code(u16::try_from(value).ok()?)?;
             let required = if required_kind == ANY_REQUIRED_KIND {
@@ -987,7 +1002,7 @@ fn outcome_of(
             };
             Some(RecordedOutcome::TypeFound(TypeFinding { found, required }))
         }
-        _ => None,
+        _ => outcome_beside_macros(code, value, subsignature),
     }
 }
 
