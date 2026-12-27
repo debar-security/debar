@@ -16,6 +16,7 @@ const NAMES_A_MERGE_NEEDS: [&str; 5] = [
 
 const EARLIER_PROOF: &str = "earlier-proof";
 const NOTHING_PROVED_EARLIER: &str = "!needs.earlier-proof.outputs.run";
+const CHECKS: &str = "checks.yml";
 const STARTS_UNLESS_CANCELLED: &str = "!cancelled() && ";
 const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
 
@@ -221,7 +222,7 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
     let judges: Vec<Job> = jobs_a_pull_request_reaches()
         .into_iter()
         .filter(|job| job.waits_for.iter().any(|needed| needed != EARLIER_PROOF))
-        .filter(|job| !job.condition.starts_with(STARTS_UNLESS_CANCELLED))
+        .filter(|job| job.workflow != CHECKS || !job.condition.starts_with(STARTS_UNLESS_CANCELLED))
         .filter(|job| {
             !COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE
                 .contains(&(job.workflow.as_str(), job.key.as_str()))
@@ -285,7 +286,7 @@ fn a_pull_request_leaves_fuzzing_from_the_kept_corpus_and_codeql_for_rust_to_mai
 fn jobs_of_the_checks() -> Vec<Job> {
     jobs_a_pull_request_reaches()
         .into_iter()
-        .filter(|job| job.workflow == "checks.yml")
+        .filter(|job| job.workflow == CHECKS)
         .collect()
 }
 

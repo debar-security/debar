@@ -73,7 +73,7 @@ jobs:
           path: target/built/tests.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
   build-programs-amd64:
     name: ${{ github.event.pull_request.draft && 'build the programs the tests start (ubuntu-24.04), not run on a draft' || 'build the programs the tests start (ubuntu-24.04)' }}
@@ -92,7 +92,7 @@ jobs:
           name: built-amd64-programs
           path: target/built/programs.tar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   tests-amd64:
     name: tests, share ${{ matrix.part }} (ubuntu-24.04)
@@ -209,7 +209,7 @@ jobs:
           path: target/built/tests.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
   build-programs-arm64:
     name: ${{ github.event.pull_request.draft && 'build the programs the tests start (ubuntu-24.04-arm), not run on a draft' || 'build the programs the tests start (ubuntu-24.04-arm)' }}
@@ -228,7 +228,7 @@ jobs:
           name: built-arm64-programs
           path: target/built/programs.tar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   tests-arm64:
     name: tests, share ${{ matrix.part }} (ubuntu-24.04-arm)
