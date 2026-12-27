@@ -8,7 +8,9 @@ use debar_image::{
 };
 
 use crate::FUNCTIONALITY_LEVEL;
-use crate::body_pattern::{ByteWidth, MalformedBody, longest_part_of_body, read_subsignature_body};
+use crate::body_pattern::{
+    ByteWidth, MalformedBody, WrittenWith, longest_part_of_body, read_subsignature_body,
+};
 use crate::byte_comparison_subsignatures::{MalformedByteComparison, read_byte_comparison};
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset, without_trailer};
 use crate::ignore_list::IgnoreList;
@@ -696,6 +698,11 @@ fn read_content_subsignature(
     if modifiers.widths != Widths::Wide {
         forms.push((text.clone(), ByteWidth::Narrow));
     }
+    let written_with = if modifier_letters.is_empty() {
+        WrittenWith::NoModifiers
+    } else {
+        WrittenWith::Modifiers
+    };
     let mut longest_part: u32 = 0;
     let mut patterns = Vec::with_capacity(forms.len());
     for (form, width) in &forms {
@@ -705,7 +712,7 @@ fn read_content_subsignature(
         };
         longest_part = longest_part
             .max(longest_part_of_body(&counted, *width).map_err(MalformedSubsignature::Body)?);
-        let pattern = read_subsignature_body(form, *width, target)
+        let pattern = read_subsignature_body(form, *width, target, written_with)
             .map_err(MalformedSubsignature::Body)?
             .pattern;
         patterns.push(if modifiers.case_insensitive {

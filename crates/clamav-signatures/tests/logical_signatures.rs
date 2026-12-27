@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, LineOutcome, MalformedExpression, MalformedLogicalLine,
-    MalformedSubsignature, compile,
+    Account, DatabaseError, DatabaseFile, LineOutcome, MalformedBody, MalformedExpression,
+    MalformedLogicalLine, MalformedSubsignature, compile,
 };
 use debar_image::{
     IconGroup, IconGroupNames, Image, ImageBuilder, InclusiveRange, KindCondition,
@@ -242,6 +242,43 @@ fn a_line_skipped_by_its_engine_range_still_fails_on_a_bad_expression() {
 #[test]
 fn a_two_byte_subsignature_body_loads() {
     assert_eq!(outcomes("T;Target:0;0;4142\n"), [LineOutcome::Compiled]);
+}
+
+#[test]
+fn no_alternatives_are_an_element_a_prefilter_is_made_from_beside_a_modifier() {
+    let skipped = "(41|61)(4243|4445)4647";
+    let between = "41(41|61)4243";
+    for (body, target, loads) in [
+        (skipped.to_owned(), 0, false),
+        (format!("{skipped}::"), 0, false),
+        (format!("{skipped}::i"), 0, true),
+        (format!("{skipped}::a"), 0, true),
+        (format!("{skipped}::f"), 0, true),
+        (format!("{skipped}::w"), 0, true),
+        (format!("{skipped}::wa"), 0, true),
+        (format!("4142*{skipped}::i"), 0, true),
+        (between.to_owned(), 0, true),
+        (format!("{between}::w"), 0, true),
+        (format!("{between}::i"), 0, false),
+        (format!("{between}::a"), 0, false),
+        (format!("{between}::f"), 0, false),
+        (format!("{between}::wa"), 0, false),
+        (format!("{between}::i"), 3, true),
+    ] {
+        let line = format!("T;Target:{target};0;{body}\n");
+        if loads {
+            assert_eq!(outcomes(&line), [LineOutcome::Compiled], "{line}");
+        } else {
+            assert_eq!(
+                malformed(&line),
+                MalformedLogicalLine::Subsignature {
+                    index: 0,
+                    reason: MalformedSubsignature::Body(MalformedBody::NoPrefilterInPart),
+                },
+                "{line}"
+            );
+        }
+    }
 }
 
 #[test]

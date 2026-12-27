@@ -3,7 +3,8 @@ use std::fmt;
 use debar_image::{Category, ExecutableAnchor, Indicator, MacroGroup, Pattern, Placement};
 
 use crate::body_pattern::{
-    ByteWidth, MalformedBody, ReadBody, ShortestPlainBody, read_body, read_subsignature_body,
+    ByteWidth, MalformedBody, ReadBody, ShortestPlainBody, WrittenWith, read_body,
+    read_subsignature_body,
 };
 use crate::ignore_list::IgnoreList;
 use crate::macro_subsignatures::macro_group;
@@ -203,7 +204,12 @@ fn signature_of<'a>(
     let name = std::str::from_utf8(name_field).ok();
     let offset = read_offset(offset_field, target)?;
     let body = match offset {
-        Offset::SeenByMacros(_) => read_subsignature_body(body_field, ByteWidth::Narrow, target),
+        Offset::SeenByMacros(_) => read_subsignature_body(
+            body_field,
+            ByteWidth::Narrow,
+            target,
+            WrittenWith::NoModifiers,
+        ),
         Offset::Placed(_) => read_body(
             body_field,
             target,

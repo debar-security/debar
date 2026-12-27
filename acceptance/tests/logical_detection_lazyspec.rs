@@ -151,7 +151,9 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
              Test.WideGap;Target:0;0;4741{2}5021::w\n\
              Test.WideWord;Target:0;0;(W)45444745(W)::w\n\
              Test.Both;Target:0;0;424f5448::wa\n\
-             Test.Word;Target:0;0;574f5244::f\n",
+             Test.Word;Target:0;0;574f5244::f\n\
+             Test.Choices;Target:0;0;(58|59)(5a57|5856)5554::i\n\
+             Test.ChoicesFirst;Target:0;0;(5?|40)(5a57|5856)5554\n",
         )],
     );
     let scan = |pieces: &[&[u8]]| detected(&directory, &compiled.image, pieces);
@@ -202,6 +204,17 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
     );
     assert_eq!(at_the_end(b"x"), Vec::<String>::new(), "{REQUIREMENT}");
     assert_eq!(scan(&[b"BOTH"]), ["Test.Both.UNOFFICIAL"], "{REQUIREMENT}");
+    assert_eq!(
+        scan(&[b"yZwuT"]),
+        ["Test.Choices.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        scan(&[b"@XVUT"]),
+        ["Test.ChoicesFirst.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(scan(&[b"zZwuT"]), Vec::<String>::new(), "{REQUIREMENT}");
     assert_eq!(
         scan(&[&wide(b"BOTH")]),
         ["Test.Both.UNOFFICIAL"],

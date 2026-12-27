@@ -122,7 +122,10 @@ enum Token {
         maximum: u32,
         at: usize,
     },
-    Choice(Vec<Vec<MaskedByte>>),
+    Choice {
+        strings: Vec<Vec<MaskedByte>>,
+        of_exact_bytes: bool,
+    },
     NoneOf {
         width: u32,
         excluded: Vec<Vec<MaskedByte>>,
@@ -141,7 +144,7 @@ impl Token {
             | Self::Star
             | Self::AnyBytes(_)
             | Self::Gap { .. }
-            | Self::Choice(_)
+            | Self::Choice { .. }
             | Self::NoneOf { .. }
             | Self::Class { .. } => None,
         }
@@ -163,6 +166,48 @@ impl ShortestPlainBody {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenWith {
+    NoModifiers,
+    Modifiers,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Prefilter {
+    written_with: WrittenWith,
+}
+
+impl Prefilter {
+    fn for_target(target: u32, written_with: WrittenWith) -> Option<Self> {
+        PREFILTERED_TARGETS
+            .contains(&target)
+            .then_some(Self { written_with })
+    }
+
+    fn is_made_from(self, part: &[Token]) -> bool {
+        part.iter()
+            .skip_while(|token| !self.can_use(token))
+            .take_while(|token| self.can_use(token))
+            .count()
+            >= ELEMENTS_A_PREFILTER_NEEDS
+    }
+
+    fn can_use(self, token: &Token) -> bool {
+        match token {
+            Token::Byte(_) => true,
+            Token::Choice { of_exact_bytes, .. } => {
+                *of_exact_bytes && self.written_with == WrittenWith::NoModifiers
+            }
+            Token::NoneOf { width, .. } => *width == 1,
+            Token::Class { .. }
+            | Token::Star
+            | Token::AnyBytes(_)
+            | Token::Gap { .. }
+            | Token::LoneByteDistance { .. } => false,
+        }
+    }
+}
+
 pub fn read_body(
     text: &[u8],
     target: u32,
@@ -172,7 +217,7 @@ pub fn read_body(
         text,
         ByteWidth::Narrow,
         shortest,
-        PREFILTERED_TARGETS.contains(&target),
+        Prefilter::for_target(target, WrittenWith::NoModifiers),
     )
 }
 
@@ -180,29 +225,25 @@ pub fn read_subsignature_body(
     text: &[u8],
     width: ByteWidth,
     target: u32,
+    written_with: WrittenWith,
 ) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         width,
         ShortestPlainBody::OfTwoBytes,
-        PREFILTERED_TARGETS.contains(&target),
+        Prefilter::for_target(target, written_with),
     )
 }
 
 pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody> {
-    read_body_at_least(
-        text,
-        ByteWidth::Narrow,
-        ShortestPlainBody::OfTwoBytes,
-        false,
-    )
+    read_body_at_least(text, ByteWidth::Narrow, ShortestPlainBody::OfTwoBytes, None)
 }
 
 fn read_body_at_least(
     text: &[u8],
     width: ByteWidth,
     shortest_plain_body: ShortestPlainBody,
-    prefiltered: bool,
+    prefilter: Option<Prefilter>,
 ) -> Result<ReadBody, MalformedBody> {
     let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
@@ -222,7 +263,7 @@ fn read_body_at_least(
     for part in split_into_parts(with_its_any_bytes_written_out(tokens))? {
         let edges = PartWithItsEdges::of(part.tokens, width);
         validate_part(&edges.inner)?;
-        if prefiltered && !begins_with_prefilter_elements(&edges.inner) {
+        if prefilter.is_some_and(|prefilter| !prefilter.is_made_from(&edges.inner)) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
         elements.extend(part.gap_before);
@@ -273,8 +314,8 @@ fn longest_part_as_the_reference_counts(tokens: &[Token], width: ByteWidth) -> u
                 Some(0)
             }
             Token::Byte(_) => Some(byte_length),
-            Token::Choice(alternatives) => Some(widened(
-                alternatives
+            Token::Choice { strings, .. } => Some(widened(
+                strings
                     .iter()
                     .map(|alternative| u32::try_from(alternative.len()).unwrap_or(u32::MAX))
                     .max()
@@ -353,28 +394,6 @@ fn split_into_parts(tokens: Vec<Token>) -> Result<Vec<Part>, MalformedBody> {
         return Err(MalformedBody::EmptyPart);
     }
     Ok(parts)
-}
-
-fn is_prefilter_special(token: &Token) -> bool {
-    match token {
-        Token::Byte(_) => false,
-        Token::Choice(strings) => strings.iter().any(|string| string.len() != 1),
-        Token::NoneOf { width, .. } => *width != 1,
-        Token::Class { .. }
-        | Token::Star
-        | Token::AnyBytes(_)
-        | Token::Gap { .. }
-        | Token::LoneByteDistance { .. } => true,
-    }
-}
-
-fn begins_with_prefilter_elements(tokens: &[Token]) -> bool {
-    tokens
-        .iter()
-        .skip_while(|token| is_prefilter_special(token))
-        .take_while(|token| !is_prefilter_special(token))
-        .count()
-        >= ELEMENTS_A_PREFILTER_NEEDS
 }
 
 fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
@@ -484,7 +503,7 @@ impl PartWithItsEdges {
                     continue;
                 }
                 Token::Byte(byte) => PatternElement::Byte(byte),
-                Token::Choice(alternatives) => PatternElement::Choice(alternatives),
+                Token::Choice { strings, .. } => PatternElement::Choice(strings),
                 Token::NoneOf { width, excluded } => PatternElement::NoneOf { width, excluded },
                 Token::LoneByteDistance { at, .. } => {
                     return Err(MalformedBody::MisplacedLoneByteDistance { at });
@@ -675,7 +694,12 @@ impl<'t> Reader<'t> {
             return Err(MalformedBody::Empty);
         }
         if !negated {
-            return Ok(Token::Choice(strings));
+            return Ok(Token::Choice {
+                strings,
+                of_exact_bytes: branches.iter().all(
+                    |branch| matches!(branch.as_slice(), [Branch::Byte(byte)] if byte.is_exact()),
+                ),
+            });
         }
         let width = strings.first().map_or(0, Vec::len);
         let generic = has_nested

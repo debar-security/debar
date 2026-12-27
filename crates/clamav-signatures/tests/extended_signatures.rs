@@ -304,6 +304,48 @@ fn a_lone_byte_beside_a_part_is_not_among_the_elements_a_prefilter_is_made_from(
 }
 
 #[test]
+fn alternatives_of_one_byte_each_are_an_element_a_prefilter_is_made_from_and_no_others_are() {
+    for before in ["(4?|50)", "(??|50)", "((41|61))", "(41|)", "(4142|43)"] {
+        for body in [
+            format!("{before}(4243|4445)4647"),
+            format!("4142*{before}(4243|4445)4647"),
+        ] {
+            assert_eq!(
+                outcomes(&format!("Test.Body:0:*:{body}\n")),
+                [LineOutcome::Compiled],
+                "{body}"
+            );
+        }
+        for body in [
+            format!("{before}41(4243|4445)4647"),
+            format!("41{before}4243"),
+        ] {
+            assert_eq!(
+                malformed(&format!("Test.Body:0:*:{body}\n")),
+                MalformedExtendedLine::Body(MalformedBody::NoPrefilterInPart),
+                "{body}"
+            );
+            assert_eq!(
+                outcomes(&format!("Test.Body:3:*:{body}\n")),
+                [LineOutcome::Compiled],
+                "{body}"
+            );
+        }
+    }
+    for body in ["(41|61)42(4243|4445)4647", "41(41|61)4243"] {
+        assert_eq!(
+            outcomes(&format!("Test.Body:0:*:{body}\n")),
+            [LineOutcome::Compiled],
+            "{body}"
+        );
+    }
+    assert_eq!(
+        malformed("Test.Body:0:*:(41|61)(4243|4445)4647\n"),
+        MalformedExtendedLine::Body(MalformedBody::NoPrefilterInPart)
+    );
+}
+
+#[test]
 fn offsets_are_read_into_placements() {
     let text = "\
 Test.Anywhere:0:*:4142434445
