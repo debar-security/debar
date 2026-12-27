@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, Limit, ProducedBytesHeld, ProgramBuffer, ProgramBuffers, StoreError, StoreFault,
+    ByteStore, Limit, PagesMoved, ProducedBytesHeld, ProgramBuffer, ProgramBuffers, StoreError,
+    StoreFault,
 };
 use debar_matching::WorkMeter;
 use debar_platform::threads::ThreadCount;
@@ -92,6 +93,37 @@ fn a_buffer_rewritten_at_an_earlier_offset_after_its_page_spilled_reads_back_the
     assert_eq!(first, expected);
     assert!(kept.pages_opened_from_the_spill() > 0);
     assert_eq!(held.bytes(), 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn each_read_and_write_says_how_many_pages_it_sealed_and_opened() {
+    let (kept, _) = kept_with(settings(0));
+    let open = u32::try_from(BUFFER_PAGES_KEPT_OPEN).unwrap();
+    let buffer = kept.allocate((open + 2) * PAGE).unwrap();
+    let written = |at: u32, bytes: &[u8]| kept.write(buffer, at, bytes).unwrap();
+    let read = |page: u32| kept.read(buffer, page * PAGE, &mut [0]).unwrap();
+    let moved = |sealed, opened| PagesMoved { sealed, opened };
+    for page in 0..open {
+        assert_eq!(written(page * PAGE, &[1]), PagesMoved::NONE, "{page}");
+    }
+    assert_eq!(read(0), PagesMoved::NONE);
+    assert_eq!(written(open * PAGE, &[1]), moved(1, 0));
+    assert_eq!(read(0), PagesMoved::NONE, "a page just used stays open");
+    assert_eq!(read(1), moved(1, 1), "the one unused longest was sealed");
+    assert_eq!(read(open + 1), PagesMoved::NONE, "a page never written");
+    assert_eq!(written(3 * PAGE - 1, &[1, 1]), moved(2, 2));
+    let (held, _) = kept_with(settings(u64::MAX));
+    let buffer = held.allocate(40 * PAGE).unwrap();
+    for page in 0..40 {
+        assert_eq!(
+            held.write(buffer, page * PAGE, &[1]).unwrap(),
+            PagesMoved::NONE
+        );
+    }
 }
 
 #[test]

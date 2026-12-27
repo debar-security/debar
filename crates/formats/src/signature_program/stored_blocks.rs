@@ -1,14 +1,13 @@
 use crate::limits::Limit;
 use crate::program_buffers::ProgramBuffer;
 
-use super::{ByteWork, ProgramLimit, Run, RunStop, malformed, stopped_by_the_store};
+use super::{ProgramLimit, Run, RunStop, malformed};
 
 const SMALLEST_BLOCK_SHIFT: u32 = 4;
 const PAGE_SHIFT: u32 = 12;
 const BLOCK_SIZES: usize = 32;
 const LINK_BYTES: usize = 8;
-const BLOCK_WORK: u64 = 4;
-const HALVING_WORK: u64 = 2;
+const BLOCK_WORK: u64 = 2;
 const ZERO_PIECE: usize = 4_096;
 static ZEROS: [u8; ZERO_PIECE] = [0; ZERO_PIECE];
 
@@ -28,21 +27,14 @@ impl Block {
     }
 
     pub fn read(self, run: &Run<'_>, into: &mut [u8]) -> Result<(), RunStop> {
-        run.memory
-            .store()
-            .read(self.buffer, self.at, into)
-            .map_err(stopped_by_the_store)
+        run.memory.store().read(self, into)
     }
 
     pub fn write(self, run: &Run<'_>, bytes: &[u8]) -> Result<(), RunStop> {
-        run.memory
-            .store()
-            .write(self.buffer, self.at, bytes)
-            .map_err(stopped_by_the_store)
+        run.memory.store().write(self, bytes)
     }
 
-    pub fn zero(self, run: &mut Run<'_>, bytes: u64) -> Result<(), RunStop> {
-        run.charge_bytes(ByteWork::TableWrite, bytes)?;
+    pub fn zero(self, run: &Run<'_>, bytes: u64) -> Result<(), RunStop> {
         let mut done = 0u64;
         while done < bytes {
             let left = usize::try_from(bytes.saturating_sub(done)).unwrap_or(ZERO_PIECE);
@@ -109,7 +101,6 @@ impl StoredBlocks {
             (shift, Block { buffer, at: 0 })
         };
         while held > wanted.shift() {
-            run.charge_work(HALVING_WORK)?;
             held = held.saturating_sub(1);
             let half = BlockSize(held);
             self.put_back(run, block.moved(half.bytes())?, half)?;

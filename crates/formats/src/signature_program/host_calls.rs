@@ -320,7 +320,6 @@ fn find(
         memory,
         piece,
         search_needle,
-        work,
         position,
         input_length,
         ..
@@ -341,10 +340,12 @@ fn find(
         if available < u64::from(length) {
             return Ok(FAILED);
         }
-        work.charge_bytes(ByteWork::ObjectSearch, available)?;
+        memory
+            .work()
+            .charge_bytes(ByteWork::ObjectSearch, available)?;
         let chunk = piece_of(piece, u32::try_from(available).map_err(|_| malformed())?)?;
         input.read_at(*object, &**content, at, chunk)?;
-        if let Some(found) = search.first_in(chunk, work)? {
+        if let Some(found) = search.first_in(chunk, memory.work())? {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
@@ -449,7 +450,6 @@ fn allocate(run: &mut Run<'_>, length: u32) -> Result<u64, RunStop> {
     if length == 0 || length > run.rules.largest_buffer {
         return Ok(NULL_POINTER);
     }
-    run.charge_bytes(ByteWork::Fill, u64::from(length))?;
     Ok(run.memory.allocate(length)?.0)
 }
 
@@ -493,9 +493,9 @@ impl MemorySearch {
             return Ok(None);
         };
         run.charge_bytes(ByteWork::ObjectSearch, u64::from(self.haystack_length))?;
-        let Run { memory, work, .. } = run;
+        let memory = &run.memory;
         let held = |range| memory.held_bytes_in(range).ok_or_else(malformed);
-        let found = NeedleSearch::of(held(needle)?).first_in(held(haystack)?, work)?;
+        let found = NeedleSearch::of(held(needle)?).first_in(held(haystack)?, memory.work())?;
         Ok(Some(match found {
             Some(found) => u32::try_from(found).map_err(|_| malformed())?,
             None => FAILED,
@@ -550,7 +550,7 @@ impl MemorySearch {
             let mut from = 0usize;
             loop {
                 let searched = window.get(from..filled).ok_or_else(malformed)?;
-                let Some(found) = search.first_in(searched, &mut run.work)? else {
+                let Some(found) = search.first_in(searched, run.memory.work())? else {
                     break;
                 };
                 let candidate = from.saturating_add(found);
@@ -580,12 +580,13 @@ impl MemorySearch {
             return Ok(true);
         }
         run.charge_bytes(ByteWork::Compare, u64::from(rest).saturating_mul(2))?;
-        let order = run.memory.compare(
-            self.haystack
-                .moved_within_region(at.saturating_add(prefix_length).cast_signed()),
-            self.needle.moved_within_region(prefix_length.cast_signed()),
-            rest,
-        )?;
+        let behind_the_prefix = |start: Pointer, at: u32| {
+            let at = at.saturating_add(prefix_length).cast_signed();
+            run.memory.located(start.moved_within_region(at), rest)
+        };
+        let haystack = behind_the_prefix(self.haystack, at)?;
+        let needle = behind_the_prefix(self.needle, 0)?;
+        let order = run.memory.compare(haystack, needle, rest)?;
         Ok(order == std::cmp::Ordering::Equal)
     }
 }

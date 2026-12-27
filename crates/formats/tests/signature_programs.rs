@@ -7,9 +7,9 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
-    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
-    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
+    ContentCollected, ExecutableFacts, ObjectOrigin, PagesMoved, ProgramBounds, ProgramBuffer,
+    ProgramBuffers, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun,
+    RunEnd, RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
@@ -2336,12 +2336,22 @@ impl ProgramBuffers for LargestAccessRecorded {
         self.buffers.allocate(length)
     }
 
-    fn read(&self, buffer: ProgramBuffer, at: u32, into: &mut [u8]) -> Result<(), StoreError> {
+    fn read(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        into: &mut [u8],
+    ) -> Result<PagesMoved, StoreError> {
         self.seen(into.len());
         self.buffers.read(buffer, at, into)
     }
 
-    fn write(&self, buffer: ProgramBuffer, at: u32, bytes: &[u8]) -> Result<(), StoreError> {
+    fn write(
+        &self,
+        buffer: ProgramBuffer,
+        at: u32,
+        bytes: &[u8],
+    ) -> Result<PagesMoved, StoreError> {
         self.seen(bytes.len());
         self.buffers.write(buffer, at, bytes)
     }
@@ -2356,6 +2366,7 @@ const SEARCH_PIECE_LENGTH: u64 = 4096;
 const MARKED_AT: u32 = 64;
 const OBJECT_SEARCH_BYTES_PER_UNIT: u64 = 93;
 const FILL_BYTES_PER_UNIT: u64 = 293;
+const STORE_BYTES_PER_UNIT: u64 = 159;
 
 fn searching_a_buffer_for_a_buffer(
     haystack_length: u64,
@@ -2461,9 +2472,10 @@ fn a_search_of_memory_works_in_pieces_and_its_work_grows_with_the_haystack_not_t
         );
         let pieces = haystack_length.div_ceil(SEARCH_PIECE_LENGTH);
         let searched_twice = 2 * haystack_length.div_ceil(OBJECT_SEARCH_BYTES_PER_UNIT) + pieces;
+        let read = pieces * (3 + SEARCH_PIECE_LENGTH.div_ceil(STORE_BYTES_PER_UNIT));
         let both_zeroed = (haystack_length + needle_length).div_ceil(FILL_BYTES_PER_UNIT);
         assert!(
-            run.work <= searched_twice + both_zeroed + 1_000,
+            run.work <= searched_twice + read + both_zeroed + 1_000,
             "{}",
             run.work
         );
@@ -2801,7 +2813,7 @@ fn a_search_among_bytes_like_its_needles_is_charged_for_what_it_compares() {
 fn moving_and_comparing_bytes_of_a_buffer_costs_more_than_bytes_of_the_globals() {
     const LENGTH: u32 = 1_590;
     const BYTES_REACHED_PER_UNIT: u64 = 159;
-    let once_a_buffer = 2 + u64::from(LENGTH) / BYTES_REACHED_PER_UNIT;
+    let once_a_buffer = 3 + u64::from(LENGTH) / BYTES_REACHED_PER_UNIT;
     let globals = Program::constant(1);
     let buffer = Operand::Frame(0);
     let length = Program::constant(2);

@@ -173,6 +173,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - Each run counts its program work against `limits.all-programs-work`, two units for every unit of program work, each a unit as `limits.scan-work` counts them.
 - A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
+- It includes each time the run reaches a buffer it allocated, or what a set or map holds, whichever instruction or call reaches it: three units and one for every 159 bytes, and 256 for each page that has to be sealed into the scan's spill or opened from it on the way.
 - A unit of the costliest kind of program work takes at most 140 processor instructions, twice the 35 that each of the two units it counts stands for, on each architecture measured.
 
 ## A Signature Program Reads Each Part Of Its Object From The File Once

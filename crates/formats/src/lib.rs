@@ -266,7 +266,8 @@ pub use pdf::{
 };
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
-    BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,
+    BUFFER_PAGE_BYTES, PagesMoved, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory,
+    bytes_in_whole_pages,
 };
 pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
