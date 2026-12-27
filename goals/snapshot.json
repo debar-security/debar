@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-26T23:57:37Z",
+ "generatedAt": "2026-12-27T00:27:50Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -665,7 +665,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "pass",
       "harness": "pending"
      }
@@ -907,9 +907,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 14,
+    "open": 15,
     "closed14d": 13,
-    "active": 9,
+    "active": 10,
     "waiting": 0
    },
    "measurement": null,
@@ -1221,6 +1221,18 @@
       "review": "pending",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1136,
+     "title": "Finish the regular expression searches that cannot give a run back",
+     "url": "https://github.com/debar-security/debar/pull/1136",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -1420,7 +1432,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1991,7 +2003,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2013,7 +2025,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -4899,7 +4911,7 @@
     "draft": false,
     "conflicts": false,
     "gates": {
-     "ci": "pending",
+     "ci": "fail",
      "review": "pass",
      "harness": "pending"
     }
@@ -4920,7 +4932,7 @@
     "draft": false,
     "conflicts": false,
     "gates": {
-     "ci": "pending",
+     "ci": "fail",
      "review": "pass",
      "harness": "pending"
     }
