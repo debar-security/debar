@@ -34,6 +34,7 @@ case \"$2 $3 $4\" in \"fuzz run meets_\"*)
         sleep 0.1
     done;;
 esac
+case \"$2 $3 $4\" in \"fuzz build broken_\"*) echo \"$4 does not compile\" >&2; exit 101;; esac
 case \"$2 $3 $4\" in \"fuzz run fails_\"*) echo \"Failing input: artifacts/$4/crash-1\"; exit 77;; esac
 if [ -n \"$CARGO_TAMPER\" ]; then echo '// changed after the check' >> \"$CARGO_TAMPER\"; fi
 ";
@@ -146,12 +147,12 @@ impl Repository {
     }
 
     fn run_in(&self, task: &str, directory: &Path) -> Output {
-        self.run_in_tampering(task, directory, "")
+        self.run_in_tampering(&[task], directory, "")
     }
 
-    fn run_in_tampering(&self, task: &str, directory: &Path, tampered: &str) -> Output {
+    fn run_in_tampering(&self, task: &[&str], directory: &Path, tampered: &str) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg(task))
+        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).args(task))
             .current_dir(directory)
             .env(
                 "PATH",
@@ -512,14 +513,23 @@ fn a_fuzz_manifest_with_a_git_source_is_refused_by_name_before_cargo_reads_it() 
 
 #[test]
 fn a_fuzz_source_changed_after_it_was_checked_fails_the_compile_by_name() {
-    for task in ["fuzz-targets", "fuzz"] {
-        let repository = Repository::with_targets(&format!("changed-{task}"), &[REGISTERED_TARGET]);
+    for task in [
+        &["fuzz-targets"][..],
+        &["fuzz"],
+        &["fuzz", "1", "--shard", "1/1"],
+    ] {
+        let repository = Repository::with_targets("changed-source", &[REGISTERED_TARGET]);
         let tampered = repository.root.join(REGISTERED_TARGET);
 
         let outcome =
             repository.run_in_tampering(task, &repository.root, &tampered.display().to_string());
 
+        let task = task.join(" ");
         assert!(!outcome.status.success(), "{task}");
+        assert!(
+            !repository.cargo_invocations().contains(" fuzz run "),
+            "{task}"
+        );
         let reason = String::from_utf8_lossy(&outcome.stderr);
         assert!(
             reason.contains(&format!(
@@ -718,6 +728,66 @@ fn the_shares_together_run_every_target_once() {
     let mut every = targets;
     every.sort_unstable();
     assert_eq!(ran, every);
+}
+
+#[test]
+fn a_share_builds_its_own_targets_and_no_others_before_it_runs_any() {
+    let repository = Repository::with_targets("own-builds", &[REGISTERED_TARGET]);
+    let targets = "one\ntwo\nthree\nfour\nfive\nsix";
+
+    for share in ["1/2", "2/2"] {
+        let outcome = repository.run_share_of_the_listed(&["--shard", share], targets, None);
+        assert!(outcome.status.success(), "{outcome:?}");
+    }
+
+    let invocations = repository.cargo_invocations();
+    let shares: Vec<&str> = invocations.split(" fuzz list").skip(1).collect();
+    assert_eq!(shares.len(), 2, "{invocations}");
+    for share in shares {
+        let steps: Vec<(&str, &str)> = share
+            .lines()
+            .filter_map(|line| line.split_once(" fuzz ")?.1.split_once(' '))
+            .collect();
+        let (built, ran): (Vec<_>, Vec<_>) = steps.iter().partition(|(step, _)| *step == "build");
+        assert!(steps.starts_with(&built), "{invocations}");
+        let mut built: Vec<&str> = built.into_iter().map(|(_, target)| target).collect();
+        let mut ran: Vec<&str> = ran
+            .into_iter()
+            .filter_map(|(_, run)| run.split(' ').next())
+            .collect();
+        built.sort_unstable();
+        ran.sort_unstable();
+        assert_eq!(built.len(), 3, "{invocations}");
+        assert_eq!(built, ran, "{invocations}");
+    }
+}
+
+#[test]
+fn a_share_names_every_target_that_does_not_compile_and_runs_none() {
+    let repository = Repository::with_targets("broken-build", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_share_of_the_listed(
+        &["--shard", "1/1"],
+        "broken_first\ntwo\nbroken_third",
+        None,
+    );
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(!outcome.status.success(), "{reason}");
+    for broken in ["broken_first", "broken_third"] {
+        assert!(
+            reason.contains(&format!("{broken} does not compile\n")),
+            "{reason}"
+        );
+    }
+    assert!(
+        reason.ends_with("fuzz targets that do not compile: broken_first, broken_third\n"),
+        "{reason}"
+    );
+    assert!(
+        !repository.cargo_invocations().contains(" fuzz run "),
+        "{reason}"
+    );
 }
 
 #[test]

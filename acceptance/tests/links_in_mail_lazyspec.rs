@@ -515,7 +515,7 @@ fn a_link_is_checked_beside_a_style_that_holds_images_or_is_not_wholly_read() {
         );
     }
     let opened = format!("<html><body>{spoofed}<style>");
-    for (style_ends_at, checked) in [(8_100, true), (8_185, false)] {
+    for (style_ends_at, checked) in [(8_100, true), (8_172, false)] {
         let style = "x".repeat(style_ends_at - opened.len());
         let message = mail(
             "Content-Type: text/html\r\n",
