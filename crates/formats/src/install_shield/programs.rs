@@ -553,12 +553,13 @@ impl<'o> Carried<'o> {
     }
 
     fn places_not_read(&mut self) -> Result<BTreeSet<u64>, InputError> {
-        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
-            .into_iter()
-            .collect();
+        let mut places: BTreeSet<u64> =
+            places_an_install_shield_setup_is_looked_for(&self.read_apart)?
+                .into_iter()
+                .collect();
         let files_were_read_from_the_records = self.evidence.is_enough();
         for at in places.iter().copied().chain(self.records_start_at) {
-            if form_marked_at(&self.object, at)?.is_some() {
+            if form_marked_at(&self.read_apart, at)?.is_some() {
                 self.evidence.a_mark_was_seen();
             }
         }

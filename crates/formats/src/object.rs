@@ -93,7 +93,19 @@ pub struct Object<'o> {
     length: u64,
     told_to_its_runs: Option<Rc<ToldToTheRuns>>,
     work: WorkMeter,
-    read_again_charging_instead_of: Option<WorkMeter>,
+    charging_apart: Option<ChargingApart>,
+}
+
+#[derive(Clone)]
+struct ChargingApart {
+    instead_of: WorkMeter,
+    reading: Reading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    ForTheFirstTime,
+    Again,
 }
 
 #[derive(Clone, Default)]
@@ -164,7 +176,7 @@ impl<'o> Object<'o> {
             length,
             told_to_its_runs: None,
             work,
-            read_again_charging_instead_of: None,
+            charging_apart: None,
         }
     }
 
@@ -261,13 +273,29 @@ impl<'o> Object<'o> {
 
     #[must_use]
     pub fn read_again_and_metered_by(self, work: WorkMeter) -> Self {
-        let charged_instead_of = self
-            .read_again_charging_instead_of
-            .clone()
-            .unwrap_or_else(|| self.work.clone());
+        self.charged_apart_to(work, Reading::Again)
+    }
+
+    #[must_use]
+    pub fn metered_by(self, work: WorkMeter) -> Self {
+        let reading = self
+            .charging_apart
+            .as_ref()
+            .map_or(Reading::ForTheFirstTime, |apart| apart.reading);
+        self.charged_apart_to(work, reading)
+    }
+
+    fn charged_apart_to(self, work: WorkMeter, reading: Reading) -> Self {
+        let instead_of = self
+            .charging_apart
+            .as_ref()
+            .map_or_else(|| self.work.clone(), |apart| apart.instead_of.clone());
         Self {
             work,
-            read_again_charging_instead_of: Some(charged_instead_of),
+            charging_apart: Some(ChargingApart {
+                instead_of,
+                reading,
+            }),
             ..self
         }
     }
@@ -346,7 +374,7 @@ impl<'o> Object<'o> {
             length,
             told_to_its_runs: None,
             work: self.work.clone(),
-            read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
+            charging_apart: self.charging_apart.clone(),
         })
     }
 
@@ -362,7 +390,7 @@ impl<'o> Object<'o> {
             length: self.length,
             told_to_its_runs: self.told_to_its_runs.clone(),
             work,
-            read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
+            charging_apart: self.charging_apart.clone(),
         }
     }
 
@@ -379,9 +407,16 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        let read = match self.read_again_charging_instead_of {
+        let read = match &self.charging_apart {
             None => self.whole.read_at(at, into),
-            Some(_) => self.whole_read_again_at(at, into),
+            Some(ChargingApart {
+                instead_of,
+                reading: Reading::ForTheFirstTime,
+            }) => instead_of.charging_instead_while(&self.work, || self.whole.read_at(at, into)),
+            Some(ChargingApart {
+                reading: Reading::Again,
+                ..
+            }) => self.whole_read_again_at(at, into),
         };
         match read {
             Ok(()) => Ok(()),
@@ -442,11 +477,11 @@ impl ChargedObjectBytes for Object<'_> {
 
 impl Object<'_> {
     fn whole_read_again_at(&self, at: u64, into: &mut [u8]) -> Result<(), InputError> {
-        match &self.read_again_charging_instead_of {
+        match &self.charging_apart {
             None => self.whole.read_again_at(at, into),
-            Some(captured) => {
-                captured.charging_instead_while(&self.work, || self.whole.read_again_at(at, into))
-            }
+            Some(apart) => apart
+                .instead_of
+                .charging_instead_while(&self.work, || self.whole.read_again_at(at, into)),
         }
     }
 
@@ -609,6 +644,48 @@ mod tests {
         fn waits_holding_only_its_place(&self) -> bool {
             true
         }
+    }
+
+    struct FirstReadOnly;
+
+    impl ObjectBytes for FirstReadOnly {
+        fn length(&self) -> u64 {
+            4096
+        }
+
+        fn read_at(&self, _: u64, into: &mut [u8]) -> Result<(), InputError> {
+            into.fill(7);
+            Ok(())
+        }
+
+        fn read_again_at(&self, offset: u64, _: &mut [u8]) -> Result<(), InputError> {
+            Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("read again"),
+            })
+        }
+    }
+
+    #[test]
+    fn an_object_metered_apart_is_still_read_as_often_as_before() {
+        let required = WorkMeter::unlimited();
+        let extra = WorkMeter::unlimited();
+        let object = Object::borrowed(&FirstReadOnly, required.clone());
+        let mut bytes = [0; 4096];
+
+        let first = object.clone().metered_by(extra.clone());
+        assert!(first.read_at(0, &mut bytes).is_ok());
+        let again = object.read_again_and_metered_by(extra.clone());
+        assert!(again.read_at(0, &mut bytes).is_err());
+        assert!(
+            again
+                .metered_by(extra.clone())
+                .read_at(0, &mut bytes)
+                .is_err()
+        );
+
+        assert_eq!(required.spent(), 0);
+        assert!(extra.spent() > 0);
     }
 
     #[test]

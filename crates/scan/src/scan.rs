@@ -1778,7 +1778,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             let parent = current.id;
             let bytes = current.bytes.clone();
-            let kind = match kind_shown_in(&bytes) {
+            let read_apart = bytes.clone().metered_by(self.work_beyond_the_reference());
+            let kind = match kind_shown_in(&read_apart) {
                 Ok(Some(kind)) => kind,
                 Ok(None) => continue,
                 Err(failure) => {
@@ -1859,7 +1860,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         let parent = self.current().id;
-        let work = self.work_beyond_the_reference();
         let bytes = self.current().bytes.clone();
         let memory = BoundedMemory::sharing(
             &self.held_beyond_the_reference,
@@ -1870,7 +1870,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             modules: self.modules,
             matching: &self.settings.limits.matching,
             memory: &memory,
-            work: &work,
+            work: self.work_beyond_the_reference(),
         };
         let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
             Ok(windows) => windows,
@@ -1882,8 +1882,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let found_at = self.where_a_search_still_running_found_the_current();
         let mut left_to_the_search_around = Vec::new();
         let holds_an_installer = if self.content_left_unscanned_matters() {
-            let read_apart = bytes.read_again_and_metered_by(work.clone());
-            recognised.a_program_holds_an_unopened_installer(&read_apart, &windows, |starts_at| {
+            recognised.a_program_holds_an_unopened_installer(&bytes, &windows, |starts_at| {
                 if opened.end_of_the_one_opened_at(starts_at).is_some() {
                     return true;
                 }

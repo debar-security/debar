@@ -9,28 +9,33 @@ pub const DEFAULT_LONGEST_CERTIFICATE_TRUST: ScanTime = ScanTime::from_milliseco
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanTime {
-    milliseconds: u64,
+    work: u64,
 }
 
 impl ScanTime {
     #[must_use]
     pub const fn from_milliseconds(milliseconds: u64) -> Self {
-        Self { milliseconds }
+        Self::of_work(milliseconds.saturating_mul(WORK_PER_MILLISECOND))
+    }
+
+    #[must_use]
+    pub const fn of_work(work: u64) -> Self {
+        Self { work }
     }
 
     #[must_use]
     pub const fn milliseconds(self) -> u64 {
-        self.milliseconds
+        self.work / WORK_PER_MILLISECOND
     }
 
     #[must_use]
     pub(crate) const fn share_for_the_accounts(self) -> Self {
-        Self::from_milliseconds(self.milliseconds / SCAN_TIMES_ONE_FOR_THE_ACCOUNTS)
+        Self::of_work(self.work / SCAN_TIMES_ONE_FOR_THE_ACCOUNTS)
     }
 
     #[must_use]
     pub const fn work_allowed(self) -> u64 {
-        self.milliseconds.saturating_mul(WORK_PER_MILLISECOND)
+        self.work
     }
 }
 

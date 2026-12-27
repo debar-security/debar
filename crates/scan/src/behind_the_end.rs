@@ -25,7 +25,7 @@ pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
     pub(crate) modules: FormatModules<'r>,
     pub(crate) matching: &'a MatchingBounds,
     pub(crate) memory: &'a BoundedMemory,
-    pub(crate) work: &'a WorkMeter,
+    pub(crate) work: WorkMeter,
 }
 
 fn places_behind(
@@ -112,6 +112,7 @@ impl Recognised<'_, '_, '_, '_> {
         object: &Object<'_>,
         opened: &OpenedStretches,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
+        let object = &object.clone().metered_by(self.work.clone());
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
         let mut asked = BTreeSet::new();
         let mut known = BTreeMap::new();
@@ -172,6 +173,7 @@ impl Recognised<'_, '_, '_, '_> {
         windows: &[ObjectWindow],
         mut is_answered_for_at: impl FnMut(u64) -> bool,
     ) -> Result<bool, ScanFailure> {
+        let object = &object.clone().read_again_and_metered_by(self.work.clone());
         for window in windows {
             let Some(rest) = object.window(window.offset, window.length) else {
                 continue;
@@ -296,7 +298,7 @@ impl Recognised<'_, '_, '_, '_> {
             self.image,
             &first_bytes,
             self.matching,
-            self.work,
+            &self.work,
             &|first_bytes| self.modules.kind_in_binary_data(first_bytes),
         )?
         .kind;
