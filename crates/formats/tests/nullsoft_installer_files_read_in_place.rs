@@ -18,8 +18,12 @@ mod nullsoft_installers;
 #[allow(dead_code)]
 mod prefix_code_lengths;
 
-use debar_formats::{BoundedMemory, ModuleOutput, NULLSOFT_INSTALLERS, PartBytes, Regenerable};
+use debar_formats::{
+    BoundedMemory, ModuleOutput, NULLSOFT_INSTALLERS, Object, PartBytes, ReadingCharged,
+    Regenerable,
+};
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 use module_opened_alone::{Meters, each_output_where_no_extra_content_is_kept};
 use nullsoft_installers::{CHECKSUM, Method, block, installer_around};
@@ -144,5 +148,32 @@ fn a_file_read_in_place_is_the_same_however_little_room_there_is_for_places_to_g
                 assert_eq!(memory.held(), 0, "{method:?} within {most}");
             });
         }
+    }
+}
+
+#[test]
+fn a_file_read_in_place_charges_what_makes_it_again_to_the_reader_that_asks_alone() {
+    let file = text(SMALLEST);
+    for method in DEFLATED {
+        let meters = Meters::allowing(None, None);
+        let memory = BoundedMemory::bounded_by(Some(MEMORY));
+        read_in_place(&file, method, &memory, &meters, &mut |bytes| {
+            let state = ReadingCharged::within(&memory, bytes.most_reading_state_bytes()).unwrap();
+            let scanned = Object::regenerable(bytes, meters.work.clone(), state)
+                .read_again_and_metered_by(meters.beyond.clone());
+            let account = WorkMeter::unlimited();
+            let accounted_for = scanned.clone().read_again_and_metered_by(account.clone());
+            let mut whole = vec![0; file.len()];
+            for (named, object, charged, spared) in [
+                ("scanned", &scanned, &meters.beyond, &meters.work),
+                ("accounted for", &accounted_for, &account, &meters.beyond),
+            ] {
+                let (charged_before, spared_before) = (charged.spent(), spared.spent());
+                object.start_over();
+                object.read_at(0, &mut whole).unwrap();
+                assert!(charged.spent() > charged_before, "{method:?}: {named}");
+                assert_eq!(spared.spent(), spared_before, "{method:?}: {named}");
+            }
+        });
     }
 }
