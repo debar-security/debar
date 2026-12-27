@@ -324,17 +324,49 @@ fn the_tests_built_apart_from_those_of_acceptance_are_all_the_others() {
     assert!(!failed.status.success());
 }
 
+fn leaves_a_check_out(manifest: &str) -> bool {
+    let manifest: toml::Table = manifest.parse().unwrap();
+    let profiles = manifest
+        .get("profile")
+        .and_then(toml::Value::as_table)
+        .unwrap();
+    let checked = |settings: &toml::Value, unless_said: bool| {
+        ["debug-assertions", "overflow-checks"].iter().all(|check| {
+            settings
+                .get(check)
+                .map_or(unless_said, |said| said.as_bool() == Some(true))
+        })
+    };
+    !profiles.get("dev").is_some_and(|dev| checked(dev, false))
+        || ["dev", "test"].iter().any(|name| {
+            profiles.get(*name).is_some_and(|profile| {
+                !checked(profile, true)
+                    || profile
+                        .get("package")
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(|packages| packages.values().any(|own| !checked(own, true)))
+            })
+        })
+}
+
 #[test]
 fn the_tests_are_built_with_every_assertion_and_overflow_check() {
     let workspace = read("Cargo.toml");
-    let (_, profile) = workspace.split_once("\n[profile.dev]\n").unwrap();
-    let profile = profile.split("\n[").next().unwrap();
+    assert!(!leaves_a_check_out(&workspace));
 
-    for checked in ["debug-assertions = true", "overflow-checks = true"] {
-        assert!(profile.lines().any(|line| line == checked), "{checked}");
-    }
-    for unchecked in ["debug-assertions = false", "overflow-checks = false"] {
-        assert!(!workspace.contains(unchecked), "{unchecked}");
+    for check in ["debug-assertions", "overflow-checks"] {
+        for equals in ["=", " = "] {
+            let on = format!("{check} = true");
+            assert!(leaves_a_check_out(
+                &workspace.replace(&on, &format!("{check}{equals}false"))
+            ));
+            assert!(leaves_a_check_out(&workspace.replacen(&on, "", 1)));
+            for profile in ["test", "test.package.debar-scan", "dev.package.debar-scan"] {
+                assert!(leaves_a_check_out(&format!(
+                    "{workspace}\n[profile.{profile}]\n{check}{equals}false\n"
+                )));
+            }
+        }
     }
 }
 
