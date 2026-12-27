@@ -18,9 +18,11 @@ mod members;
 mod members_left_out;
 mod office_open;
 mod passed_over;
+mod proof;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
+mod told_of_encrypted_data;
 mod zip64_records;
 
 use debar_image::ObjectKind;

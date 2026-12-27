@@ -14,7 +14,7 @@ use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::zip_encryption::{
     BehindItsData, CheckBytes, Locked, MODIFIED_AT, TellsOtherwise, listed_within_a_stored_member,
-    locked_archive, wherever_its_record_stands,
+    locked_archive, told_of_by_many_records, wherever_its_record_stands,
 };
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -523,6 +523,18 @@ fn trying_passwords_is_scan_work_and_what_was_not_tried_is_named() {
             scan.named.contains(&named.to_owned()),
             "{REQUIREMENT}: {setting}: {scan:?}"
         );
+    }
+
+    let told_of = Locked::stored("held.txt", &[b'a'; 4_000], PASSWORD);
+    let behind = Member::deflated("behind.txt", &text());
+    let archive = told_of_by_many_records(&told_of, 2_000, &behind).unwrap();
+    let setting = "--limits.scan-work=30s";
+    let scan = native_scan(&folder.directory, &image, &archive, &[setting]).unwrap();
+    let of = format!("{REQUIREMENT}: many records: {scan:?}");
+    assert_eq!(scan.signatures_found(), [FOUND], "{of}");
+    assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+    for limit in ["scan-work", "extra-content-work"] {
+        assert!(!scan.named.contains(&limit.to_owned()), "{of}");
     }
 }
 

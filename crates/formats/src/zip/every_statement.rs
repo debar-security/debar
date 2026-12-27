@@ -1,6 +1,5 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::ContentOwed;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ToldOfItsContent;
 use crate::object::Object;
@@ -23,23 +22,10 @@ pub const fn is_understood_with(flags: u16) -> bool {
     flags & NOT_UNDERSTOOD == 0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Content {
     pub check: u32,
     pub length: u64,
-}
-
-#[must_use]
-#[derive(Debug, PartialEq, Eq)]
-pub struct BorneOut(());
-
-impl BorneOut {
-    pub fn settles(self, owed: Option<ContentOwed>) {
-        let Self(()) = self;
-        if let Some(owed) = owed {
-            owed.settled_by_the_scan();
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,16 +37,24 @@ pub struct DataOfAMember {
 
 pub struct EveryStatement {
     each: Vec<ToldOfItsContent>,
+    by_listings: Vec<ToldOfItsContent>,
 }
 
 impl EveryStatement {
+    pub fn by_listings(&self) -> &[ToldOfItsContent] {
+        &self.by_listings
+    }
+
     pub fn a_member_is_judged_by(
         record: &Record,
         archive: &Object<'_>,
-        told_by_its_listing: Option<ToldOfItsContent>,
+        told_by_listings: Option<&[ToldOfItsContent]>,
     ) -> Result<Self, InputError> {
         if record.header_length == 0 {
-            return Ok(Self::of_data_alone(record.flags, told_by_its_listing));
+            return Ok(Self::of_data_alone(
+                record.flags,
+                told_by_listings.unwrap_or_default(),
+            ));
         }
         let header = read_within(archive, record.offset, LOCAL_HEADER_LENGTH)?.unwrap_or_default();
         let local = Fields::of(&header);
@@ -69,14 +63,15 @@ impl EveryStatement {
             packed: record.compressed_size,
             real: record.real_size,
         };
-        let Some(told) = told_by_its_listing else {
+        let Some(told) = told_by_listings else {
             return Self::in_its_header_and_behind_its_data(&local, data, archive);
         };
-        let mut every = Self::in_its_header_and_its_listing(&local, data, told);
-        every
-            .each
-            .extend(told_in_other_headers_of(data, &local, archive)?);
-        Ok(every)
+        let mut each = vec![told_in_a_header(&local, data)];
+        each.extend(told_in_other_headers_of(data, &local, archive)?);
+        Ok(Self {
+            each,
+            by_listings: told.to_vec(),
+        })
     }
 
     pub fn in_its_header_and_its_listing(
@@ -86,6 +81,7 @@ impl EveryStatement {
     ) -> Self {
         Self {
             each: vec![told_in_a_header(local, data), told_by_its_listing],
+            by_listings: Vec::new(),
         }
     }
 
@@ -112,16 +108,22 @@ impl EveryStatement {
             ..in_its_header
         }));
         each.extend(told_in_other_headers_of(data, local, archive)?);
-        Ok(Self { each })
+        Ok(Self {
+            each,
+            by_listings: Vec::new(),
+        })
     }
 
-    fn of_data_alone(flags: u16, told_by_its_listing: Option<ToldOfItsContent>) -> Self {
-        let told = told_by_its_listing.map(|told| ToldOfItsContent {
-            is_understood: told.is_understood && is_understood_with(flags),
-            ..told
-        });
+    fn of_data_alone(flags: u16, told_by_listings: &[ToldOfItsContent]) -> Self {
         Self {
-            each: told.into_iter().collect(),
+            each: Vec::new(),
+            by_listings: told_by_listings
+                .iter()
+                .map(|told| ToldOfItsContent {
+                    is_understood: told.is_understood && is_understood_with(flags),
+                    ..*told
+                })
+                .collect(),
         }
     }
 
@@ -140,16 +142,6 @@ impl EveryStatement {
             .iter()
             .all(|other| other.tells_of(told))
             .then_some(told)
-    }
-
-    pub fn some_tells_the_check_of(&self, content: Content) -> bool {
-        self.each
-            .iter()
-            .any(|told| told.check == Some(content.check))
-    }
-
-    pub fn borne_out_by(&self, content: Content) -> Option<BorneOut> {
-        (self.the_one_content_told() == Some(content)).then_some(BorneOut(()))
     }
 }
 
@@ -185,7 +177,7 @@ impl ToldOfItsContent {
         self.check.is_some() || !self.is_understood
     }
 
-    fn tells_of(self, content: Content) -> bool {
+    pub(super) fn tells_of(self, content: Content) -> bool {
         self.is_understood
             && self.real_size == content.length
             && self.check.is_none_or(|check| check == content.check)
@@ -274,6 +266,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::zip::proof::Proof;
 
     const CONTENT: Content = Content {
         check: 0x1234_5678,
@@ -284,6 +277,10 @@ mod tests {
         packed: 21,
         real: CONTENT.length,
     };
+
+    fn borne_out_by_the_content(every: &EveryStatement) -> bool {
+        Proof::of(every).borne_out_with(CONTENT).is_some()
+    }
 
     fn header_telling(check: u32, length: u32) -> Vec<u8> {
         [
@@ -325,7 +322,7 @@ mod tests {
         let every = EveryStatement::a_member_is_judged_by(&record, &archive, None).unwrap();
         let checks: Vec<_> = every.each().iter().map(|told| told.check).collect();
         assert_eq!(checks, [0, 2, 1].map(|turned| Some(CONTENT.check ^ turned)));
-        assert!(every.borne_out_by(CONTENT).is_none());
+        assert!(!borne_out_by_the_content(&every));
     }
 
     #[test]
@@ -343,7 +340,7 @@ mod tests {
                 &archive,
             )
             .unwrap();
-            assert_eq!(every.borne_out_by(CONTENT).is_some(), is_borne_out);
+            assert_eq!(borne_out_by_the_content(&every), is_borne_out);
 
             every.each.insert(
                 0,
@@ -354,7 +351,7 @@ mod tests {
                     is_understood: true,
                 },
             );
-            assert_eq!(every.borne_out_by(CONTENT).is_some(), is_borne_out);
+            assert_eq!(borne_out_by_the_content(&every), is_borne_out);
         }
     }
 }

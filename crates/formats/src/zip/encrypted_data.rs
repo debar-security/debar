@@ -6,12 +6,11 @@ use debar_matching::{CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
-use crate::module::ToldOfItsContent;
 use crate::object::Object;
-use crate::zip::every_statement::{BorneOut, Content, EveryStatement};
 use crate::zip::headers::{
     ENCRYPTION_HEADER_LENGTH, LOCAL_HEADER_LENGTH, Record, SIZES_IN_A_DATA_DESCRIPTOR,
 };
+use crate::zip::proof::Proof;
 
 const HEADER_BYTES: usize = 12;
 const NEWEST_VERSION_CHECKED_BY_TWO_BYTES: u16 = 20;
@@ -21,7 +20,6 @@ pub struct EncryptedData<'o> {
     header: [u8; HEADER_BYTES],
     enciphered: Object<'o>,
     check_by_the_format: Option<CheckBytes>,
-    told: EveryStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +33,12 @@ impl<'o> EncryptedData<'o> {
         record: &Record,
         archive: &Object<'o>,
         data: &Object<'o>,
-        told_by_its_listing: Option<ToldOfItsContent>,
     ) -> Result<Option<Self>, InputError> {
         let Some(enciphered) = data.onward_from(ENCRYPTION_HEADER_LENGTH) else {
             return Ok(None);
         };
         let mut header = [0; HEADER_BYTES];
         data.read_at(0, &mut header)?;
-        let told = EveryStatement::a_member_is_judged_by(record, archive, told_by_its_listing)?;
         let check_by_the_format = if record.header_length == 0 {
             None
         } else {
@@ -66,7 +62,6 @@ impl<'o> EncryptedData<'o> {
             header,
             enciphered,
             check_by_the_format,
-            told,
         }))
     }
 
@@ -95,16 +90,11 @@ impl<'o> EncryptedData<'o> {
     pub fn may_open_it(
         &self,
         keyed: ZipCipher,
+        proof: &Proof,
         work: &WorkMeter,
     ) -> Result<Option<Opening>, InputError> {
         let (opening, [_, last]) = self.tried(keyed, work)?;
-        let agrees = self.told.each().iter().any(|told| {
-            let check = told.check.map(|check| {
-                let [.., last] = check.to_le_bytes();
-                last
-            });
-            told.bytes_that_may_check_a_password().contains(&last) || Some(last) == check
-        });
+        let agrees = proof.may_be_a_password_ending_its_header_with(last);
         Ok(agrees.then_some(opening))
     }
 
@@ -121,14 +111,6 @@ impl<'o> EncryptedData<'o> {
             },
             [before_the_last, last],
         ))
-    }
-
-    pub fn some_tells_the_check_of(&self, content: Content) -> bool {
-        self.told.some_tells_the_check_of(content)
-    }
-
-    pub fn borne_out_by(&self, content: Content) -> Option<BorneOut> {
-        self.told.borne_out_by(content)
     }
 
     pub fn deciphered(&self, opening: Opening, work: WorkMeter) -> Object<'o> {
@@ -209,6 +191,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::zip::every_statement::EveryStatement;
 
     const CONTENT: &[u8] = b"content of a member, twelve and more bytes";
     const ENCIPHERED: [u8; 54] = [
@@ -220,7 +203,7 @@ mod tests {
 
     fn encrypted() -> EncryptedData<'static> {
         let data = Object::held(ENCIPHERED.to_vec(), WorkMeter::unlimited());
-        EncryptedData::of(&Record::UNREAD, &data, &data, None)
+        EncryptedData::of(&Record::UNREAD, &data, &data)
             .unwrap()
             .unwrap()
     }
@@ -257,8 +240,11 @@ mod tests {
     fn work_that_runs_out_ends_the_trying_of_passwords() {
         let encrypted = encrypted();
         let spent = WorkMeter::allowing(1);
+        let archive = Object::held(ENCIPHERED.to_vec(), WorkMeter::unlimited());
+        let told = EveryStatement::a_member_is_judged_by(&Record::UNREAD, &archive, None).unwrap();
+        let proof = Proof::of(&told);
         let tried = (0..1_000)
-            .map(|_| encrypted.may_open_it(ZipCipher::keyed_by(b"wrong"), &spent))
+            .map(|_| encrypted.may_open_it(ZipCipher::keyed_by(b"wrong"), &proof, &spent))
             .take_while(Result::is_ok)
             .count();
 

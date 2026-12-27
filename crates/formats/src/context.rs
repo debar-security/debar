@@ -469,14 +469,14 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
+    pub fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
         self.told_by_its_listing = listing;
         self
     }
 
     #[must_use]
-    pub const fn told_by_its_listing(&self) -> Option<ToldByItsListing> {
-        self.told_by_its_listing
+    pub const fn told_by_its_listing(&self) -> Option<&ToldByItsListing> {
+        self.told_by_its_listing.as_ref()
     }
 
     #[must_use]

@@ -250,6 +250,7 @@ impl AlreadyRead {
 
 struct HandedOn {
     readings: Vec<Reading>,
+    told_of_each: Vec<usize>,
     behind_their_headers: usize,
     settled: Settled,
     units: u64,
@@ -266,6 +267,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
     };
     let memory = BoundedMemory::default();
     let mut readings = Vec::new();
+    let mut told_of_each = Vec::new();
     let mut behind_their_headers = 0;
     let settled = ZIP_ARCHIVES
         .archives_inside_settled(
@@ -285,6 +287,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
                 ReadAs::AMemberBehindItsHeader => behind_their_headers += 1,
                 ReadAs::DataAlone { flags, if_it_fails } => {
                     assert_eq!(member.length, member.told.compressed_size);
+                    told_of_each.push(member.told.contents.len());
                     readings.push(Reading {
                         data_at: member.starts_at,
                         length: member.length,
@@ -299,6 +302,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
         .unwrap();
     HandedOn {
         readings,
+        told_of_each,
         behind_their_headers,
         settled,
         units: work.spent(),
@@ -510,7 +514,7 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             vec![reading(0, 40, 60, DEFLATED)],
         ),
         case(
-            "otherwise in all three, encrypted once for each length told of what it holds",
+            "otherwise in all three, each once as it is and once encrypted",
             fields(DEFLATED, 40, 60),
             fields(BZIP2, 50, 70).flagged(ENCRYPTED),
             [(40, 60), (50, 70)]
@@ -519,9 +523,6 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
                     [DEFLATED, BZIP2].map(|method| reading(0, length, real, method))
                 })
                 .flat_map(|reading| [reading, reading.flagged(ENCRYPTED)])
-                .chain(
-                    [DEFLATED, BZIP2].map(|method| reading(0, 50, 70, method).flagged(ENCRYPTED)),
-                )
                 .collect(),
         ),
         case(
@@ -1526,6 +1527,43 @@ fn each_record_that_tells_of_an_encrypted_member_is_read_beside_listed_passwords
         without_passwords.settled,
         Settled::EveryListedMemberIsAccountedFor
     );
+}
+
+#[test]
+fn records_that_tell_otherwise_of_the_same_encrypted_bytes_are_handed_on_as_one_reading() {
+    const MODIFIED_AT: usize = 13;
+    const CHECK: usize = 16;
+    const LENGTH: usize = 24;
+    let header = fields(STORED, 50, 60).flagged(ENCRYPTED);
+    let listed = Fields {
+        method: DEFLATED,
+        ..header.clone()
+    }
+    .listed_at(0);
+    let changed_at = |at: usize| {
+        let mut record = listed.clone();
+        record[at] ^= 1;
+        record
+    };
+    let records = [
+        listed.clone(),
+        changed_at(MODIFIED_AT),
+        changed_at(CHECK),
+        changed_at(LENGTH),
+        listed.clone(),
+    ]
+    .concat();
+    let member = header.holding(&DATA);
+    let ends = end_record([5, 5], length_of(&records), length_of(&member));
+    let found = read_from([member, records, ends].concat());
+    let of_the_records: Vec<usize> = found
+        .readings
+        .iter()
+        .zip(&found.told_of_each)
+        .filter(|(reading, _)| (reading.method, reading.length) == (DEFLATED, 50))
+        .map(|(_, told)| *told)
+        .collect();
+    assert_eq!(of_the_records, [4], "{:?}", found.readings);
 }
 
 #[test]

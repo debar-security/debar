@@ -26,6 +26,7 @@ const PATH_LENGTHS: RangeInclusive<usize> = 1..=4096;
 const FIELDS_THAT_TELL_A_HEADER: usize = 2;
 const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
 const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
+pub const IMPLODED: u16 = 6;
 pub const DEFLATED: u16 = 8;
 pub const DEFLATED_64: u16 = 9;
 pub const BZIP2: u16 = 12;

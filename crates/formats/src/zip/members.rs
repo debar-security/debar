@@ -24,14 +24,13 @@ use crate::zip::encrypted_data::{EncryptedData, Opening};
 use crate::zip::encrypted_members::Opened;
 use crate::zip::every_statement::Content;
 use crate::zip::headers::{
-    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, LocalParse,
-    Record, SizesTold, local_record_at,
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, IMPLODED,
+    LocalParse, Record, SizesTold, local_record_at,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
 
 const STORED: u16 = 0;
-const IMPLODED: u16 = 6;
 const LARGE_IMPLODE_WINDOW: u16 = 0x0002;
 const IMPLODED_LITERAL_CODE: u16 = 0x0004;
 const POSITION_INSIDE_ANOTHER: u64 = 0;
@@ -119,22 +118,22 @@ impl<'o> PartSource<'o> for Members<'o> {
                 },
                 Phase::TheOneRecordAtTheStart => {
                     self.phase = Phase::Finished;
-                    let told = context.told_by_its_listing();
+                    let told = context.told_by_its_listing().cloned();
                     if let Some(ToldByItsListing {
                         read_as: ReadAs::DataAlone { flags, if_it_fails },
                         ..
-                    }) = told
+                    }) = &told
                     {
-                        self.damage = DamageOfItsMembers::IsNamedOfAFurtherReading(if_it_fails);
+                        self.damage = DamageOfItsMembers::IsNamedOfAFurtherReading(*if_it_fails);
                         let record = Record {
-                            flags,
+                            flags: *flags,
                             encrypted: flags & ENCRYPTED != 0,
                             ..Record::UNREAD
                         };
-                        self.extract(record.read_as_told(told), context)?;
+                        self.extract(record.read_as_told(told.as_ref()), context)?;
                         continue;
                     }
-                    let sizes = told.map_or(SizesTold::Nowhere, |told| {
+                    let sizes = told.as_ref().map_or(SizesTold::Nowhere, |told| {
                         SizesTold::ByTheListingItIsReadBy(DeclaredSizes {
                             compressed: told.compressed_size,
                             real: told.real_size,
@@ -153,7 +152,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                         }
                         LocalParse::Accepted { entry, record } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
-                            self.extract(record.read_as_told(told), context)?;
+                            self.extract(record.read_as_told(told.as_ref()), context)?;
                         }
                     }
                 }
@@ -575,7 +574,7 @@ const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> Part<'_> {
 }
 
 impl Record {
-    const fn read_as_told(mut self, told: Option<ToldByItsListing>) -> Self {
+    const fn read_as_told(mut self, told: Option<&ToldByItsListing>) -> Self {
         if let Some(told) = told {
             self.compressed_size = told.compressed_size;
             self.real_size = told.real_size;

@@ -2,6 +2,7 @@ mod records_found_by_their_mark;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -19,7 +20,7 @@ use crate::zip::every_reading::records_found_by_their_mark::RecordsLedTo;
 use crate::zip::every_statement::{
     DataOfAMember, EveryStatement, FLAGS_ENCRYPTED_DATA_GOES_BY, is_understood_with,
 };
-use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED, ENCRYPTION_HEADER_LENGTH};
+use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, IMPLODED};
 use crate::zip::listed_sizes::{
     EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
     each_way_a_central_record_tells, each_way_a_local_header_tells, is_negative,
@@ -28,9 +29,9 @@ use crate::zip::listed_sizes::{
 use crate::zip::marks::{RecordsMarked, SearchedForAMark};
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
+use crate::zip::told_of_encrypted_data::ToldOfEncryptedData;
 
 const STORED: u16 = 0;
-const IMPLODED: u16 = 6;
 const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
 const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
@@ -313,6 +314,7 @@ pub struct EveryReading<'a, 'b, 'o> {
     carried: CarriedData<'a, 'o>,
     made: &'a mut ReadingsMade,
     not_made: &'a mut dyn FnMut(ListedMember),
+    encrypted: &'a mut ToldOfEncryptedData,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     marked: &'a mut RecordsMarked<'b, 'o>,
@@ -340,6 +342,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         marked: &'a mut RecordsMarked<'b, 'o>,
         made: &'a mut ReadingsMade,
         not_made: &'a mut dyn FnMut(ListedMember),
+        encrypted: &'a mut ToldOfEncryptedData,
         leads_to_no_directory_at: Option<u64>,
     ) -> Result<Option<u64>, InputError> {
         let for_each_byte = |units: u64| {
@@ -354,6 +357,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             carried: CarriedData::of(archive, read),
             made,
             not_made,
+            encrypted,
             records: ReadInPieces::of(archive),
             headers: ReadInPieces::of(archive),
             marked,
@@ -1046,20 +1050,25 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             return;
         };
         self.left_for_packed_bytes = left;
-        (self.not_made)(ListedMember {
+        let member = ListedMember {
             starts_at: reading.data_at,
             length: read.packed,
             told: ToldByItsListing {
                 compressed_size: read.packed,
                 real_size: read.real,
                 method: read.method,
-                content,
+                contents: Rc::from([content]),
                 read_as: ReadAs::DataAlone {
                     flags: read.flags,
                     if_it_fails,
                 },
             },
-        });
+        };
+        if !read.is_encrypted() {
+            (self.not_made)(member);
+        } else if !self.encrypted.takes_in(member) {
+            self.left_out(reading.data_at);
+        }
     }
 
     fn left_out(&mut self, at: u64) {

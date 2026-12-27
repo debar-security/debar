@@ -82,3 +82,8 @@ security = "7-Zip passes over a first member whose name is longer than 16,384 by
 path = "crates/formats/src/zip/listed_sizes.rs"
 name = "LONGEST_ZIP64_FIELD_LENGTH"
 format = "a ZIP64 extra field holds at most three values of eight bytes and a disk number of four, 28 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/told_of_encrypted_data.rs"
+name = "MOST_STATEMENTS_HELD"
+security = "a file chooses how often it tells of its encrypted members, so a setting above this would let it choose how much memory that takes; past it the archive is named"

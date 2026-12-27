@@ -5,6 +5,7 @@
 #[allow(dead_code)]
 mod test_container;
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use debar_formats::{
@@ -79,12 +80,12 @@ impl FormatModule for ListsMembersItDidNotRead {
                     compressed_size: 16,
                     real_size: 16,
                     method: 0,
-                    content: ToldOfItsContent {
+                    contents: Rc::from([ToldOfItsContent {
                         check: None,
                         real_size: 16,
                         modified_at: [0; 2],
                         is_understood: true,
-                    },
+                    }]),
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
             });

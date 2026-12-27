@@ -243,6 +243,32 @@ pub fn listed_within_a_stored_member(member: &Locked) -> Option<Vec<u8>> {
 }
 
 #[must_use]
+pub fn told_of_by_many_records(member: &Locked, records: u32, behind: &Member) -> Option<Vec<u8>> {
+    let first = locked_archive(std::slice::from_ref(member));
+    let (first, its_record) = members_and_directory(&first)?;
+    let last = zip_archive(std::slice::from_ref(behind));
+    let (last, last_record) = members_and_directory(&last)?;
+    let mut directory = Vec::new();
+    for number in 0..records {
+        let mut record = its_record.to_vec();
+        let check = member.stated_check ^ number.reverse_bits();
+        record
+            .get_mut(16..20)?
+            .copy_from_slice(&check.to_le_bytes());
+        directory.extend_from_slice(&record);
+    }
+    let mut last_record = last_record.to_vec();
+    last_record
+        .get_mut(42..46)?
+        .copy_from_slice(&length(first).to_le_bytes());
+    directory.extend_from_slice(&last_record);
+    let members = [first, last].concat();
+    let listed = usize::try_from(records).ok()?.checked_add(1)?;
+    let end = end_record(listed, &directory, length(&members));
+    Some([members, directory, end].concat())
+}
+
+#[must_use]
 pub fn wherever_its_record_stands(member: &Locked) -> Option<Vec<(&'static str, Vec<u8>)>> {
     const OTHER_BYTES: [u8; 600] = [0x90; 600];
     let told_alike = Locked {

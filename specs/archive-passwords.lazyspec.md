@@ -44,6 +44,7 @@ What the passwords of a `.pwdb` database, `Name;Attributes;Storage;Password` a l
 ## Trying Passwords Is Scan Work, And What Was Not Tried Is Named
 
 - Each password tried on each member spends work, and so does what each decrypts. A scan that has none left names `scan-work` or `extra-content-work`, so nothing is untried in silence.
+- However many records and headers tell of the same encrypted bytes, each password is tried on them once and decrypts them once for each method, length and encryption told, and what it gives is held against every CRC-32 and length told. A member behind them is still scanned.
 
 ## A Listed Password Is Never Shown
 

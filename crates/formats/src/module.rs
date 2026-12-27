@@ -181,7 +181,7 @@ pub struct JudgedBytesInNoMember<'a> {
     pub not_learned: &'a dyn Fn(),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedMember {
     pub starts_at: u64,
     pub length: u64,
@@ -198,16 +198,16 @@ impl ListedMember {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToldByItsListing {
     pub compressed_size: u64,
     pub real_size: u64,
     pub method: u16,
-    pub content: ToldOfItsContent,
+    pub contents: Rc<[ToldOfItsContent]>,
     pub read_as: ReadAs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ToldOfItsContent {
     pub check: Option<u32>,
     pub real_size: u64,

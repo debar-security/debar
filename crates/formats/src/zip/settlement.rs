@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -26,6 +27,7 @@ use crate::zip::listed_sizes::told_by_a_central_record;
 use crate::zip::marks::{MarksOf, RecordsMarked};
 use crate::zip::passed_over::may_be_passed_over;
 use crate::zip::read_in_pieces::ReadInPieces;
+use crate::zip::told_of_encrypted_data::ToldOfEncryptedData;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
 const ENCRYPTED: u16 = 0x0001;
@@ -270,7 +272,7 @@ pub fn settled(
     read: &dyn MembersRead,
     not_read: &mut dyn FnMut(ListedMember),
 ) -> Result<Settled, InputError> {
-    Settling {
+    let mut settling = Settling {
         archive,
         read,
         not_read,
@@ -282,8 +284,15 @@ pub fn settled(
         end_records_followed_to: 0,
         leads_to_no_directory_at: None,
         made: ReadingsMade::none(),
+        encrypted: ToldOfEncryptedData::default(),
+        first_left_untold_at: None,
+    };
+    let settled = settling.settled();
+    settling.encrypted.hand_on(settling.not_read);
+    match (settled?, settling.first_left_untold_at) {
+        (settled @ Settled::Contradicted { .. }, _) | (settled, None) => Ok(settled),
+        (_, Some(at)) => Ok(Settled::SomeReadingIsLeftOut { at }),
     }
-    .settled()
 }
 
 struct Settling<'a, 'o> {
@@ -298,6 +307,8 @@ struct Settling<'a, 'o> {
     end_records_followed_to: u64,
     leads_to_no_directory_at: Option<u64>,
     made: ReadingsMade,
+    encrypted: ToldOfEncryptedData,
+    first_left_untold_at: Option<u64>,
 }
 
 struct CentralRecord {
@@ -342,6 +353,7 @@ impl Settling<'_, '_> {
             &mut self.marked,
             &mut self.made,
             self.not_read,
+            &mut self.encrypted,
             self.leads_to_no_directory_at,
         )?;
         Ok(match (by_its_own_statements, left_out_at) {
@@ -485,7 +497,7 @@ impl Settling<'_, '_> {
                     compressed_size: sizes.compressed,
                     real_size: sizes.real,
                     method,
-                    content,
+                    contents: Rc::from([content]),
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
             };
@@ -497,7 +509,11 @@ impl Settling<'_, '_> {
                     ))
                 })?;
             }
-            (self.not_read)(member);
+            if !read.is_encrypted() {
+                (self.not_read)(member);
+            } else if !self.encrypted.takes_in(member) {
+                self.first_left_untold_at.get_or_insert(starts_at);
+            }
         }
         Ok(())
     }
