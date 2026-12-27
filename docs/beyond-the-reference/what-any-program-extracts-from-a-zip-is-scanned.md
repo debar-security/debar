@@ -1,0 +1,8 @@
+# What any program extracts from a ZIP is scanned
+
+- **Debar reports**: in native mode, the detections in each member that some program in use extracts from a ZIP archive, wherever in the file the end record or ZIP64 record lies that it goes by. Programs do not agree on where an archive's directory and members lie, so one archive can hold a member for one of them and another for the next. An `extra-not-scanned` finding names the limit when the extra-content limits leave a member out, and `damaged-structure` where the archive tells of more than a scan reads. Compatibility mode and the comparison report scan none of it.
+- **The reference scanner reports**: nothing for such a member: it goes by the last end record, and by the local headers it finds.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/zip-archives.lazyspec.md`, "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode".
+- **Never a false positive because**: the bytes are those a program in use writes when it extracts the archive, and the reference scanner scans the same bytes when that program's output is given to it.
+- **Admitted by**: the comparison harness's verified cause `zip-data-a-program-extracts`: the programs themselves are run on the archive, a stretch of it is credited only where it decodes to its last byte to what one of them wrote, and each detection Debar makes there passes only when the reference scanner makes it on that content.

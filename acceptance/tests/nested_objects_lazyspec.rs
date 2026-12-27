@@ -13,6 +13,7 @@ use std::process::Command;
 #[path = "builders/embedded_executables.rs"]
 mod embedded_executables;
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -274,6 +275,69 @@ fn a_container_condition_is_tested_against_the_object_holding_it() {
         detections(&found[1]),
         ["Test.InsideBinary.UNOFFICIAL"],
         "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_intermediates_condition_is_tested_against_the_kinds_holding_the_object() {
+    const REQUIREMENT: &str =
+        "An Intermediates Condition Is Tested Against The Kinds Holding The Object";
+    const PAGE: &[u8] = b"<html><body>some InnerText here</body></html>";
+    const INTERMEDIATES: [&str; 8] = [
+        "ANY",
+        "ZIP",
+        "HTML",
+        "ZIP>ANY",
+        "ANY>ZIP",
+        "ZIP>ZIP",
+        "ANY>ANY",
+        "ANY>ANY>ZIP",
+    ];
+    let conditions = INTERMEDIATES
+        .map(|kinds| {
+            let kinds = kinds.split('>').map(|kind| format!("CL_TYPE_{kind}"));
+            let listed = kinds.collect::<Vec<_>>().join(">");
+            format!(
+                "{listed};Engine:51-255,Intermediates:{listed},Target:0;0;{}::i\n",
+                lowercase_hex(b"innertext")
+            )
+        })
+        .concat();
+    let types = format!(
+        "{ZIP_TYPES}0:0:{}:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n",
+        lowercase_hex(b"<html>")
+    );
+    let (directory, compiled) = databases(
+        "intermediates-condition",
+        &[("local.ldb", conditions), ("types.ftm", types)],
+    );
+    let binary = binary_with(&[b"InnerText"]);
+    let text = text_with(&[b"InnerText"]);
+    let deflated = |contents: &[u8]| zip_archive(&[Member::deflated("inside", contents)]);
+    let reported = |contents: &[u8]| {
+        let found = objects(&directory, &compiled.image, contents);
+        let mut kinds = found
+            .iter()
+            .flat_map(detections)
+            .map(|name| name.trim_end_matches(".UNOFFICIAL").replace("CL_TYPE_", ""))
+            .collect::<Vec<_>>();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    };
+
+    assert!(reported(&binary).is_empty(), "{REQUIREMENT}: a file");
+    assert_eq!(reported(PAGE), ["ANY"], "{REQUIREMENT}: a page's views");
+    assert_eq!(reported(&text), ["ANY"], "{REQUIREMENT}: normalised text");
+    assert_eq!(
+        reported(&deflated(&binary)),
+        ["ANY", "ZIP"],
+        "{REQUIREMENT}: a file in a ZIP"
+    );
+    assert_eq!(
+        reported(&deflated(PAGE)),
+        ["ANY", "ANY>ANY", "ANY>ZIP", "ZIP", "ZIP>ANY"],
+        "{REQUIREMENT}: the views of a page in a ZIP"
     );
 }
 

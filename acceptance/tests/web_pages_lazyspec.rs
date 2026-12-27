@@ -237,6 +237,61 @@ fn bytes_at_or_above_0x80_reach_the_page_without_tags_as_the_supported_format_wr
 }
 
 #[test]
+fn a_pages_odd_spellings_are_read_as_the_supported_format_reads_them() {
+    const REQUIREMENT: &str = "A Page's Odd Spellings Are Read As The Supported Format Reads Them";
+    let spellings: [(&str, &[u8], &[u8]); 8] = [
+        ("Test.AfterATagOpening", b"b<'-->", b"<html><style>B<'-->"),
+        (
+            "Test.ZerosBeforeTheRadix",
+            b"<p>oddone",
+            b"<html><p>&#0x6f;dd&#x6f;&#00X6E;e",
+        ),
+        (
+            "Test.CaseOfALetterByNumber",
+            b" ODD.example ",
+            b"<html><a href=\"&#79;&#x44;&#68;.example\">x",
+        ),
+        (
+            "Test.FullStopInALink",
+            b" odd.example/two ",
+            b"<html><a href=\"odd\xa1Cexample/two\">x",
+        ),
+        (
+            "Test.QuoteInALink",
+            b" odd\"three ",
+            b"<html><a href=\"odd'three\">x",
+        ),
+        (
+            "Test.SchemeByNumber",
+            b"Hello data",
+            b"<html><a href=\"data&#58;text/plain;base64,SGVsbG8gZGF0YQ==\">x",
+        ),
+        (
+            "Test.SchemeInLetters",
+            b"Second data",
+            b"<html><a href=d&#97;ta:text/plain;base64,U2Vjb25kIGRhdGE=>x",
+        ),
+        (
+            "Test.WhitespaceAfterAnEndTag",
+            b"</script> \"</script>",
+            b"<html><script>'</script> x",
+        ),
+    ];
+    let signatures = spellings.map(|(name, bytes, _)| signature(name, 0, "*", bytes));
+    let (directory, compiled) =
+        pattern_databases("web-pages-odd-spellings", TYPED_WITH_MAIL, &signatures);
+    for (name, _, page) in spellings {
+        let scanned = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, page);
+        assert_eq!(
+            scanned.detections,
+            unofficial(&[name]),
+            "{REQUIREMENT}: {}",
+            page.escape_ascii()
+        );
+    }
+}
+
+#[test]
 fn a_hash_of_a_pages_view_detects_the_page() {
     const REQUIREMENT: &str = "A Hash Of A Page's View Detects The Page";
     let listed: String = [
