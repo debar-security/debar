@@ -25,6 +25,8 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 
 One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb`, `.hsb`, `.mdb` or `.msb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
 
+Alternatives of which one holds no bytes, `(2526|)`, stand for those bytes or none only behind the fixed bytes their part of the body is found by: the first three that stand together in it or, where no three do, the longest run. In `5c5c(2526|)61626364` they stand before them, and a file without `2526` is not detected, as in the scanner the format was written for. Write two signatures, or three fixed bytes before the alternatives.
+
 A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where:
 
 - a body of a group also stands in another group, under a name or in a subsignature. One shared part is enough (the gaps of a body, `*` and `{n-m}`, divide it into parts): `5e5e` in the group's body `7337*5e5e*316f` and again in a subsignature `5e5e`;

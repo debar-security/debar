@@ -264,6 +264,11 @@ fn no_alternatives_are_an_element_a_prefilter_is_made_from_beside_a_modifier() {
         (format!("{between}::f"), 0, false),
         (format!("{between}::wa"), 0, false),
         (format!("{between}::i"), 3, true),
+        ("41(41|)4243".to_owned(), 0, false),
+        ("41(41|)4243::i".to_owned(), 0, false),
+        ("41(41|)4243::w".to_owned(), 0, true),
+        ("(41|)(4243|4445)4647::i".to_owned(), 0, true),
+        ("(41|)42(4243|4445)4647::i".to_owned(), 0, false),
     ] {
         let line = format!("T;Target:{target};0;{body}\n");
         if loads {

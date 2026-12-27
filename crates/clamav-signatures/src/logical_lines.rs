@@ -698,10 +698,12 @@ fn read_content_subsignature(
     if modifiers.widths != Widths::Wide {
         forms.push((text.clone(), ByteWidth::Narrow));
     }
-    let written_with = if modifier_letters.is_empty() {
+    let written_with = if modifiers.case_insensitive {
+        WrittenWith::ModifiersForLettersInEitherCase
+    } else if modifier_letters.is_empty() {
         WrittenWith::NoModifiers
     } else {
-        WrittenWith::Modifiers
+        WrittenWith::ModifiersForLettersAsWritten
     };
     let mut longest_part: u32 = 0;
     let mut patterns = Vec::with_capacity(forms.len());

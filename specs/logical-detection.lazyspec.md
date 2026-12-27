@@ -14,6 +14,7 @@ What a scan reports for a file whose content a logical signature describes.
 - `&` holds when both sides hold, `|` when either does.
 - `=N`, `>N` and `<N` after a subsignature compare its count of matches.
 - `=N`, `>N` and `<N` after parentheses compare the sum of the matches inside; `,M` after it also asks for at least `M` distinct subsignatures to have matched.
+- A subsignature with alternatives of which one holds no bytes, as in `616263(64|)65`, counts a match with the bytes and one without them alike.
 - A file for which the expression does not hold is not detected under the signature.
 - The verdict of a detected file is a strong indicator.
 

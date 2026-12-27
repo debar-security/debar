@@ -189,6 +189,11 @@ fn bodies_the_format_rejects_fail_the_compile() {
             MalformedBody::NegatedGenericAlternatives { at: 4 },
         ),
         (
+            "4142!(43|)",
+            MalformedBody::NegatedGenericAlternatives { at: 4 },
+        ),
+        ("414243()44", MalformedBody::Empty),
+        (
             "4142434445[0-33]46",
             MalformedBody::MisplacedLoneByteDistance { at: 10 },
         ),
@@ -273,6 +278,7 @@ Test.Negated:0:*:4142!(43|44)!(4546|4748)4950
 Test.Nested:0:*:4142(43(44|45)|46)4748
 Test.Classes:0:*:(B)414243(W)44(L)4546(B)
 Test.Negated.Edge:0:*:414243!(B)
+Test.BytesOrNone:0:*:41424344(4546|)(|47)(48(49|)(|)|)4a(4b|)
 ";
     assert!(
         outcomes(text)
@@ -305,7 +311,15 @@ fn a_lone_byte_beside_a_part_is_not_among_the_elements_a_prefilter_is_made_from(
 
 #[test]
 fn alternatives_of_one_byte_each_are_an_element_a_prefilter_is_made_from_and_no_others_are() {
-    for before in ["(4?|50)", "(??|50)", "((41|61))", "(41|)", "(4142|43)"] {
+    for before in [
+        "(4?|50)",
+        "(??|50)",
+        "((41|61))",
+        "(41|)",
+        "(41||42)",
+        "((41|)|42)",
+        "(4142|43)",
+    ] {
         for body in [
             format!("{before}(4243|4445)4647"),
             format!("4142*{before}(4243|4445)4647"),

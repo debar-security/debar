@@ -16,6 +16,7 @@ const ELEMENTS_A_PREFILTER_NEEDS: usize = 2;
 const SHORTEST_PART: usize = 2;
 const SHORTEST_FIXED_RUN: usize = 2;
 const LOW_NIBBLE: u8 = 0x0f;
+const LONGEST_RUN_SEARCHED_BY: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedBody {
@@ -169,43 +170,8 @@ impl ShortestPlainBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrittenWith {
     NoModifiers,
-    Modifiers,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Prefilter {
-    written_with: WrittenWith,
-}
-
-impl Prefilter {
-    fn for_target(target: u32, written_with: WrittenWith) -> Option<Self> {
-        PREFILTERED_TARGETS
-            .contains(&target)
-            .then_some(Self { written_with })
-    }
-
-    fn is_made_from(self, part: &[Token]) -> bool {
-        part.iter()
-            .skip_while(|token| !self.can_use(token))
-            .take_while(|token| self.can_use(token))
-            .count()
-            >= ELEMENTS_A_PREFILTER_NEEDS
-    }
-
-    fn can_use(self, token: &Token) -> bool {
-        match token {
-            Token::Byte(_) => true,
-            Token::Choice { of_exact_bytes, .. } => {
-                *of_exact_bytes && self.written_with == WrittenWith::NoModifiers
-            }
-            Token::NoneOf { width, .. } => *width == 1,
-            Token::Class { .. }
-            | Token::Star
-            | Token::AnyBytes(_)
-            | Token::Gap { .. }
-            | Token::LoneByteDistance { .. } => false,
-        }
-    }
+    ModifiersForLettersAsWritten,
+    ModifiersForLettersInEitherCase,
 }
 
 pub fn read_body(
@@ -217,7 +183,8 @@ pub fn read_body(
         text,
         ByteWidth::Narrow,
         shortest,
-        Prefilter::for_target(target, WrittenWith::NoModifiers),
+        PREFILTERED_TARGETS.contains(&target),
+        WrittenWith::NoModifiers,
     )
 }
 
@@ -231,19 +198,27 @@ pub fn read_subsignature_body(
         text,
         width,
         ShortestPlainBody::OfTwoBytes,
-        Prefilter::for_target(target, written_with),
+        PREFILTERED_TARGETS.contains(&target),
+        written_with,
     )
 }
 
 pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody> {
-    read_body_at_least(text, ByteWidth::Narrow, ShortestPlainBody::OfTwoBytes, None)
+    read_body_at_least(
+        text,
+        ByteWidth::Narrow,
+        ShortestPlainBody::OfTwoBytes,
+        false,
+        WrittenWith::NoModifiers,
+    )
 }
 
 fn read_body_at_least(
     text: &[u8],
     width: ByteWidth,
     shortest_plain_body: ShortestPlainBody,
-    prefilter: Option<Prefilter>,
+    prefiltered: bool,
+    written_with: WrittenWith,
 ) -> Result<ReadBody, MalformedBody> {
     let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
@@ -261,11 +236,12 @@ fn read_body_at_least(
     let longest_part = longest_part_as_the_reference_counts(&tokens, ByteWidth::Narrow);
     let mut elements = Vec::new();
     for part in split_into_parts(with_its_any_bytes_written_out(tokens))? {
-        let edges = PartWithItsEdges::of(part.tokens, width);
+        let mut edges = PartWithItsEdges::of(part.tokens, width);
         validate_part(&edges.inner)?;
-        if prefilter.is_some_and(|prefilter| !prefilter.is_made_from(&edges.inner)) {
+        if prefiltered && !a_prefilter_is_made_from(&edges.inner, written_with) {
             return Err(MalformedBody::NoPrefilterInPart);
         }
+        ask_for_bytes_before_the_run(&mut edges.inner, written_with);
         elements.extend(part.gap_before);
         elements.extend(edges.into_elements()?);
     }
@@ -396,6 +372,29 @@ fn split_into_parts(tokens: Vec<Token>) -> Result<Vec<Part>, MalformedBody> {
     Ok(parts)
 }
 
+fn a_prefilter_is_made_from(part: &[Token], written_with: WrittenWith) -> bool {
+    part.iter()
+        .skip_while(|token| !a_prefilter_can_use(token, written_with))
+        .take_while(|token| a_prefilter_can_use(token, written_with))
+        .count()
+        >= ELEMENTS_A_PREFILTER_NEEDS
+}
+
+fn a_prefilter_can_use(token: &Token, written_with: WrittenWith) -> bool {
+    match token {
+        Token::Byte(_) => true,
+        Token::Choice { of_exact_bytes, .. } => {
+            *of_exact_bytes && written_with == WrittenWith::NoModifiers
+        }
+        Token::NoneOf { width, .. } => *width == 1,
+        Token::Class { .. }
+        | Token::Star
+        | Token::AnyBytes(_)
+        | Token::Gap { .. }
+        | Token::LoneByteDistance { .. } => false,
+    }
+}
+
 fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
     if let Some(at) = inner.iter().find_map(Token::lone_byte_distance_at) {
         return Err(MalformedBody::MisplacedLoneByteDistance { at });
@@ -416,6 +415,60 @@ fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
         return Err(MalformedBody::NoFixedPairInPart);
     }
     Ok(())
+}
+
+fn ask_for_bytes_before_the_run(inner: &mut [Token], written_with: WrittenWith) {
+    let run_at = start_of_the_run_searched_by(inner, written_with);
+    for token in inner.iter_mut().take(run_at) {
+        if let Token::Choice { strings, .. } = token {
+            strings.retain(|string| !string.is_empty());
+        }
+    }
+}
+
+fn start_of_the_run_searched_by(inner: &[Token], written_with: WrittenWith) -> usize {
+    let zeros_begin_it = written_with == WrittenWith::ModifiersForLettersInEitherCase;
+    let fixed = |token: &Token| match token {
+        Token::Byte(byte) if byte.is_exact() => Some(byte.value),
+        _ => None,
+    };
+    let first: Vec<u8> = inner
+        .iter()
+        .take(LONGEST_RUN_SEARCHED_BY)
+        .map_while(fixed)
+        .collect();
+    if first.len() == LONGEST_RUN_SEARCHED_BY.min(inner.len())
+        && (zeros_begin_it || first.iter().any(|byte| *byte != 0))
+    {
+        return 0;
+    }
+    let mut longest = SHORTEST_FIXED_RUN;
+    let mut last_longest = (0, false);
+    let mut first_pair = None;
+    for start in 0..inner.len() {
+        let run: Vec<u8> = inner
+            .iter()
+            .skip(start)
+            .take(LONGEST_RUN_SEARCHED_BY)
+            .map_while(fixed)
+            .collect();
+        if run.len() < longest {
+            continue;
+        }
+        let begins_with_zeros = !zeros_begin_it && run.starts_with(&[0; SHORTEST_FIXED_RUN]);
+        if !begins_with_zeros {
+            if run.len() == LONGEST_RUN_SEARCHED_BY {
+                return start;
+            }
+            first_pair.get_or_insert(start);
+        }
+        longest = run.len();
+        last_longest = (start, begins_with_zeros);
+    }
+    match (last_longest, first_pair) {
+        ((_, true), Some(pair)) => pair,
+        ((start, _), _) => start,
+    }
 }
 
 struct PartWithItsEdges {
@@ -686,11 +739,7 @@ impl<'t> Reader<'t> {
             .flatten()
             .any(|branch| matches!(branch, Branch::Group(_)));
         let strings = expand(&branches, started)?;
-        let strings: Vec<Vec<MaskedByte>> = strings
-            .into_iter()
-            .filter(|string| !string.is_empty())
-            .collect();
-        if strings.is_empty() {
+        if matches!(strings.as_slice(), [only] if only.is_empty()) {
             return Err(MalformedBody::Empty);
         }
         if !negated {
@@ -851,10 +900,7 @@ fn expand(branches: &[Vec<Branch>], at: usize) -> Result<Vec<Vec<MaskedByte>>, M
                     }
                 }
                 Branch::Group(nested) => {
-                    let options: Vec<Vec<MaskedByte>> = expand(nested, at)?
-                        .into_iter()
-                        .filter(|option| !option.is_empty())
-                        .collect();
+                    let options = expand(nested, at)?;
                     let grown_count = partial.len().saturating_mul(options.len());
                     if grown_count > MOST_EXPANDED_ALTERNATIVES {
                         return Err(MalformedBody::TooManyAlternatives { at });
@@ -990,5 +1036,61 @@ mod tests {
             [(5, Some(7)), (6, Some(6))],
             "a plain number stays a gap after a range"
         );
+    }
+
+    fn may_hold_no_bytes(body: &str, written_with: WrittenWith) -> Vec<bool> {
+        let read =
+            read_subsignature_body(body.as_bytes(), ByteWidth::Narrow, u32::MAX, written_with)
+                .unwrap();
+        read.pattern
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                PatternElement::Choice(strings) => Some(strings.iter().any(Vec::is_empty)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn alternatives_may_hold_no_bytes_only_behind_the_run_a_part_is_found_by() {
+        let (kept, asked) = (true, false);
+        for (body, as_written, in_either_case) in [
+            ("616263(64|)65", vec![kept], vec![kept]),
+            ("6162(63|)646566", vec![asked], vec![asked]),
+            ("6162(63|)6465", vec![asked], vec![asked]),
+            ("6162(63|)64", vec![kept], vec![kept]),
+            ("6162(63|)6465(66|)67", vec![asked, kept], vec![asked, kept]),
+            ("6162??(63|)64(65|)6667", vec![asked; 2], vec![asked; 2]),
+            ("61(6263|)6465", vec![asked], vec![asked]),
+            (
+                "616263(64|)*6162(63|)646566",
+                vec![kept, asked],
+                vec![kept, asked],
+            ),
+            ("61[1-2]6263(64|)6566", vec![asked], vec![asked]),
+            ("000061(62|)63", vec![kept], vec![kept]),
+            ("000000(62|)6364", vec![kept], vec![kept]),
+            ("000000(62|)636465", vec![asked], vec![kept]),
+            ("6162(63|)000064", vec![kept], vec![asked]),
+            ("6162(63|)0000", vec![kept], vec![asked]),
+            ("0000(63|)6162(64|)65", vec![asked, kept], vec![asked, kept]),
+            (
+                "6162(63|)00000061(64|)",
+                vec![kept, kept],
+                vec![asked, kept],
+            ),
+        ] {
+            assert_eq!(
+                may_hold_no_bytes(body, WrittenWith::NoModifiers),
+                as_written,
+                "{body}"
+            );
+            assert_eq!(
+                may_hold_no_bytes(body, WrittenWith::ModifiersForLettersInEitherCase),
+                in_either_case,
+                "{body}::i"
+            );
+        }
     }
 }
