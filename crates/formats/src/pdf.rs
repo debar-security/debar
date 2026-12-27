@@ -2,6 +2,7 @@ mod ciphers;
 mod closed_literals;
 mod cross_reference;
 mod document;
+mod document_flags;
 mod document_parts;
 #[cfg(test)]
 mod drawn_texts;
@@ -33,6 +34,7 @@ mod string_values;
 mod syntax;
 mod token_walk;
 mod tokens;
+mod trailer;
 mod two_way_search;
 
 use debar_image::ObjectKind;

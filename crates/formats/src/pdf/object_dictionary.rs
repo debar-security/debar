@@ -1,4 +1,5 @@
-use crate::pdf::names::{DocumentSigns, NameState, mark_for_reference, name_read};
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
+use crate::pdf::names::{NameState, every_name_read, mark_for_reference, name_read};
 use crate::pdf::objects::{Home, Mark, ObjectTable, StreamBounds, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::LengthValueWalk;
@@ -21,20 +22,26 @@ impl HintTable {
         let at = dictionary_int(text, dictionary.start, dictionary.length, HINT_TABLE_KEY);
         u64::try_from(at)
             .ok()
-            .filter(|at| *at > 0 && *at < text.length())
+            .filter(|at| *at > 0)
             .map(|at| Self { at })
+    }
+
+    pub const fn lies_within(self, document_length: u64) -> bool {
+        self.at < document_length
     }
 }
 
 pub fn read_objects<T: Searchable + ?Sized>(
     document: &T,
     table: &mut ObjectTable,
-    signs: &mut DocumentSigns,
+    flags: &mut DocumentFlags,
     hint_table_named: &mut dyn FnMut(HintTable),
 ) {
     let mut length_value_walk = LengthValueWalk::new(document);
     for index in 0..table.len() {
-        if let Some(hint_table) = read_object(document, table, index, signs) {
+        if let Some(hint_table) = read_object(document, table, index, flags)
+            && hint_table.lies_within(document.length())
+        {
             hint_table_named(hint_table);
         }
         if document.refused() {
@@ -53,7 +60,7 @@ pub fn read_object<T: Searchable + ?Sized>(
     text: &T,
     table: &mut ObjectTable,
     index: usize,
-    signs: &mut DocumentSigns,
+    flags: &mut DocumentFlags,
 ) -> Option<HintTable> {
     text.count_an_object_read();
     let object = table.get(index)?;
@@ -72,7 +79,7 @@ pub fn read_object<T: Searchable + ?Sized>(
     if let Some(object) = table.get_mut(index) {
         object.marks.set(Mark::Dictionary);
     }
-    read_names(text, table, index, dictionary, signs)
+    read_names(text, table, index, dictionary, flags)
 }
 
 fn stream_bounds<T: Searchable + ?Sized>(text: &T, start: u64, size: u64) -> Option<StreamBounds> {
@@ -194,9 +201,10 @@ fn read_names<T: Searchable + ?Sized>(
     table: &mut ObjectTable,
     index: usize,
     dictionary: DictionaryBounds,
-    signs: &mut DocumentSigns,
+    flags: &mut DocumentFlags,
 ) -> Option<HintTable> {
     let mut linearized = false;
+    let mut every_name_was_read = true;
     let mut state = NameState::None;
     let mut at = dictionary.start;
     let mut left = dictionary.length;
@@ -250,29 +258,34 @@ fn read_names<T: Searchable + ?Sized>(
             escaped,
             &mut state,
             object,
-            signs,
+            flags,
         );
         match state {
             NameState::Linearized => {
                 linearized = true;
+                flags.set(DocumentFlag::Linearized);
                 state = NameState::None;
             }
-            NameState::LaunchAction => signs.launches_a_program = true,
+            NameState::LaunchAction => flags.set(DocumentFlag::LaunchesAProgram),
             _ => {}
         }
         if left > 0
             && let Some(mark) = mark_for_reference(state)
         {
             if mark == Mark::OpenAction {
-                signs.opens_with_an_action = true;
+                flags.set(DocumentFlag::OpensWithAnAction);
             }
             let reference = references.next_from(at);
             if reference == Reference::Unreadable {
+                every_name_was_read = false;
                 break;
             }
-            follow_reference(reference, table, index, mark);
+            follow_reference(reference, table, index, mark, flags);
             state = NameState::None;
         }
+    }
+    if every_name_was_read && let Some(object) = table.get_mut(index) {
+        every_name_read(&mut object.marks, flags);
     }
     linearized
         .then(|| HintTable::named_in(text, dictionary))
@@ -375,11 +388,18 @@ impl<'t, T: Searchable + ?Sized> References<'t, T> {
     }
 }
 
-fn follow_reference(reference: Reference, table: &mut ObjectTable, index: usize, mark: Mark) {
+fn follow_reference(
+    reference: Reference,
+    table: &mut ObjectTable,
+    index: usize,
+    mark: Mark,
+    flags: &mut DocumentFlags,
+) {
     let Reference::To(id) = reference else {
         return;
     };
     let Some(target) = table.find_from(index, id) else {
+        flags.set(DocumentFlag::ReferenceToNoObject);
         return;
     };
     if let Some(object) = table.get_mut(index) {
@@ -399,8 +419,8 @@ mod tests {
     )]
 
     use super::{References, read_object};
+    use crate::pdf::document_flags::DocumentFlags;
     use crate::pdf::drawn_texts::{CountedBytes, drawing, drawn_runs, text_of};
-    use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::{Home, Mark, Marks, ObjectTable, object_id};
     use crate::pdf::searchable::Searchable;
 
@@ -472,7 +492,7 @@ mod tests {
             let length = text.as_slice().length();
             let mut table = ObjectTable::default();
             let index = table.push(1, 0, length, Home::Document).unwrap();
-            let _ = read_object(&counted, &mut table, index, &mut DocumentSigns::default());
+            let _ = read_object(&counted, &mut table, index, &mut DocumentFlags::default());
             let read = counted.read();
             assert!(
                 read <= MOST_READS_OF_A_BYTE * length,
@@ -504,7 +524,7 @@ mod tests {
             let length = text.as_slice().length();
             let mut table = ObjectTable::default();
             let index = table.push(1, 0, length, Home::Document).unwrap();
-            let _ = read_object(&counted, &mut table, index, &mut DocumentSigns::default());
+            let _ = read_object(&counted, &mut table, index, &mut DocumentFlags::default());
             let read = counted.read();
             assert!(
                 read <= MOST_READS_OF_A_BYTE * length,
@@ -522,7 +542,7 @@ mod tests {
         table
             .push(object_id(5, 0), 0, length, Home::Document)
             .unwrap();
-        let _ = read_object(first, &mut table, 0, &mut DocumentSigns::default());
+        let _ = read_object(first, &mut table, 0, &mut DocumentFlags::default());
         table.objects().iter().map(|object| object.marks).collect()
     }
 
@@ -568,7 +588,8 @@ mod tests {
             let text = dictionary.as_bytes();
             let mut table = ObjectTable::default();
             let index = table.push(1, 0, text.length(), Home::Document).unwrap();
-            let hint_table = read_object(text, &mut table, index, &mut DocumentSigns::default());
+            let hint_table = read_object(text, &mut table, index, &mut DocumentFlags::default())
+                .filter(|hint_table| hint_table.lies_within(text.length()));
             assert_eq!(hint_table.map(|table| table.at), at, "{dictionary}");
         }
     }

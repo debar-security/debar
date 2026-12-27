@@ -11,12 +11,10 @@ use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::string_values::string_start;
 use crate::pdf::tokens::{dictionary_int, dictionary_value, is_c_space, is_digit, read_count};
+use crate::pdf::trailer::Trailer;
 use crate::pdf::two_way_search::Stretch;
 
-const END_WINDOW: u64 = 2048;
 const WINDOW_BEFORE_A_HINT_TABLE: u64 = 1024;
-const END_OF_FILE_MARK: &[u8] = b"%%EOF";
-const START_OF_THE_CROSS_REFERENCE: &[u8] = b"startxref";
 const ENCRYPT_KEY: &[u8] = b"/Encrypt";
 const ENCRYPT_METADATA_KEY: &[u8] = b"/EncryptMetadata";
 const DOCUMENT_ID_KEY: &[u8] = b"/ID";
@@ -42,18 +40,23 @@ const BITS_PER_BYTE: i32 = 8;
 
 #[derive(Default)]
 pub struct StatedEncryption {
+    is_stated: bool,
     handler_id: Option<u32>,
     document_id: Option<Vec<u8>>,
 }
 
 impl StatedEncryption {
-    pub fn at_the_end_of<T: Searchable + ?Sized>(document: &T) -> Self {
+    pub fn at_the_end_of(trailer: &Trailer) -> Self {
         let mut stated = Self::default();
-        let trailer_window = Window::before(document.length(), END_WINDOW);
-        if the_trailer_is_read(document, trailer_window) {
-            stated.replace_by_what_is_stated_in(document, trailer_window);
+        if let Some(read) = trailer.read() {
+            let whole = Window::before(read.length(), read.length());
+            stated.replace_by_what_is_stated_in(read, whole);
         }
         stated
+    }
+
+    pub const fn is_stated(&self) -> bool {
+        self.is_stated
     }
 
     pub fn replace_by_the_trailer_before<T: Searchable + ?Sized>(
@@ -61,8 +64,7 @@ impl StatedEncryption {
         hint_table: HintTable,
         document: &T,
     ) {
-        let trailer_window = Window::before(hint_table.at, WINDOW_BEFORE_A_HINT_TABLE);
-        self.replace_by_what_is_stated_in(document, trailer_window);
+        self.replace_by_what_is_stated_in(document, Window::before_the(hint_table));
     }
 
     fn replace_by_what_is_stated_in<T: Searchable + ?Sized>(
@@ -71,9 +73,10 @@ impl StatedEncryption {
         trailer_window: Window,
     ) {
         let Window { start, end } = trailer_window;
-        if document.find(ENCRYPT_KEY, start, end).is_none() {
+        if !states_an_encryption(document, trailer_window) {
             return;
         }
+        self.is_stated = true;
         if let Some(handler_id) = encrypt_reference(document, start, end) {
             self.handler_id = Some(handler_id);
         }
@@ -143,6 +146,10 @@ struct Window {
 }
 
 impl Window {
+    const fn before_the(hint_table: HintTable) -> Self {
+        Self::before(hint_table.at, WINDOW_BEFORE_A_HINT_TABLE)
+    }
+
     const fn before(end: u64, longest: u64) -> Self {
         Self {
             start: end.saturating_sub(longest),
@@ -151,38 +158,17 @@ impl Window {
     }
 }
 
-fn the_trailer_is_read<T: Searchable + ?Sized>(document: &T, trailer_window: Window) -> bool {
-    let after_the_first_byte = trailer_window.start.saturating_add(1);
-    last_found(
-        document,
-        END_OF_FILE_MARK,
-        after_the_first_byte,
-        trailer_window.end,
-    )
-    .and_then(|end_of_file| {
-        last_found(
-            document,
-            START_OF_THE_CROSS_REFERENCE,
-            after_the_first_byte,
-            end_of_file,
-        )
-    })
-    .is_some()
+pub fn an_encryption_is_stated_before<T: Searchable + ?Sized>(
+    hint_table: HintTable,
+    document: &T,
+) -> bool {
+    states_an_encryption(document, Window::before_the(hint_table))
 }
 
-fn last_found<T: Searchable + ?Sized>(
-    document: &T,
-    needle: &[u8],
-    from: u64,
-    end: u64,
-) -> Option<u64> {
-    let mut last = None;
-    let mut at = from;
-    while let Some(found) = document.find(needle, at, end) {
-        last = Some(found);
-        at = found.saturating_add(1);
-    }
-    last
+fn states_an_encryption<T: Searchable + ?Sized>(document: &T, window: Window) -> bool {
+    document
+        .find(ENCRYPT_KEY, window.start, window.end)
+        .is_some()
 }
 
 fn encrypt_reference<T: Searchable + ?Sized>(document: &T, from: u64, end: u64) -> Option<u32> {
@@ -446,6 +432,7 @@ mod tests {
     use crate::pdf::object_dictionary::HintTable;
     use crate::pdf::objects::object_id;
     use crate::pdf::searchable::Searchable;
+    use crate::pdf::trailer::Trailer;
 
     const END: &str = "/Encrypt 5 0 R /ID [<05>] startxref 0 %%EOF";
 
@@ -453,7 +440,8 @@ mod tests {
         let head = format!("{before_the_hint_table}{}", " ".repeat(between));
         let document = format!("{head}{}{END}", " ".repeat(4096));
         let document = document.as_bytes();
-        let mut stated = StatedEncryption::at_the_end_of(document);
+        let mut stated =
+            StatedEncryption::at_the_end_of(&Trailer::ending(document, document.length()));
         let hint_table = HintTable {
             at: head.as_bytes().length(),
         };

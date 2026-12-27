@@ -8,11 +8,11 @@ use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSo
 use crate::object::Object;
 use crate::pdf::cross_reference::CrossReferences;
 use crate::pdf::document::{DocumentBytes, RoomForPages};
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{
     Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
 };
-use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
@@ -22,6 +22,7 @@ use crate::pdf::reading_by_the_format::{
 };
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::{OpenedEncryption, StatedEncryption};
+use crate::pdf::trailer::Trailer;
 
 const HEADER: &[u8] = b"%PDF-";
 const HEADER_SEARCHED_WITHIN: u64 = 1032;
@@ -40,7 +41,7 @@ pub struct OpenDocument<'o> {
     left_at_the_count: Option<LeftAtTheCount>,
     past_the_count: Option<Box<PastTheCount<'o>>>,
     streams: ObjectStreams<'o>,
-    signs: DocumentSigns,
+    flags: DocumentFlags,
     encrypted: bool,
     opened_encryption: Option<OpenedEncryption>,
     next: usize,
@@ -136,10 +137,14 @@ fn open<'o>(
         document.watch_for_an_encrypt_key();
     }
     let mut table = ObjectTable::within(walk_memory);
-    let mut signs = DocumentSigns::default();
+    let mut flags = flags_of_the_header(&first, header);
     let left_at_the_count = find_objects(&document, 0, &mut table);
-    let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
-    read_objects(&document, &mut table, &mut signs, &mut |hint_table| {
+    if left_at_the_count.is_some() {
+        flags.set(DocumentFlag::ObjectsPastTheCount);
+    }
+    let trailer = Trailer::of(object, &document)?;
+    let mut stated_encryption = StatedEncryption::at_the_end_of(&trailer);
+    read_objects(&document, &mut table, &mut flags, &mut |hint_table| {
         stated_encryption.replace_by_the_trailer_before(hint_table, &document);
     });
     let encrypted = encryption_wanted && {
@@ -147,11 +152,20 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
+    if stated_encryption.is_stated() {
+        flags.set(DocumentFlag::Encrypted);
+    }
+    if !trailer.leads_to_a_cross_reference(&document) {
+        flags.set(DocumentFlag::CrossReferenceNotFound);
+    }
     let mut opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
     if let Some(opened) = &mut opened_encryption {
         opened.is_confirmed = opened.is_confirmed
             && header == 0
             && CrossReferences::of(&document).name_only_the_encryption_at(opened.handler_start)?;
+    }
+    if opened_encryption.is_some() {
+        flags.set(DocumentFlag::Decryptable);
     }
     document.take_failure()?;
     Ok(Some(OpenDocument {
@@ -161,7 +175,7 @@ fn open<'o>(
         left_at_the_count,
         past_the_count: None,
         streams: ObjectStreams::within(walk_memory),
-        signs,
+        flags,
         encrypted,
         opened_encryption,
         next: 0,
@@ -172,6 +186,19 @@ fn open<'o>(
         read_by_the_format_until: None,
         lzw_streams_left_encoded: false,
     }))
+}
+
+fn flags_of_the_header(first: &[u8], header: u64) -> DocumentFlags {
+    let mut flags = DocumentFlags::default();
+    let version_at = header.saturating_add(Searchable::length(HEADER));
+    let version = [0, 1, 2].map(|place| first.byte_or_nul(version_at.saturating_add(place)));
+    if !matches!(version, [b'1', b'.', b'1'..=b'9']) {
+        flags.set(DocumentFlag::VersionUnusual);
+    }
+    if header > 0 {
+        flags.set(DocumentFlag::HeaderNotFirst);
+    }
+    flags
 }
 
 impl<'o> OpenDocument<'o> {
@@ -189,10 +216,7 @@ impl<'o> OpenDocument<'o> {
             let until = match self.next_output_by_the_reference(context)? {
                 Next::Output(output) => return Ok(Next::Output(output)),
                 Next::Stopped => Until::TheObjectAt(self.start_of_the_object_last_taken()),
-                Next::Ended if self.table.refused_for_memory() => {
-                    Until::TheObjectAt(self.start_after_the_last_object_found())
-                }
-                Next::Ended => Until::TheEnd,
+                Next::Ended => self.ended_by_the_reference(),
             };
             self.read_by_the_format_until = Some(until);
             if until == Until::TheEnd && self.is_read_beyond_the_reference(context) {
@@ -216,6 +240,15 @@ impl<'o> OpenDocument<'o> {
             Until::TheObjectAt(_) if !self.table.refused_for_memory() => Next::Stopped,
             Until::TheObjectAt(_) | Until::TheEnd => Next::Ended,
         })
+    }
+
+    fn ended_by_the_reference(&mut self) -> Until {
+        self.flags.let_go_of_damage_an_encryption_explains();
+        if self.table.refused_for_memory() {
+            Until::TheObjectAt(self.start_after_the_last_object_found())
+        } else {
+            Until::TheEnd
+        }
     }
 
     fn is_read_beyond_the_reference(&self, context: &ModuleContext) -> bool {
@@ -253,11 +286,16 @@ impl<'o> OpenDocument<'o> {
         read: impl FnOnce(&mut ReadingPastTheCount<'o>, &mut Extraction<'_, 'o>) -> T,
     ) -> Option<T> {
         let mut past_the_count = self.past_the_count.take()?;
-        let PastTheCount { document, reading } = &mut *past_the_count;
+        let PastTheCount {
+            document,
+            flags,
+            reading,
+        } = &mut *past_the_count;
         let read = read(
             reading,
             &mut Extraction {
                 document,
+                flags,
                 ..self.extraction()
             },
         );
@@ -358,7 +396,7 @@ impl<'o> OpenDocument<'o> {
             header: self.header,
             table: &mut self.table,
             streams: &mut self.streams,
-            signs: &mut self.signs,
+            flags: &mut self.flags,
             decryption: self
                 .opened_encryption
                 .as_ref()
@@ -379,6 +417,10 @@ impl<'o> OpenDocument<'o> {
     }
 
     fn ending(&self, context: &ModuleContext) -> Vec<ModuleOutput<'o>> {
+        let mut flags = self.flags;
+        if let Some(past_the_count) = &self.past_the_count {
+            flags.set_every_one_of(past_the_count.flags);
+        }
         let mut facts = Vec::new();
         if context.facts_wanted() {
             let marked = |mark: Mark| {
@@ -394,17 +436,17 @@ impl<'o> OpenDocument<'o> {
             if marked(Mark::EmbeddedFile) {
                 facts.push(Fact::DocumentAction(DocumentAction::AttachesFile));
             }
-            if self.signs.launches_a_program {
+            if flags.has(DocumentFlag::LaunchesAProgram) {
                 facts.push(Fact::DocumentAction(DocumentAction::LaunchesProgram));
             }
-            if self.signs.opens_with_an_action {
+            if flags.has(DocumentFlag::OpensWithAnAction) {
                 facts.push(Fact::DocumentAction(DocumentAction::ActsOnOpening));
             }
             if marked(Mark::JavaScript) {
                 facts.push(Fact::Script(ScriptLanguage::JavaScript));
             }
         }
-        if self.signs.common_name_escaped {
+        if flags.has(DocumentFlag::CommonNameEscaped) {
             facts.push(Fact::ObfuscatedNames);
         }
         let mut outputs: Vec<ModuleOutput<'o>> =
@@ -438,6 +480,9 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
 }
 
 #[cfg(test)]
+mod words_a_program_reads;
+
+#[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
     use std::io::Write as _;
@@ -464,7 +509,7 @@ mod tests {
         context_within(held, None, ROOM, WorkMeter::unlimited())
     }
 
-    fn context_within(
+    pub(super) fn context_within(
         held: &ProducedBytesHeld,
         scan_bytes_left: Option<u64>,
         room_to_produce: u64,

@@ -7,6 +7,7 @@ use crate::context::{LzwStreams, ModuleContext};
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::document::DocumentBytes;
+use crate::pdf::document_flags::DocumentFlags;
 use crate::pdf::extraction::{
     Extracted, ExtractedBefore, Extraction, PageText, PageTextBytes, Wanted, dumped,
     page_text_bytes,
@@ -17,6 +18,7 @@ use crate::pdf::objects::{LeftAtTheCount, Mark, Marks, ObjectTable, find_objects
 
 pub struct PastTheCount<'o> {
     pub document: DocumentBytes<'o>,
+    pub flags: DocumentFlags,
     pub reading: ReadingPastTheCount<'o>,
 }
 
@@ -67,6 +69,7 @@ impl<'o> PastTheCount<'o> {
             } else {
                 document.read_beside(read_again)
             },
+            flags: DocumentFlags::default(),
             reading: ReadingPastTheCount {
                 left_in_the_document: before.left_in_the_document,
                 marks_before,
@@ -210,7 +213,8 @@ impl<'o> ReadingPastTheCount<'o> {
                 &mut FoundObjects {
                     holder: index,
                     table: extraction.table,
-                    signs: extraction.signs,
+                    flags: extraction.flags,
+                    document: extraction.document,
                     work,
                 },
             );
@@ -256,13 +260,13 @@ impl<'o> ReadingPastTheCount<'o> {
         let Extraction {
             document,
             table,
-            signs,
+            flags,
             ..
         } = extraction;
         let _left_only_where_memory_is_refused = find_objects(*document, from, table);
         if table.len() > self.marks_before.len() {
             table.read_afresh();
-            read_objects(*document, table, signs, &mut |_| {});
+            read_objects(*document, table, flags, &mut |_| {});
             self.an_lzw_stream_was_left_encoded = table.lzw_streams_follow(lzw_streams);
         }
         Ok(document.take_failure()?)

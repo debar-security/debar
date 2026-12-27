@@ -9,6 +9,7 @@ use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::pdf::ciphers::{Cipher, DecipheredSource};
+use crate::pdf::document_flags::DocumentFlags;
 use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::{
     Decoding, EndOfTheData, Resume, SourceFactory, StageOutcome, StageReport,
@@ -36,6 +37,7 @@ pub struct ChainVerdict {
     pub decoded_from: u64,
     pub refused_by: Option<usize>,
     pub is_refused_before_a_byte: bool,
+    pub damage_met: DocumentFlags,
 }
 
 fn end_of_the_data(reports: &[StageReport]) -> EndOfTheData {
@@ -57,7 +59,9 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
     let mut emptied = false;
     let mut failed = false;
     let mut needed_beyond_the_limit = None;
+    let mut damage_met = DocumentFlags::default();
     for report in reports {
+        damage_met.set_every_one_of(report.damage_met);
         match report.outcome {
             StageOutcome::Decoded if report.produced == 0 => {
                 emptied = true;
@@ -98,6 +102,7 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
         decoded_from: reports.first().map_or(0, |report| report.decoded_from),
         ends: end_of_the_data(reports),
         first_filter_damaged: reports.iter().position(|report| report.cut_short_by_damage),
+        damage_met,
     }
 }
 
