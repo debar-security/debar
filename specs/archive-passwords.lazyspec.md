@@ -24,7 +24,7 @@ What the passwords of a `.pwdb` database, `Name;Attributes;Storage;Password` a l
 
 ## A Member Stays Named Where Any Statement Of It Is Not Borne Out
 
-- A member counts as opened only where what a listed password gives has the CRC-32 and the length told in its local header, in every directory record that leads to its data, and behind its data, whichever of them a program goes by. Where one of them says otherwise, what was decrypted is scanned and the file is `incomplete`, naming `encrypted-archive-member`.
+- A member counts as opened only where what a listed password gives has the CRC-32 and the length told in its local header, in every directory record that leads to its data, and behind its data, whichever of them a program goes by. Where one of them says otherwise, contents with the CRC-32 any of them tells are scanned, whatever length is told, and the file is `incomplete`, naming `encrypted-archive-member`.
 - Each method, length and encryption the header and the directory tell of is held to that on its own.
 - A header that leaves its CRC-32 and sizes to what follows the data, as its flags say, tells nothing with a zero there, nor with the time of the last change in the upper half of the CRC-32, as Info-ZIP writes it. What follows may stand with its mark or without, in sizes of four bytes or eight. A header that says they follow where nothing that fits does leaves the member named.
 - A member said to be in another encryption, or with encrypted fields, in its header or in the directory, stays named, wherever the archive starts and wherever its sizes stand.

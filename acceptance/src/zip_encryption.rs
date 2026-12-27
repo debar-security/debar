@@ -1,4 +1,4 @@
-use crate::zip_archive::{crc32, deflate, end_record};
+use crate::zip_archive::{Member, crc32, deflate, end_record, zip_archive};
 
 const KEYS_BEFORE_ANY_PASSWORD: [u32; 3] = [0x1234_5678, 0x2345_6789, 0x3456_7890];
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
@@ -8,6 +8,7 @@ pub const MODIFIED_AT: u16 = 0x6b21;
 const MODIFIED_ON: u16 = 0x0021;
 const DEFLATED: u16 = 8;
 const HEADER: usize = 12;
+const END_RECORD: usize = 22;
 const PASSWORDS_LOOKED_THROUGH: u32 = 4_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub struct TellsOtherwise {
     pub in_the_directory: Option<[u32; 3]>,
     pub behind_its_data: Option<BehindItsData>,
     pub method_in_the_directory: Option<u16>,
+    pub modified_in_its_header_at: Option<u16>,
     pub flags_turned_in_its_header: u16,
     pub flags_turned_in_the_directory: u16,
 }
@@ -158,14 +160,14 @@ impl Locked {
         plain.iter().map(|byte| cipher.enciphered(*byte)).collect()
     }
 
-    fn fields(&self, told: [u32; 3], method: u16, flags_turned: u16) -> Vec<u8> {
+    fn fields(&self, told: [u32; 3], method: u16, flags_turned: u16, modified_at: u16) -> Vec<u8> {
         let follow = if self.sizes_follow { SIZES_FOLLOW } else { 0 };
         let mut fields = Vec::new();
         for value in [
             self.version,
             (ENCRYPTED | follow) ^ flags_turned,
             method,
-            MODIFIED_AT,
+            modified_at,
             MODIFIED_ON,
         ] {
             fields.extend_from_slice(&value.to_le_bytes());
@@ -193,6 +195,7 @@ pub fn locked_archive(members: &[Locked]) -> Vec<u8> {
             otherwise.in_the_directory.unwrap_or(told),
             otherwise.method_in_the_directory.unwrap_or(member.method),
             otherwise.flags_turned_in_the_directory,
+            MODIFIED_AT,
         ));
         central.extend_from_slice(&[0; 10]);
         central.extend_from_slice(&length(&archive).to_le_bytes());
@@ -204,6 +207,7 @@ pub fn locked_archive(members: &[Locked]) -> Vec<u8> {
             otherwise.in_its_header.unwrap_or(in_its_header),
             member.method,
             otherwise.flags_turned_in_its_header,
+            otherwise.modified_in_its_header_at.unwrap_or(MODIFIED_AT),
         ));
         archive.extend_from_slice(member.name.as_bytes());
         archive.extend_from_slice(&data);
@@ -217,6 +221,31 @@ pub fn locked_archive(members: &[Locked]) -> Vec<u8> {
     let at = length(&archive);
     let end = end_record(members.len(), &central, at);
     [archive, central, end].concat()
+}
+
+#[must_use]
+pub fn listed_within_a_stored_member(member: &Locked) -> Option<Vec<u8>> {
+    const AHEAD: &[u8] = b"words ahead of it ";
+    let alone = locked_archive(std::slice::from_ref(member));
+    let (header_and_data, record) = members_and_directory(&alone)?;
+    let held = [AHEAD, header_and_data, b" and words behind"].concat();
+    let holding = zip_archive(&[Member::stored("holds.txt", &held)]);
+    let (holder, its_record) = members_and_directory(&holding)?;
+    let place = holder.len().checked_sub(held.len())?;
+    let place = u32::try_from(place.checked_add(AHEAD.len())?).ok()?;
+    let mut record = record.to_vec();
+    record
+        .get_mut(42..46)?
+        .copy_from_slice(&place.to_le_bytes());
+    let directory = [its_record, &record].concat();
+    let end = end_record(2, &directory, length(holder));
+    Some([holder, &directory, &end].concat())
+}
+
+fn members_and_directory(archive: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (before, end) = archive.split_at_checked(archive.len().checked_sub(END_RECORD)?)?;
+    let directory_at = u32::from_le_bytes(*end.get(16..)?.first_chunk()?);
+    before.split_at_checked(usize::try_from(directory_at).ok()?)
 }
 
 fn length(bytes: &[u8]) -> u32 {

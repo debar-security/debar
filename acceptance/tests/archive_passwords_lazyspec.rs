@@ -13,7 +13,8 @@ use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::zip_encryption::{
-    BehindItsData, CheckBytes, Locked, MODIFIED_AT, TellsOtherwise, locked_archive,
+    BehindItsData, CheckBytes, Locked, MODIFIED_AT, TellsOtherwise, listed_within_a_stored_member,
+    locked_archive,
 };
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -346,6 +347,13 @@ fn told_otherwise_somewhere() -> Vec<Case> {
             }),
         ),
         (
+            "the length in the directory, and the time in its header",
+            telling(streamed(), |tells, told| {
+                tells.in_the_directory = Some(other_length(told));
+                tells.modified_in_its_header_at = Some(0);
+            }),
+        ),
+        (
             "the method in the directory",
             telling(locked(), |tells, _| tells.method_in_the_directory = Some(0)),
         ),
@@ -400,9 +408,11 @@ fn a_member_stays_named_where_any_statement_of_it_is_not_borne_out() {
         .into_iter()
         .chain(told_otherwise_somewhere())
     {
-        let archive = locked_archive(&[member]);
+        let archive = locked_archive(std::slice::from_ref(&member));
+        let within = listed_within_a_stored_member(&member).unwrap();
         for (where_it_lies, file) in [
             ("alone", archive.clone()),
+            ("within a stored member", within),
             ("behind other bytes", [&[0x90; 600][..], &archive].concat()),
         ] {
             let scan = folder.scanned(&image, &file);
