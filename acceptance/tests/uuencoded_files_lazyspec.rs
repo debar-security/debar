@@ -276,7 +276,7 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
     const REQUIREMENT: &str = "A Uuencoded Block Not Read To Its End Is Named";
     let made = databases("uuencoded-damaged");
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
-    let within_the_last_line = whole.rfind("\nM").unwrap() + 2;
+    let (lines_before, last_line) = whole.rsplit_once("\nM").unwrap();
     let no_end = String::from_utf8(lines_without_an_end("a", &words(40))).unwrap();
     assert_eq!(
         blocks_reported(&made, no_end.as_bytes(), &[UNPROVED]),
@@ -301,11 +301,7 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
             ),
             (
                 "a zero byte within a line",
-                format!(
-                    "{}\0{}",
-                    &whole[..within_the_last_line],
-                    &whole[within_the_last_line..]
-                ),
+                format!("{lines_before}\nM\0{last_line}"),
                 vec!["damaged-structure"],
             ),
             (

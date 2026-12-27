@@ -50,6 +50,13 @@ impl Characters {
     }
 }
 
+#[derive(Default)]
+struct LineBefore {
+    goes_on: bool,
+    is_all_quotes: bool,
+    ended_by_a_lone_return: bool,
+}
+
 pub struct EveryBlock<'o> {
     text: Object<'o>,
     characters: Characters,
@@ -59,9 +66,7 @@ pub struct EveryBlock<'o> {
     start_passed_over: Option<u64>,
     search: BlockSearch,
     prefixed: Option<PrefixedBlocks>,
-    line_goes_on: bool,
-    quoted_from_its_start: bool,
-    after_a_lone_return: bool,
+    line_before: LineBefore,
     read_by_another_walk: Option<OneByteACharacter<'o>>,
     shown_and_not_met: Option<u64>,
     is_made_again_as_it_is_read: bool,
@@ -137,9 +142,7 @@ impl<'o> EveryBlock<'o> {
             start_passed_over,
             search: BlockSearch::default(),
             prefixed: None,
-            line_goes_on: false,
-            quoted_from_its_start: false,
-            after_a_lone_return: false,
+            line_before: LineBefore::default(),
             read_by_another_walk: None,
             shown_and_not_met: None,
             decoded_last: None,
@@ -217,7 +220,7 @@ impl<'o> EveryBlock<'o> {
             &self.text,
             WORK_OF_LOOKING_FOR_BLOCKS_IN_A_LINE_IN_BYTES.saturating_add(line.text.len()),
         )?;
-        if std::mem::replace(&mut self.line_goes_on, line.cut) {
+        if std::mem::replace(&mut self.line_before.goes_on, line.cut) {
             return self.look_at_more_of_a_line(&line);
         }
         self.look_for_characters_no_decoder_takes(&line)?;
@@ -243,12 +246,12 @@ impl<'o> EveryBlock<'o> {
         if let Some(prefixed) = &mut self.prefixed {
             prefixed.goes_on(line);
         }
-        if !self.quoted_from_its_start {
+        if !self.line_before.is_all_quotes {
             return Ok(());
         }
         let quoted = characters_before_a_quoted_line(&line.text);
-        self.quoted_from_its_start = quoted == line.text.len();
-        if !self.quoted_from_its_start && self.data_is_shown_at(self.place_in(line, quoted))? {
+        self.line_before.is_all_quotes = quoted == line.text.len();
+        if !self.line_before.is_all_quotes && self.data_is_shown_at(self.place_in(line, quoted))? {
             self.left.data_was_not_decoded = true;
         }
         Ok(())
@@ -273,8 +276,10 @@ impl<'o> EveryBlock<'o> {
     }
 
     fn account_for(&mut self, line: &RawLine, was_read: bool) -> Result<(), InputError> {
-        let after_a_lone_return =
-            std::mem::replace(&mut self.after_a_lone_return, line.ended_by == b"\r");
+        let after_a_lone_return = std::mem::replace(
+            &mut self.line_before.ended_by_a_lone_return,
+            line.ended_by == b"\r",
+        );
         let read_with_the_first_block = match self.read_already {
             ReadAlready::Lines { from, to } => {
                 line.start >= from
@@ -324,7 +329,7 @@ impl<'o> EveryBlock<'o> {
         };
         let prefix = characters_before_a_quoted_line(unmarked);
         let (before, start) = unmarked.split_at_checked(prefix).unwrap_or_default();
-        self.quoted_from_its_start = line.cut && start.is_empty();
+        self.line_before.is_all_quotes = line.cut && start.is_empty();
         if !start.starts_with(START_OF_A_BLOCK)
             || !self.data_is_shown_at(self.place_in(line, marked.saturating_add(prefix)))?
             || self.another_walk_reads_the_line_at(line.start)?
@@ -470,11 +475,11 @@ impl<'o> EveryBlock<'o> {
             }
         }
         production.write(&piece)?;
-        let mut lies = WhereItLies::noted_in(beyond.accounts());
-        lies.read_on_from(self.window_of(lines));
+        let mut where_read = WhereItLies::noted_in(beyond.accounts());
+        where_read.read_on_from(self.window_of(lines));
         Ok(PartBytes::Decoded {
             kept: production.finished(),
-            from: ReadFrom::TheObject(Box::new(lies)),
+            from: ReadFrom::TheObject(Box::new(where_read)),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         })
     }
