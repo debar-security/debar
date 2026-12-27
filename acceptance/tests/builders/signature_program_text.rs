@@ -198,7 +198,10 @@ fn giving_a_text_to(
     .concat();
     let bare = |value| {
         let constant = constant(value, 0);
-        constant[..constant.len().wrapping_sub(1)].to_owned()
+        constant
+            .chars()
+            .take(constant.len().wrapping_sub(1))
+            .collect::<String>()
     };
     let text_bytes: String = given.bytes().map(|byte| bare(u64::from(byte))).collect();
     let numbers: String = [held]
@@ -267,7 +270,7 @@ fn giving_a_text_to(
             number(call),
             constant(2, 0),
             numbers,
-            returning(0)[1..].to_owned(),
+            returning(0).chars().skip(1).collect(),
         ]
         .concat(),
         "S source".to_owned(),

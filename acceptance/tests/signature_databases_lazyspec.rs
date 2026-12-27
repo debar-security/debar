@@ -971,6 +971,61 @@ fn names_detected(record: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn assert_a_scan_takes_the_rest_whole(
+    image: &std::path::Path,
+    (asking, detected): (&std::path::Path, &str),
+    other: &std::path::Path,
+    case: &str,
+) {
+    let found = scanned_with_unsigned_programs(true, image, asking);
+    assert_eq!(names_detected(&found), [detected], "{case}: {found}");
+    let clean = scanned_with_unsigned_programs(true, image, other);
+    assert_eq!(clean["verdict"], "clean", "{case}: {clean}");
+    for record in [found, clean] {
+        assert!(
+            record.get("signatures_left_out").is_none()
+                && !record.to_string().contains("not-scanned"),
+            "{case}: {record}"
+        );
+    }
+}
+
+fn assert_the_account_names_both_as_never_run(
+    account: &Value,
+    (form, state, place): (&str, &str, &str),
+    case: &str,
+) {
+    let nothing = serde_json::json!([]);
+    assert_eq!(account["signatures_left_out"], nothing, "{case}");
+    let programs = &account["signature_programs"];
+    let of_state = |wanted: &str| if state == wanted { 2 } else { 0 };
+    for (counted, expected) in [
+        ("runnable", 1),
+        ("not_yet_runnable", 0),
+        ("inert", 0),
+        ("never_runs", of_state("never runs")),
+        ("not_obeyed", of_state("not obeyed")),
+    ] {
+        assert_eq!(programs[counted], expected, "{case}: {counted}");
+    }
+    let listed: Vec<&Value> = programs["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|program| program["identifier"] != "beside.cbc")
+        .collect();
+    let expected = ["first.cbc", "second.cbc"].map(|identifier| {
+        serde_json::json!({
+            "container": if form == "files" { identifier } else { "own.cud" },
+            "identifier": identifier,
+            "state": state,
+            "place": place,
+            "code_in_image": false,
+        })
+    });
+    assert_eq!(listed, expected.iter().collect::<Vec<_>>(), "{case}");
+}
+
 #[test]
 fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_from_a_scan() {
     const REQUIREMENT: &str =
@@ -1050,72 +1105,23 @@ fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_f
                     &std::fs::read(directory.join(format!("{case}.account.json"))).unwrap(),
                 )
                 .unwrap();
-                assert_eq!(
-                    account["signatures_left_out"],
-                    serde_json::json!([]),
-                    "{REQUIREMENT}: {case}"
-                );
-                let programs = &account["signature_programs"];
-                for (counted, expected) in [
-                    ("runnable", 1),
-                    ("not_yet_runnable", 0),
-                    ("inert", 0),
-                    ("never_runs", if obeyed_warning { 0 } else { 2 }),
-                    ("not_obeyed", if obeyed_warning { 2 } else { 0 }),
-                ] {
-                    assert_eq!(
-                        programs[counted], expected,
-                        "{REQUIREMENT}: {case}: {counted}"
-                    );
-                }
-                let listed: Vec<&Value> = programs["programs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|program| program["identifier"] != "beside.cbc")
-                    .collect();
-                let expected: Vec<Value> = ["first.cbc", "second.cbc"]
-                    .into_iter()
-                    .map(|identifier| {
-                        serde_json::json!({
-                            "container": if form == "files" { identifier } else { "own.cud" },
-                            "identifier": identifier,
-                            "state": state,
-                            "place": place,
-                            "code_in_image": false,
-                        })
-                    })
-                    .collect();
-                assert_eq!(
-                    listed,
-                    expected.iter().collect::<Vec<_>>(),
-                    "{REQUIREMENT}: {case}"
+                assert_the_account_names_both_as_never_run(
+                    &account,
+                    (form, state, place),
+                    &format!("{REQUIREMENT}: {case}"),
                 );
 
-                let image = directory.join(format!("{case}.image"));
-                let found = scanned_with_unsigned_programs(true, &image, &input);
-                assert_eq!(
-                    names_detected(&found),
-                    [DETECTED],
-                    "{REQUIREMENT}: {case}: {found}"
+                assert_a_scan_takes_the_rest_whole(
+                    &directory.join(format!("{case}.image")),
+                    (&input, DETECTED),
+                    &other,
+                    &format!("{REQUIREMENT}: {case}"),
                 );
-                let clean = scanned_with_unsigned_programs(true, &image, &other);
-                assert_eq!(clean["verdict"], "clean", "{REQUIREMENT}: {case}: {clean}");
-                for record in [found, clean] {
-                    assert!(
-                        record.get("signatures_left_out").is_none()
-                            && !record.to_string().contains("not-scanned"),
-                        "{REQUIREMENT}: {case}: {record}"
-                    );
-                }
             }
         }
-        let alone = that_turns_every_program_off(kind, "");
-        let alone = folder_of(
-            &directory,
-            &format!("kind-{kind}-alone"),
-            &[("own.cbc", alone.as_bytes())],
-        );
+        let program = that_turns_every_program_off(kind, "");
+        let case = format!("kind-{kind}-alone");
+        let alone = folder_of(&directory, &case, &[("own.cbc", program.as_bytes())]);
         let refused = compile(&alone, &directory, "alone").err().unwrap().0;
         assert!(
             refused.contains("holds no signature"),
