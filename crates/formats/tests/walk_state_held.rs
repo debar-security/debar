@@ -1474,6 +1474,11 @@ fn what_headers_of_a_mail_state_is_held_within_the_regenerated_reading_memory() 
         inside.extend(distinct_parameters_of_no_media_type(EACH, header * EACH));
     }
     inside.extend_from_slice(A_PART_IN_BASE64);
+    let mut in_a_mailbox = b"From x\nFrom: a@b.c\n".to_vec();
+    for header in 0..40 {
+        in_a_mailbox.extend(distinct_parameters_of_no_media_type(EACH, header * EACH));
+    }
+    in_a_mailbox.extend_from_slice(A_PART_IN_BASE64);
     let messages = [
         (
             "many headers of one part",
@@ -1488,6 +1493,7 @@ fn what_headers_of_a_mail_state_is_held_within_the_regenerated_reading_memory() 
             message_of_parts("related", &[a_part_of_headers(40, 0, EACH, A_PART_OF_TEXT)]),
         ),
         ("headers of a message in a message", inside),
+        ("headers of a message in a mailbox", in_a_mailbox),
     ];
 
     for (its_case, file) in messages {
@@ -1515,6 +1521,26 @@ fn what_headers_of_a_mail_state_is_held_within_the_regenerated_reading_memory() 
             walked.most_held_at_once
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_root_part_whose_headers_have_room_only_once_names_the_limit() -> Outcome {
+    let named_with = |headers: usize| -> Result<bool, Box<dyn std::error::Error>> {
+        let root = a_part_of_headers(headers, 0, 190 * KIBIBYTE, A_PART_OF_TEXT);
+        let walked = walked(
+            &MAIL_MESSAGES,
+            message_of_parts("related", &[root]),
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(4 * MEBIBYTE)?)),
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )?;
+        Ok(walked.named(Limit::RegeneratedReadingMemory))
+    };
+
+    assert!(!named_with(1)?);
+    assert!(named_with(2)?);
     Ok(())
 }
 
