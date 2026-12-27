@@ -176,6 +176,7 @@ impl<'o> Entries<'o> {
                 real_size: u64::from(header.file_size),
                 encrypted: false,
                 position: self.position,
+                stated_check: None,
             },
             member,
         })

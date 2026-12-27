@@ -2367,6 +2367,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     self.object_length,
                     layout,
                     room,
+                    &self.work,
                 )?,
                 None => LogicalFindings::default(),
             };
@@ -4046,7 +4047,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(state) = group.logical.as_mut() else {
             return Ok(());
         };
-        if state.count(logical, index, matches, pass)?.saturated {
+        if state
+            .count(logical, index, matches, pass, &self.work)?
+            .saturated
+        {
             group.close_once_detected(signature);
         }
         Ok(())

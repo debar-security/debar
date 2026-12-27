@@ -81,7 +81,7 @@ impl Groups {
         if !self.has_depth_for_one_more_group(deepest) {
             return Err(GroupRefused::TooManyInsideObjectData);
         }
-        let keeps_a_record = !matches!(self.current.object_data, ObjectData::NotRead);
+        let keeps_a_record = self.opening_a_group_keeps_a_record();
         if keeps_a_record && !self.paused.room_for_one_more() {
             return Err(GroupRefused::ItsRecordDoesNotFit);
         }
@@ -126,6 +126,10 @@ impl Groups {
             Some(finished) => AfterTheClose::Finished(finished),
             None => AfterTheClose::NothingFinished,
         }
+    }
+
+    pub const fn opening_a_group_keeps_a_record(&self) -> bool {
+        !matches!(self.current.object_data, ObjectData::NotRead)
     }
 
     pub fn inside_object_data(&self) -> bool {

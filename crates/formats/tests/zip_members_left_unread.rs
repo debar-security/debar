@@ -21,7 +21,9 @@ use zip_archive::{Member, zip_archive};
 const MEMBERS: usize = 40;
 const CENTRAL_RECORD: &[u8] = b"PK\x01\x02";
 const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
-const NAME_IN_A_CENTRAL_RECORD: usize = 46;
+const METHOD_IN_A_CENTRAL_RECORD: usize = 10;
+const DEFLATED: u8 = 8;
+const HEADER_AND_NAME_BYTES: usize = 33;
 
 fn places_of(mark: &[u8], archive: &[u8]) -> Vec<usize> {
     archive
@@ -37,7 +39,7 @@ fn archive_its_directory_contradicts() -> Vec<u8> {
         .collect();
     let mut archive = zip_archive(&members);
     for record in places_of(CENTRAL_RECORD, &archive) {
-        archive[record + NAME_IN_A_CENTRAL_RECORD] = b'n';
+        archive[record + METHOD_IN_A_CENTRAL_RECORD] = DEFLATED;
     }
     archive
 }
@@ -112,10 +114,10 @@ fn walked_within(archive: &[u8], most: Option<u64>) -> Walked {
     }
 }
 
-fn every_member_starts_at(archive: &[u8]) -> Vec<u64> {
+fn the_data_of_every_member_starts_at(archive: &[u8]) -> Vec<u64> {
     places_of(LOCAL_HEADER, archive)
         .into_iter()
-        .map(|at| u64::try_from(at).unwrap())
+        .map(|at| u64::try_from(at + HEADER_AND_NAME_BYTES).unwrap())
         .collect()
 }
 
@@ -125,7 +127,10 @@ fn members_listed_and_not_read_are_handed_on_in_the_order_the_directory_lists_th
 
     let walked = walked_within(&archive, None);
 
-    assert_eq!(walked.listed_at, every_member_starts_at(&archive));
+    assert_eq!(
+        walked.listed_at,
+        the_data_of_every_member_starts_at(&archive)
+    );
 }
 
 #[test]

@@ -11,6 +11,7 @@ const FIELD_SEPARATOR: u8 = b':';
 const FEWEST_FIELDS: usize = 4;
 const MOST_FIELDS: usize = 6;
 const COMMENT_MARK: u8 = b'#';
+const NAME_END: u8 = b'=';
 const NAME_TRAILER: &[u8] = b" (Clam)";
 const ANY_TARGET: &[u8] = b"*";
 const TARGET_COUNT: u32 = 15;
@@ -41,6 +42,7 @@ pub enum MalformedExtendedLine {
     TooManyFields,
     EmptyName,
     LevelNotDigits,
+    NoEqualsSign,
     TargetNotANumber,
     OffsetTooLong,
     OffsetMalformed,
@@ -57,6 +59,9 @@ impl fmt::Display for MalformedExtendedLine {
             Self::EmptyName => write!(formatter, "the signature name is empty"),
             Self::LevelNotDigits => {
                 write!(formatter, "a functionality level is not a decimal number")
+            }
+            Self::NoEqualsSign => {
+                write!(formatter, "no = stands between a name and a body")
             }
             Self::TargetNotANumber => write!(formatter, "the target is not * or a decimal number"),
             Self::OffsetTooLong => write!(formatter, "the offset is longer than 64 characters"),
@@ -76,6 +81,7 @@ pub enum ReadExtendedLine<'a> {
     Ignored,
     OutsideFunctionalityLevel,
     TargetNotLoaded,
+    BodyNotRead,
     NeverReports(LoadedBody),
     BodyNotYetCompiled {
         reason: UnsupportedBody,
@@ -148,10 +154,44 @@ pub fn read_line<'a>(
     if target >= TARGET_COUNT {
         return Ok(ReadExtendedLine::TargetNotLoaded);
     }
+    signature_of(category, name_field, target, offset_field, body_field)
+}
+
+pub fn read_basic_line<'a>(
+    line_without_ending: &'a [u8],
+    ignored: &IgnoreList,
+) -> Result<ReadExtendedLine<'a>, MalformedExtendedLine> {
+    if line_without_ending.len() > LONGEST_LINE {
+        return Err(MalformedExtendedLine::TooLong);
+    }
+    if line_without_ending.first() == Some(&COMMENT_MARK) {
+        return Ok(ReadExtendedLine::Comment);
+    }
+    let mut halves = line_without_ending.splitn(2, |byte| *byte == NAME_END);
+    let (Some(name), Some(body)) = (halves.next(), halves.next()) else {
+        return Err(MalformedExtendedLine::NoEqualsSign);
+    };
+    if ignored.ignores(name, line_without_ending) {
+        return Ok(ReadExtendedLine::Ignored);
+    }
+    if body.first() == Some(&NAME_END) {
+        return Ok(ReadExtendedLine::BodyNotRead);
+    }
+    signature_of(Category::Malware, name, GENERIC_TARGET, ANYWHERE, body)
+}
+
+fn signature_of<'a>(
+    category: Category,
+    name_field: &'a [u8],
+    target: u32,
+    offset_field: &[u8],
+    body_field: &[u8],
+) -> Result<ReadExtendedLine<'a>, MalformedExtendedLine> {
+    let name_field = without_trailer(name_field);
     if name_field.is_empty() {
         return Err(MalformedExtendedLine::EmptyName);
     }
-    let name = std::str::from_utf8(without_trailer(name_field)).ok();
+    let name = std::str::from_utf8(name_field).ok();
     let offset = read_offset(offset_field, target)?;
     let body = read_body(body_field, target).map_err(MalformedExtendedLine::Body)?;
     let loaded = |longest_part| LoadedBody {
