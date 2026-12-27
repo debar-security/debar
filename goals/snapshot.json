@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T14:26:05Z",
+ "generatedAt": "2026-12-27T14:37:25Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -200,8 +200,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -464,8 +464,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -485,8 +485,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -911,9 +911,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 2,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -961,6 +961,18 @@
       "review": "pass",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1200,
+     "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
+     "url": "https://github.com/debar-security/debar/pull/1200",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -980,7 +992,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 17,
+    "open": 18,
     "closed14d": 14,
     "active": 9,
     "waiting": 3
@@ -1053,8 +1065,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1084,8 +1096,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1105,8 +1117,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1136,6 +1148,16 @@
      "number": 1195,
      "title": "A byte comparison beside a body with a gap of varying length never holds",
      "url": "https://github.com/debar-security/debar/issues/1195",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1201,
+     "title": "A cabinet behind other bytes that declares a length of 0 is not opened",
+     "url": "https://github.com/debar-security/debar/issues/1201",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1409,8 +1431,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1430,8 +1452,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2696,8 +2718,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass-merges",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -3231,7 +3253,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 204,
+    "open": 205,
     "closed14d": 1,
     "active": 15,
     "waiting": 0
@@ -5385,6 +5407,16 @@
      "number": 1196,
      "title": "Test the last branches of a program's version information that no test holds",
      "url": "https://github.com/debar-security/debar/issues/1196",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1202,
+     "title": "Container signatures: the file after the files limit in a help file or cabinet, and lines that can never match",
+     "url": "https://github.com/debar-security/debar/issues/1202",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
