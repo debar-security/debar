@@ -136,6 +136,12 @@ impl EveryStatement {
             .then_some(told)
     }
 
+    pub fn some_tells_the_check_of(&self, content: Content) -> bool {
+        self.each
+            .iter()
+            .any(|told| told.check == Some(content.check))
+    }
+
     pub fn borne_out_by(&self, content: Content) -> Option<BorneOut> {
         (self.the_one_content_told() == Some(content)).then_some(BorneOut(()))
     }
@@ -152,7 +158,7 @@ fn told_in_a_header(local: &Fields<'_>, data: DataOfAMember) -> ToldOfItsContent
             SIZE_IN_A_ZIP64_FIELD => data.real,
             told => u64::from(told),
         },
-        modified_at,
+        modified_at: [modified_at; 2],
         is_understood: is_understood_with(local.u16_at(6)),
     }
 }
@@ -162,6 +168,13 @@ fn follows_the_data(local: &Fields<'_>) -> bool {
 }
 
 impl ToldOfItsContent {
+    pub(super) fn bytes_that_may_check_a_password(self) -> [u8; 2] {
+        self.modified_at.map(|at| {
+            let [_, last] = at.to_le_bytes();
+            last
+        })
+    }
+
     pub(super) fn tells_more_than_a_length(self) -> bool {
         self.check.is_some() || !self.is_understood
     }
@@ -264,7 +277,7 @@ mod tests {
                 ToldOfItsContent {
                     check: Some(CONTENT.check),
                     real_size: CONTENT.length,
-                    modified_at: 0,
+                    modified_at: [0; 2],
                     is_understood: true,
                 },
             );

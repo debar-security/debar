@@ -200,7 +200,7 @@ pub struct ToldByItsListing {
 pub struct ToldOfItsContent {
     pub check: Option<u32>,
     pub real_size: u64,
-    pub modified_at: u16,
+    pub modified_at: [u16; 2],
     pub is_understood: bool,
 }
 

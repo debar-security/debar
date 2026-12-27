@@ -99,12 +99,11 @@ impl<'o> EncryptedData<'o> {
     ) -> Result<Option<Opening>, InputError> {
         let (opening, [_, last]) = self.tried(keyed, work)?;
         let agrees = self.told.each().iter().any(|told| {
-            let [_, modified_at] = told.modified_at.to_le_bytes();
             let check = told.check.map(|check| {
                 let [.., last] = check.to_le_bytes();
                 last
             });
-            last == modified_at || Some(last) == check
+            told.bytes_that_may_check_a_password().contains(&last) || Some(last) == check
         });
         Ok(agrees.then_some(opening))
     }
@@ -122,6 +121,10 @@ impl<'o> EncryptedData<'o> {
             },
             [before_the_last, last],
         ))
+    }
+
+    pub fn some_tells_the_check_of(&self, content: Content) -> bool {
+        self.told.some_tells_the_check_of(content)
     }
 
     pub fn borne_out_by(&self, content: Content) -> Option<BorneOut> {

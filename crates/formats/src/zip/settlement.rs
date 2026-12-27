@@ -458,7 +458,7 @@ impl Settling<'_, '_> {
             let content = ToldOfItsContent {
                 check: Some(fields.u32_at(16)),
                 real_size: sizes.real,
-                modified_at: fields.u16_at(12),
+                modified_at: [fields.u16_at(12), local.u16_at(10)],
                 is_understood: is_understood_with(fields.u16_at(8)),
             };
             let data = DataOfAMember {

@@ -78,7 +78,7 @@ impl FormatModule for ListsMembersItDidNotRead {
                     content: ToldOfItsContent {
                         check: None,
                         real_size: 16,
-                        modified_at: 0,
+                        modified_at: [0; 2],
                         is_understood: true,
                     },
                     read_as: ReadAs::AMemberBehindItsHeader,

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_image::{ArchivePasswords, FoundBy};
+use debar_image::{ArchivePasswords, FoundBy, ZipCipher};
 use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::ObjectBytes;
 use flate2::Crc;
@@ -30,8 +30,8 @@ impl Opened {
     };
 }
 
-struct Proven {
-    borne_out: BorneOut,
+struct Deciphered {
+    borne_out: Option<BorneOut>,
     kept: Rc<dyn ObjectBytes>,
     read: u64,
     extent: Extent,
@@ -103,57 +103,74 @@ impl<'o> Members<'o> {
             context.reached_beyond_the_reference(limit);
             return Ok(None);
         }
-        let found = proven_by_what_it_holds(first, how, encrypted, passwords, &work, context);
-        let Some(Some(proven)) =
-            contained_beyond_the_reference(FoundBy::DebarAlone, found, context)?
-        else {
-            return Ok(None);
-        };
-        if matches!(proven.extent, Extent::Cut { .. }) {
+        let mut borne_out = None;
+        let tried_already = first.map(|opening| opening.keyed);
+        let mut others = passwords
+            .ciphers_in_the_order_tried()
+            .filter(|keyed| Some(*keyed) != tried_already);
+        let mut some_fits = false;
+        while borne_out.is_none() {
+            let found = next_fitting(&mut others, how, encrypted, some_fits, &work, context);
+            let Some(Some(deciphered)) =
+                contained_beyond_the_reference(FoundBy::DebarAlone, found, context)?
+            else {
+                break;
+            };
+            some_fits = true;
+            borne_out = self.deciphered_handed_on(deciphered, inside, context);
+        }
+        Ok(borne_out)
+    }
+
+    fn deciphered_handed_on(
+        &mut self,
+        deciphered: Deciphered,
+        inside: &Record,
+        context: &mut ModuleContext,
+    ) -> Option<BorneOut> {
+        if matches!(deciphered.extent, Extent::Cut { .. }) {
             context.reached_beyond_the_reference(Limit::LargestFile);
         }
         let bytes = PartBytes::Decoded {
-            kept: proven.kept,
-            from: read_from(inside, ENCRYPTION_HEADER_LENGTH, proven.read, context),
+            kept: deciphered.kept,
+            from: read_from(inside, ENCRYPTION_HEADER_LENGTH, deciphered.read, context),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         };
         self.beyond_the_reference(bytes);
-        Ok(Some(proven.borne_out))
+        deciphered.borne_out
     }
 }
 
-fn proven_by_what_it_holds(
-    first: Option<Opening>,
+fn next_fitting(
+    others: &mut impl Iterator<Item = ZipCipher>,
     how: HowPacked,
     encrypted: &EncryptedData<'_>,
-    passwords: ArchivePasswords<'_>,
+    some_fits_already: bool,
     work: &WorkMeter,
     context: &ModuleContext,
-) -> Result<Option<Proven>, ModuleError> {
-    let tried_already = first.map(|opening| opening.keyed);
-    for keyed in passwords.ciphers_in_the_order_tried() {
-        let Some(opening) = encrypted
-            .may_open_it(keyed, work)?
-            .filter(|opening| Some(opening.keyed) != tried_already)
-        else {
+) -> Result<Option<Deciphered>, ModuleError> {
+    for keyed in others {
+        let Some(opening) = encrypted.may_open_it(keyed, work)? else {
             continue;
         };
         for method in how.methods() {
-            if let Some(proven) = proven_by(*method, opening, encrypted, work, context)? {
-                return Ok(Some(proven));
+            let fitting = deciphered_where_it_fits(*method, opening, encrypted, work, context)?
+                .filter(|found| found.borne_out.is_some() || !some_fits_already);
+            if fitting.is_some() {
+                return Ok(fitting);
             }
         }
     }
     Ok(None)
 }
 
-fn proven_by(
+fn deciphered_where_it_fits(
     method: Method,
     opening: Opening,
     encrypted: &EncryptedData<'_>,
     work: &WorkMeter,
     context: &ModuleContext,
-) -> Result<Option<Proven>, ModuleError> {
+) -> Result<Option<Deciphered>, ModuleError> {
     work.charge_setup_within_the_budget(SetupWork::CompressedMember)?;
     let mut production = context.produce_beyond_the_reference()?;
     let mut sum = Crc::new();
@@ -178,11 +195,13 @@ fn proven_by(
         check: sum.sum(),
         length: decoded.whole_length(),
     };
-    let Some(borne_out) = encrypted.borne_out_by(given) else {
+    let borne_out = encrypted.borne_out_by(given);
+    let fits = given.length > 0 && encrypted.some_tells_the_check_of(given);
+    if borne_out.is_none() && !fits {
         released_unfinished(production);
         return Ok(None);
-    };
-    Ok(Some(Proven {
+    }
+    Ok(Some(Deciphered {
         borne_out,
         kept: production.finished(),
         read: decoded.read,

@@ -68,6 +68,7 @@ struct Judgement {
     check: Option<u32>,
     length: u64,
     is_understood: bool,
+    passwords_checked_by: [u8; 2],
     imploded_length: Option<u64>,
 }
 
@@ -77,6 +78,7 @@ impl Judgement {
             check: told.check,
             length: told.real_size,
             is_understood: told.is_understood,
+            passwords_checked_by: told.bytes_that_may_check_a_password(),
             imploded_length: (read.method == IMPLODED).then_some(read.real),
         })
     }
@@ -484,7 +486,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 let content = ToldOfItsContent {
                     check: Some(local.u32_at(14)),
                     real_size: told.real,
-                    modified_at: local.u16_at(10),
+                    modified_at: [local.u16_at(10); 2],
                     is_understood: is_understood_with(local.u16_at(6)),
                 };
                 self.handed_on(data_at, read, content, IfItFails::NothingIsNamed);
@@ -834,7 +836,10 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let by_its_record = ToldOfItsContent {
             check: Some(central.u32_at(16)),
             real_size: read.real,
-            modified_at: beside.map_or_else(|| central.u16_at(12), |local| local.u16_at(10)),
+            modified_at: [
+                central.u16_at(12),
+                beside.map_or_else(|| central.u16_at(12), |local| local.u16_at(10)),
+            ],
             is_understood: is_understood_with(central.u16_at(8)),
         };
         if !read.is_encrypted() {
