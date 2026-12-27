@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T20:57:30Z",
+ "generatedAt": "2026-12-27T20:59:58Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -805,9 +805,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 2,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -860,6 +860,18 @@
      "number": 1214,
      "title": "Answer the signature program calls that need no new machinery",
      "url": "https://github.com/debar-security/debar/pull/1214",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1229,
+     "title": "Answer the calls of signature programs on sets and maps",
+     "url": "https://github.com/debar-security/debar/pull/1229",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -5299,11 +5311,22 @@
    "progress": "Open",
    "claim": null,
    "pr": null
+  },
+  {
+   "number": 1230,
+   "title": "Scan every stream of a decryptable PDF decoded, or name it",
+   "url": "https://github.com/debar-security/debar/issues/1230",
+   "state": "open",
+   "closedAt": null,
+   "progress": "Open",
+   "claim": null,
+   "pr": null
   }
  ],
  "pullRequestsWithoutGoal": [],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1230 has more than one goal label",
   "#1021 has more than one goal label",
   "#949 has more than one goal label",
   "#881 has more than one goal label"
