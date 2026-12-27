@@ -19,20 +19,25 @@ fn write_expression(expression: &Hir, text: &mut String) {
             text.push(')');
         }
         HirKind::Capture(capture) => write_expression(&capture.sub, text),
-        HirKind::Concat(parts) => write_group(text, |text| {
-            for part in parts {
-                write_expression(part, text);
-            }
-        }),
+        HirKind::Concat(parts) => write_group(text, |text| write_parts(parts, text)),
         HirKind::Alternation(choices) => write_group(text, |text| {
             for (number, choice) in choices.iter().enumerate() {
                 if number > 0 {
                     text.push('|');
                 }
-                write_expression(choice, text);
+                match choice.kind() {
+                    HirKind::Concat(parts) => write_parts(parts, text),
+                    _ => write_expression(choice, text),
+                }
             }
         }),
         HirKind::Repetition(repetition) => write_repetition(repetition, text),
+    }
+}
+
+fn write_parts(parts: &[Hir], text: &mut String) {
+    for part in parts {
+        write_expression(part, text);
     }
 }
 

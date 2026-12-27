@@ -7,6 +7,7 @@ use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::authenticode::TrustMemory;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -280,7 +281,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
-    pub memory: BoundedMemory,
+    pub memory: TrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

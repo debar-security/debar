@@ -1,8 +1,10 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use debar_clamav_update_rules::{
-    CertificateDatesRule, SignatureForm, UpdateFile, detached_signature_name, update_file,
+    CertificateDatesRule, DetachedSignatureFile, LONGEST_DETACHED_SIGNATURE_FILE, SignatureForm,
+    UpdateFile, detached_signature_name, is_a_detached_signature_file, update_file,
     verify_whole_database,
 };
 use debar_platform::filesystem::{
@@ -128,7 +130,12 @@ fn verified_database(
     } else {
         None
     };
-    let verified = verify_whole_database(file, &contents, detached.as_deref(), dates)
+    let detached = detached
+        .as_deref()
+        .map(|detached| DetachedSignatureFile::new(&signature_name, detached))
+        .transpose()
+        .map_err(|refused| UpdateError::NotVerified(refused.into()))?;
+    let verified = verify_whole_database(file, &contents, detached, dates)
         .map_err(UpdateError::NotVerified)?;
     let mut files = vec![database_path];
     if verified.form == SignatureForm::Detached {
@@ -231,9 +238,22 @@ impl<'a> Intake<'a> {
         Ok(names)
     }
 
+    fn most_bytes_of(&self, path: &Path) -> u64 {
+        let is_a_signature = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(is_a_detached_signature_file);
+        if is_a_signature {
+            self.bytes_left.min(LONGEST_DETACHED_SIGNATURE_FILE)
+        } else {
+            self.bytes_left
+        }
+    }
+
     pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, UpdateError> {
-        let contents = read_file_or_pipe_within(path, self.bytes_left, self.time_left(path)?)
-            .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
+        let contents =
+            read_file_or_pipe_within(path, self.most_bytes_of(path), self.time_left(path)?)
+                .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
         self.bytes_left = self
             .bytes_left
             .saturating_sub(u64::try_from(contents.len()).unwrap_or(u64::MAX));

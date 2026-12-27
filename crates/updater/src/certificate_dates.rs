@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use debar_clamav_update_rules::{
-    CertificateDatesRule, DatabaseAllowedOutOfDate, allowed_out_of_date,
-    container_signed_by_its_header, detached_signature_beside, read_header,
+    CertificateDatesRule, DatabaseAllowedOutOfDate, DetachedSignatureFile,
+    LONGEST_DETACHED_SIGNATURE_FILE, allowed_out_of_date, container_signed_by_its_header,
+    detached_signature_beside, read_header,
 };
-use debar_platform::filesystem::read_file;
+use debar_platform::filesystem::{read_file, read_file_of_at_most};
 
 use crate::staging::text_names_in;
 use crate::update_error::UpdateError;
@@ -30,11 +31,15 @@ pub(crate) fn databases_allowed_out_of_date(
         let Ok(header) = read_header(&contents) else {
             continue;
         };
-        let Some(signature) = files.get(&detached_signature_beside(name, header.version)) else {
+        let signature_name = detached_signature_beside(name, header.version);
+        let Some(signature) = files.get(&signature_name) else {
             continue;
         };
-        let signature = read_file(signature).map_err(UpdateError::Filesystem)?;
-        let certificate = allowed_out_of_date(name, &contents, &signature, dates)
+        let signature = read_file_of_at_most(signature, LONGEST_DETACHED_SIGNATURE_FILE)
+            .map_err(UpdateError::DetachedSignatureUnreadable)?;
+        let signature = DetachedSignatureFile::new(&signature_name, &signature)
+            .map_err(|refused| UpdateError::NotVerified(refused.into()))?;
+        let certificate = allowed_out_of_date(name, &contents, signature, dates)
             .map_err(UpdateError::NotVerified)?;
         if let Some(certificate) = certificate {
             allowed.push(
