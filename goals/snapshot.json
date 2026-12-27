@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T14:55:23Z",
+ "generatedAt": "2026-12-27T15:22:02Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -337,7 +337,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -442,7 +442,7 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -463,7 +463,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -2387,7 +2387,7 @@
       "conflicts": true,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2429,7 +2429,7 @@
       "conflicts": true,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2868,10 +2868,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 13,
     "active": 0,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -3011,6 +3011,18 @@
      "number": 631,
      "title": "Bump oss-fuzz-base/base-builder-rust from `b68760c` to `6072f42` in /.clusterfuzzlite",
      "url": "https://github.com/debar-security/debar/pull/631",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pass",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1204,
+     "title": "Build acceptance apart and split the longest tests, for checks in 15 minutes",
+     "url": "https://github.com/debar-security/debar/pull/1204",
      "draft": false,
      "conflicts": false,
      "gates": {
@@ -4021,7 +4033,7 @@
       "conflicts": true,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -5119,7 +5131,7 @@
       "conflicts": true,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
