@@ -1,16 +1,22 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
 
+#[path = "builders/jpegs.rs"]
+mod jpegs;
+
 use std::cell::Cell;
-use std::io::{self, Read};
+use std::io::{self, BufRead as _, BufReader, Read};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use acceptance::{compile, release_binaries, scratch_directory, write_file};
+use acceptance::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive};
+use acceptance::{
+    compile, ended_with_its_peak_memory, release_binaries, scratch_directory, write_file,
+};
 use debar::{
     AutoFromTheEnvironment, EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Image,
     Listing, MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner,
@@ -753,4 +759,250 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
             && said.contains(unreadable_spill_directory.to_str().unwrap()),
         "{REQUIREMENT}: debar scan: {said}"
     );
+}
+
+const PICTURES_AND_ARCHIVES: usize = 160;
+const FILES_TO_AN_ARCHIVE: usize = 8;
+const FILES_STILL_TO_SCAN: usize = 20_000;
+const SCANS_ENDING_TOGETHER: usize = 8;
+const FILES_IN_A_HEAVY_ARCHIVE: usize = 3_000;
+const RUNS_OF_THE_HEAVY_SCANS: usize = 3;
+
+#[test]
+fn debar_scan_stays_within_the_memory_an_auto_memory_budget_was_sized_from_however_many_threads_scans_are_asked_for()
+ {
+    const REQUIREMENT: &str = "debar scan Stays Within The Memory An auto memory.budget Was Sized From, However Many threads.scans Are Asked For";
+    let directory = scratch_directory("memory-ended-scans-keep").unwrap();
+    let image = image_testing_pictures(&directory);
+    let tree = tree_of_large_pictures_and_archives(&directory);
+    let one_at_once: &[(&str, &str)] = &[("memory.picture-or-script", "64MiB")];
+    let three_at_once: &[(&str, &str)] = &[
+        ("memory.picture-or-script", "64MiB"),
+        ("memory.matching-state", "8MiB"),
+        ("memory.type-finds", "8192"),
+        ("memory.container-reading", "8MiB"),
+        ("limits.depth", "3"),
+    ];
+    for (settings, scans_at_once) in [(one_at_once, 1), (three_at_once, 3)] {
+        let memory = GIBIBYTE;
+        let sized = settings_in(
+            &Function::of(memory, 10 * GIBIBYTE),
+            &[settings, &[("threads.scans", "64")]].concat(),
+        );
+        assert_eq!(
+            sized.most_scans_at_once().scans,
+            scans_at_once,
+            "{REQUIREMENT}"
+        );
+        let Value::MemoryBudget(MemoryBudget::Bounded(budget)) = value_of(&sized, "memory.budget")
+        else {
+            panic!("{REQUIREMENT}: the budget is bounded");
+        };
+        let results = directory.join("results.jsonl");
+        let mut scan = Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .args(["scan", "--image"])
+            .arg(&image)
+            .args(
+                settings
+                    .iter()
+                    .map(|(name, value)| format!("--{name}={value}")),
+            )
+            .arg(format!("--memory.budget={budget}B"))
+            .arg("--threads.scans=64")
+            .arg(&tree)
+            .stdout(std::fs::File::create(&results).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (ended, peak_kibibytes) = ended_with_its_peak_memory(&mut scan).unwrap();
+        assert_eq!(ended.code(), Some(0), "{REQUIREMENT}");
+        assert_eq!(
+            std::fs::read_to_string(&results)
+                .unwrap()
+                .matches("\"verdict\":\"clean\"")
+                .count(),
+            PICTURES_AND_ARCHIVES,
+            "{REQUIREMENT}: every file is scanned to its end"
+        );
+        let peak = peak_kibibytes.unwrap() * 1024;
+        println!("resident peak {peak} bytes of the {memory} bytes sized from");
+        assert!(
+            peak <= memory,
+            "{REQUIREMENT}: {peak} bytes resident of {memory}, at a budget of {budget}"
+        );
+        let threads = threads_started(&directory, &image, settings, budget);
+        println!("{threads} threads where the budget holds {scans_at_once} scans");
+        assert!(
+            threads <= u64::try_from(scans_at_once).unwrap() + 2,
+            "{REQUIREMENT}: {threads} threads, the program's first and the walk's among them, \
+             where the budget holds {scans_at_once} scans"
+        );
+    }
+    let budget = u64::try_from(SCANS_ENDING_TOGETHER).unwrap()
+        * one_scans_peak(&Function::of(GIBIBYTE, 10 * GIBIBYTE), three_at_once);
+    write_file(
+        &directory.join("h"),
+        &archive_of_small_files_and_a_picture(),
+    )
+    .unwrap();
+    let most = budget / 8 + 64 * MEBIBYTE;
+    for _ in 0..RUNS_OF_THE_HEAVY_SCANS {
+        let kept =
+            private_bytes_once_the_heavy_scans_ended(&directory, &image, three_at_once, budget);
+        println!("{kept} private bytes held after the heavy scans, of at most {most}");
+        assert!(
+            kept <= most,
+            "{REQUIREMENT}: {kept} private bytes held once the scans ended, of at most {most}"
+        );
+    }
+}
+
+fn threads_started(directory: &Path, image: &Path, settings: &[(&str, &str)], budget: u64) -> u64 {
+    write_file(&directory.join("s"), b"small").unwrap();
+    let paths = vec!["s"; FILES_STILL_TO_SCAN];
+    let (mut scan, mut results) =
+        scan_whose_results_wait(directory, image, settings, budget, &paths);
+    results.read_exact(&mut [0]).unwrap();
+    let threads = of_its_status(&scan, "Threads:");
+    scan.kill().unwrap();
+    scan.wait().unwrap();
+    threads
+}
+
+fn private_bytes_once_the_heavy_scans_ended(
+    directory: &Path,
+    image: &Path,
+    settings: &[(&str, &str)],
+    budget: u64,
+) -> u64 {
+    let mut paths = vec!["h"; SCANS_ENDING_TOGETHER];
+    paths.resize(SCANS_ENDING_TOGETHER + FILES_STILL_TO_SCAN, "s");
+    let (mut scan, mut results) =
+        scan_whose_results_wait(directory, image, settings, budget, &paths);
+    let mut ended = 0;
+    let mut line = String::new();
+    while ended < SCANS_ENDING_TOGETHER {
+        line.clear();
+        assert_ne!(results.read_line(&mut line).unwrap(), 0, "{ended} ended");
+        if line.contains("\"path\":\"h\"") {
+            assert!(line.contains("\"verdict\":\"clean\""), "{line}");
+            ended += 1;
+        }
+    }
+    let kibibytes = of_its_status(&scan, "RssAnon:");
+    scan.kill().unwrap();
+    scan.wait().unwrap();
+    kibibytes * 1024
+}
+
+fn scan_whose_results_wait(
+    directory: &Path,
+    image: &Path,
+    settings: &[(&str, &str)],
+    budget: u64,
+    paths: &[&str],
+) -> (Child, BufReader<ChildStdout>) {
+    let threads = if paths.first() == Some(&"h") {
+        SCANS_ENDING_TOGETHER
+    } else {
+        64
+    };
+    let mut scan = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .current_dir(directory)
+        .args(["scan", "--image"])
+        .arg(image)
+        .args(
+            settings
+                .iter()
+                .map(|(name, value)| format!("--{name}={value}")),
+        )
+        .arg(format!("--memory.budget={budget}B"))
+        .arg(format!("--threads.scans={threads}"))
+        .args(paths)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let results = BufReader::new(scan.stdout.take().unwrap());
+    (scan, results)
+}
+
+fn of_its_status(scan: &Child, field: &str) -> u64 {
+    std::fs::read_to_string(format!("/proc/{}/status", scan.id()))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .and_then(|value| value.split_whitespace().next())
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn archive_of_small_files_and_a_picture() -> Vec<u8> {
+    let mut bytes = 1_u64;
+    let small: Vec<(String, Vec<u8>)> = (0..FILES_IN_A_HEAVY_ARCHIVE)
+        .map(|file| {
+            let contents = b"small "
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_with(|| {
+                    bytes = bytes
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    bytes.to_le_bytes()[7]
+                }))
+                .take(200)
+                .collect();
+            (file.to_string(), contents)
+        })
+        .collect();
+    let picture = jpegs::colour(4_600, 3_400, (2, 2)).progressive(0).encoded();
+    let mut entries: Vec<Entry> = small
+        .iter()
+        .map(|(name, contents)| Entry::file(name, contents, 0))
+        .collect();
+    entries.push(Entry::file("picture", &picture, 0));
+    let folder = Folder::of(Method::PpmdOfOrder {
+        order: 16,
+        memory: 60 << 20,
+    });
+    seven_zip_archive(&Archive::new(&[folder], entries))
+        .unwrap()
+        .bytes
+}
+
+fn image_testing_pictures(directory: &Path) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("pictures.ldb"),
+        b"Auto.Sizing.Picture;Engine:150-255,Target:5;0;fuzzy_img#af2ad01ed42993c7\n",
+    )
+    .unwrap();
+    compile(&databases, directory, "testing-pictures")
+        .unwrap()
+        .image
+}
+
+fn tree_of_large_pictures_and_archives(directory: &Path) -> PathBuf {
+    let picture = jpegs::colour(4_600, 3_400, (2, 2)).progressive(0).encoded();
+    let archive = seven_zip_archive(&Archive::new(
+        &[Folder::of(Method::Lzma2WithALargeDictionary)],
+        vec![Entry::file("zeros", &vec![0; 16 << 20], 0)],
+    ))
+    .unwrap()
+    .bytes;
+    let tree = directory.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    for file in 0..PICTURES_AND_ARCHIVES {
+        let contents = if file % FILES_TO_AN_ARCHIVE == 0 {
+            &archive
+        } else {
+            &picture
+        };
+        write_file(&tree.join(file.to_string()), contents).unwrap();
+    }
+    tree
 }

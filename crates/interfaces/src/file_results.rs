@@ -305,7 +305,7 @@ impl FileResult {
 
 pub(crate) struct PathsWalk<'scanner> {
     pub(crate) walk_rules: WalkRules,
-    pub(crate) scans_at_once: ThreadCount,
+    pub(crate) scan_threads: ThreadCount,
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
@@ -365,7 +365,7 @@ pub(crate) fn scan_paths<Finished: Send>(
     let more_to_walk = || !walk_ended.load(Ordering::Acquire) && stop_requested().is_none();
     each_as_it_finishes(
         std::iter::from_fn(|| more_to_walk().then_some(())),
-        paths_walk.scans_at_once,
+        paths_walk.scan_threads,
         |()| {
             if !more_to_walk() {
                 return None;
