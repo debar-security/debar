@@ -1,6 +1,7 @@
 mod child_status;
 mod confinement;
 mod file_size_limit;
+mod freed_memory;
 mod inherited_descriptors;
 mod memory_limit;
 mod process_group;
@@ -31,12 +32,13 @@ use crate::threads::{ThreadsError, start_thread};
 pub(crate) use confinement::making_directories_refused;
 pub use confinement::{
     Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
-    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
-    confinement_in_force, hide_the_confinement_filters_from_this_process,
-    refuse_the_system_call_filter_to_this_process,
+    QuestionsRefused, ScannerReach, close_the_inherited_descriptors, confine_this_process,
+    confine_this_scanner, confinement_in_force, hide_the_confinement_filters_from_this_process,
+    refuse_the_system_call_filter_to_this_process, refuse_this_process_questions_to_a_filesystem,
 };
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
+pub use freed_memory::FreedMemory;
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
 use process_group::{ChildGroup, TIME_TO_END_THE_GROUP};
 use readable_pipe::ReadablePipe;

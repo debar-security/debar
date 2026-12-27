@@ -122,7 +122,7 @@ pub fn read_regular_expression(
             .map_err(MalformedRegularExpressionSubsignature::Offset)?
         {
             Offset::Placed(placement) => placement,
-            Offset::MacroGroup => {
+            Offset::SeenByMacros(_) => {
                 return Err(MalformedRegularExpressionSubsignature::Offset(
                     MalformedExtendedLine::OffsetMalformed,
                 ));

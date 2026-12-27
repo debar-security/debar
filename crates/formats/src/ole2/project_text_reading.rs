@@ -55,6 +55,8 @@ pub trait ModuleStreams {
     fn of(&mut self, source: &ModuleSource) -> Result<StreamsOfAModule, InputError>;
 
     fn may_be_read(&mut self, bytes: u64) -> bool;
+
+    fn are_named_unread(&mut self);
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

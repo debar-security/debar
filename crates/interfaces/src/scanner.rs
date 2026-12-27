@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::process::FreedMemory;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
@@ -43,7 +44,15 @@ pub struct PerScanSettings<'scanner> {
 }
 
 impl Scanner {
-    pub fn new(image: &Image, mut settings: EffectiveSettings) -> Result<Self, ScannerRefusal> {
+    pub fn new(image: &Image, settings: EffectiveSettings) -> Result<Self, ScannerRefusal> {
+        Self::giving_freed_memory_back(image, settings, None)
+    }
+
+    pub(crate) fn giving_freed_memory_back(
+        image: &Image,
+        mut settings: EffectiveSettings,
+        freed_memory: Option<FreedMemory>,
+    ) -> Result<Self, ScannerRefusal> {
         settings
             .resolve_auto_in(&ThisProcess, WhenUnreadable::Refused)
             .map_err(|unresolved| {
@@ -64,7 +73,8 @@ impl Scanner {
             .most_scans_the_shared_spill_directory_holds()
             .and_then(|held| ThreadCount::new(held.min(scans_at_once.get())))
             .unwrap_or(scans_at_once);
-        let admission = Admission::for_scans_at_once(admitted_at_once, process.memory_budget);
+        let admission =
+            Admission::for_scans_at_once(admitted_at_once, process.memory_budget, freed_memory);
         Ok(Self {
             image: image.clone(),
             check_interval: process.image_check_interval,
@@ -155,7 +165,7 @@ impl PerScanSettings<'_> {
         let process = self.scanner.settings.command_settings();
         let paths_walk = PathsWalk {
             walk_rules: process.walk_rules.clone(),
-            scans_at_once: process.scans_at_once(),
+            scan_threads: self.scanner.admission.most_admitted_at_once(self.peak),
             admission: &self.scanner.admission,
             peak: self.peak,
             stop: self.stop.as_ref(),

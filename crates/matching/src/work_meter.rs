@@ -375,6 +375,14 @@ impl WorkMeter {
     }
 
     #[inline]
+    pub fn charge_resource_within_the_budget(
+        &self,
+        walked: ResourceWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(walked.parts())
+    }
+
+    #[inline]
     pub fn charge_seven_zip_header_within_the_budget(
         &self,
         walked: SevenZipHeaderWork,

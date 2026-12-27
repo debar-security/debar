@@ -1,6 +1,6 @@
 {
-  "have": [],
-  "gaps": [
-    "UTF-16 web pages"
-  ]
+  "have": [
+    "Web pages in UTF-16 and UTF-32"
+  ],
+  "gaps": []
 }
