@@ -178,6 +178,40 @@ struct Headers {
     after_a_line_of_blanks: bool,
     within: Encodings,
     line_that_is_no_header: Option<RawLine>,
+    file: FileItMayBe,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileItMayBe {
+    None,
+    StartsAtTheFirstLine,
+    StartsAt {
+        first_line: u64,
+        line_passed_over: Option<u64>,
+    },
+}
+
+impl Headers {
+    fn line_passed_over_at(&mut self, line: &RawLine) -> Option<RawLine> {
+        if self.file == FileItMayBe::StartsAtTheFirstLine && !line.text.trim_ascii().is_empty() {
+            self.file = FileItMayBe::StartsAt {
+                first_line: line.start,
+                line_passed_over: None,
+            };
+        }
+        let passed_over = self.line_that_is_no_header.take();
+        if let FileItMayBe::StartsAt {
+            first_line,
+            line_passed_over: line_passed_over @ None,
+        } = &mut self.file
+        {
+            *line_passed_over = passed_over
+                .as_ref()
+                .map(|passed_over| passed_over.start)
+                .filter(|start| start > first_line && is_a_header(&line.text));
+        }
+        passed_over
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +233,7 @@ struct Content {
     stands: Stands,
     facts: Vec<Fact>,
     only_one_decoding_is_stated: bool,
+    is_read_where_it_stands: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +444,10 @@ impl<'o> GenerousReader<'o> {
         if self.manner == Manner::EveryMailMessage {
             return Ok(false);
         }
+        self.is_a_message_by_its_own_header(left)
+    }
+
+    fn is_a_message_by_its_own_header(&self, left: &ContentLeft) -> Result<bool, InputError> {
         match self.decoded_as_it_is_read(*left) {
             Ok(decoded) => {
                 let decoded = Object::kept(Rc::new(decoded), self.object.work());
@@ -882,7 +921,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let text = line.text.as_slice();
-        let passed_over = headers.line_that_is_no_header.take();
+        let passed_over = headers.line_passed_over_at(line);
         if !is_a_header(text)
             && let Some(first) = passed_over
         {
@@ -994,8 +1033,19 @@ impl<'o> GenerousReader<'o> {
             of,
             level,
             within,
+            file,
             ..
         } = *headers;
+        if let FileItMayBe::StartsAt {
+            first_line,
+            line_passed_over,
+        } = file
+            && read.any_line()
+        {
+            for starts in iter::once(first_line).chain(line_passed_over) {
+                self.is_read_as_a_file_too(starts, context)?;
+            }
+        }
         if self.first_line == FirstLine::ASeparator
             && of == HeadersOf::TheFile
             && !read.any_header_of_mail()
@@ -1019,10 +1069,8 @@ impl<'o> GenerousReader<'o> {
         }
         self.written.a_body_starts_at(from);
         let stands = match of {
-            HeadersOf::AnAttachedMessage if self.sections.how_many_are_open() > 0 => {
-                Stands::BehindADelimiter
-            }
-            HeadersOf::TheFile | HeadersOf::AnAttachedMessage => Stands::InTheTextOfTheObject,
+            HeadersOf::AnAttachedMessage => self.where_an_attached_message_stands(),
+            HeadersOf::TheFile => Stands::InTheTextOfTheObject,
             HeadersOf::APart | HeadersOf::APartThatIsAMessage => Stands::BehindADelimiter,
         };
         let is_a_message = stated.says_it_is(StatedType::Message)
@@ -1042,7 +1090,7 @@ impl<'o> GenerousReader<'o> {
             if states_a_section {
                 self.may_be_read_in_another_way();
             }
-            self.attached_message(stated.readings_within(within), level, from, context)
+            self.attached_message(stated.readings_within(within), level, from, stands, context)
         } else {
             let holds = if states_a_section {
                 Holds::ASectionWithoutABoundary
@@ -1082,6 +1130,7 @@ impl<'o> GenerousReader<'o> {
                 .filter(|_| matches!(of, HeadersOf::APart | HeadersOf::APartThatIsAMessage))
                 .map_or_else(Encodings::default, |section| section.encodings),
             line_that_is_no_header: None,
+            file: FileItMayBe::None,
         })
     }
 
@@ -1101,16 +1150,20 @@ impl<'o> GenerousReader<'o> {
         }
         let is_read_whole = open.encodings.is_encoded() || open.stands == Stands::BehindADelimiter;
         if is_read_whole {
-            self.interrupted_by(open.clone(), line, context)?;
+            let interrupted = Content {
+                is_read_where_it_stands: true,
+                ..open.clone()
+            };
+            self.interrupted_by(interrupted, line, context)?;
         } else {
             self.content_ended(open, line.start.min(self.previous_ends), context)?;
         }
         let level = self.sections.innermost().map_or(0, |section| section.level);
-        Ok(Some(self.headers(
-            HeadersOf::AnAttachedMessage,
-            level,
-            line.start,
-        )))
+        let mut headers = self.headers(HeadersOf::AnAttachedMessage, level, line.start);
+        if is_the_message_as_written {
+            headers.file = FileItMayBe::StartsAtTheFirstLine;
+        }
+        Ok(Some(headers))
     }
 
     fn interrupted_by(
@@ -1219,15 +1272,62 @@ impl<'o> GenerousReader<'o> {
         }
     }
 
+    fn is_read_as_a_file_too(
+        &mut self,
+        from: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let its_header = ContentLeft {
+            from,
+            to: self.read_up_to,
+            decoded: Decoded::AsWritten,
+            is_a_message: true,
+            because: ReadBecause::ItMayBeReadSoToo,
+        };
+        if self.typed_as_mail(&its_header, context)?
+            || self.is_a_message_by_its_own_header(&its_header)?
+        {
+            return Ok(());
+        }
+        if !self.has_room_for_another_around() {
+            self.may_be_read_in_another_way();
+            return Ok(());
+        }
+        self.goes_on_around(Content {
+            stands: self.where_an_attached_message_stands(),
+            first_text: Some(from),
+            ..Content::starting(from, AS_WRITTEN, Holds::AFile)
+        });
+        Ok(())
+    }
+
+    fn headers_of_an_attached_message(&self, level: u32, from: u64) -> At {
+        let mut headers = self.headers(HeadersOf::AnAttachedMessage, level, from);
+        headers.file = FileItMayBe::StartsAtTheFirstLine;
+        At::Headers(headers)
+    }
+
+    fn where_an_attached_message_stands(&self) -> Stands {
+        if self.sections.how_many_are_open() > 0 {
+            Stands::BehindADelimiter
+        } else {
+            Stands::InTheTextOfTheObject
+        }
+    }
+
     fn attached_message(
         &self,
         encodings: Encodings,
         level: u32,
         from: u64,
+        stands: Stands,
         context: &mut ModuleContext,
     ) -> At {
         if encodings.is_encoded() {
-            return At::Content(Content::starting(from, encodings, Holds::AMessage));
+            return At::Content(Content {
+                stands,
+                ..Content::starting(from, encodings, Holds::AMessage)
+            });
         }
         let level = match self.manner {
             Manner::EveryMailMessage => level.saturating_add(1),
@@ -1237,7 +1337,7 @@ impl<'o> GenerousReader<'o> {
             context.reached_silently(Limit::DeepestLevel);
             return At::LeftUntilTheNextDelimiter;
         }
-        At::Headers(self.headers(HeadersOf::AnAttachedMessage, level, from))
+        self.headers_of_an_attached_message(level, from)
     }
 
     fn section(
@@ -1269,7 +1369,7 @@ impl<'o> GenerousReader<'o> {
         self.sections
             .open(stated.boundaries, kind_of_section, level, encodings);
         if is_a_message {
-            At::Headers(self.headers(HeadersOf::AnAttachedMessage, level, from))
+            self.headers_of_an_attached_message(level, from)
         } else if only_a_section {
             At::OutsideEveryPart {
                 after: After::Text,
@@ -1350,6 +1450,11 @@ impl<'o> GenerousReader<'o> {
         self.blocks_ended(context)?;
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
             At::Headers(mut headers) => {
+                if let Some(first) = headers.line_that_is_no_header.take() {
+                    self.headers_ended(headers, first.start, context)?;
+                    self.within_what_is_open(&first, context)?;
+                    return self.end_what_is_open(at, content_ends, context);
+                }
                 if self.manner == Manner::OnlyWhatIsFound {
                     headers.read.pass_over_the_limits_reached();
                 }
@@ -1479,7 +1584,10 @@ impl<'o> GenerousReader<'o> {
             return Ok(());
         }
         let as_written = read_as(Decoded::AsWritten);
-        if is_a_part {
+        let is_a_message_already_read = part.holds == Holds::AMessage
+            && part.is_read_where_it_stands
+            && self.is_opened_as_mail(&as_written, context)?;
+        if is_a_part && !is_a_message_already_read {
             self.hand_on_as_its_header_states(part, as_written, context)?;
         }
         let its_blocks_were_passed_over =
@@ -1752,6 +1860,7 @@ impl Content {
             facts: Vec::new(),
             only_one_decoding_is_stated: encodings.base64 != encodings.quoted_printable
                 && !encodings.as_written,
+            is_read_where_it_stands: false,
         }
     }
 }
