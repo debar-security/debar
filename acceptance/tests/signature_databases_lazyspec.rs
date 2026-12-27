@@ -2,17 +2,25 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
+
+#[path = "builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    comparison_report, comparison_report_with, compile, detections, lowercase_hex,
-    members_of_pinned_databases, official_image, pinned_databases, release_binaries,
+    comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
+    lowercase_hex, members_of_pinned_databases, official_image, pinned_databases, release_binaries,
     scratch_directory, target_directory, write_file,
 };
+use flate2::Crc;
+use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -593,15 +601,7 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     for (case, file, contents, holds, lines) in [
         ("yara", "own.yara", RULES, "YARA rules", 1),
         ("yar", "own.yar", RULES, "YARA rules", 1),
-        ("sdb", "own.sdb", PLAIN, "script signatures", 1),
         ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
-        (
-            "db",
-            "own.db",
-            b"Own.Old=41424344\n",
-            "signatures of the oldest form",
-            1,
-        ),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
         let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
@@ -1273,6 +1273,309 @@ fn a_malformed_container_signature_line_fails_the_compile() {
             "{REQUIREMENT}: {case}: {message}"
         );
         assert!(!image.exists(), "{REQUIREMENT}: {case}");
+    }
+}
+
+fn names_found_by(
+    directory: &std::path::Path,
+    case: &str,
+    databases: &[(&str, &[u8])],
+    scanned: &[u8],
+) -> Vec<String> {
+    let databases = folder_of(directory, case, databases);
+    let compiled = compile(&databases, directory, case).unwrap();
+    let file = directory.join(format!("{case}.scanned"));
+    write_file(&file, scanned).unwrap();
+    let found: BTreeSet<String> =
+        comparison_report_objects(&compiled.image, &["--every-match"], &file, directory)
+            .unwrap()
+            .iter()
+            .flat_map(detections)
+            .collect();
+    found.into_iter().collect()
+}
+
+#[test]
+fn a_basic_signature_detects_its_body_anywhere_in_an_object_of_any_kind() {
+    const REQUIREMENT: &str =
+        "A Basic Signature Detects Its Body Anywhere In An Object Of Any Kind";
+    let directory = scratch_directory("basic-signatures").unwrap();
+    let basic: &[u8] = b"\
+#Own.Comment=4f574e2d4d41524b4552
+Own:Name of 3=4f574e2d4d41524b4552
+Own.Gap=4f574e{1-3}4152??(45|46)52
+Own.Trailer (Clam)=4d41524b4552
+Own.Absent=6162736e74
+Own.Twice==4f574e2d4d41524b4552
+";
+    let databases: [(&str, &[u8]); 1] = [("own.db", basic)];
+    let expected = [
+        "Own.Gap.UNOFFICIAL",
+        "Own.Trailer.UNOFFICIAL",
+        "Own:Name of 3.UNOFFICIAL",
+    ];
+    let text = [&[b'.'; 9][..], b"OWN-MARKER"].concat();
+
+    for (case, scanned) in [
+        ("text", text.clone()),
+        ("binary", [&[0u8, 0xff, 7][..], &text].concat()),
+        (
+            "in-an-archive",
+            zip_archive(&[Member::deflated("a", &text)]),
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, &scanned),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let compiled = compile(&directory.join("text"), &directory, "accounted").unwrap();
+    assert_eq!(
+        compiled.account["files"][0]["kind"], "basic signatures",
+        "{REQUIREMENT}"
+    );
+    for (outcome, lines) in [("comment", 1), ("compiled", 4), ("not_loaded", 1)] {
+        assert_eq!(
+            compiled.account["line_totals"][outcome], lines,
+            "{REQUIREMENT}: {outcome}"
+        );
+    }
+}
+
+#[test]
+fn the_signatures_of_an_sdb_file_are_extended_signatures_and_beside_one_web_pages_are_matched_as_they_are_written_too()
+ {
+    const REQUIREMENT: &str = "The Signatures Of An .sdb File Are Extended Signatures And Beside One Web Pages Are Matched As They Are Written Too";
+    const VIEWS: &[u8] = b"\
+Own.Written:0:*:4c6f6f6b2d4d61726b6572
+Own.WrittenPage:3:*:4c6f6f6b2d4d61726b6572
+Own.NormalisedText:7:*:6c61746520776f726473
+";
+    let directory = scratch_directory("extended-signatures-of-an-sdb-file").unwrap();
+    let page = b"<html><!-- Look-Marker --><body>words</body></html>\n";
+    let late_page = [
+        "plain words. ".repeat(100).as_bytes(),
+        b"<html><title>Late Words</title></html>\n",
+    ]
+    .concat();
+    let own: &[u8] = b"Own.Sdb:0:0,2:3c68746d6c3e\n";
+    let nothing_loaded: &[u8] = b"# a comment\nOwn.Later:0:*:41424344:255\n";
+    let written = ["Own.Written.UNOFFICIAL", "Own.WrittenPage.UNOFFICIAL"];
+
+    for (case, sdb, scanned, expected) in [
+        (
+            "page",
+            Some(own),
+            &page[..],
+            [&["Own.Sdb.UNOFFICIAL"], &written[..]].concat(),
+        ),
+        (
+            "page-nothing-loaded",
+            Some(nothing_loaded),
+            &page[..],
+            vec![],
+        ),
+        ("page-alone", None, &page[..], vec![]),
+        (
+            "late",
+            Some(own),
+            &late_page,
+            vec!["Own.NormalisedText.UNOFFICIAL"],
+        ),
+        ("late-alone", None, &late_page, vec![]),
+    ] {
+        let mut databases = vec![("views.ndb", VIEWS)];
+        databases.extend(sdb.map(|lines| ("own.sdb", lines)));
+        assert_eq!(
+            names_found_by(&directory, case, &databases, scanned),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn beside_an_sdb_file_what_is_found_inside_another_file_is_still_scanned() {
+    const REQUIREMENT: &str =
+        "Beside An .sdb File What Is Found Inside Another File Is Still Scanned";
+    let directory = scratch_directory("found-inside-beside-an-sdb-file").unwrap();
+    let marker = OWN_MARKER_SIGNATURE.as_bytes();
+    let archive = zip_archive(&[Member::deflated("a.txt", OWN_TEXT)]);
+    let scanned = ["plain words. ".repeat(4).as_bytes(), &archive].concat();
+    for (case, databases) in [
+        ("without", vec![("own.ndb", marker)]),
+        (
+            "beside",
+            vec![("own.ndb", marker), ("own.sdb", b"Own.Sdb:0:*:41424344\n")],
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, &scanned),
+            ["Own.Marker.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+#[test]
+fn an_archive_entry_signature_detects_a_zip_or_rar_entry_by_what_its_header_states() {
+    const REQUIREMENT: &str =
+        "An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States";
+    const FIRST: &[u8] = b"the first of the two entries\n";
+    const SECOND: &[u8] = b"and the second\n";
+    let directory = scratch_directory("archive-entry-signatures").unwrap();
+    let (first, second) = (crc32(FIRST), crc32(SECOND));
+    let size = FIRST.len();
+    let lines = format!(
+        "\
+# name:encrypted:entry name:original size:compressed size:crc32:method:position:depth
+Own.Any:*:*:*:*:*:*:*:*
+Own.Check:0:^first\\.txt$:{size}:{size}:{first:08X}:*:1:*
+Own.CheckTurned:*:*:*:*:{:08x}:*:*:*
+Own.Encrypted:1:*:*:*:*:*:*:*
+Own.EncryptedOrNot:2:*:*:*:*:*:*:*
+Own.EncryptedNoEntryIs:3:*:*:*:*:*:*:*
+Own.MethodAndDepth:*:*:*:*:*:77:*:0
+Own.Name:*:SECOND:*:*:*:*:*:*
+Own.Position:*:^second:*:*:{second:08x}:*:2:*
+Own.PositionTwoIsNotFirst:*:^first:*:*:*:*:2:*
+Own.Size:*:*:{}:*:*:*:*:*
+Own.SizeNoEntryHas:*:*:4294967295:*:*:*:*:*
+",
+        first.swap_bytes(),
+        size + 1,
+    );
+    let expected = [
+        "Own.Any.UNOFFICIAL",
+        "Own.Check.UNOFFICIAL",
+        "Own.EncryptedOrNot.UNOFFICIAL",
+        "Own.MethodAndDepth.UNOFFICIAL",
+        "Own.Position.UNOFFICIAL",
+    ];
+    let zip = zip_archive(&[
+        Member::stored("first.txt", FIRST),
+        Member::stored("second.txt", SECOND),
+    ]);
+    let entries = [
+        Entry::file("first.txt", FIRST),
+        Entry::file("second.txt", SECOND),
+    ];
+    for (case, database, archive) in [
+        ("zip", "own.zmd", &zip),
+        ("rar4", "own.rmd", &rar_archive(Format::Rar4, &entries)),
+        ("rar5", "own.rmd", &rar_archive(Format::Rar5, &entries)),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &[(database, lines.as_bytes())], archive),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    assert_eq!(
+        names_found_by(
+            &directory,
+            "zip-by-rmd",
+            &[("own.rmd", lines.as_bytes())],
+            &zip
+        ),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a ZIP under signatures for RAR entries"
+    );
+    let compiled = compile(&directory.join("zip"), &directory, "accounted").unwrap();
+    assert_eq!(
+        compiled.account["line_totals"]["never_reports"], 2,
+        "{REQUIREMENT}"
+    );
+
+    let digest: [u8; 32] = std::array::from_fn(|at| u8::try_from(at + 1).unwrap());
+    let checked_otherwise = rar_archive(
+        Format::Rar5,
+        &[
+            Entry::file("first.txt", FIRST),
+            Entry {
+                checksum: Checksum::Absent,
+                ..Entry::file("unchecked.txt", SECOND)
+            },
+            Entry {
+                checksum: Checksum::Blake2sp(digest),
+                ..Entry::file("digested.txt", SECOND)
+            },
+        ],
+    );
+    let lines = format!(
+        "Own.Before:*:^unchecked:*:*:{first:08x}:*:*:*\nOwn.Digest:*:^digested:*:*:04030201:*:*:*\nOwn.Itself:*:^unchecked:*:*:{second:08x}:*:*:*\n"
+    );
+    assert_eq!(
+        names_found_by(
+            &directory,
+            "checked-otherwise",
+            &[("own.rmd", lines.as_bytes())],
+            &checked_otherwise
+        ),
+        ["Own.Before.UNOFFICIAL", "Own.Digest.UNOFFICIAL"],
+        "{REQUIREMENT}: entries that state no CRC-32"
+    );
+}
+
+#[test]
+fn a_malformed_basic_or_archive_entry_signature_line_fails_the_compile() {
+    const REQUIREMENT: &str = "A Malformed Basic Or Archive Entry Signature Line Fails The Compile";
+    let directory = scratch_directory("malformed-basic-and-archive-entry").unwrap();
+    let basic = [
+        ("no-equals-sign", "Own.Line"),
+        ("no-name", "=41424344"),
+        ("no-body", "Own.Line="),
+        ("body", "Own.Line=4142zz"),
+    ]
+    .map(|(case, line)| ("own.db", case, "Own.Good=41424344", line));
+    let entries = [
+        ("few", "Own.Line:*:*:*:*:*:*:*"),
+        ("many", "Own.Line:*:*:*:*:*:*:*:*:1"),
+        ("nameless", ":*:*:*:*:*:*:*:*"),
+        ("size", "Own.Line:*:*:1-2:*:*:*:*:*"),
+        ("position", "Own.Line:*:*:*:*:*:*:-1:*"),
+        ("encrypted", "Own.Line:x:*:*:*:*:*:*:*"),
+        ("method", "Own.Line:*:*:*:*:*:x:*:*"),
+        ("depth", "Own.Line:*:*:*:*:*:*:*:x"),
+        ("check", "Own.Line:*:*:*:*:123:*:*:*"),
+        ("expression", "Own.Line:*:a(b:*:*:*:*:*:*"),
+    ];
+    let good = "Own.Good:*:*:*:*:*:*:*:*";
+    let cases = basic.into_iter().chain(
+        ["own.zmd", "own.rmd"]
+            .into_iter()
+            .flat_map(|file| entries.map(|(case, line)| (file, case, good, line))),
+    );
+    for (file, case, good, line) in cases {
+        let case = format!("{file}-{case}");
+        let databases = folder_of(
+            &directory,
+            &case,
+            &[(file, format!("{good}\n{line}\n").as_bytes())],
+        );
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+        assert!(
+            refused.contains(&format!("{file} line 2")),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for file in ["own.db", "own.sdb", "own.zmd", "own.rmd"] {
+        let case = format!("{file}-empty");
+        let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+        let databases = folder_of(&directory, &case, &[good, (file, b"")]);
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+        assert!(refused.contains(file), "{REQUIREMENT}: {case}: {refused}");
     }
 }
 
@@ -2026,38 +2329,63 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
     left_by_the_refusal.sort();
     assert_eq!(left_by_the_refusal, ["databases", "image"], "{REQUIREMENT}");
 
-    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
-        .arg("--databases")
-        .arg(&databases)
-        .arg("--image")
-        .arg(&image)
-        .arg("--account")
-        .arg(in_the_way.join("account.json"))
+    a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(REQUIREMENT);
+}
+
+fn a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(requirement: &str) {
+    let malformed = scratch_directory("malformed-database").unwrap();
+    let databases = malformed.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("one.hdb"),
+        b"not a hash:68:Debar.Test.Malformed\n",
+    )
+    .unwrap();
+    let compile_of_the_malformed = || {
+        let mut command = std::process::Command::new(&release_binaries().unwrap().compiler);
+        command
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(malformed.join("image"))
+            .arg("--account")
+            .arg(malformed.join("account.json"));
+        command
+    };
+    let refused = compile_of_the_malformed().output().unwrap();
+    assert!(!refused.status.success(), "{requirement}: {refused:?}");
+    let left: Vec<_> = std::fs::read_dir(&malformed)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["databases"], "{requirement}");
+
+    let refused = compile_of_the_malformed()
         .arg("--confine")
         .output()
         .unwrap();
     assert!(
         refused.status.code().is_some_and(|code| code != 0),
-        "{REQUIREMENT}: ends, not killed: {refused:?}"
+        "{requirement}: ends, not killed: {refused:?}"
     );
     let message = String::from_utf8_lossy(&refused.stderr).into_owned();
-    let unfinished: Vec<String> = std::fs::read_dir(&in_the_way)
+    let unfinished: Vec<String> = std::fs::read_dir(&malformed)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".partial"))
         .collect();
     if message.contains("unconfined, missing") && message.contains("a system call filter") {
-        assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}: {message}");
+        assert_eq!(unfinished, Vec::<String>::new(), "{requirement}: {message}");
     } else {
         assert!(
             message.contains("left for whoever ran it to remove"),
-            "{REQUIREMENT}: {message}"
+            "{requirement}: {message}"
         );
-        assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
+        assert_eq!(unfinished.len(), 2, "{requirement}: {unfinished:?}");
         for name in unfinished {
             assert!(
                 message.contains(&name),
-                "{REQUIREMENT}: {name} named in {message}"
+                "{requirement}: {name} named in {message}"
             );
         }
     }

@@ -288,6 +288,7 @@ impl<'o> Files<'o> {
             real_size: unpacked,
             encrypted: file.file.encrypted,
             position: self.position,
+            stated_check: None,
         }));
         if file.file.encrypted {
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {

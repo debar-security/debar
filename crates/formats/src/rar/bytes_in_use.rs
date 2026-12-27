@@ -2,6 +2,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AfterTheWindow, BytesInUse};
+use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::blocks::block_at;
@@ -23,32 +24,40 @@ const RECOVERY_PIECE_START: u64 = 16;
 type Each<'e> = &'e mut dyn FnMut(ObjectWindow) -> AfterTheWindow;
 
 pub fn bytes_in_use(archive: &Object<'_>, each: Each<'_>) -> Result<BytesInUse, InputError> {
+    told_to(archive, each).map(|_| BytesInUse::Stated)
+}
+
+pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    told_to(archive, &mut |_| AfterTheWindow::GoOn).map(|end| end.into_iter().collect())
+}
+
+fn told_to(archive: &Object<'_>, each: Each<'_>) -> Result<Option<u64>, InputError> {
     let opening = match search(archive)? {
         Search::Opened(opening) => opening,
         Search::PastTheReferenceSearch(marker) => archive_opening(archive, marker)?,
     };
     let Opening::Archive { format, blocks_at } = opening else {
-        return Ok(BytesInUse::Stated);
+        return Ok(None);
     };
     let mut at = blocks_at;
     loop {
         archive.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
         let block = match block_at(format, archive, at, at == blocks_at)? {
             Read::Block(block) if block.next_at > at => block,
-            Read::EndOfFile => break,
+            Read::EndOfFile => return Ok(None),
             Read::Block(_) | Read::Refused(_) => {
                 each(within(archive, at, archive.length()));
-                break;
+                return Ok(None);
             }
         };
-        if content_of(&block, at, format, archive, each)? == AfterTheWindow::Stop
-            || is_the_last_read(&block.kind)
-        {
-            break;
+        if content_of(&block, at, format, archive, each)? == AfterTheWindow::Stop {
+            return Ok(None);
+        }
+        if is_the_last_read(&block.kind) {
+            return Ok(matches!(block.kind, BlockKind::End).then_some(block.next_at));
         }
         at = block.next_at;
     }
-    Ok(BytesInUse::Stated)
 }
 
 const fn is_the_last_read(kind: &BlockKind) -> bool {

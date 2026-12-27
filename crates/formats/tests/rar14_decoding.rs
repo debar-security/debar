@@ -156,6 +156,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .map(|reached| match reached {
             Reached::Alerting(limit)
             | Reached::Silently(limit)
+            | Reached::InTheLinesAt { limit, .. }
             | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
             | Reached::ByTheReferenceAlone(limit)
@@ -271,6 +272,28 @@ fn a_rar_1_4_entry_is_tested_with_its_name_sizes_and_encryption() {
         walked.reached.contains(&Limit::Encrypted),
         "{:?}",
         walked.reached
+    );
+}
+
+#[test]
+fn a_rar_1_4_entry_states_its_16_bit_checksum_as_its_check() {
+    let entries = walked(
+        Archive14::new(&[
+            Entry14::stored("a.txt", b"abcd"),
+            Entry14::stored("b.txt", b"other").with_checksum(0xfffe),
+        ])
+        .bytes(),
+    )
+    .entries;
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.stated_check)
+            .collect::<Vec<_>>(),
+        [
+            Some(u32::from(rar14_archive::checksum(b"abcd"))),
+            Some(0xfffe)
+        ]
     );
 }
 

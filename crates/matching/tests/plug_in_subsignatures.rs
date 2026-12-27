@@ -7,6 +7,8 @@
     clippy::cast_possible_truncation
 )]
 
+use std::num::NonZeroU32;
+
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, CountComparison, CountTest, EntryNameAutomaton, ExecutableAnchor,
@@ -473,6 +475,19 @@ fn every_match_counts_matches_that_do_not_overlap() {
 }
 
 #[test]
+fn a_match_ends_where_the_first_of_choices_that_start_alike_ends() {
+    let expression = RegularExpressionSubsignature {
+        matches: ExpressionMatches::EveryOneNotOverlapping,
+        ..regular("ab*b|ab*cab")
+    };
+
+    assert!(detected(
+        with_expression(counted(1, CountComparison::MoreThan(1)), expression),
+        b"MARKabbcab"
+    ));
+}
+
+#[test]
 fn a_later_regular_expression_sees_an_earlier_ones_matches_in_its_trigger() {
     let signature = Signature {
         name: "Test.Chained",
@@ -633,6 +648,29 @@ fn a_byte_comparison_reads_after_the_last_match_of_its_subsignature() {
     ));
     assert!(!detected(comparison(0, big, greater()), b"MARK\x02\x01"));
     assert!(!detected(comparison(4, big, greater()), b"..MARK\x02"));
+}
+
+#[test]
+fn a_byte_comparison_leaves_a_match_at_a_windows_end_to_the_next_window() {
+    let windows = Some(ReportWindows {
+        length: 64,
+        overlap: 8,
+    });
+    let image = image_of(
+        &[comparison(
+            4,
+            ByteEncoding::Binary(ByteOrder::Big),
+            vec![ValueComparison::Greater(512)],
+        )],
+        windows,
+    );
+    let mut content = vec![b'.'; 128];
+    content[10..16].copy_from_slice(b"MARK\x02\x01");
+    content[64..68].copy_from_slice(b"MARK");
+    assert_ne!(
+        detected_with(&image, &content, None, None),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -814,6 +852,7 @@ fn rule(name: &str) -> ContainerSignature<'_> {
         real_size: SizeCondition::Any,
         encrypted: None,
         position: SizeCondition::Any,
+        stated_check: None,
     }
 }
 
@@ -826,6 +865,7 @@ fn entry(name: &[u8]) -> ContainerEntry<'_> {
         real_size: 17,
         encrypted: false,
         position: 2,
+        stated_check: None,
     }
 }
 
@@ -843,6 +883,30 @@ fn container_detections(
         .into_iter()
         .map(|detection| detection.name)
         .collect()
+}
+
+#[test]
+fn a_container_signature_with_a_check_matches_only_an_entry_stating_it() {
+    let image = container_image(&[ContainerSignature {
+        stated_check: NonZeroU32::new(0x0102_0304),
+        ..rule("Test.Check")
+    }]);
+    for (stated_check, expected) in [
+        (Some(0x0102_0304), vec!["Test.Check"]),
+        (Some(0x0403_0201), vec![]),
+        (Some(0), vec![]),
+        (None, vec![]),
+    ] {
+        let stating = ContainerEntry {
+            stated_check,
+            ..entry(b"evil.exe")
+        };
+        assert_eq!(
+            container_detections(&image, &stating, true),
+            expected,
+            "{stated_check:?}"
+        );
+    }
 }
 
 #[test]
@@ -1174,6 +1238,7 @@ fn a_container_signature_tests_every_fact_it_names() {
         },
         encrypted: Some(false),
         position: SizeCondition::Exactly(2),
+        stated_check: None,
         ..rule("Test.Facts")
     }]);
     assert_eq!(
@@ -1203,6 +1268,7 @@ fn a_container_signature_tests_every_fact_it_names() {
         },
         ContainerEntry {
             position: 1,
+            stated_check: None,
             ..entry(b"a")
         },
     ] {
@@ -1579,6 +1645,7 @@ fn detected_inside(
         object_length: object.len() as u64,
         context: ObjectContext {
             ancestors,
+            depth: ancestors.len().try_into().unwrap(),
             retyped: false,
         },
         image_fuzzy_hash: None,

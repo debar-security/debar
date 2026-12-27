@@ -5,14 +5,15 @@ use debar_platform::input::ObjectBytes;
 
 use crate::accounts::AccountsForItself;
 use crate::byte_store::released_unfinished;
-use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
+use crate::context::{ModuleContext, NormalisedText, TextsFoundToBePages, ViewSizeBound};
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, ViewOf,
 };
 use crate::object::Object;
 use crate::plain_text::normalised_text::{PieceLength, made_again_from_places, normalise};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct PlainText;
 
@@ -33,6 +34,10 @@ pub const FORMAT: Format = Format {
     ],
     found_inside: &[],
     opened_by: &[&PLAIN_TEXT, &SCRIPT_TEXT],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const TEXT_KINDS: [ObjectKind; 4] = [
@@ -65,7 +70,12 @@ impl FormatModule for PlainText {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         match context.current_kind() {
-            ObjectKind::Html => Ok(Box::new(TextView::Finished)),
+            ObjectKind::Html
+                if context.content_switches().texts_found_to_be_pages
+                    == TextsFoundToBePages::MatchedAsPagesAlone =>
+            {
+                Ok(Box::new(TextView::Finished))
+            }
             ObjectKind::Mail => Ok(Box::new(TextView::PendingThenMatchedAsMail(object))),
             _ => Ok(Box::new(TextView::Pending(object))),
         }
@@ -121,6 +131,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
                     bytes: PartBytes::Window { offset: 0, length },
                     role: PartRole::View {
                         matched_as: ObjectKind::Mail,
+                        of: ViewOf::TheObject,
                     },
                 })));
             }
@@ -171,6 +182,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
             bytes,
             role: PartRole::View {
                 matched_as: ObjectKind::Text,
+                of: ViewOf::TheObject,
             },
         })))
     }

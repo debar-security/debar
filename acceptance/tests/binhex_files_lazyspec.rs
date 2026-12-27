@@ -11,6 +11,7 @@ use acceptance::binhex::{
     BinHexFile, LineEnd, NOTICE, RUN_MARKER, Runs, check_of, followed_by_its_check, notice_line,
     stream_of,
 };
+use acceptance::xml_document::base64_lines;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
@@ -37,6 +38,8 @@ const DAMAGED: &str = "damaged-structure";
 const BINHEX_OFF: &[u8] = b"ARCHIVE:0x3FFFFDFF\n";
 const LINE_ENDS: [LineEnd; 3] = [LineEnd::CarriageReturn, LineEnd::LineFeed, LineEnd::Both];
 const BOTH_RUNS: [Runs; 2] = [Runs::Compressed, Runs::WrittenOut];
+
+type Wrapping<'w> = (&'w str, &'w dyn Fn(&[u8]) -> Vec<u8>);
 
 struct Scanner {
     directory: ScratchDirectory,
@@ -872,6 +875,8 @@ fn a_whole_binhex_file_with_nothing_detected_is_clean() {
         assert!(native.named.is_empty(), "{REQUIREMENT}: {case}: {native:?}");
     }
 
+    a_whole_file_in_a_mail_is_clean(REQUIREMENT);
+
     let off = Scanner::configured("binhex-off", &[("daily.cfg", BINHEX_OFF)]);
     let file = BinHexFile::holding(&followed_by_its_check(b"clean"), b"");
     let native = off.native(&file.bytes(), &[]);
@@ -881,4 +886,134 @@ fn a_whole_binhex_file_with_nothing_detected_is_clean() {
         "{REQUIREMENT}: {native:?}"
     );
     assert_eq!(off.below(&file.bytes(), &[]), [], "{REQUIREMENT}");
+}
+
+fn part_of_a_mail(headers: &str, content: &[u8]) -> Vec<u8> {
+    [
+        b"--b\nContent-Type: text/plain\n\nwords\n--b\n".as_slice(),
+        headers.as_bytes(),
+        b"\n",
+        content,
+        b"\n--b--\n",
+    ]
+    .concat()
+}
+
+fn mail_holding(entity: &[u8]) -> Vec<u8> {
+    [
+        b"Received: by a.b\nMIME-Version: 1.0\n\
+Content-Type: multipart/mixed; boundary=b\n\n"
+            .as_slice(),
+        entity,
+    ]
+    .concat()
+}
+
+fn a_whole_file_in_a_mail_is_clean(requirement: &str) {
+    const MAIL_TYPES: &[u8] = b"0:0:52656365697665643a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n\
+0:0:46726f6d20:Mailbox:CL_TYPE_ANY:CL_TYPE_MAIL\n";
+    let scanner = Scanner::configured("binhex-in-mail", &[("mail.ftm", MAIL_TYPES)]);
+    let whole = BinHexFile::holding(b"clean data fork", b"clean resource fork").bytes();
+    let marked = both_marked(200, 100).bytes();
+    let mut cut_short = marked.clone();
+    cut_short.truncate(marked.len() / 2);
+    let of_type = "Content-Type: application/mac-binhex40; name=\"a.hqx\"\n";
+    let stated = format!("{of_type}Content-Transfer-Encoding: 7bit\n");
+    let as_binhex = format!("{of_type}Content-Transfer-Encoding: binhex\n");
+    let in_base64 = format!("{of_type}Content-Transfer-Encoding: base64\n");
+    let as_bytes = "Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n";
+    let wrappings: [Wrapping<'_>; 9] = [
+        ("a type of its own", &|file| {
+            mail_holding(&part_of_a_mail(&stated, file))
+        }),
+        ("an encoding of its own", &|file| {
+            mail_holding(&part_of_a_mail(&as_binhex, file))
+        }),
+        ("blank lines before it", &|file| {
+            mail_holding(&part_of_a_mail(&stated, &[b"\n\n", file].concat()))
+        }),
+        ("base64", &|file| {
+            mail_holding(&part_of_a_mail(&in_base64, base64_lines(file).as_bytes()))
+        }),
+        ("base64 of any type", &|file| {
+            mail_holding(&part_of_a_mail(as_bytes, base64_lines(file).as_bytes()))
+        }),
+        ("a part of text", &|file| {
+            mail_holding(&part_of_a_mail("Content-Type: text/plain\n", file))
+        }),
+        ("the message's own text", &|file| {
+            [b"Received: by a.b\nSubject: a\n\n".as_slice(), file].concat()
+        }),
+        ("a message forwarded", &|file| {
+            let forwarded = String::from_utf8(mail_holding(&part_of_a_mail(&stated, file)))
+                .unwrap()
+                .replace("--b", "--c")
+                .replace("boundary=b", "boundary=c");
+            mail_holding(&part_of_a_mail(
+                "Content-Type: message/rfc822\n",
+                forwarded.as_bytes(),
+            ))
+        }),
+        ("a mailbox", &|file| {
+            let message = mail_holding(&part_of_a_mail(&stated, file));
+            [
+                b"From a@b Thu Jan  1 00:00:00 2026\n".as_slice(),
+                &message,
+                b"\nFrom a@b Thu Jan  1 00:00:00 2026\n",
+                &message,
+            ]
+            .concat()
+        }),
+    ];
+    for (case, wrapped) in wrappings {
+        let native = scanner.native(&wrapped(&whole), &[]);
+        assert_eq!(native.verdict, "clean", "{requirement}: {case}: {native:?}");
+        let native = scanner.native(&wrapped(&marked), &[]);
+        assert_eq!(native.detections, [DATA, RESOURCE], "{requirement}: {case}");
+        let native = scanner.native(&wrapped(&cut_short), &[]);
+        assert!(
+            !native.named.is_empty(),
+            "{requirement}: {case}: {native:?}"
+        );
+    }
+    only_what_was_not_opened_is_named(requirement, &scanner, &whole, &stated);
+}
+
+fn only_what_was_not_opened_is_named(
+    requirement: &str,
+    scanner: &Scanner,
+    whole: &[u8],
+    stated: &str,
+) {
+    let quoted: Vec<u8> = whole
+        .split_inclusive(|byte| *byte == b'\n')
+        .flat_map(|line| [b"> ", line].concat())
+        .collect();
+    let not_binhex = b"no file at all\n".as_slice();
+    for (case, file, headers) in [
+        ("quoted", quoted.as_slice(), "Content-Type: text/plain\n"),
+        ("no BinHex file where one is stated", not_binhex, stated),
+    ] {
+        let native = scanner.native(&mail_holding(&part_of_a_mail(headers, file)), &[]);
+        assert_eq!(native.named, ["binhex-file"], "{requirement}: {case}");
+    }
+    let next_part = b"--b\nContent-Type: text/plain\n\nwords after it\n";
+    for behind_it in [next_part.as_slice(), b""] {
+        for empty in [b"".as_slice(), b"\n\n"] {
+            let native = scanner.native(
+                &mail_holding(&part_of_a_mail(stated, &[empty, behind_it].concat())),
+                &[],
+            );
+            assert_eq!(native.verdict, "clean", "{requirement}: empty: {native:?}");
+        }
+    }
+    let first_line = whole.windows(2).position(|two| two == b"\n:").unwrap();
+    let without_notice = &whole[first_line + 1..];
+    let message = "Content-Type: message/rfc822\nContent-Transfer-Encoding: binhex\n";
+    let native = scanner.native(&mail_holding(&part_of_a_mail(message, without_notice)), &[]);
+    assert_eq!(
+        native.named,
+        ["binhex-file"],
+        "{requirement}: without its notice"
+    );
 }

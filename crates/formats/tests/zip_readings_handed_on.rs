@@ -4,7 +4,8 @@
 use std::ops::Range;
 
 use debar_formats::{
-    FormatModule, IfItFails, ListedMember, MembersReadInside, Object, ReadAs, Settled, ZIP_ARCHIVES,
+    AfterTheWindow, BoundedMemory, FormatModule, IfItFails, JudgedBytesInNoMember, ListedMember,
+    MembersReadInside, Object, ReadAs, Settled, ZIP_ARCHIVES,
 };
 use debar_matching::WorkMeter;
 
@@ -261,6 +262,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
             .find(|range| range.start <= record.start && record.end <= range.end)
             .cloned()
     };
+    let memory = BoundedMemory::default();
     let mut readings = Vec::new();
     let mut behind_their_headers = 0;
     let settled = ZIP_ARCHIVES
@@ -270,6 +272,11 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
                 opened_at: &read.opened_at,
                 left_out_by_name_at: &[],
                 scanned_apart_around: &scanned_apart_around,
+                bytes_in_no_member: JudgedBytesInNoMember {
+                    memory: &memory,
+                    each: &|_| AfterTheWindow::GoOn,
+                    not_learned: &|| {},
+                },
             },
             &mut |member: ListedMember| match member.told.read_as {
                 ReadAs::AMemberBehindItsHeader => behind_their_headers += 1,

@@ -8,7 +8,7 @@ use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::module::{ContainerEntry, ListedMember, Settled};
+use crate::module::{ContainerEntry, JudgedBytesInNoMember, ListedMember, Settled};
 use crate::object::Object;
 use crate::zip::directories::{
     END_RECORD_LENGTH, charge_a_structure, charge_searched, the_end_record_the_reference_reads,
@@ -656,6 +656,10 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
     }
 
     fn scanned_apart_around(&self, _record: &Range<u64>) -> Option<Range<u64>> {
+        None
+    }
+
+    fn bytes_in_no_member(&self) -> Option<JudgedBytesInNoMember<'_>> {
         None
     }
 }

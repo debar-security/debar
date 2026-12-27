@@ -46,6 +46,7 @@ use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::ole2::streams::DocumentStreams;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct Ole2Documents;
 
@@ -56,6 +57,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&OLE2_DOCUMENTS],
+    ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_a_document),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Ole2];

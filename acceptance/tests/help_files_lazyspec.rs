@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::help_file::{HelpFile, RESET_TABLE};
@@ -13,10 +14,16 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-const FILE_TYPES: &str = "0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM\n";
+const FILE_TYPES: &str = "\
+0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+";
+const LITTLE_ROOM: &str = "--memory.extra-content=1KiB";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
@@ -312,6 +319,22 @@ fn a_damaged_help_file_keeps_what_its_listing_and_its_section_still_give() {
     }
 }
 
+fn with_a_misleading_table(hidden: &[u8]) -> Vec<u8> {
+    let page = [text("a page", 70_000).as_slice(), hidden].concat();
+    let written = HelpFile::of(&[("/a.htm", &page)]).written().unwrap();
+    let mut bytes = written.bytes.clone();
+    let entries = written.system_files[RESET_TABLE].start + 40;
+    let first = bytes[entries..entries + 8].to_vec();
+    bytes[entries + 16..entries + 24].copy_from_slice(&first);
+    bytes
+}
+
+fn gzip_file(contents: &[u8]) -> Vec<u8> {
+    let mut compressed = GzEncoder::new(Vec::new(), Compression::default());
+    compressed.write_all(contents).unwrap();
+    compressed.finish().unwrap()
+}
+
 #[test]
 fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
     const REQUIREMENT: &str =
@@ -331,15 +354,7 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
     after_the_file.after_the_file = hidden.clone();
     let mut in_the_directory = ordinary.clone();
     in_the_directory.in_the_unused_space_of_each_chunk = hidden.clone();
-    let table_misled = {
-        let page = [text("a page", 70_000).as_slice(), &hidden].concat();
-        let written = HelpFile::of(&[("/a.htm", &page)]).written().unwrap();
-        let mut bytes = written.bytes.clone();
-        let entries = written.system_files[RESET_TABLE].start + 40;
-        let first = bytes[entries..entries + 8].to_vec();
-        bytes[entries + 16..entries + 24].copy_from_slice(&first);
-        bytes
-    };
+    let table_misled = with_a_misleading_table(&hidden);
 
     for (place, file) in [
         (
@@ -375,8 +390,10 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         };
         assert_eq!(of_a_member(&[]), 0, "{REQUIREMENT}: {place}");
         assert!(of_a_member(&[UNPROVED]) > 0, "{REQUIREMENT}: {place}");
-        let seen = scanned(&directory, &compiled.image, &file, &[]);
-        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {place}");
+        for options in [&[][..], &[LITTLE_ROOM]] {
+            let seen = scanned(&directory, &compiled.image, &file, options);
+            assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {place}");
+        }
     }
     let seen = scanned(&directory, &compiled.image, &table_misled, &[]);
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: a table");
@@ -387,8 +404,11 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
             .with_unlisted_compressed(&text("nothing", 5_000)),
     );
     let whole = scanned(&directory, &compiled.image, &harmless, &[]);
-    assert_eq!(whole.verdict, "clean", "{REQUIREMENT}");
-    assert_eq!(whole.findings, 0, "{REQUIREMENT}");
+    assert_eq!(
+        (whole.verdict.as_str(), whole.findings),
+        ("clean", 0),
+        "{REQUIREMENT}"
+    );
     let objects_of =
         |help: &HelpFile| objects(&directory, &compiled.image, &bytes_of(help), &[UNPROVED]).len();
     assert_eq!(
@@ -396,11 +416,20 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         objects_of(&ordinary),
         "{REQUIREMENT}: one byte repeated"
     );
-    for (setting, limit) in [
-        ("--limits.extra-content-objects=0", "extra-content-objects"),
-        ("--memory.extra-content=0B", "extra-content"),
+    let does_not_fit = bytes_of(
+        &ordinary
+            .clone()
+            .with_unlisted_compressed(&gzip_file(&text("nothing", 5_000))),
+    );
+    for (file, setting, limit) in [
+        (
+            &harmless,
+            "--limits.extra-content-objects=0",
+            "extra-content-objects",
+        ),
+        (&does_not_fit, LITTLE_ROOM, "extra-content"),
     ] {
-        let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
+        let left_out = scanned(&directory, &compiled.image, file, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
         assert!(
             left_out.limits_named.contains(&limit.to_owned()),
