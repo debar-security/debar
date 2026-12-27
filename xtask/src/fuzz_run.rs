@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::shard::Shard;
 
 const SEEDS_DIRECTORY: &str = "seeds";
+const BUILDS_BESIDE_ONE_ANOTHER: &str = "CARGO_UNSTABLE_FINE_GRAIN_LOCKING";
 pub const SLOWED_MOST_BESIDE_OTHERS: [&str; 3] = [
     "apple_disk_images",
     "executable_icons",
@@ -60,6 +61,17 @@ impl FuzzRun<'_> {
     }
 
     #[must_use]
+    pub fn not_built<'t>(&self, targets: &[&'t str], at_once: NonZeroUsize) -> Vec<&'t str> {
+        let Some((builds_the_dependencies, others)) = targets.split_first() else {
+            return Vec::new();
+        };
+        if !self.builds(builds_the_dependencies) {
+            return vec![builds_the_dependencies];
+        }
+        failures_side_by_side(others, at_once, |target| self.builds(target))
+    }
+
+    #[must_use]
     pub fn part_of<'t>(&self, targets: &[&'t str], shard: Shard) -> Vec<&'t str> {
         let timed = targets
             .iter()
@@ -78,6 +90,19 @@ impl FuzzRun<'_> {
         } else {
             self.seconds
         }
+    }
+
+    fn builds(&self, target: &str) -> bool {
+        let mut command = crate::start::program("cargo");
+        command
+            .current_dir(self.fuzz_workspace)
+            .env(BUILDS_BESIDE_ONE_ANOTHER, "true")
+            .args([self.toolchain, "fuzz", "build", target]);
+        let (printed, built) = match run_keeping_what_it_prints(command) {
+            Ok(Finished { status, printed }) => (printed, status.success()),
+            Err(error) => (format!("cannot run cargo: {error}\n").into_bytes(), false),
+        };
+        io::stderr().lock().write_all(&printed).is_ok() && built
     }
 
     fn passes(&self, target: &str) -> bool {

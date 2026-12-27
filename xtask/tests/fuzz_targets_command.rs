@@ -34,6 +34,7 @@ case \"$2 $3 $4\" in \"fuzz run meets_\"*)
         sleep 0.1
     done;;
 esac
+case \"$2 $3 $4\" in \"fuzz build broken_\"*) echo \"$4 does not compile\" >&2; exit 101;; esac
 case \"$2 $3 $4\" in \"fuzz run fails_\"*) echo \"Failing input: artifacts/$4/crash-1\"; exit 77;; esac
 if [ -n \"$CARGO_TAMPER\" ]; then echo '// changed after the check' >> \"$CARGO_TAMPER\"; fi
 ";
@@ -718,6 +719,64 @@ fn the_shares_together_run_every_target_once() {
     let mut every = targets;
     every.sort_unstable();
     assert_eq!(ran, every);
+}
+
+#[test]
+fn a_share_builds_its_own_targets_and_no_others_before_it_runs_any() {
+    let repository = Repository::with_targets("own-builds", &[REGISTERED_TARGET]);
+    let targets = "one\ntwo\nthree\nfour\nfive\nsix";
+
+    for share in ["1/2", "2/2"] {
+        let outcome = repository.run_share_of_the_listed(&["--shard", share], targets, None);
+        assert!(outcome.status.success(), "{outcome:?}");
+    }
+
+    let invocations = repository.cargo_invocations();
+    let shares: Vec<&str> = invocations.split(" fuzz list").skip(1).collect();
+    assert_eq!(shares.len(), 2, "{invocations}");
+    for share in shares {
+        let steps: Vec<(&str, &str)> = share
+            .lines()
+            .filter_map(|line| line.split_once(" fuzz ")?.1.split_once(' '))
+            .collect();
+        let (built, ran): (Vec<_>, Vec<_>) = steps.iter().partition(|(step, _)| *step == "build");
+        assert!(steps.starts_with(&built), "{invocations}");
+        let mut built: Vec<&str> = built.into_iter().map(|(_, target)| target).collect();
+        let mut ran: Vec<&str> = ran
+            .into_iter()
+            .filter_map(|(_, run)| run.split(' ').next())
+            .collect();
+        built.sort_unstable();
+        ran.sort_unstable();
+        assert_eq!(built.len(), 3, "{invocations}");
+        assert_eq!(built, ran, "{invocations}");
+    }
+}
+
+#[test]
+fn a_share_with_a_target_that_does_not_compile_names_it_and_runs_none() {
+    for broken in ["broken_first\ntwo\nthree", "one\ntwo\nbroken_third"] {
+        let repository = Repository::with_targets("broken-build", &[REGISTERED_TARGET]);
+
+        let outcome = repository.run_share_of_the_listed(&["--shard", "1/1"], broken, None);
+
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        let named = broken.lines().find(|target| target.starts_with("broken_"));
+        let named = named.unwrap_or_default();
+        assert!(!outcome.status.success(), "{reason}");
+        assert!(
+            reason.contains(&format!("{named} does not compile\n")),
+            "{reason}"
+        );
+        assert!(
+            reason.ends_with(&format!("fuzz targets that do not compile: {named}\n")),
+            "{reason}"
+        );
+        assert!(
+            !repository.cargo_invocations().contains(" fuzz run "),
+            "{reason}"
+        );
+    }
 }
 
 #[test]
