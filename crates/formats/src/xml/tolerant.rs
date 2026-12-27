@@ -27,6 +27,10 @@ impl<'o> TolerantReader<'o> {
         self.bytes.position()
     }
 
+    pub const fn bytes_held(&self) -> usize {
+        self.bytes.bytes_held()
+    }
+
     pub fn next_event(
         &mut self,
         each_attribute: &mut dyn FnMut(&Attribute),

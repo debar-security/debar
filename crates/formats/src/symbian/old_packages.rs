@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::everything_in;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
@@ -34,6 +34,7 @@ const REQUIRED_PACKAGE_BYTES: u64 = 12;
 const BYTES_AFTER_THE_OPTIONS: u64 = 16;
 const WORDS_BEFORE_THE_LENGTHS: u16 = 6;
 const BYTES_OF_A_NAMED_TYPE: u64 = 8;
+const FILES_READ_AT_ONCE: u16 = 64;
 
 struct StoredFile {
     data: ObjectWindow,
@@ -61,8 +62,53 @@ impl StoredFile {
     }
 }
 
-enum Carried {
-    File(StoredFile),
+struct FilesOfARecord<'o> {
+    lengths: Words<'o>,
+    places: Words<'o>,
+    declared_lengths: Option<Words<'o>>,
+    left: u16,
+    are_packed: bool,
+    read: VecDeque<StoredFile>,
+}
+
+impl FilesOfARecord<'_> {
+    fn next(&mut self) -> Result<Option<StoredFile>, InputError> {
+        if self.read.is_empty() {
+            self.read_more()?;
+        }
+        Ok(self.read.pop_front())
+    }
+
+    fn read_more(&mut self) -> Result<(), InputError> {
+        let count = self.left.min(FILES_READ_AT_ONCE);
+        if count == 0 {
+            return Ok(());
+        }
+        self.left = self.left.saturating_sub(count);
+        let lengths = self.lengths.several(count)?.unwrap_or_default();
+        let places = self.places.several(count)?.unwrap_or_default();
+        let declared_lengths = match &mut self.declared_lengths {
+            Some(declared) => declared.several(count)?.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut declared_lengths = declared_lengths.into_iter().map(u64::from);
+        let are_packed = self.are_packed;
+        self.read.extend(
+            lengths
+                .iter()
+                .zip(places)
+                .map(|(length, place)| StoredFile {
+                    data: window(*length, place),
+                    declared_length: declared_lengths.next(),
+                    is_packed: are_packed,
+                }),
+        );
+        Ok(())
+    }
+}
+
+enum Carried<'o> {
+    Files(Box<FilesOfARecord<'o>>),
     NeedsNoReading(ObjectWindow),
 }
 
@@ -141,7 +187,7 @@ impl<'o> Records<'o> {
 
     fn tables_read(
         &self,
-        carried: &mut VecDeque<Carried>,
+        carried: &mut Option<Carried<'o>>,
         context: &ModuleContext,
     ) -> Result<(), ModuleError> {
         let header = &self.header;
@@ -155,7 +201,7 @@ impl<'o> Records<'o> {
         self.languages_read(context)?;
         self.names_read(header.names_at, context)?;
         if !header.is_of_the_first_version() && header.capabilities > 0 {
-            carried.push_back(Carried::NeedsNoReading(ObjectWindow {
+            *carried = Some(Carried::NeedsNoReading(ObjectWindow {
                 offset: header.capabilities_at,
                 length: u64::from(header.capabilities).saturating_mul(BYTES_OF_A_CAPABILITY),
             }));
@@ -183,7 +229,7 @@ impl<'o> Records<'o> {
 
     fn next(
         &mut self,
-        carried: &mut VecDeque<Carried>,
+        carried: &mut Option<Carried<'o>>,
         context: &ModuleContext,
     ) -> Result<AfterTheRecord, ModuleError> {
         if self.header.languages == 0 {
@@ -198,7 +244,7 @@ impl<'o> Records<'o> {
 
     fn read_one(
         &mut self,
-        carried: &mut VecDeque<Carried>,
+        carried: &mut Option<Carried<'o>>,
         context: &ModuleContext,
     ) -> Result<AfterTheRecord, ModuleError> {
         let starts_at = self.words.at();
@@ -261,7 +307,7 @@ impl<'o> Records<'o> {
                     return Ok(AfterTheRecord::NoneCanBeRead);
                 }
                 self.words.skip(condition.length);
-                carried.push_back(Carried::NeedsNoReading(condition));
+                *carried = Some(Carried::NeedsNoReading(condition));
                 Ok(AfterTheRecord::AnotherMayFollow)
             }
             OTHERWISE | END_OF_THE_CONDITION => {
@@ -275,13 +321,13 @@ impl<'o> Records<'o> {
     fn files_read(
         &mut self,
         count: u16,
-        carried: &mut VecDeque<Carried>,
+        carried: &mut Option<Carried<'o>>,
         context: &ModuleContext,
     ) -> Result<AfterTheRecord, ModuleError> {
         let (Some(words), Some(lengths), Some(places)) = (
             self.words.several(WORDS_BEFORE_THE_LENGTHS)?,
-            self.words.several(count)?,
-            self.words.several(count)?,
+            self.words.passed_over(count),
+            self.words.passed_over(count),
         ) else {
             return Ok(AfterTheRecord::NoneCanBeRead);
         };
@@ -289,28 +335,27 @@ impl<'o> Records<'o> {
             name_read(&self.object, window(*source_length, *source_at), context)?;
             name_read(&self.object, window(*target_length, *target_at), context)?;
         }
-        let is_packed = self.header.files_are_packed() && !self.header.is_of_the_first_version();
-        let mut sizes = Vec::new();
+        let are_packed = self.header.files_are_packed() && !self.header.is_of_the_first_version();
+        let mut declared_lengths = None;
         if !self.header.is_of_the_first_version() {
             let (Some(declared), Some(named_type)) =
-                (self.words.several(count)?, self.words.several(2)?)
+                (self.words.passed_over(count), self.words.several(2)?)
             else {
                 return Ok(AfterTheRecord::NoneCanBeRead);
             };
             if let [length, place] = named_type.as_slice() {
                 name_read(&self.object, window(*length, *place), context)?;
             }
-            sizes = declared;
+            declared_lengths = Some(declared);
         }
-        let mut sizes = sizes.into_iter();
-        carried.extend(lengths.iter().zip(places).map(|(length, place)| {
-            let size = sizes.next().map(u64::from);
-            Carried::File(StoredFile {
-                data: window(*length, place),
-                declared_length: size,
-                is_packed,
-            })
-        }));
+        *carried = Some(Carried::Files(Box::new(FilesOfARecord {
+            lengths,
+            places,
+            declared_lengths,
+            left: count,
+            are_packed,
+            read: VecDeque::new(),
+        })));
         Ok(AfterTheRecord::AnotherMayFollow)
     }
 }
@@ -359,7 +404,7 @@ pub fn nothing_is_left_unread(
         return Ok(false);
     }
     let mut records = Records::of(object.clone(), header);
-    let mut carried = VecDeque::new();
+    let mut carried = None;
     records.tables_read(&mut carried, context)?;
     while records.left > 0 {
         if matches!(records.last_read, Some(FILE_FOR_EACH_LANGUAGE | OPTIONS))
@@ -367,15 +412,22 @@ pub fn nothing_is_left_unread(
         {
             return Ok(false);
         }
-        for part in carried.drain(..) {
-            let window = match part {
-                Carried::File(file) if file.contradicts_itself(object) => return Ok(false),
-                Carried::File(file) => file.data,
-                Carried::NeedsNoReading(table) => table,
-            };
+        let short_counts_as_read = |window: ObjectWindow| {
             if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED {
                 counts_as_read(window, context);
             }
+        };
+        match carried.take() {
+            Some(Carried::Files(mut files)) => {
+                while let Some(file) = files.next()? {
+                    if file.contradicts_itself(object) {
+                        return Ok(false);
+                    }
+                    short_counts_as_read(file.data);
+                }
+            }
+            Some(Carried::NeedsNoReading(table)) => short_counts_as_read(table),
+            None => {}
         }
     }
     if records.last_read == Some(FILE_FOR_EACH_LANGUAGE) {
@@ -399,7 +451,7 @@ enum Step {
 pub struct OldPackage<'o> {
     object: Object<'o>,
     records: Option<Records<'o>>,
-    carried: VecDeque<Carried>,
+    carried: Option<Carried<'o>>,
     handed_on: Option<ObjectWindow>,
     step: Step,
 }
@@ -407,7 +459,7 @@ pub struct OldPackage<'o> {
 impl<'o> OldPackage<'o> {
     pub fn opened(object: Object<'o>, context: &mut ModuleContext) -> Result<Self, ModuleError> {
         let records = Header::of(&object)?.map(|header| Records::of(object.clone(), header));
-        let mut carried = VecDeque::new();
+        let mut carried = None;
         if let Some(records) = &records {
             records.tables_read(&mut carried, context)?;
         } else {
@@ -426,8 +478,14 @@ impl<'o> OldPackage<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        match self.carried.pop_front() {
-            Some(Carried::File(file)) => return self.file_scanned(&file, context),
+        match self.carried.take() {
+            Some(Carried::Files(mut files)) => {
+                let Some(file) = files.next()? else {
+                    return Ok(None);
+                };
+                self.carried = Some(Carried::Files(files));
+                return self.file_scanned(&file, context);
+            }
             Some(Carried::NeedsNoReading(table)) => return self.table_scanned(table, context),
             None => {}
         }

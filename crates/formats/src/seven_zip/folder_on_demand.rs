@@ -9,10 +9,12 @@ use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
 use crate::folder_kept::FolderKept;
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::limits::Limit;
 use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::object::Object;
+use crate::object_windows::ObjectWindows;
 use crate::pulled::{Pull as _, Reading};
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource};
 use crate::seven_zip::packed_read::PackedRead;
@@ -75,9 +77,10 @@ pub struct FolderOnDemand<'o> {
     member_crcs: Vec<Crc>,
     next_member: usize,
     decoded_again_unfiltered: bool,
-    cut_by_the_history: bool,
+    cut_short: bool,
     verdict_given: bool,
     within_the_solid_blocks: SolidBlockKept,
+    _state_charged: ChargedRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +138,8 @@ impl<'o> FolderOnDemand<'o> {
         object: &Object<'o>,
         folder: FolderToDecode<'o>,
         within_the_solid_blocks: SolidBlockKept,
+        state_charged: ChargedRoom,
+        memory: &BoundedMemory,
     ) -> Self {
         let bytes = FolderBytes::new(
             object.clone(),
@@ -149,7 +154,7 @@ impl<'o> FolderOnDemand<'o> {
             kept_until: end_of_the_last(&folder.members),
             folder,
             bytes: Some(bytes),
-            kept: FolderKept::default(),
+            kept: FolderKept::within(memory),
             carried: Vec::new(),
             carried_from: 0,
             pulled: 0,
@@ -158,9 +163,10 @@ impl<'o> FolderOnDemand<'o> {
             member_crcs,
             next_member: 0,
             decoded_again_unfiltered: false,
-            cut_by_the_history: false,
+            cut_short: false,
             verdict_given: false,
             within_the_solid_blocks,
+            _state_charged: state_charged,
         }
     }
 
@@ -182,7 +188,14 @@ impl<'o> FolderOnDemand<'o> {
                 return Ok(MemberBytes::Failed);
             }
         }
-        Ok(self.cut(place, record))
+        Ok(match self.cut(place, record) {
+            Ok(bytes) => bytes,
+            Err(Limit::DamagedStructure) => MemberBytes::Failed,
+            Err(limit) => {
+                context.reached_silently(limit);
+                MemberBytes::NotDecoded
+            }
+        })
     }
 
     pub fn finish(mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
@@ -203,7 +216,7 @@ impl<'o> FolderOnDemand<'o> {
         };
         let ending = bytes.ending();
         let (ending, ended_short, check, packed_read) = if ending == Ending::HistoryOutgrown {
-            if self.cut_by_the_history {
+            if self.cut_short {
                 return Ok(());
             }
             let again = self.checked_with_its_history_in_memory()?;
@@ -218,7 +231,7 @@ impl<'o> FolderOnDemand<'o> {
                 again.packed_read,
             )
         } else {
-            if bytes.failed_then_cut_by_the_history() && !self.cut_by_the_history {
+            if bytes.failed_then_cut_by_the_history() && !self.cut_short {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
             (
@@ -290,21 +303,21 @@ impl<'o> FolderOnDemand<'o> {
         self.pulled_so_far != PulledSoFar::Going
     }
 
-    fn cut(&self, place: FolderPlace, record: &FileRecord) -> MemberBytes<'o> {
+    fn cut(&self, place: FolderPlace, record: &FileRecord) -> Result<MemberBytes<'o>, Limit> {
         let size = record.size();
         if place
             .offset
             .checked_add(size)
             .is_none_or(|end| end > self.kept.end())
         {
-            return if self.cut_by_the_history {
-                MemberBytes::NotDecoded
+            return if self.cut_short {
+                Ok(MemberBytes::NotDecoded)
             } else {
-                MemberBytes::Failed
+                Err(Limit::DamagedStructure)
             };
         }
         if size == 0 {
-            return MemberBytes::Empty;
+            return Ok(MemberBytes::Empty);
         }
         let check = self
             .folder
@@ -316,12 +329,11 @@ impl<'o> FolderOnDemand<'o> {
         if let Some(expected) = record.check()
             && check != Some(expected)
         {
-            return MemberBytes::Failed;
+            return Err(Limit::DamagedStructure);
         }
-        match self.kept.window(place.offset, size, &self.object.work()) {
-            Some(window) => MemberBytes::Bytes(self.member_kept(window, place.offset, size)),
-            None => MemberBytes::Failed,
-        }
+        self.kept
+            .window(place.offset, size, &self.object.work())
+            .map(|window| MemberBytes::Bytes(self.member_kept(window, place.offset, size)))
     }
 
     fn member_kept(&self, kept: Rc<dyn ObjectBytes>, offset: u64, size: u64) -> PartBytes<'o> {
@@ -333,10 +345,10 @@ impl<'o> FolderOnDemand<'o> {
         match packed.and_then(|packed| packed.offset.checked_add(offset)) {
             Some(offset) => PartBytes::KeptCopy {
                 kept,
-                of: vec![ObjectWindow {
+                of: ObjectWindows::one(ObjectWindow {
                     offset,
                     length: size,
-                }],
+                }),
             },
             None => match &self.folder.run {
                 Some(run) => PartBytes::Decoded {
@@ -356,26 +368,42 @@ impl<'o> FolderOnDemand<'o> {
     }
 
     fn kept_up_to(&mut self, end: u64, context: &mut ModuleContext) -> Result<(), ModuleError> {
-        self.unit_kept_up_to(end, context)?;
+        let kept = self.units_kept_up_to(end, context)?;
+        if let Err(limit) = kept {
+            self.cut_short = true;
+            context.reached_silently(limit);
+        }
+        Ok(())
+    }
+
+    fn units_kept_up_to(
+        &mut self,
+        end: u64,
+        context: &mut ModuleContext,
+    ) -> Result<Result<(), Limit>, ModuleError> {
+        if let Err(limit) = self.unit_kept_up_to(end, context)? {
+            return Ok(Err(limit));
+        }
         let failed = self
             .bytes
             .as_ref()
             .is_some_and(|bytes| bytes.ending() == Ending::Failed);
         if failed && self.folder.source.has_branches() && !self.decoded_again_unfiltered {
             self.decode_again_unfiltered();
-            self.unit_kept_up_to(end, context)?;
+            if let Err(limit) = self.unit_kept_up_to(end, context)? {
+                return Ok(Err(limit));
+            }
         }
         let cut_by_the_history = self.bytes.as_ref().is_some_and(|bytes| {
             (bytes.ending() == Ending::HistoryOutgrown && self.pulled < self.kept_until)
                 || bytes.failed_then_cut_by_the_history()
         });
-        if cut_by_the_history && !self.cut_by_the_history {
-            self.cut_by_the_history = true;
+        if cut_by_the_history && !self.cut_short {
             self.within_the_solid_blocks
                 .give_back_beyond(self.most_still_kept());
-            context.reached_silently(Limit::LargestDecoderHistory);
+            return Ok(Err(Limit::LargestDecoderHistory));
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     fn most_still_kept(&self) -> u64 {
@@ -396,7 +424,7 @@ impl<'o> FolderOnDemand<'o> {
             )
             .accounting_for_its_end_through(self.folder.read_apart.clone()),
         );
-        self.kept = FolderKept::default();
+        self.kept.start_over();
         self.carried.clear();
         self.carried_from = 0;
         self.pulled = 0;
@@ -406,22 +434,26 @@ impl<'o> FolderOnDemand<'o> {
         self.next_member = 0;
     }
 
-    fn unit_kept_up_to(&mut self, end: u64, context: &ModuleContext) -> Result<(), ModuleError> {
+    fn unit_kept_up_to(
+        &mut self,
+        end: u64,
+        context: &ModuleContext,
+    ) -> Result<Result<(), Limit>, ModuleError> {
         let Some(mut bytes) = self.bytes.take() else {
-            return Ok(());
+            return Ok(Ok(()));
         };
         let mut production = context.produce()?;
         let target = end.min(self.kept_until);
         let written = self.written_up_to(&mut bytes, production.as_mut(), target);
         let kept_whole = production.kept_whole().is_ok();
-        self.kept.extended_by(production.finished());
-        if written.is_ok() && kept_whole {
+        let listed = self.kept.extended_by(production.finished());
+        if written.is_ok() && kept_whole && listed.is_ok() {
             self.bytes = Some(bytes);
         } else {
             self.within_the_solid_blocks
                 .give_back_beyond(self.kept.end());
         }
-        written
+        written.map(|()| listed)
     }
 
     fn written_up_to(
@@ -790,6 +822,8 @@ mod tests {
                 starts_failed: false,
             },
             reserved,
+            crate::BoundedMemory::default().room_for(0).unwrap(),
+            &crate::BoundedMemory::default(),
         );
         let still_reserved = || most - blocks.keep().reserve_what_fits(u64::MAX);
 
@@ -805,10 +839,7 @@ mod tests {
                 still_reserved()
             );
         }
-        assert!(
-            folder.cut_by_the_history,
-            "the folder is cut by its history"
-        );
+        assert!(folder.cut_short, "the folder is cut by its history");
         assert!(
             folder.kept.end() > FIRST_FILE_BYTES,
             "bytes carried past the first file are kept for the later one"
@@ -818,11 +849,11 @@ mod tests {
     #[test]
     fn history_read_back_from_a_folder_is_charged_for_each_stretch_it_crosses() {
         let spent_reading_back = |stretch: usize| {
-            let mut kept = FolderKept::default();
+            let mut kept = FolderKept::within(&crate::BoundedMemory::default());
             for bytes in [b'A'; 1000].chunks(stretch) {
                 let mut production = Box::new(ProducedInMemory::default());
                 production.write(bytes).unwrap();
-                kept.extended_by(production.finished());
+                kept.extended_by(production.finished()).unwrap();
             }
             let work = WorkMeter::unlimited();
             let kept_so_far = FolderSoFar {
@@ -886,6 +917,8 @@ mod tests {
                     read_apart: None,
                 },
                 reserved,
+                crate::BoundedMemory::default().room_for(0).unwrap(),
+                &crate::BoundedMemory::default(),
             );
             let held = ProducedBytesHeld::default();
             let mut before_the_last = 0;

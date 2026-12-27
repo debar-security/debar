@@ -3,12 +3,11 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, LeftByASwitch, ScriptLanguage};
-use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::pdf::cross_reference::CrossReferences;
-use crate::pdf::document::DocumentBytes;
+use crate::pdf::document::{DocumentBytes, RoomForPages};
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{
     Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
@@ -68,8 +67,7 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
-                    let walk_memory = context.regenerated_reading().clone();
-                    if let Some(mut open) = open(&object, encryption_wanted, &walk_memory)? {
+                    if let Some(mut open) = open(&object, encryption_wanted, context)? {
                         open.lzw_streams_left_encoded = open
                             .table
                             .lzw_streams_follow(context.content_switches().lzw_streams);
@@ -116,7 +114,7 @@ enum Next<'o> {
 fn open<'o>(
     object: &Object<'o>,
     encryption_wanted: bool,
-    walk_memory: &BoundedMemory,
+    context: &mut ModuleContext,
 ) -> Result<Option<OpenDocument<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
@@ -130,11 +128,16 @@ fn open<'o>(
     let Some(from_the_header) = object.onward_from(header) else {
         return Ok(None);
     };
-    let mut document = if encryption_wanted {
-        DocumentBytes::watching_for_an_encrypt_key(from_the_header)
-    } else {
-        DocumentBytes::new(from_the_header)
+    let Some(room_for_pages) = RoomForPages::of(&from_the_header, context) else {
+        return Ok(None);
     };
+    let walk_memory = &context.regenerated_reading().clone();
+    let mut document = DocumentBytes::new(from_the_header);
+    document.keep_its_pages_in(room_for_pages);
+    document.keep_an_inflater_within(walk_memory);
+    if encryption_wanted {
+        document.watch_for_an_encrypt_key();
+    }
     let mut table = ObjectTable::within(walk_memory);
     let mut signs = DocumentSigns::default();
     let left_at_the_count = find_objects(&document, 0, &mut table);

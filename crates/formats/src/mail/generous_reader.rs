@@ -206,7 +206,8 @@ impl<'o> GenerousReader<'o> {
             OpenedFor::WhatItStates
         };
         Self {
-            lines: LineReader::new(&object, 0, object.length(), Pass::Again),
+            lines: LineReader::new(&object, 0, object.length(), Pass::Again)
+                .reading_ahead_within(context.regenerated_reading()),
             object,
             handed_on,
             memory,

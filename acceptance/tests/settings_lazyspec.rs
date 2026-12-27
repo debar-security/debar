@@ -1440,14 +1440,15 @@ fn refused_with(arguments: &[&str]) -> String {
 fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and_any_while_that_peak_is_unbounded()
  {
     const REQUIREMENT: &str = "debar scan And debar settings Refuse A memory.budget Below One Scan's Peak, And Any While That Peak Is Unbounded";
-    let peak = match one_scans_peak(&[]) {
+    const SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE: &str = "--spill.space=1GiB";
+    let peak = match one_scans_peak(&[("spill.space", "1GiB")]) {
         debar::PeakMemory::Bounded(peak) => Some(peak),
         debar::PeakMemory::Unbounded => None,
     }
     .unwrap();
 
     let below = format!("--memory.budget={}B", peak - 1);
-    let refused = refused_with(&[&below]);
+    let refused = refused_with(&[SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE, &below]);
     assert!(
         refused.contains("memory.budget")
             && refused.contains(&format!("{} bytes", peak - 1))
@@ -1469,7 +1470,13 @@ fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and
 
     let exactly = format!("{peak}B");
     for budget in [exactly.as_str(), "unbounded"] {
-        let taken = listed(&[&format!("--memory.budget={budget}")], &[]);
+        let taken = listed(
+            &[
+                SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE,
+                &format!("--memory.budget={budget}"),
+            ],
+            &[],
+        );
         assert_eq!(
             taken["memory.budget"].source, "command line",
             "{REQUIREMENT}"
@@ -1489,6 +1496,7 @@ fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and
         .arg("scan")
         .arg("--image")
         .arg(directory.join("no-image"))
+        .arg(SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE)
         .arg(&below)
         .arg(&scanned)
         .output()
