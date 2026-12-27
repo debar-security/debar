@@ -8,9 +8,11 @@ use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
 use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld, RunEnd};
 use crate::rar::rar3_releases::EntryOutput;
 use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
+use crate::rar::rar4_matches::Match;
+use crate::rar::rar4_slots::{DISTANCE_SLOTS, LENGTH_SLOTS, SHORT_DISTANCE_SLOTS};
 use crate::rar::rar4_stream::Rar4Stream;
-use crate::rar::rar15_decoder::Rar15State;
-use crate::rar::rar20_decoder::{Rar20State, Rar20Step};
+use crate::rar::rar15_decoder::{BYTES_OF_A_RAR15_STEP_AT_MOST, Rar15State};
+use crate::rar::rar20_decoder::{BYTES_OF_A_RAR20_SYMBOL_AT_MOST, Rar20State, Rar20Step};
 use debar_matching::{DecodingWork, SetupWork};
 
 const LITERALS: u16 = 256;
@@ -23,19 +25,6 @@ const FIRST_MATCH_SYMBOL: u16 = 271;
 const SHORTEST_MATCH: u32 = 3;
 const SHORTEST_REPEAT: u32 = 2;
 const SHORT_MATCH_LENGTH: u32 = 2;
-pub const LENGTH_BASES: [u32; 28] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128,
-    160, 192, 224,
-];
-pub const LENGTH_EXTRA_BITS: [u32; 28] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
-];
-pub const SHORT_DISTANCE_BASES: [u32; 8] = [0, 4, 8, 16, 32, 64, 128, 192];
-pub const SHORT_DISTANCE_EXTRA_BITS: [u32; 8] = [2, 2, 3, 4, 5, 6, 6, 6];
-const DISTANCE_SLOTS_OF_EACH_WIDTH: [u32; 19] =
-    [4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14, 0, 12];
-const DISTANCE_SLOTS: usize = 60;
-const LAST_PLAIN_DISTANCE_SLOT: usize = 9;
 const LOW_DISTANCE_BITS: u32 = 4;
 const LOW_DISTANCE_REPEATED: u16 = 16;
 const LOW_DISTANCE_REPEATS: u32 = 15;
@@ -44,7 +33,11 @@ const FILTER_LENGTH_BITS: u8 = 0x07;
 const FILTER_LENGTH_IN_A_BYTE: u32 = 7;
 const FILTER_LENGTH_IN_TWO_BYTES: u32 = 8;
 const BYTE_BITS: u32 = 8;
-const UNFILTERED_RELEASED_WITHIN: u64 = 269;
+const UNFILTERED_RELEASED_WITHIN: u32 = 269;
+const _: () = assert!(
+    BYTES_OF_A_RAR15_STEP_AT_MOST <= UNFILTERED_RELEASED_WITHIN
+        && BYTES_OF_A_RAR20_SYMBOL_AT_MOST <= UNFILTERED_RELEASED_WITHIN
+);
 const PPMD_BYTES_DECODED_TOGETHER: usize = 256;
 const PPMD_BACK_TO_LZ: u8 = 0;
 const PPMD_END_OF_FILE: u8 = 2;
@@ -75,7 +68,6 @@ pub struct Rar3Decoder {
     ppmd_block: bool,
     previous_low_distance: u32,
     low_distance_repeats: u32,
-    distance_slots: [(u32, u32); DISTANCE_SLOTS],
     programs: FilterPrograms,
     escape: u8,
     coder: PpmdCoder,
@@ -129,7 +121,6 @@ impl Rar3Decoder {
             ppmd_block: false,
             previous_low_distance: 0,
             low_distance_repeats: 0,
-            distance_slots: distance_slots(),
             programs: FilterPrograms::new(),
             escape: ESCAPE_AT_THE_START,
             coder: PpmdCoder::new(),
@@ -201,7 +192,6 @@ impl Rar3Decoder {
             rar15.entry_started(bits, until, packed)?;
             let mut decoded = 0u64;
             while decoded < until {
-                self.lz.position &= self.lz.window.mask();
                 if bits.beyond_the_data() {
                     return Ok(EntryEnd::DataEnded);
                 }
@@ -238,7 +228,6 @@ impl Rar3Decoder {
             if decoded >= until {
                 break EntryEnd::Ended;
             }
-            self.lz.position &= self.lz.window.mask();
             if bits.beyond_the_data() {
                 break EntryEnd::DataEnded;
             }
@@ -262,7 +251,7 @@ impl Rar3Decoder {
         if self.lz.releases.due_within(
             &self.lz.window,
             self.lz.position,
-            UNFILTERED_RELEASED_WITHIN,
+            u64::from(UNFILTERED_RELEASED_WITHIN),
         ) {
             self.lz
                 .releases
@@ -291,7 +280,6 @@ impl Rar3Decoder {
         ppmd: &mut Ppmd<'_>,
     ) -> Result<Option<EntryEnd>, ModuleError> {
         loop {
-            self.lz.position &= self.lz.window.mask();
             if bits.beyond_the_data() {
                 return Ok(Some(EntryEnd::DataEnded));
             }
@@ -463,53 +451,45 @@ impl Rar3Decoder {
             self.lz.put(u8::try_from(symbol).unwrap_or(0), bits);
             return Ok(Step::Going);
         }
-        let (length, distance) = match symbol {
+        let found = match symbol {
             END_OF_BLOCK_SYMBOL => return self.end_of_block(bits, packed, ppmd),
             FILTER_SYMBOL => return self.filter(bits, packed),
-            REPEAT_LAST_SYMBOL => {
-                if self.lz.last_length == 0 {
-                    return Ok(Step::Going);
-                }
-                (
-                    self.lz.last_length,
-                    self.lz.old_distances.first().copied().unwrap_or(0),
+            REPEAT_LAST_SYMBOL => match self.lz.matches.repeat_from_the_front() {
+                Some(repeated) => repeated,
+                None => return Ok(Step::Going),
+            },
+            old if old < FIRST_SHORT_MATCH_SYMBOL => {
+                let slot = LENGTH_SLOTS.slot(self.tables.length.read_from(bits)?);
+                self.lz.matches.bring_to_the_front(
+                    usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL)),
+                    SHORTEST_REPEAT.wrapping_add(slot.value(bits)?),
                 )
             }
-            old if old < FIRST_SHORT_MATCH_SYMBOL => {
-                let index = usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL));
-                let distance = self.lz.old_distances.get(index).copied().unwrap_or(0);
-                if let Some(moved) = self.lz.old_distances.get_mut(..=index) {
-                    moved.rotate_right(1);
-                }
-                let slot = self.tables.length.read_from(bits)?;
-                let length = SHORTEST_REPEAT.wrapping_add(slot_value(bits, slot)?);
-                self.lz.last_length = length;
-                (length, distance)
-            }
             short if short < FIRST_MATCH_SYMBOL => {
-                let slot = usize::from(short.saturating_sub(FIRST_SHORT_MATCH_SYMBOL));
-                let base = SHORT_DISTANCE_BASES.get(slot).copied().unwrap_or(0);
-                let extra_bits = SHORT_DISTANCE_EXTRA_BITS.get(slot).copied().unwrap_or(0);
-                let distance = 1u32.wrapping_add(base).wrapping_add(bits.bits(extra_bits)?);
-                self.newest_distance(distance);
-                self.lz.last_length = SHORT_MATCH_LENGTH;
-                (SHORT_MATCH_LENGTH, distance)
+                let slot =
+                    SHORT_DISTANCE_SLOTS.slot(short.saturating_sub(FIRST_SHORT_MATCH_SYMBOL));
+                let found = Match {
+                    length: SHORT_MATCH_LENGTH,
+                    distance: slot.value(bits)?.saturating_add(1),
+                };
+                self.lz.matches.put_in_front(found);
+                found
             }
-            slot => {
-                let mut length = SHORTEST_MATCH
-                    .wrapping_add(slot_value(bits, slot.saturating_sub(FIRST_MATCH_SYMBOL))?);
+            long => {
+                let slot = LENGTH_SLOTS.slot(long.saturating_sub(FIRST_MATCH_SYMBOL));
+                let mut length = SHORTEST_MATCH.wrapping_add(slot.value(bits)?);
                 let distance = self.distance(bits)?;
                 for longer_from in LONGER_FROM_DISTANCES {
                     if distance >= longer_from {
                         length = length.saturating_add(1);
                     }
                 }
-                self.newest_distance(distance);
-                self.lz.last_length = length;
-                (length, distance)
+                let found = Match { length, distance };
+                self.lz.matches.put_in_front(found);
+                found
             }
         };
-        self.copied(length, distance, bits)?;
+        self.copied(found.length, found.distance, bits)?;
         Ok(Step::Going)
     }
 
@@ -522,26 +502,16 @@ impl Rar3Decoder {
         self.lz.copied(length, distance, bits)
     }
 
-    fn newest_distance(&mut self, distance: u32) {
-        self.lz.old_distances.rotate_right(1);
-        if let Some(newest) = self.lz.old_distances.first_mut() {
-            *newest = distance;
-        }
-    }
-
     fn distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
-        let slot = usize::from(self.tables.distance.read_from(bits)?);
-        let (base, extra_bits) = self.distance_slots.get(slot).copied().unwrap_or((0, 0));
-        let extra = if slot <= LAST_PLAIN_DISTANCE_SLOT {
-            bits.bits(extra_bits)?
-        } else {
-            let high = bits
-                .bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
-                .checked_shl(LOW_DISTANCE_BITS)
-                .unwrap_or(0);
-            high.wrapping_add(self.low_distance(bits)?)
+        let slot = DISTANCE_SLOTS.slot(self.tables.distance.read_from(bits)?);
+        let extra = match slot.extra_bits.checked_sub(LOW_DISTANCE_BITS) {
+            None => bits.bits(slot.extra_bits)?,
+            Some(high_bits) => {
+                let high = bits.bits(high_bits)?.wrapping_shl(LOW_DISTANCE_BITS);
+                high.saturating_add(self.low_distance(bits)?)
+            }
         };
-        Ok(1u32.wrapping_add(base).wrapping_add(extra))
+        Ok(slot.base.saturating_add(extra).saturating_add(1))
     }
 
     fn low_distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
@@ -641,27 +611,4 @@ fn record_bytes(
         record.push(byte);
     }
     Ok(RecordBytes::Read(record))
-}
-
-fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {
-    let slot = usize::from(slot);
-    let base = LENGTH_BASES.get(slot).copied().unwrap_or(0);
-    let extra_bits = LENGTH_EXTRA_BITS.get(slot).copied().unwrap_or(0);
-    Ok(base.wrapping_add(bits.bits(extra_bits)?))
-}
-
-pub fn distance_slots() -> [(u32, u32); DISTANCE_SLOTS] {
-    let mut slots = [(0u32, 0u32); DISTANCE_SLOTS];
-    let mut base = 0u32;
-    let mut slot = 0usize;
-    for (width, count) in (0u32..).zip(DISTANCE_SLOTS_OF_EACH_WIDTH) {
-        for _ in 0..count {
-            if let Some(entry) = slots.get_mut(slot) {
-                *entry = (base, width);
-            }
-            base = base.wrapping_add(1u32.checked_shl(width).unwrap_or(0));
-            slot = slot.saturating_add(1);
-        }
-    }
-    slots
 }

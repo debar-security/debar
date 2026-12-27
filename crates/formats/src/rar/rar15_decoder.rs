@@ -1,6 +1,7 @@
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar4_matches::Match;
 use crate::rar::rar4_stream::Rar4Stream;
 
 const PLACES: usize = 256;
@@ -53,6 +54,9 @@ const ESCAPED_MATCH_DISTANCE_LOW_BITS: u32 = 5;
 const ESCAPED_SHORT_LENGTH: u32 = 3;
 const ESCAPED_LONG_LENGTH: u32 = 4;
 const LITERAL_CODE_ABOVE: [(u32, usize); 4] = [(0x75ff, 4), (0x5dff, 3), (0x35ff, 2), (0x0dff, 1)];
+
+pub const BYTES_OF_A_RAR15_STEP_AT_MOST: u32 =
+    LENGTH_TOGGLING_THE_FAR_CODE + SHORTEST_LONG_MATCH + NEAR_LONG_MATCH_BONUS;
 
 struct FixedCode {
     start: u32,
@@ -508,7 +512,7 @@ impl Rar15State {
             old if old <= LAST_OLD_DISTANCE_INDEX => {
                 self.repeats_in_a_row = 0;
                 let back = old.saturating_sub(REPEAT_INDEX);
-                let distance = lz.back_in_the_ring(back);
+                let distance = lz.matches.distance_back(back);
                 let raw = number(bits, &L1)?;
                 if old == FIRST_OLD_DISTANCE_INDEX && raw == LENGTH_TOGGLING_THE_FAR_CODE {
                     self.far_short_code = !self.far_short_code;
@@ -527,7 +531,7 @@ impl Rar15State {
                 self.repeats_in_a_row = 0;
                 let length = SHORTEST_FAR_SHORT_MATCH.wrapping_add(number(bits, &L2)?);
                 let distance = FAR_SHORT_DISTANCE.wrapping_add(bits.bits(FAR_SHORT_DISTANCE_BITS)?);
-                lz.last_match_set(length, distance);
+                lz.matches.set_last(Match { length, distance });
                 lz.copied(length, distance, bits)?;
                 Ok(u64::from(length))
             }
@@ -641,14 +645,13 @@ fn matched(
     distance: u32,
     bits: &mut PackedBits<'_>,
 ) -> Result<u64, ModuleError> {
-    lz.pushed_into_the_ring(distance);
-    lz.last_match_set(length, distance);
+    lz.matches.remember_in_turn(Match { length, distance });
     lz.copied(length, distance, bits)?;
     Ok(u64::from(length))
 }
 
 fn repeated(lz: &mut Rar4Stream, bits: &mut PackedBits<'_>) -> Result<u64, ModuleError> {
-    let (length, distance) = (lz.last_length, lz.last_distance);
+    let Match { length, distance } = lz.matches.last();
     lz.copied(length, distance, bits)?;
     Ok(u64::from(length))
 }

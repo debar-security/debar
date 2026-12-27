@@ -24,6 +24,8 @@ mod rar3_releases;
 mod rar3_tables;
 mod rar3_transforms;
 mod rar4_headers;
+mod rar4_matches;
+mod rar4_slots;
 mod rar4_stream;
 mod rar5_blocks;
 mod rar5_declared_fields;

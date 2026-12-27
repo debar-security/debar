@@ -4,10 +4,8 @@ use crate::decoding_tally::DecodingTally;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::rar_bits::PackedBits;
-use crate::rar::rar3_decoder::{
-    LENGTH_BASES, LENGTH_EXTRA_BITS, SHORT_DISTANCE_BASES, SHORT_DISTANCE_EXTRA_BITS,
-    distance_slots,
-};
+use crate::rar::rar4_matches::Match;
+use crate::rar::rar4_slots::{DISTANCE_SLOTS, LENGTH_SLOTS, SHORT_DISTANCE_SLOTS};
 use crate::rar::rar4_stream::Rar4Stream;
 use crate::rar::rar20_tables::{
     ALL_LENGTHS, Built, HeaderRead, HeaderState, MOST_CHANNELS, Rar20Codes, table_header,
@@ -25,7 +23,9 @@ const SHORTEST_REPEAT: u32 = 2;
 const SHORTEST_MATCH: u32 = 3;
 const OLD_DISTANCE_LONGER_FROM: [u32; 3] = [0x101, 0x2000, 0x4_0000];
 const MATCH_LONGER_FROM: [u32; 2] = [0x2000, 0x4_0000];
-const DISTANCE_SLOTS: usize = 48;
+pub const BYTES_OF_A_RAR20_SYMBOL_AT_MOST: u32 =
+    SHORTEST_MATCH + LENGTH_SLOTS.highest_value() + BYTES_ADDED_TO_THE_FARTHEST_MATCH;
+const BYTES_ADDED_TO_THE_FARTHEST_MATCH: u32 = 2;
 const BYTES_LEFT_FOR_THE_LAST_TABLES: u64 = 5;
 const WEIGHTS: usize = 5;
 const PAST_DELTAS: usize = 4;
@@ -59,15 +59,10 @@ pub struct Rar20State {
     channel: usize,
     channel_delta: i32,
     voices: [AudioChannel; MOST_CHANNELS],
-    distance_slots: [(u32, u32); DISTANCE_SLOTS],
 }
 
 impl Rar20State {
     pub fn new() -> Self {
-        let mut slots = [(0, 0); DISTANCE_SLOTS];
-        for (slot, shared) in slots.iter_mut().zip(distance_slots()) {
-            *slot = shared;
-        }
         Self {
             codes: None,
             lengths: [0; ALL_LENGTHS],
@@ -77,16 +72,11 @@ impl Rar20State {
             channel: 0,
             channel_delta: 0,
             voices: [AudioChannel::default(); MOST_CHANNELS],
-            distance_slots: slots,
         }
     }
 
     pub fn stream_started(&mut self) {
-        let distance_slots = self.distance_slots;
-        *self = Self {
-            distance_slots,
-            ..Self::new()
-        };
+        *self = Self::new();
     }
 
     pub const fn needs_tables(&self, solid: bool) -> bool {
@@ -149,46 +139,46 @@ impl Rar20State {
             *decoded = decoded.saturating_add(1);
             return Ok(Rar20Step::Going);
         }
-        let (length, distance) = match symbol {
-            REPEAT_LAST_SYMBOL => (lz.last_length, lz.last_distance),
+        let found = match symbol {
+            REPEAT_LAST_SYMBOL => lz.matches.last(),
             TABLE_HEADER_SYMBOL => return self.tables_read(bits, packed),
             old if old < FIRST_SHORT_MATCH_SYMBOL => {
                 let back =
                     usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL)).saturating_add(1);
-                let distance = lz.back_in_the_ring(back);
+                let distance = lz.matches.distance_back(back);
                 let slot = self.codes_in_force(packed)?.lz.length.read_from(bits)?;
                 let length = longer_from(
-                    SHORTEST_REPEAT.wrapping_add(slot_value(bits, slot)?),
+                    SHORTEST_REPEAT.wrapping_add(LENGTH_SLOTS.slot(slot).value(bits)?),
                     distance,
                     &OLD_DISTANCE_LONGER_FROM,
                 );
-                (length, distance)
+                Match { length, distance }
             }
             short if short < TABLE_HEADER_SYMBOL => {
-                let slot = usize::from(short.saturating_sub(FIRST_SHORT_MATCH_SYMBOL));
-                let base = SHORT_DISTANCE_BASES.get(slot).copied().unwrap_or(0);
-                let extra_bits = SHORT_DISTANCE_EXTRA_BITS.get(slot).copied().unwrap_or(0);
-                let distance = 1u32.wrapping_add(base).wrapping_add(bits.bits(extra_bits)?);
-                (SHORT_MATCH_LENGTH, distance)
+                let slot =
+                    SHORT_DISTANCE_SLOTS.slot(short.saturating_sub(FIRST_SHORT_MATCH_SYMBOL));
+                Match {
+                    length: SHORT_MATCH_LENGTH,
+                    distance: slot.value(bits)?.saturating_add(1),
+                }
             }
-            slot => {
-                let length = SHORTEST_MATCH
-                    .wrapping_add(slot_value(bits, slot.saturating_sub(FIRST_MATCH_SYMBOL))?);
-                let distance_slot =
-                    usize::from(self.codes_in_force(packed)?.lz.distance.read_from(bits)?);
-                let (base, extra_bits) = self
-                    .distance_slots
-                    .get(distance_slot)
-                    .copied()
-                    .unwrap_or((0, 0));
-                let distance = 1u32.wrapping_add(base).wrapping_add(bits.bits(extra_bits)?);
-                (longer_from(length, distance, &MATCH_LONGER_FROM), distance)
+            long => {
+                let length_slot = LENGTH_SLOTS.slot(long.saturating_sub(FIRST_MATCH_SYMBOL));
+                let length = SHORTEST_MATCH.wrapping_add(length_slot.value(bits)?);
+                let distance_slot = self.codes_in_force(packed)?.lz.distance.read_from(bits)?;
+                let distance = DISTANCE_SLOTS
+                    .slot(distance_slot)
+                    .value(bits)?
+                    .saturating_add(1);
+                Match {
+                    length: longer_from(length, distance, &MATCH_LONGER_FROM),
+                    distance,
+                }
             }
         };
-        lz.pushed_into_the_ring(distance);
-        lz.last_match_set(length, distance);
-        lz.copied(length, distance, bits)?;
-        *decoded = decoded.saturating_add(u64::from(length));
+        lz.matches.remember_in_turn(found);
+        lz.copied(found.length, found.distance, bits)?;
+        *decoded = decoded.saturating_add(u64::from(found.length));
         Ok(Rar20Step::Going)
     }
 
@@ -328,13 +318,6 @@ fn longer_from(length: u32, distance: u32, thresholds: &[u32]) -> u32 {
         .iter()
         .filter(|threshold| distance >= **threshold)
         .fold(length, |length, _| length.saturating_add(1))
-}
-
-fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {
-    let slot = usize::from(slot);
-    let base = LENGTH_BASES.get(slot).copied().unwrap_or(0);
-    let extra_bits = LENGTH_EXTRA_BITS.get(slot).copied().unwrap_or(0);
-    Ok(base.wrapping_add(bits.bits(extra_bits)?))
 }
 
 #[cfg(test)]
