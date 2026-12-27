@@ -6,7 +6,7 @@ use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
     LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
     LogicalSignatureRecord, MacroBodyId, MacrosMalformed, MatchingPass, NameId, ObjectKind,
-    SignatureGroup, SubsignatureRecord, UnwantedCategory,
+    PatternSignatureId, SignatureGroup, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
@@ -306,9 +306,8 @@ impl LogicalFindings {
 
 pub(crate) struct StartsLeftToCount<'s> {
     pub(crate) left: usize,
-    pub(crate) form: FormOfABody,
-    recorded: &'s [u64],
-    completed_at: &'s [u64],
+    first_form: Option<PatternSignatureId>,
+    count: Option<&'s SubsignatureCount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,8 +317,8 @@ pub(crate) enum FormOfABody {
 }
 
 impl FormOfABody {
-    fn of(pattern: u32, subsignature: &SubsignatureRecord) -> Option<Self> {
-        match pattern.checked_sub(subsignature.pattern?.0)? {
+    fn of(pattern: u32, first_form: PatternSignatureId) -> Option<Self> {
+        match pattern.checked_sub(first_form.0)? {
             0 => Some(Self::First),
             1 => Some(Self::Second),
             _ => None,
@@ -351,11 +350,17 @@ impl<T> OfEachForm<T> {
 
 impl StartsLeftToCount<'_> {
     pub(crate) fn already_recorded(&self, start: u64) -> bool {
-        self.recorded.binary_search(&start).is_ok()
+        self.count
+            .is_some_and(|count| count.starts.binary_search(&start).is_ok())
     }
 
-    pub(crate) fn already_completed_at(&self, place: u64) -> bool {
-        self.completed_at.binary_search(&place).is_ok()
+    pub(crate) fn form_of(&self, pattern: u32) -> Option<FormOfABody> {
+        FormOfABody::of(pattern, self.first_form?)
+    }
+
+    pub(crate) fn already_completed_at(&self, place: u64, form: FormOfABody) -> bool {
+        self.count
+            .is_some_and(|count| count.completed_at.of(form).binary_search(&place).is_ok())
     }
 }
 
@@ -702,7 +707,6 @@ impl<'m> LogicalState<'m> {
         &self,
         id: LogicalSignatureId,
         index: u16,
-        pattern: u32,
     ) -> Result<Option<StartsLeftToCount<'_>>, PatternScanError> {
         let record = self
             .view
@@ -712,14 +716,11 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
-        let form = FormOfABody::of(pattern, &subsignature)
-            .ok_or_else(|| self.malformed(LogicalGroupMalformed::Layout))?;
         if runs_a_program(&record) {
             return Ok(Some(StartsLeftToCount {
                 left: usize::MAX,
-                form,
-                recorded: &[],
-                completed_at: &[],
+                first_form: subsignature.pattern,
+                count: None,
             }));
         }
         if subsignature.ceiling <= 1 {
@@ -734,9 +735,8 @@ impl<'m> LogicalState<'m> {
         Ok(Some(StartsLeftToCount {
             left: usize::try_from(subsignature.ceiling.saturating_sub(matches))
                 .unwrap_or(usize::MAX),
-            form,
-            recorded: count.map_or(&[][..], |count| count.starts.as_slice()),
-            completed_at: count.map_or(&[][..], |count| count.completed_at.of(form).as_slice()),
+            first_form: subsignature.pattern,
+            count,
         }))
     }
 

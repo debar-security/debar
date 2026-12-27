@@ -3736,11 +3736,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
-            let matches = if record.segment_count > 1 {
-                self.completions_counted(candidate, header, program, starts, (logical, index))?
-            } else {
-                self.each_start_counted(candidate, header, program, starts, logical, index)?
-            };
+            let matches =
+                self.matches_counted(candidate, header, program, starts, (logical, index))?;
             return self.count_subsignature(candidate.group, signature, logical, index, &matches);
         }
         let order = ReportOrder {
@@ -4250,23 +4247,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         header: &ProgramHeader,
         program: &ProgramView<'_>,
         starts: &PositionSet,
-        (logical, index): (LogicalSignatureId, u16),
+        left: &StartsLeftToCount<'_>,
     ) -> Result<CountedMatches, PatternScanError> {
-        let first_part_start = self.first_part_start(candidate.group, header.signature.get());
-        let of_one_length = header.shortest.get() == header.longest.get();
-        let left = self
-            .groups
-            .get(candidate.group)
-            .filter(|_| !of_one_length)
-            .and_then(|group| group.logical.as_ref())
-            .map(|state| state.starts_left_to_count(logical, index, header.signature.get()))
-            .transpose()?
-            .flatten();
-        let Some(left) = left else {
-            return Ok(CountedMatches::Completion { first_part_start });
-        };
         let placing_step = program
             .placing_step()
+            .ok_or(GroupMalformed::Program(candidate.program))?;
+        let form = left
+            .form_of(header.signature.get())
             .ok_or(GroupMalformed::Program(candidate.program))?;
         let mut places = BTreeSet::new();
         let mut stopped = None;
@@ -4281,7 +4268,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     placing_step,
                     window,
                     starts,
-                    |place| left.already_completed_at(place),
+                    |place| left.already_completed_at(place, form),
                     |place| {
                         places.insert(place);
                         if places.len() >= left.left {
@@ -4302,39 +4289,48 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         Ok(CountedMatches::CompletionsAt {
             places: places.into_iter().collect(),
-            form: left.form,
-            first_part_start,
+            form,
+            first_part_start: self.first_part_start(candidate.group, header.signature.get()),
         })
     }
 
-    fn each_start_counted(
+    fn matches_counted(
         &self,
         candidate: &Candidate,
         header: &ProgramHeader,
         program: &ProgramView<'_>,
         starts: &PositionSet,
-        logical: LogicalSignatureId,
-        index: u16,
+        (logical, index): (LogicalSignatureId, u16),
     ) -> Result<CountedMatches, PatternScanError> {
-        let Some(left) = self
+        let signature = header.signature.get();
+        let in_several_parts = header.segment_count.get() > 1;
+        let placed_by_its_end = in_several_parts && header.shortest.get() == header.longest.get();
+        let left = self
             .groups
             .get(candidate.group)
+            .filter(|_| !placed_by_its_end)
             .and_then(|group| group.logical.as_ref())
-            .map(|state| state.starts_left_to_count(logical, index, header.signature.get()))
+            .map(|state| state.starts_left_to_count(logical, index))
             .transpose()?
-            .flatten()
-        else {
-            return Ok(CountedMatches::Once);
-        };
-        Ok(CountedMatches::EachStart(starts_counted(
-            program,
-            candidate.program,
-            &self.retained_bytes(),
-            &self.object,
-            self.reach_of(header),
-            starts,
-            &left,
-        )?))
+            .flatten();
+        match left {
+            Some(left) if in_several_parts => {
+                self.completions_counted(candidate, header, program, starts, &left)
+            }
+            Some(left) => Ok(CountedMatches::EachStart(starts_counted(
+                program,
+                candidate.program,
+                &self.retained_bytes(),
+                &self.object,
+                self.reach_of(header),
+                starts,
+                &left,
+            )?)),
+            None if in_several_parts => Ok(CountedMatches::Completion {
+                first_part_start: self.first_part_start(candidate.group, signature),
+            }),
+            None => Ok(CountedMatches::Once),
+        }
     }
 
     fn reach_of(&self, header: &ProgramHeader) -> Reach {
