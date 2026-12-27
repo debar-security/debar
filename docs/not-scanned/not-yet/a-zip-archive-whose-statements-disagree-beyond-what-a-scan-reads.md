@@ -1,0 +1,6 @@
+# A ZIP archive whose statements disagree beyond what a scan reads
+
+- **What**: A member told of by the end records or ZIP64 records of a ZIP archive after the readings the scan makes of them have taken their share: four times the bytes of the file and 64 KiB of directory records, and as many bytes of members' data. A member that lies where nothing tells of it, in an archive whose first header a program may pass over to start at another. What a program writes past the damage in a member's data that it reads otherwise than the archive's own directory says.
+- **What Debar does instead**: Every other member that any program in use extracts is scanned (`specs/zip-archives.lazyspec.md`, "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode"), and the scan names `damaged-structure`, so with nothing detected the file is not wholly scanned. An old spreadsheet cuts a long embedded archive into records. Where the header of one falls inside the archive's own directory, the scan names `damaged-structure` too, though every member was scanned.
+- **Why**: Such an archive can tell of the same bytes many times over, and the work of a scan is bounded by the size of the file. No ordinary archive comes near that share.
+- **Status**: Not planned.

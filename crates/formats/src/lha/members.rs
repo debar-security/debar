@@ -134,6 +134,7 @@ impl<'o> Members<'o> {
             real_size: member.size,
             encrypted: false,
             position: self.position,
+            stated_check: None,
         }));
         self.position = self.position.saturating_add(1);
         self.tested = Some(Tested {
