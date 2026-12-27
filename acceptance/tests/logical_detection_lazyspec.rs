@@ -475,6 +475,48 @@ fn found_once_each(directory: &Path, image: &Path, pieces: &[&[u8]]) -> BTreeSet
         .collect()
 }
 
+fn a_body_of_parts_in_reach_is_counted_as_the_format_counts_it(requirement: &str) {
+    let (directory, compiled) = loose_databases(
+        "logical-macros-of-parts-in-reach",
+        &[
+            (
+                "local.ldb",
+                "Test.BeforeAMacro;Target:0;0&(1=0|1>0);41616161{60-64}42626262;${0-9}1$\n\
+                 Test.WithoutAMacro;Target:0;0;41616161{60-64}42626262\n",
+            ),
+            ("local.ndb", GROUP_BODIES),
+        ],
+    );
+    for (too_close, names) in [
+        (
+            7,
+            &[
+                "Test.BeforeAMacro.UNOFFICIAL",
+                "Test.WithoutAMacro.UNOFFICIAL",
+            ][..],
+        ),
+        (9, &["Test.WithoutAMacro.UNOFFICIAL"]),
+    ] {
+        let mut between = b"\x01Aaaa".repeat(too_close);
+        between.resize(61, b'-');
+        let object = [
+            b"\x03\x00Aaaa".as_slice(),
+            &[b'.'; 60],
+            b"Aaaa",
+            &between,
+            b"Bbbb.",
+        ]
+        .concat();
+        assert_eq!(
+            scanned(&directory, &compiled.image, &[], &object)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{requirement}: {too_close} occurrences too close"
+        );
+    }
+}
+
 #[test]
 fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_body_of_its_group_follows()
  {
@@ -557,45 +599,7 @@ fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_
             file_with(pieces).escape_ascii()
         );
     }
-    let (directory, compiled) = loose_databases(
-        "logical-macros-of-parts-in-reach",
-        &[
-            (
-                "local.ldb",
-                "Test.BeforeAMacro;Target:0;0&(1=0|1>0);41616161{60-64}42626262;${0-9}1$\n\
-                 Test.WithoutAMacro;Target:0;0;41616161{60-64}42626262\n",
-            ),
-            ("local.ndb", GROUP_BODIES),
-        ],
-    );
-    for (too_close, names) in [
-        (
-            7,
-            &[
-                "Test.BeforeAMacro.UNOFFICIAL",
-                "Test.WithoutAMacro.UNOFFICIAL",
-            ][..],
-        ),
-        (9, &["Test.WithoutAMacro.UNOFFICIAL"]),
-    ] {
-        let mut between = b"\x01Aaaa".repeat(too_close);
-        between.resize(61, b'-');
-        let object = [
-            b"\x03\x00Aaaa".as_slice(),
-            &[b'.'; 60],
-            b"Aaaa",
-            &between,
-            b"Bbbb.",
-        ]
-        .concat();
-        assert_eq!(
-            scanned(&directory, &compiled.image, &[], &object)
-                .into_iter()
-                .collect::<BTreeSet<String>>(),
-            names.iter().map(|name| (*name).to_owned()).collect(),
-            "{REQUIREMENT}: {too_close} occurrences too close"
-        );
-    }
+    a_body_of_parts_in_reach_is_counted_as_the_format_counts_it(REQUIREMENT);
 }
 
 const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
