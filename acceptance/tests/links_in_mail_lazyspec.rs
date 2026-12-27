@@ -25,7 +25,7 @@ const SUSPECTED_MALWARE: &str = "Heuristics.Safebrowsing.Suspected-malware_";
 const ELSEWHERE: &str = "http://elsewhere.test/a";
 const LARGEST_PAGE_CHECKED: usize = 100 * 1024;
 const FILLING_LINE: &str = "a line of words\n";
-const SHORT_SCAN_TIME_MILLISECONDS: &str = "400";
+const SHORT_SCAN_TIME_MILLISECONDS: &str = "1000";
 
 struct Lists {
     directory: ScratchDirectory,

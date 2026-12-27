@@ -41,7 +41,7 @@ What a scan reports for the links in a mail message, checked by default against 
 ## Checking The Links Of A Message Counts Against The Scan Work Limit
 
 - A message with more links than the scan work limit allows to check is not wholly scanned, naming that limit.
-- With no monitored address in the databases, no link is read.
+- With no monitored address in the databases, no link is read, and a text only for the images in its style.
 
 ## Ordinary Mail That Links Where It Says Is Not Reported
 
