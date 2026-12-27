@@ -3,7 +3,7 @@ mod entries_examined;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use debar_matching::ProgramResourceWork;
+use debar_matching::ResourceWork;
 
 use crate::executable_layout::version_information::AddressMap;
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
@@ -220,7 +220,7 @@ impl<'p, 'o> Resources<'p, 'o> {
         };
         let mut left = languages.entries;
         loop {
-            self.pages.charge(ProgramResourceWork::EntriesLookedFor)?;
+            self.pages.charge(ResourceWork::EntriesLookedFor)?;
             let examined = self.examined.entry(examined_as).or_default();
             let Some(unexamined) = examined.next_unexamined(left.clone()) else {
                 break;
@@ -260,7 +260,7 @@ impl<'p, 'o> Resources<'p, 'o> {
                 return Ok(WalkOn::Stop);
             }
             let data_entry = self.root.wrapping_add(entry.offset);
-            self.pages.charge(ProgramResourceWork::PlaceLookedUp)?;
+            self.pages.charge(ResourceWork::PlaceLookedUp)?;
             let examined = self.examined.entry(examined_as).or_default();
             if examined.holds_data_entry(data_entry) {
                 continue;
@@ -271,7 +271,7 @@ impl<'p, 'o> Resources<'p, 'o> {
             match visit(self, data_entry)? {
                 Visited::StopTheWalk => return Ok(WalkOn::Stop),
                 Visited::Settled => {
-                    self.pages.charge(ProgramResourceWork::PlaceMarked)?;
+                    self.pages.charge(ResourceWork::PlaceMarked)?;
                     self.examined
                         .entry(examined_as)
                         .or_default()
@@ -342,7 +342,7 @@ impl<'p, 'o> Resources<'p, 'o> {
             .pages
             .bytes(start, end.saturating_sub(start))?
             .map_or_else(Vec::new, |bytes| entries_in(&bytes));
-        self.pages.charge(ProgramResourceWork::EntriesWalked {
+        self.pages.charge(ResourceWork::EntriesWalked {
             entries: entries.len(),
         })?;
         Ok(entries)

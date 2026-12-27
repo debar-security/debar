@@ -31,6 +31,10 @@ impl WalkRoom {
         }
     }
 
+    pub fn shrunk_by(&mut self, bytes: u64) {
+        self.0.shrunk_to(self.0.charged().saturating_sub(bytes));
+    }
+
     pub fn mark(&mut self, places: &mut PlacesMarked, place: u64) -> Result<(), WalkCutShort> {
         match places.mark_where_held(place, &mut |bytes| self.0.grown_by(bytes)) {
             Marking::Done => Ok(()),

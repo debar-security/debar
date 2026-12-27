@@ -1,3 +1,5 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::{u32_at, within};
 
@@ -61,6 +63,7 @@ pub fn decoded_length(
         packed,
         at: 0,
         register: 0,
+        uncharged: 0,
     };
     let mut last_offset: u32 = u32::MAX;
     loop {
@@ -70,6 +73,7 @@ pub fn decoded_length(
                 return None;
             }
             image.put(usize::try_from(written).ok()?, literal)?;
+            bits.charged_to(image)?;
             written = written.checked_add(1)?;
         }
         let gamma = offset_gamma(stream, &mut bits)?;
@@ -109,6 +113,7 @@ pub fn decoded_length(
         {
             return None;
         }
+        bits.charged_to(image)?;
         image.copy_forward(
             usize::try_from(from).ok()?,
             usize::try_from(written).ok()?,
@@ -192,10 +197,12 @@ struct Bits<'p> {
     packed: &'p [u8],
     at: usize,
     register: u32,
+    uncharged: u64,
 }
 
 impl Bits<'_> {
     fn next(&mut self) -> Option<bool> {
+        self.uncharged = self.uncharged.saturating_add(1);
         let before = self.register;
         self.register = before << 1;
         if before & !TOP_BIT != 0 {
@@ -207,9 +214,45 @@ impl Bits<'_> {
         Some(word & TOP_BIT != 0)
     }
 
+    fn charged_to(&mut self, image: &mut WorkingImage<'_, '_>) -> Option<()> {
+        let bits = std::mem::take(&mut self.uncharged);
+        image.taken(UnpackingStep::CodeBitWalked, bits)
+    }
+
     fn byte(&mut self) -> Option<u8> {
         let byte = *self.packed.get(self.at)?;
         self.at = self.at.checked_add(1)?;
         Some(byte)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+
+    const BITS_READ: u64 = 32_000;
+
+    #[test]
+    fn every_bit_of_a_stream_read_is_charged() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(0, &object);
+        let packed = vec![0x55; usize::try_from(BITS_READ / 8).unwrap()];
+        let mut bits = Bits {
+            packed: &packed,
+            at: 0,
+            register: TOP_BIT,
+            uncharged: 0,
+        };
+        for _ in 0..BITS_READ {
+            bits.next().unwrap();
+        }
+        bits.charged_to(&mut image).unwrap();
+        image.settled().unwrap();
+        let spent = object.work().spent();
+        assert!(spent >= BITS_READ / 2, "{spent} units");
     }
 }

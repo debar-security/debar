@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use debar_image::ICON_METRIC_POINTS;
-use debar_matching::{IconSpread, MeasuredIcon, MeasuredPoint, ProgramResourceWork, WorkMeter};
+use debar_matching::{IconSpread, MeasuredIcon, MeasuredPoint, ResourceWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::executable_layout::windows_executable_icons::distance_from_gray::{
@@ -83,10 +83,10 @@ pub fn measured(
 ) -> Result<MeasuredIcon, InputError> {
     let side = icon.side;
     let window = side / 4;
-    work.charge_program_resources_within_the_budget(ProgramResourceWork::IconMeasured {
+    work.charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::IconMeasured {
         pixels: icon.pixels.len(),
         pixels_in_windows: pixels_in_windows(side, window),
-    })?;
+    }))?;
     let pixels: Vec<Pixel> = icon.pixels.iter().copied().map(Pixel::of).collect();
     let saturation_weights: Vec<u32> = pixels
         .iter()
@@ -238,9 +238,9 @@ fn distances_of(
         let distance = match distances.entry((colour, rounding)) {
             Entry::Occupied(known) => *known.get(),
             Entry::Vacant(unknown) => {
-                work.charge_program_resources_within_the_budget(
-                    ProgramResourceWork::ColourWeighed,
-                )?;
+                work.charge_setup_within_the_budget(SetupWork::Resource(
+                    ResourceWork::ColourWeighed,
+                ))?;
                 let [_, red, green, blue] = colour.to_be_bytes();
                 *unknown.insert(distance_from_gray(red, green, blue, rounding))
             }

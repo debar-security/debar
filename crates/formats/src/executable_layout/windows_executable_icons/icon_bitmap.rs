@@ -1,4 +1,4 @@
-use debar_matching::ProgramResourceWork;
+use debar_matching::ResourceWork;
 use debar_platform::input::InputError;
 
 use crate::executable_layout::version_information::AddressMap;
@@ -85,7 +85,7 @@ pub fn decoded_icon(
     let Some(area) = pages.bytes(shape.pixels_at, rows.saturating_mul(area_row_bytes))? else {
         return Ok(None);
     };
-    pages.charge(ProgramResourceWork::IconDecoded {
+    pages.charge(ResourceWork::IconDecoded {
         pixels: width.saturating_mul(height),
     })?;
     let colour_bytes = usize::try_from(rows.saturating_mul(row_bytes)).unwrap_or(usize::MAX);

@@ -1,8 +1,9 @@
 use regex_syntax::hir::{Class, ClassBytes, ClassBytesRange, Hir, Look, Repetition};
 
-use crate::model::ByteSet;
+use crate::model::{ByteSet, ExpressionMatches};
 
 const NEWLINE: u8 = b'\n';
+const LENGTH_THAT_NEVER_FITS_THE_FINAL_NEWLINE: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpressionTree {
@@ -66,7 +67,10 @@ pub enum NeedsBacktracking {
     Lookaround,
     AtomicGroup,
     PossessiveQuantifier,
-    EndBeforeFinalNewlineThenNewline,
+    WhatFollowsTheEndBeforeAFinalNewline,
+    LineStartThatMayBeTheSubjectEnd,
+    WhichEmptyMatchComesFirst,
+    MatchBetweenTheFinalNewlineAndTheEnd,
 }
 
 impl ExpressionTree {
@@ -80,15 +84,42 @@ impl ExpressionTree {
         )
     }
 
-    pub fn linear_form(&self) -> Result<Hir, NeedsBacktracking> {
+    pub fn linear_form(&self, matches: ExpressionMatches) -> Result<Hir, NeedsBacktracking> {
+        let form = self.linear_form_before(Following::NOTHING)?;
+        match matches {
+            ExpressionMatches::First => {}
+            ExpressionMatches::EveryOneNotOverlapping => {
+                if !self.chooses_among_empty_matches_in_order() {
+                    return Err(NeedsBacktracking::WhichEmptyMatchComesFirst);
+                }
+                if self.shortest_match() < LENGTH_THAT_NEVER_FITS_THE_FINAL_NEWLINE
+                    && self.asserts_the_end_before_a_final_newline()
+                {
+                    return Err(NeedsBacktracking::MatchBetweenTheFinalNewlineAndTheEnd);
+                }
+            }
+        }
+        Ok(form)
+    }
+
+    fn linear_form_before(&self, following: Following) -> Result<Hir, NeedsBacktracking> {
         Ok(match self {
             Self::Empty => Hir::empty(),
             Self::Byte(set) => byte_set_hir(set),
-            Self::Concat(items) => concat_hir(items)?,
+            Self::Concat(items) => {
+                let mut converted = Vec::with_capacity(items.len());
+                let mut following = following;
+                for item in items.iter().rev() {
+                    converted.push(item.linear_form_before(following)?);
+                    following = item.lead().then(following);
+                }
+                converted.reverse();
+                Hir::concat(converted)
+            }
             Self::Alternation(branches) => Hir::alternation(
                 branches
                     .iter()
-                    .map(Self::linear_form)
+                    .map(|branch| branch.linear_form_before(following))
                     .collect::<Result<_, _>>()?,
             ),
             Self::Repetition(repetition) => {
@@ -97,19 +128,128 @@ impl ExpressionTree {
                     Greed::Lazy => false,
                     Greed::Possessive => return Err(NeedsBacktracking::PossessiveQuantifier),
                 };
+                let following = if repetition.max.is_some_and(|max| max <= 1) {
+                    following
+                } else {
+                    following.or(repetition.item.lead().then(following))
+                };
                 Hir::repetition(Repetition {
                     min: repetition.min,
                     max: repetition.max,
                     greedy,
-                    sub: Box::new(repetition.item.linear_form()?),
+                    sub: Box::new(repetition.item.linear_form_before(following)?),
                 })
             }
-            Self::Capture { item, .. } => item.linear_form()?,
-            Self::Backreference { .. } => return Err(NeedsBacktracking::Backreference),
-            Self::Assertion(assertion) => assertion_hir(*assertion),
+            Self::Capture { item, .. } => item.linear_form_before(following)?,
+            Self::Backreference { .. } => {
+                return Err(NeedsBacktracking::Backreference);
+            }
+            Self::Assertion(assertion) => assertion_hir(*assertion, following)?,
             Self::Lookaround { .. } => return Err(NeedsBacktracking::Lookaround),
             Self::Atomic(_) => return Err(NeedsBacktracking::AtomicGroup),
         })
+    }
+
+    fn lead(&self) -> Following {
+        match self {
+            Self::Empty => Following::NOTHING,
+            Self::Byte(set) => Following {
+                consumes: true,
+                may_take_a_newline: set.contains(NEWLINE),
+                may_assert_the_place: false,
+            },
+            Self::Concat(items) => {
+                let mut lead = Following::NOTHING;
+                for item in items {
+                    if lead.consumes {
+                        break;
+                    }
+                    lead = lead.then(item.lead());
+                }
+                lead
+            }
+            Self::Alternation(branches) => branches
+                .iter()
+                .map(Self::lead)
+                .reduce(Following::or)
+                .unwrap_or(Following::NOTHING),
+            Self::Repetition(repetition) => {
+                let item = repetition.item.lead();
+                if repetition.min == 0 {
+                    item.or(Following::NOTHING)
+                } else {
+                    item
+                }
+            }
+            Self::Capture { item, .. } | Self::Atomic(item) => item.lead(),
+            Self::Assertion(assertion) => Following {
+                may_assert_the_place: match assertion {
+                    Assertion::SubjectEndOrBeforeFinalNewline | Assertion::LineEnd => false,
+                    Assertion::SubjectStart
+                    | Assertion::SubjectEnd
+                    | Assertion::LineStartNotAtSubjectEnd
+                    | Assertion::WordBoundary
+                    | Assertion::NotWordBoundary => true,
+                },
+                ..Following::NOTHING
+            },
+            Self::Backreference { .. } | Self::Lookaround { .. } => Following {
+                consumes: false,
+                may_take_a_newline: true,
+                may_assert_the_place: true,
+            },
+        }
+    }
+
+    fn chooses_among_empty_matches_in_order(&self) -> bool {
+        match self {
+            Self::Repetition(repetition) => {
+                repetition.item.chooses_among_empty_matches_in_order()
+                    && (repetition.max.is_some() || repetition.item.matches_nothing_last())
+            }
+            Self::Concat(items) | Self::Alternation(items) => {
+                items.iter().all(Self::chooses_among_empty_matches_in_order)
+            }
+            Self::Capture { item, .. } | Self::Atomic(item) | Self::Lookaround { item, .. } => {
+                item.chooses_among_empty_matches_in_order()
+            }
+            Self::Empty | Self::Byte(_) | Self::Backreference { .. } | Self::Assertion(_) => true,
+        }
+    }
+
+    fn matches_nothing_last(&self) -> bool {
+        if self.shortest_match() > 0 || self.longest_match() == Some(0) {
+            return true;
+        }
+        match self {
+            Self::Empty | Self::Byte(_) | Self::Assertion(_) | Self::Lookaround { .. } => true,
+            Self::Backreference { .. } => false,
+            Self::Concat(items) => items.iter().all(Self::matches_nothing_last),
+            Self::Alternation(branches) => branches.split_last().is_none_or(|(last, others)| {
+                last.matches_nothing_last()
+                    && others.iter().all(|branch| branch.shortest_match() > 0)
+            }),
+            Self::Repetition(repetition) => {
+                repetition.greed != Greed::Lazy && repetition.item.matches_nothing_last()
+            }
+            Self::Capture { item, .. } | Self::Atomic(item) => item.matches_nothing_last(),
+        }
+    }
+
+    fn asserts_the_end_before_a_final_newline(&self) -> bool {
+        match self {
+            Self::Assertion(assertion) => *assertion == Assertion::SubjectEndOrBeforeFinalNewline,
+            Self::Concat(items) | Self::Alternation(items) => items
+                .iter()
+                .any(Self::asserts_the_end_before_a_final_newline),
+            Self::Repetition(repetition) => {
+                repetition.item.asserts_the_end_before_a_final_newline()
+            }
+            Self::Capture { item, .. } | Self::Atomic(item) | Self::Lookaround { item, .. } => {
+                item.asserts_the_end_before_a_final_newline()
+            }
+            Self::Empty | Self::Byte(_) | Self::Backreference { .. } => false,
+        }
     }
 
     #[must_use]
@@ -184,37 +324,63 @@ impl ExpressionTree {
     }
 }
 
-fn concat_hir(items: &[ExpressionTree]) -> Result<Hir, NeedsBacktracking> {
-    let mut converted = Vec::with_capacity(items.len());
-    let mut after_end_before_final_newline = false;
-    for item in items {
-        if after_end_before_final_newline && item.shortest_match() != 0 {
-            if item.can_start_with(NEWLINE) {
-                return Err(NeedsBacktracking::EndBeforeFinalNewlineThenNewline);
-            }
-            after_end_before_final_newline = false;
-        }
-        if *item == ExpressionTree::Assertion(Assertion::SubjectEndOrBeforeFinalNewline) {
-            after_end_before_final_newline = true;
-        }
-        converted.push(item.linear_form()?);
-    }
-    Ok(Hir::concat(converted))
+#[derive(Clone, Copy)]
+struct Following {
+    consumes: bool,
+    may_take_a_newline: bool,
+    may_assert_the_place: bool,
 }
 
-fn assertion_hir(assertion: Assertion) -> Hir {
-    match assertion {
+impl Following {
+    const NOTHING: Self = Self {
+        consumes: false,
+        may_take_a_newline: false,
+        may_assert_the_place: false,
+    };
+
+    const fn then(self, following: Self) -> Self {
+        if self.consumes {
+            return self;
+        }
+        Self {
+            consumes: following.consumes,
+            may_take_a_newline: self.may_take_a_newline || following.may_take_a_newline,
+            may_assert_the_place: self.may_assert_the_place || following.may_assert_the_place,
+        }
+    }
+
+    const fn or(self, other: Self) -> Self {
+        Self {
+            consumes: self.consumes && other.consumes,
+            may_take_a_newline: self.may_take_a_newline || other.may_take_a_newline,
+            may_assert_the_place: self.may_assert_the_place || other.may_assert_the_place,
+        }
+    }
+}
+
+fn assertion_hir(assertion: Assertion, following: Following) -> Result<Hir, NeedsBacktracking> {
+    Ok(match assertion {
         Assertion::SubjectStart => Hir::look(Look::Start),
         Assertion::SubjectEnd => Hir::look(Look::End),
-        Assertion::SubjectEndOrBeforeFinalNewline => Hir::alternation(vec![
-            Hir::look(Look::End),
-            Hir::concat(vec![Hir::literal(vec![NEWLINE]), Hir::look(Look::End)]),
-        ]),
-        Assertion::LineStartNotAtSubjectEnd => Hir::look(Look::StartLF),
+        Assertion::SubjectEndOrBeforeFinalNewline => {
+            if following.may_take_a_newline || following.may_assert_the_place {
+                return Err(NeedsBacktracking::WhatFollowsTheEndBeforeAFinalNewline);
+            }
+            Hir::alternation(vec![
+                Hir::look(Look::End),
+                Hir::concat(vec![Hir::literal(vec![NEWLINE]), Hir::look(Look::End)]),
+            ])
+        }
+        Assertion::LineStartNotAtSubjectEnd => {
+            if !following.consumes {
+                return Err(NeedsBacktracking::LineStartThatMayBeTheSubjectEnd);
+            }
+            Hir::look(Look::StartLF)
+        }
         Assertion::LineEnd => Hir::look(Look::EndLF),
         Assertion::WordBoundary => Hir::look(Look::WordAscii),
         Assertion::NotWordBoundary => Hir::look(Look::WordAsciiNegate),
-    }
+    })
 }
 
 #[must_use]

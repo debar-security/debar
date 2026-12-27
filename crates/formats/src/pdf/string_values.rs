@@ -11,6 +11,16 @@ pub struct StringStart {
     pub only_zeros_follow: bool,
 }
 
+impl StringStart {
+    pub fn before_only_zeros(self, wanted: usize) -> Option<Vec<u8>> {
+        (self.bytes.len() == wanted && self.only_zeros_follow).then_some(self.bytes)
+    }
+
+    pub fn whole(self, wanted: usize) -> Option<Vec<u8>> {
+        (u64::try_from(wanted) == Ok(self.length)).then_some(self.bytes)
+    }
+}
+
 pub fn string_start<T: Searchable + ?Sized>(
     text: &T,
     from: u64,
@@ -18,12 +28,26 @@ pub fn string_start<T: Searchable + ?Sized>(
     key: &[u8],
     kept: usize,
 ) -> Option<StringStart> {
+    let value = dictionary_value(text, from, i64::try_from(length).ok()?, key)?;
+    let end = value
+        .at
+        .saturating_add(u64::try_from(value.left).ok()?)
+        .min(from.saturating_add(length));
+    string_start_at(text, value.at, end, kept)
+}
+
+pub fn string_start_at<T: Searchable + ?Sized>(
+    text: &T,
+    at: u64,
+    end: u64,
+    kept: usize,
+) -> Option<StringStart> {
     let mut start = StringStart {
         bytes: Vec::with_capacity(kept),
         length: 0,
         only_zeros_follow: true,
     };
-    string_read(text, from, length, key, &mut |piece| {
+    string_read(text, at, end, &mut |piece| {
         let room = kept.saturating_sub(start.bytes.len()).min(piece.len());
         let (within, after) = piece.split_at_checked(room).unwrap_or((piece, &[]));
         start.bytes.extend_from_slice(within);
@@ -37,25 +61,41 @@ pub fn string_start<T: Searchable + ?Sized>(
 
 fn string_read<T: Searchable + ?Sized>(
     text: &T,
-    from: u64,
-    length: u64,
-    key: &[u8],
+    at: u64,
+    end: u64,
     piece_read: &mut dyn FnMut(&[u8]),
 ) -> Option<()> {
-    let value = dictionary_value(text, from, i64::try_from(length).ok()?, key)?;
-    let end = value
-        .at
-        .saturating_add(u64::try_from(value.left).ok()?)
-        .min(from.saturating_add(length));
-    match text.byte(value.at)? {
+    match text.byte(at)? {
         b'(' => {
-            let close = literal_close(text, value.at, end)?;
-            literal_string(text, value.at.saturating_add(1), close, piece_read);
+            let close = literal_close(text, at, end)?;
+            literal_string(text, at.saturating_add(1), close, piece_read);
             Some(())
         }
-        b'<' => hex_string(text, value.at, end, piece_read),
+        b'<' => hex_string(text, at, end, piece_read),
         _ => None,
     }
+}
+
+pub fn is_a_string_read_alike<T: Searchable + ?Sized>(text: &T, at: u64, end: u64) -> bool {
+    let is_literal = text.byte(at) == Some(b'(');
+    let mut at = at.saturating_add(1);
+    while is_literal && at < end {
+        let step = match text.byte_or_nul(at) {
+            b'\r' => return false,
+            b'\\' => match text.byte_or_nul(at.saturating_add(1)) {
+                b'n' | b'r' | b't' | b'b' | b'f' | b'(' | b')' | b'\\' | b'\n' => 2,
+                b'0'..=b'3' if [2, 3].iter().all(|next| is_an_octal_digit(text, at, *next)) => 4,
+                _ => return false,
+            },
+            _ => 1,
+        };
+        at = at.saturating_add(step);
+    }
+    true
+}
+
+fn is_an_octal_digit<T: Searchable + ?Sized>(text: &T, at: u64, next: u64) -> bool {
+    matches!(text.byte_or_nul(at.saturating_add(next)), b'0'..=b'7')
 }
 
 fn literal_string<T: Searchable + ?Sized>(
@@ -226,6 +266,25 @@ mod tests {
             assert_eq!(start.bytes, b"ab");
             assert_eq!(start.length, if only_zeros_follow { 5_002 } else { 5_003 });
             assert_eq!(start.only_zeros_follow, only_zeros_follow);
+        }
+    }
+
+    #[test]
+    fn a_string_with_an_escape_the_reference_reads_in_its_own_way_is_not_read_alike() {
+        for (string, is_alike) in [
+            ("(ab\\n\\(\\101\\\n(c))", true),
+            ("<4142>", true),
+            ("(\\7|a)", false),
+            ("(\\41|)", false),
+            ("(\\401)", false),
+            ("(\\8)", false),
+            ("(\\q)", false),
+            ("(\\\r)", false),
+            ("(a\rb)", false),
+        ] {
+            let text = string.as_bytes();
+            let end = u64::try_from(text.len()).unwrap();
+            assert_eq!(is_a_string_read_alike(text, 0, end), is_alike, "{string}");
         }
     }
 

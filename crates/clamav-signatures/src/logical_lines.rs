@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use debar_image::{
-    ByteSet, ContentSubsignature, ContextTest, Expression, IconGroup, InclusiveRange, Indicator,
-    KindCondition, LogicalConditions, MaskedByte, ObjectKind, Pattern, PatternElement, Placement,
-    Subsignature,
+    ByteBeside, ByteSet, ContentSubsignature, ContextTest, Expression, IconGroup, InclusiveRange,
+    Indicator, KindCondition, LogicalConditions, MaskedByte, ObjectKind, Pattern, PatternElement,
+    Placement, Subsignature,
 };
 
 use crate::FUNCTIONALITY_LEVEL;
@@ -857,6 +857,10 @@ fn case_folded(pattern: Pattern) -> Pattern {
                 width,
                 excluded: folded_strings(excluded),
             },
+            PatternElement::ByteBeside(beside) => PatternElement::ByteBeside(ByteBeside {
+                byte: folded_byte(beside.byte),
+                ..beside
+            }),
             other => other,
         })
         .collect();

@@ -1,10 +1,11 @@
 use regex_automata::hybrid;
 use regex_automata::nfa::thompson;
-use regex_automata::util::syntax;
 use regex_automata::{MatchKind, util::syntax::parse_with};
 use regex_syntax::hir::{Class, Hir, HirKind};
 
-use crate::expression_automata::{AutomatonMalformed, lazily_built, lazily_compiled};
+use crate::expression_automata::{
+    AutomatonMalformed, as_written_in_the_image, lazily_built, lazily_compiled,
+};
 use crate::required_text::only_letter_of;
 
 const MOST_TEXTS_TOLD_APART: usize = 16;
@@ -29,7 +30,7 @@ pub struct ExpressionTexts {
 }
 
 pub fn texts_of(expression: &str) -> Result<ExpressionTexts, AutomatonMalformed> {
-    let syntax = syntax::Config::new().unicode(false).utf8(false);
+    let syntax = as_written_in_the_image();
     let expression = parse_with(expression, &syntax).map_err(|_| AutomatonMalformed)?;
     let parts = parts_of(expression);
     Ok(ExpressionTexts {

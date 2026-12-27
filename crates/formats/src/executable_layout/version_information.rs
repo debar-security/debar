@@ -1,3 +1,4 @@
+mod block_runs;
 pub(crate) mod resource_pages;
 mod version_blocks;
 
@@ -72,7 +73,7 @@ pub fn string_keys(
             Ok(Visited::Settled)
         },
     );
-    let string_keys = blocks.string_keys;
+    let string_keys = blocks.into_keys();
     room.left_some_out |= left_some_out(walked)?;
     Ok(string_keys)
 }

@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use debar_matching::{ProgramResourceWork, WorkMeter};
+use debar_matching::{ResourceWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::version_information::AddressMap;
@@ -29,8 +29,9 @@ impl<'o> ResourcePages<'o> {
         self.object.length()
     }
 
-    pub fn charge(&self, walked: ProgramResourceWork) -> Result<(), InputError> {
-        self.work.charge_program_resources_within_the_budget(walked)
+    pub fn charge(&self, walked: ResourceWork) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Resource(walked))
     }
 
     pub fn bytes(&mut self, at: u64, length: u64) -> Result<Option<Vec<u8>>, InputError> {
@@ -62,7 +63,7 @@ impl<'o> ResourcePages<'o> {
         addresses: &dyn AddressMap,
         address: u32,
     ) -> Result<Option<u64>, InputError> {
-        self.charge(ProgramResourceWork::AddressLookedUp)?;
+        self.charge(ResourceWork::AddressLookedUp)?;
         Ok(addresses.file_offset(address).map(u64::from))
     }
 
@@ -76,7 +77,7 @@ impl<'o> ResourcePages<'o> {
         if !self.holds(at, length) {
             return Ok(false);
         }
-        self.charge(ProgramResourceWork::Read { bytes: length })?;
+        self.charge(ResourceWork::Read { bytes: length })?;
         let mut position = at;
         while !unfilled.is_empty() {
             let page_start = position
@@ -106,11 +107,11 @@ impl<'o> ResourcePages<'o> {
             .pages
             .iter()
             .rposition(|(start, _)| *start == page_start);
-        self.charge(ProgramResourceWork::PagesLookedAt {
+        self.charge(ResourceWork::PagesLookedAt {
             pages: self.pages.len().saturating_sub(kept.unwrap_or(0)),
         })?;
         if kept.is_none() {
-            self.charge(ProgramResourceWork::ReadPastThePagesKept)?;
+            self.charge(ResourceWork::ReadPastThePagesKept)?;
             if !self.reads_a_page(page_start)? {
                 return Ok(None);
             }

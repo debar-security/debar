@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
+mod address_ending;
 mod awake_programs;
 mod backtracking_search;
 mod byte_values;
 mod certificate_rules;
+mod chained_parts;
 mod compiled_text_search;
 mod container_entries;
 mod digests;
+mod ends_in_reach;
 mod executable_icons;
 mod executable_layout;
 mod expression_search;
@@ -15,6 +18,7 @@ mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
 mod held_lists;
+mod kept_for_links;
 mod kept_in_order;
 mod link_addresses;
 mod link_check;
@@ -95,8 +99,8 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
-    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork, PageStep, PictureCounts, ProgramResourceWork,
-    RarFilter, RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
-    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter, WorkSetAside,
+    ByteWork, CertificateWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
+    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork, PageStep, PictureCounts, RarFilter,
+    ResourceWork, RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
+    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnpackingStep, UnpackingSteps, WorkMeter, WorkSetAside,
 };

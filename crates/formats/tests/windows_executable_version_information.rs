@@ -749,7 +749,7 @@ fn a_resource_listed_many_times_has_its_keys_kept_once() -> Outcome {
     let many = work_spent_with_aliases(aliases)?;
 
     assert!(
-        many.saturating_sub(once) <= u64::from(aliases).saturating_mul(20),
+        many.saturating_sub(once) <= u64::from(aliases).saturating_mul(once) / 50,
         "{many} units of work with {aliases} aliases, {once} with none"
     );
     Ok(())
@@ -1022,7 +1022,14 @@ fn resources_met_out_of_order_across_pages_are_read_whole_without_reading_the_fi
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shared {
+    Strings,
+    Tables,
+}
+
 fn resources_inside_one_another(
+    kind: Shared,
     shared: &[u8],
     resources: usize,
     listed: usize,
@@ -1032,6 +1039,10 @@ fn resources_inside_one_another(
     let opening = headers.saturating_add(16 + 4);
     let shared_at = opening.saturating_mul(resources).saturating_add(headers);
     let end = shared_at.saturating_add(shared.len());
+    let table_end = match kind {
+        Shared::Strings => end,
+        Shared::Tables => shared_at,
+    };
     let mut nested = vec![0u8; end];
     put(&mut nested, shared_at, shared)?;
     let mut pointed_at = Vec::new();
@@ -1045,7 +1056,7 @@ fn resources_inside_one_another(
         for (block_at, length) in [
             (0, left),
             (0x5c, left.saturating_sub(0x5c)),
-            (0x5c + 0x24, left.saturating_sub(0x5c + 0x24)),
+            (0x5c + 0x24, table_end.saturating_sub(at + 0x5c + 0x24)),
             (headers, opening),
         ] {
             let length = u16::try_from(length)?;
@@ -1081,10 +1092,10 @@ fn resources_inside_one_another(
 }
 
 #[test]
-fn strings_shared_by_resources_inside_one_another_are_paid_for_each_time_they_are_stepped_over()
--> Outcome {
-    const RESOURCES: usize = 40;
-    const STRINGS: usize = 1000;
+fn what_resources_inside_one_another_share_is_followed_once_in_work_linear_in_the_file() -> Outcome
+{
+    const RESOURCES: usize = 150;
+    const MOST_UNITS_FOR_A_RESOURCE: usize = 350;
     let with_a_key = string("K", "value")?;
     let mut without_a_key = vec![b'K'; with_a_key.len()];
     put(
@@ -1092,21 +1103,31 @@ fn strings_shared_by_resources_inside_one_another_are_paid_for_each_time_they_ar
         0,
         &u16::try_from(with_a_key.len())?.to_le_bytes(),
     )?;
-    for (shared, keys_in_it) in [(with_a_key, STRINGS), (without_a_key, 0)] {
-        let shared = shared.repeat(STRINGS);
-        let once = resources_inside_one_another(&shared, RESOURCES, 1)?;
-        let each = resources_inside_one_another(&shared, RESOURCES, RESOURCES)?;
+    let mut empty_table = vec![0; 28];
+    put(&mut empty_table, 0, &28u16.to_le_bytes())?;
+    for (name, kind, shared, keys_in_each) in [
+        ("strings with keys", Shared::Strings, with_a_key, 1),
+        ("strings without a key", Shared::Strings, without_a_key, 0),
+        ("empty tables", Shared::Tables, empty_table, 0),
+    ] {
+        let repeated = 30_000 / shared.len();
+        let shared = shared.repeat(repeated);
+        let once = resources_inside_one_another(kind, &shared, RESOURCES, 1)?;
+        let each = resources_inside_one_another(kind, &shared, RESOURCES, RESOURCES)?;
 
         let (keys, _, units_of_one) = read_counting(&once)?;
-        assert_eq!(keys.len(), keys_in_it.saturating_add(RESOURCES));
+        assert_eq!(keys.len(), repeated * keys_in_each + RESOURCES, "{name}");
         let (keys, _, units_of_each) = read_counting(&each)?;
-        assert_eq!(keys.len(), keys_in_it.saturating_add(RESOURCES));
-
-        let steps_again = u64::try_from(STRINGS.saturating_mul(RESOURCES.saturating_sub(1)))?;
-        let paid = units_of_each.saturating_sub(units_of_one);
+        assert_eq!(keys.len(), repeated * keys_in_each + RESOURCES, "{name}");
         assert!(
-            (steps_again.saturating_mul(4)..=steps_again.saturating_mul(8)).contains(&paid),
-            "{paid} units for {steps_again} strings stepped over again"
+            units_of_each.saturating_sub(units_of_one)
+                <= u64::try_from(RESOURCES * MOST_UNITS_FOR_A_RESOURCE)?,
+            "{name}: {units_of_one} units for one resource, {units_of_each} for {RESOURCES}"
+        );
+        assert!(
+            units_of_each <= u64::try_from(each.len() * 2)?,
+            "{name}: {units_of_each} units for {} bytes",
+            each.len()
         );
     }
     Ok(())
@@ -1122,7 +1143,9 @@ fn a_read_from_a_page_kept_long_ago_costs_more_than_one_from_the_page_last_read(
             let resources = (0..READS)
                 .map(|read| {
                     let page = read.checked_rem(pages).unwrap_or(0);
-                    let at = first_page.saturating_add(page.saturating_mul(PAGE));
+                    let at = first_page
+                        .saturating_add(page.saturating_mul(PAGE))
+                        .saturating_add(read.saturating_mul(2));
                     Ok((u32::try_from(at)?, 0x100))
                 })
                 .collect::<Outcome<Vec<(u32, u32)>>>()?;
