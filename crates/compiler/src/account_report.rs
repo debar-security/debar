@@ -403,6 +403,7 @@ fn file_report(file: &FileAccount) -> Value {
                 outcome,
                 LineOutcome::OutsideFunctionalityLevel
                     | LineOutcome::Ignored
+                    | LineOutcome::NeverReports
                     | LineOutcome::NotYetCompiled
             )
         })

@@ -504,6 +504,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::Expansion { .. }
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
+        | Fact::MarksOf(_)
+        | Fact::CursorHeaderOfAnotherSize
+        | Fact::UnpackingReadsPastTheFile
         | Fact::BrokenStructure { .. }
         | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
@@ -521,7 +524,7 @@ mod tests {
     use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
 
     const NAMED: &str = "- **Named**: ";
-    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
+    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 18] = [
         ObjectKind::Untyped,
         ObjectKind::BinaryData,
         ObjectKind::Unreadable,
@@ -532,7 +535,6 @@ mod tests {
         ObjectKind::Png,
         ObjectKind::Jpeg,
         ObjectKind::Tiff,
-        ObjectKind::Riff,
         ObjectKind::JavaClass,
         ObjectKind::ScannerMetadata,
         ObjectKind::PostScript,

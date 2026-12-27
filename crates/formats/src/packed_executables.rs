@@ -10,12 +10,15 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind, ProgramKind};
 
 use crate::accounts::AccountsForItself;
-use crate::context::{ModuleContext, PartOutcome, Unpacker, UnpackersSwitchedOn};
+use crate::context::{
+    InfectorsLookedFor, ModuleContext, PartOutcome, Unpacker, UnpackersSwitchedOn,
+};
 use crate::executable_layout::{
     ExecutableImports, ImportsWanted, PackingLayout, executable_imports, hook_point_facts,
     narrow_packing_layout, wide_packing_layout,
 };
-use crate::facts::LeftByASwitch;
+use crate::facts::{Fact, LeftByASwitch};
+use crate::file_infectors::infectors_marking;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
 use crate::mew_packed_executables::{MewAttempt, mew_attempt};
@@ -61,7 +64,7 @@ impl FormatModule for PackedExecutables {
         Ok(Box::new(UnpackedChild {
             object,
             executable: None,
-            step: Step::BeforeUnpacking,
+            step: Step::BeforeAnything,
             left: Vec::new(),
         }))
     }
@@ -76,8 +79,9 @@ struct UnpackedChild<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    BeforeUnpacking,
+    BeforeAnything,
     BeforeItsImports,
+    LookingForInfectors,
     Unpacking,
     Unpacked,
 }
@@ -109,6 +113,21 @@ impl<'o> UnpackedChild<'o> {
             executable: Rc::clone(self.executable.as_ref()?),
         })
     }
+
+    fn infectors(
+        &self,
+        looked_for: InfectorsLookedFor,
+    ) -> Result<Vec<ModuleOutput<'o>>, ModuleError> {
+        let Some(executable) = &self.executable else {
+            return Ok(Vec::new());
+        };
+        let found = infectors_marking(&self.object, executable, looked_for)?;
+        Ok(found
+            .into_iter()
+            .rev()
+            .map(|infector| ModuleOutput::Fact(Fact::MarksOf(infector)))
+            .collect())
+    }
 }
 
 impl<'o> PartSource<'o> for UnpackedChild<'o> {
@@ -116,13 +135,16 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        if self.step == Step::BeforeUnpacking {
+        let infectors = context.content_switches().infectors;
+        if self.step == Step::BeforeAnything {
             self.step = Step::BeforeItsImports;
-            if context.gives_its_hook_points() {
-                self.executable = hook_point_facts(&self.object)?.map(Rc::new);
-                if let Some(reached) = self.hook_point(ProgramKind::EveryExecutable) {
-                    return Ok(Some(reached));
-                }
+            if context.gives_its_hook_points() || infectors.any_is_looked_for() {
+                self.executable = hook_point_facts(&self.object, &self.object.work())?.map(Rc::new);
+            }
+            if context.gives_its_hook_points()
+                && let Some(reached) = self.hook_point(ProgramKind::EveryExecutable)
+            {
+                return Ok(Some(reached));
             }
         }
         if self.step == Step::BeforeItsImports {
@@ -130,12 +152,16 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
                 self.step = Step::Unpacked;
                 return Ok(None);
             }
-            self.step = Step::Unpacking;
+            self.step = Step::LookingForInfectors;
             if let Some(imports) = imports_digested(&self.object, context)? {
                 return Ok(Some(imports));
             }
         }
-        if self.step == Step::Unpacking {
+        if self.step == Step::LookingForInfectors {
+            self.step = Step::Unpacking;
+            self.left = self.infectors(infectors)?;
+        }
+        if self.step == Step::Unpacking && self.left.is_empty() {
             self.step = Step::Unpacked;
             let unpacked = outputs_in_the_reference_order(&self.object, context)?;
             self.left = unpacked.outputs;
