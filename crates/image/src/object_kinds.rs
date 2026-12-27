@@ -160,6 +160,7 @@ pub struct TypingRules {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextNormalisation {
     pub normalised_in_pieces_of: u32,
+    pub of_texts_found_to_be_pages: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +191,7 @@ struct KindsHeader {
     wide_text_becomes: U16,
     most_found_at_offsets: U32,
     text_normalised_in_pieces_of: U32,
+    texts_found_to_be_pages_normalised: U32,
     kind_count: U32,
     group_count: U32,
     retype_count: U32,
@@ -385,6 +387,9 @@ pub fn build(
         text_normalised_in_pieces_of: U32::new(
             text.map_or(NOT_NORMALISED, |text| text.normalised_in_pieces_of),
         ),
+        texts_found_to_be_pages_normalised: U32::new(u32::from(
+            text.is_some_and(|text| text.of_texts_found_to_be_pages),
+        )),
         kind_count: U32::new(count(entries.len())?),
         group_count: U32::new(count(groups.len())?),
         retype_count: U32::new(count(retypes.len())?),
@@ -539,6 +544,8 @@ impl<'m> ObjectKinds<'m> {
                 NOT_NORMALISED => None,
                 normalised_in_pieces_of => Some(TextNormalisation {
                     normalised_in_pieces_of,
+                    of_texts_found_to_be_pages: header.texts_found_to_be_pages_normalised.get()
+                        != 0,
                 }),
             },
             entries,

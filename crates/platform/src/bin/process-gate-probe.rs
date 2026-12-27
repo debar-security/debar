@@ -111,6 +111,9 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Ok(ExitCode::SUCCESS)
         }
         ["start-a-child-and-wait"] => start_a_child_and_wait(),
+        ["image-opened-again-while-confined", folder] => {
+            image_opened_again_while_confined(Path::new(folder))
+        }
         ["wait-forever"] => loop {
             std::thread::sleep(Duration::from_secs(60));
         },
@@ -602,6 +605,29 @@ fn confined_as_a_scanner_after_a_compile(directory: &Path) -> Result<ExitCode, P
         Err(_) => "scanner: failed",
     });
     report(&format!("in force {:?}", confinement_in_force()));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn image_opened_again_while_confined(folder: &Path) -> Result<ExitCode, ProbeError> {
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let image_place =
+        MappingPlace::hold(&folder.join("image")).map_err(setup("hold the image's place"))?;
+    let open = || match image_in_use(&image_place) {
+        Ok(_) => "used".to_owned(),
+        Err(ProbeError::Setup { cause, .. }) => format!("refused: {cause}"),
+        Err(ProbeError::NotUnderstood) => "not understood".to_owned(),
+    };
+    report(&format!("image: {}", open()));
+    confine_this_scanner(&ScannerReach {
+        image_place: &image_place,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: true,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("image: {}", open()));
     Ok(ExitCode::SUCCESS)
 }
 

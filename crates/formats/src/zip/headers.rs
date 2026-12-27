@@ -13,7 +13,7 @@ const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
 pub const CENTRAL_HEADER_LENGTH: u64 = 46;
 const LONGEST_NAME_TESTED: u64 = 255;
-const ENCRYPTED: u16 = 0x0001;
+pub const ENCRYPTED: u16 = 0x0001;
 const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
 const FLAGS_OF_NO_MEANING: u16 = 0xd780;
@@ -226,6 +226,7 @@ pub fn local_record_at(
         real_size: local_sizes.real,
         encrypted: flags & ENCRYPTED != 0,
         position,
+        stated_check: Some(fields.u32_at(14)),
     };
     let rejected = |entry, because| Ok(LocalParse::Rejected { entry, because });
     if flags & MASKED_HEADER != 0 {
@@ -438,6 +439,7 @@ pub fn central_record_at(
         real_size: sizes.real,
         encrypted: fields.u16_at(8) & ENCRYPTED != 0,
         position,
+        stated_check: Some(fields.u32_at(16)),
     };
     let after_name = name_at.saturating_add(name_length);
     if length <= after_name.saturating_add(extra_length) {
