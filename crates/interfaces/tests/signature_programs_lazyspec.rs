@@ -4442,51 +4442,7 @@ fn a_name_left_by_a_program_that_failed_at_a_hook_point_is_reported_when_the_nex
         body
     };
     let file = elf_holding(&[AFTER_HOOK_MARK]);
-    let strong_then_none = (FAILING_NAME, silent(), FAILING_NAME);
-    let strong_ends_the_scan = (FAILING_NAME, naming(AFTER_HOOK_NAME), FAILING_NAME);
-    let unwanted_is_held_back = (
-        UNWANTED_AT_A_HOOK_POINT,
-        naming(AFTER_HOOK_NAME),
-        AFTER_HOOK_NAME,
-    );
-    for (triggered, (left, after_it, reported)) in [true, false].into_iter().flat_map(|triggered| {
-        [
-            strong_then_none.clone(),
-            strong_ends_the_scan.clone(),
-            unwanted_is_held_back.clone(),
-        ]
-        .map(|case| (triggered, case))
-    }) {
-        let mut builder = builder_with_kinds();
-        builder.set_program_rules(rules_of_a_hook_after_an_object());
-        for (identifier, proven_inert, body) in [
-            ("fails.cbc", false, Some(naming_then_dividing_by_zero(left))),
-            ("inert.cbc", true, None),
-            ("after.cbc", false, Some(after_it)),
-        ] {
-            let id = builder
-                .add_signature_program(SignatureProgram {
-                    triggered,
-                    proven_inert,
-                    body,
-                    ..program(identifier, ProgramKind::ElfUnpacker)
-                })
-                .unwrap();
-            if triggered {
-                add_trigger(
-                    &mut builder,
-                    LogicalOutcome::HookTriggered(id),
-                    AFTER_HOOK_MARK,
-                );
-            }
-        }
-        let image = builder.finish().unwrap();
-        assert_eq!(
-            names_reported(&Scanned::of(&Image::open(&image).unwrap(), &file)),
-            json!([reported]),
-            "{requirement}: {left} left before one proven to do nothing, triggered {triggered}"
-        );
-    }
+    a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement, &file);
     let aborting = || {
         let mut body = naming_then_dividing_by_zero(OTHER_FAILING_NAME);
         body.functions[0].instructions[1] = I::Abort;
@@ -4540,6 +4496,54 @@ fn a_name_left_by_a_program_that_failed_at_a_hook_point_is_reported_when_the_nex
         );
     }
     a_name_left_counts_with_the_state_of_the_runs_after_it(requirement);
+}
+
+fn a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement: &str, file: &[u8]) {
+    let strong_then_none = (FAILING_NAME, silent(), FAILING_NAME);
+    let strong_ends_the_scan = (FAILING_NAME, naming(AFTER_HOOK_NAME), FAILING_NAME);
+    let unwanted_is_held_back = (
+        UNWANTED_AT_A_HOOK_POINT,
+        naming(AFTER_HOOK_NAME),
+        AFTER_HOOK_NAME,
+    );
+    for (triggered, (left, after_it, reported)) in [true, false].into_iter().flat_map(|triggered| {
+        [
+            strong_then_none.clone(),
+            strong_ends_the_scan.clone(),
+            unwanted_is_held_back.clone(),
+        ]
+        .map(|case| (triggered, case))
+    }) {
+        let mut builder = builder_with_kinds();
+        builder.set_program_rules(rules_of_a_hook_after_an_object());
+        for (identifier, proven_inert, body) in [
+            ("fails.cbc", false, Some(naming_then_dividing_by_zero(left))),
+            ("inert.cbc", true, None),
+            ("after.cbc", false, Some(after_it)),
+        ] {
+            let id = builder
+                .add_signature_program(SignatureProgram {
+                    triggered,
+                    proven_inert,
+                    body,
+                    ..program(identifier, ProgramKind::ElfUnpacker)
+                })
+                .unwrap();
+            if triggered {
+                add_trigger(
+                    &mut builder,
+                    LogicalOutcome::HookTriggered(id),
+                    AFTER_HOOK_MARK,
+                );
+            }
+        }
+        let image = builder.finish().unwrap();
+        assert_eq!(
+            names_reported(&Scanned::of(&Image::open(&image).unwrap(), file)),
+            json!([reported]),
+            "{requirement}: {left} left before one proven to do nothing, triggered {triggered}"
+        );
+    }
 }
 
 fn a_name_left_counts_with_the_state_of_the_runs_after_it(requirement: &str) {

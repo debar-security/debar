@@ -2285,7 +2285,7 @@ impl ChosenBytes {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
+        usize::try_from(self.0.checked_rem(u64::try_from(bound).unwrap()).unwrap()).unwrap()
     }
 
     fn of(&mut self, alphabet: &[u8], length: usize) -> Vec<u8> {
@@ -2548,10 +2548,8 @@ fn moving_and_comparing_bytes_of_a_buffer_costs_more_than_bytes_of_the_globals()
         })
     };
     assert_eq!(filling(buffer) - filling(globals), once_a_buffer);
-    for work in [
-        &copying as &dyn Fn(Operand, Operand) -> u64,
-        &comparing as &dyn Fn(Operand, Operand) -> u64,
-    ] {
+    let works: [&dyn Fn(Operand, Operand) -> u64; 2] = [&copying, &comparing];
+    for work in works {
         let of_the_globals = work(globals, globals);
         assert_eq!(work(buffer, globals) - of_the_globals, once_a_buffer);
         assert_eq!(work(globals, buffer) - of_the_globals, once_a_buffer);

@@ -185,7 +185,11 @@ impl<'n> NeedleSearch<'n> {
     }
 
     fn pair_with_its_rarest_byte(&self) -> PairFinder<'n> {
-        let commonness_at = |at: usize| self.needle.get(at).map_or(u8::MAX, commonness);
+        let commonness_at = |at: usize| {
+            self.needle
+                .get(at)
+                .map_or(u8::MAX, |byte| commonness(*byte))
+        };
         let before = self.rarest_at.checked_sub(1);
         let at = before
             .filter(|before| {
@@ -220,8 +224,8 @@ fn rarest_byte(needle: &[u8]) -> (usize, u8) {
         .take(BYTES_THE_RAREST_IS_CHOSEN_FROM)
         .enumerate()
     {
-        if commonness(byte) < least {
-            least = commonness(byte);
+        if commonness(*byte) < least {
+            least = commonness(*byte);
             rarest = (at, *byte);
         }
     }
@@ -229,8 +233,8 @@ fn rarest_byte(needle: &[u8]) -> (usize, u8) {
 }
 
 #[inline]
-fn commonness(byte: &u8) -> u8 {
-    COMMONNESS.get(usize::from(*byte)).copied().unwrap_or(0)
+fn commonness(byte: u8) -> u8 {
+    COMMONNESS.get(usize::from(byte)).copied().unwrap_or(0)
 }
 
 const COMMONNESS: [u8; 256] = commonness_of_every_byte();

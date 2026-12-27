@@ -633,7 +633,7 @@ impl<'b> Memory<'b> {
         let order = self.compared_by_pieces(
             (left, &mut left_bytes),
             (right, &mut right_bytes),
-            Pieces::of(length),
+            &Pieces::of(length),
         );
         (self.moved, self.compared) = (left_bytes, right_bytes);
         order
@@ -643,7 +643,7 @@ impl<'b> Memory<'b> {
         &self,
         (left, left_bytes): (Pointer, &mut Vec<u8>),
         (right, right_bytes): (Pointer, &mut Vec<u8>),
-        pieces: Pieces,
+        pieces: &Pieces,
     ) -> Result<Ordering, RunStop> {
         for (at, piece) in pieces.forwards() {
             let held_left = room_in(left_bytes, piece)?;
