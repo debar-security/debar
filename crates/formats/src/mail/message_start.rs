@@ -110,6 +110,9 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
                 MessageStart::Nowhere
             });
         }
+        if is_the_first && !first_line_may_be_a_headers(line) {
+            return Ok(MessageStart::Nowhere);
+        }
         match header.read(line) {
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
@@ -643,6 +646,15 @@ mod tests {
             opened_from(b"MZ\x90\0: x\nContent-Type: multipart/x\n\n"),
             None
         );
+    }
+
+    #[test]
+    fn a_first_line_that_is_no_field_opens_nothing_however_long_it_is() {
+        for length in [4, 1023, 1024, 1025, 5000] {
+            let words: String = "word ".chars().cycle().take(length).collect();
+            let text = format!("{words}\nContent-Transfer-Encoding: base64\n\nQUJD\n");
+            assert_eq!(opened_from(text.as_bytes()), None, "{length}");
+        }
     }
 
     #[test]

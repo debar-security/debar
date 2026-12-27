@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::VecDeque;
+use std::iter;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -822,10 +823,7 @@ impl<'o> GenerousReader<'o> {
         let blank = line.text.trim_ascii().is_empty();
         let is_right_below = after == After::LinesRightBelowAnUndeclaredDelimiter;
         let is_below_a_delimiter = is_right_below || after == After::AnUndeclaredDelimiter;
-        let is_in_a_stated_section = is_below_a_delimiter
-            && self.sections.how_many_are_open() > 0
-            && (!self.a_decoding_around_answers_for_it()
-                || self.is_below_the_dashes_of_a_boundary());
+        let is_in_a_stated_section = is_below_a_delimiter && self.sections.how_many_are_open() > 0;
         if after != After::Text
             && is_a_content_header(&line.text)
             && (is_in_a_stated_section || self.is_mail == IsMail::Shown)
@@ -1180,13 +1178,6 @@ impl<'o> GenerousReader<'o> {
             .map_or_default(|around| around.encodings_from_here_out)
     }
 
-    fn a_decoding_around_answers_for_it(&self) -> bool {
-        self.around
-            .iter()
-            .find(|around| around.content.encodings.quoted_printable)
-            .is_some_and(|around| self.written.shows_an_escape_from(around.content.from))
-    }
-
     fn is_decoded_around(&self) -> bool {
         self.encodings_around().quoted_printable
     }
@@ -1508,15 +1499,17 @@ impl<'o> GenerousReader<'o> {
         found: ContentLeft,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        let is_a_message =
+        let is_only_said_to_be_a_message =
             part.holds == Holds::AMessage && !self.is_opened_as_mail(&found, context)?;
-        let found = ContentLeft {
-            is_a_message,
+        let as_a_message = is_only_said_to_be_a_message.then_some(ContentLeft {
+            is_a_message: true,
             ..found
-        };
-        self.account_for(found, None, context)?;
-        if part.irregular.goes_on_after_padding() {
-            self.account_for_what_goes_on_after_padding(found, context)?;
+        });
+        for read in iter::once(found).chain(as_a_message) {
+            self.account_for(read, None, context)?;
+            if part.irregular.goes_on_after_padding() {
+                self.account_for_what_goes_on_after_padding(read, context)?;
+            }
         }
         Ok(())
     }

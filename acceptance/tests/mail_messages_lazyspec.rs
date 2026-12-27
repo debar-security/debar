@@ -6,7 +6,10 @@
 )]
 
 use base64ct::{Base64, Encoding as _};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -21,6 +24,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL
@@ -827,6 +831,12 @@ fn what_a_header_states_to_be_an_attached_message_is_read_as_one_whatever_it_beg
         let attached = format!("{begins}{PART_IN_BASE64}");
         for (encoding, body) in [
             ("base64", Base64::encode_string(attached.as_bytes()) + "\n"),
+            (
+                "base64",
+                [begins, PART_IN_BASE64]
+                    .map(|padded| Base64::encode_string(padded.as_bytes()) + "\n")
+                    .concat(),
+            ),
             ("quoted-printable", attached.replace('=', "=3D")),
             (
                 "quoted-printable",
@@ -856,6 +866,36 @@ fn what_a_header_states_to_be_an_attached_message_is_read_as_one_whatever_it_beg
 }
 
 #[test]
+fn a_file_a_header_states_to_be_an_attached_message_is_still_opened_as_the_file_it_is() {
+    const REQUIREMENT: &str =
+        "Outside Mail Only Encoded Content And Parts That Are Found Are Opened";
+    let (directory, compiled) = databases("mail-attached-file-stated-to-be-a-message");
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(DECODED_PART).unwrap();
+    let body = Base64::encode_string(&encoder.finish().unwrap());
+    let part = format!("Content-Transfer-Encoding: base64\n\n{body}\n");
+    for message in [
+        format!("X-Odd: 1\nContent-Type: message/rfc822\n{part}"),
+        format!(
+            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\nContent-Type: message/rfc822\n{part}\n--abcd--\n"
+        ),
+        format!(
+            "X-Odd: 1\nContent-Type: multipart/digest; boundary=abcd\n\n\
+--abcd\n{part}\n--abcd--\n"
+        ),
+    ] {
+        let found = objects(&directory, &compiled.image, message.as_bytes());
+        assert!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(DECODED_PART)),
+            "{REQUIREMENT}: {message:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
 fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
     let (directory, compiled) = databases("mail-in-extra-content");
     let inner = format!("X-Mailer: words\n{PART_IN_BASE64}");
@@ -871,9 +911,10 @@ fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
         .iter()
         .filter(|object| object["sha256"] == sha256(DECODED_PART))
         .collect();
-    assert_eq!(parts.len(), 1, "opened once");
-    assert_eq!(parts[0]["depth"], 2);
-    assert_eq!(distinct(parts[0]), ["Test.InPart.UNOFFICIAL"]);
+    assert!(parts.iter().any(|part| part["depth"] == 2), "{found:?}");
+    for part in parts {
+        assert_eq!(distinct(part), ["Test.InPart.UNOFFICIAL"]);
+    }
 }
 
 #[test]

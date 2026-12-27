@@ -2743,6 +2743,11 @@ fn parts_that_may_stand_above() -> Vec<String> {
             "{in_quoted_printable}\nwords\n\nSubject: old\n\
 Content-Type: multipart/mixed; boundary=\"qq\"\n\nold words\n"
         ),
+        format!(
+            "{in_quoted_printable}\nwo=72ds\n\nSubject: old\n\
+Content-Type: multipart/mixed; boundary=\"qq\"\n\n--qq--\n"
+        ),
+        "Content-Type: multipart/alternative; boundary=\"zz\"\n\n--zz--\n".to_owned(),
     ]
     .map(|part| format!("{DASHES}{part}"))
     .to_vec()
@@ -2809,9 +2814,6 @@ fn an_encoded_part_is_found_in_a_section_that_states_an_encoding_nothing_in_it_i
         &image,
         every_order_of_up_to(2, &parts_that_may_stand_above())
             .iter()
-            .chain(&[
-                "------\nContent-Type: multipart/alternative; boundary=zz\n\n--zz--\n".to_owned(),
-            ])
             .flat_map(|above| {
                 ["quoted-printable", "base64"].map(|stated| {
                     format!(

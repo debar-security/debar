@@ -65,10 +65,6 @@ impl WrittenEncodings {
         Ok(())
     }
 
-    pub fn shows_an_escape_from(&self, start: u64) -> bool {
-        shown_from(self.last_line_showing_an_escape, start)
-    }
-
     pub fn is_written_in(
         &self,
         object: &Object<'_>,
