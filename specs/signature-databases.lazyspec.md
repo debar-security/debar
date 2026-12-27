@@ -67,10 +67,14 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
 - A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
-- The refusal names each such file, what it holds and how many lines are concerned.
+- So does a signature program that uses a call Debar does not answer yet or an operation it does not support yet, that is attached to a place Debar runs no program at yet (a PDF, any file before its kind is known, or the loading of the databases), or whose trigger Debar does not match yet, in a file of its own or in an unsigned container. It does so whether `matching.unsigned-programs` is on or off, since a setting of a scan does not change what an image holds.
+- So does a signature program of a format, or that declares calls or values of the engine, beyond those Debar knows.
+- A signature program outside the functionality level, or proven inert, does not.
+- The refusal names each such file, what it holds, how many lines are concerned and, for a signature program, the calls and places not built yet that it needs.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
 - Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
+- A signature program left out is still named, as a program that does not run, by the scan of a file on which its trigger matches or that holds an object whose scan reaches its hook, unless its trigger is what Debar does not match yet or it is beyond what Debar knows.
 - With it, databases that hold no other signature still fail the compile.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.
 
@@ -172,7 +176,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
 - None of them waits for anything.
-- A program of any other database that waits is named with what it waits for, and the image does not carry its code.
+- A program of any other database that waits is counted in `not_yet_runnable`, and the image does not carry its code. Its entry in `programs` gives `state` `not yet runnable`, `container` the database file, `identifier` the program, and in `awaits` each thing it waits for as a `kind` (`call`, `place`, `operation`, `layout`, `trigger`, `format` or `engine-value`) and a `name`: that of a call Debar knows, and for a call or value beyond those it knows the highest number the program declares and the highest Debar knows.
+- None of the pinned databases' signatures is listed in `signatures_left_out`.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 

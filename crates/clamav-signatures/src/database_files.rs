@@ -37,7 +37,7 @@ use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
 use crate::program_inertness::{self, DatabaseProofSteps};
-use crate::program_lowering::{self, Lowering};
+use crate::program_lowering::{self, Lowering, ProgramNeed};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
 };
@@ -1463,15 +1463,18 @@ impl Loader<'_> {
         };
         let parsed = match read_program(contents, source.member.is_some()).map_err(malformed)? {
             ReadProgram::Skipped(skip) => {
-                let outcome = match skip {
-                    ProgramSkip::FormatLevel | ProgramSkip::FunctionalityLevel => {
-                        LineOutcome::OutsideFunctionalityLevel
+                let (outcome, needs) = match skip {
+                    ProgramSkip::FunctionalityLevel => {
+                        (LineOutcome::OutsideFunctionalityLevel, Vec::new())
                     }
-                    ProgramSkip::InterfaceBeyondEngine | ProgramSkip::GlobalsBeyondEngine => {
-                        LineOutcome::NotLoaded
+                    ProgramSkip::BeyondThisDebar(beyond) => {
+                        let needs = vec![ProgramNeed::BeyondThisDebar(beyond)];
+                        self.account_for_a_program_not_in_the_image(source, &needs);
+                        (LineOutcome::NotYetCompiled, needs)
                     }
                 };
-                self.record_every_line(source, kind, contents, outcome);
+                let lines = lines(contents).map(|_| outcome).collect();
+                self.record_needing(source, Some(kind), lines, needs);
                 return Ok(());
             }
             ReadProgram::Program(parsed) => parsed,
@@ -1482,14 +1485,17 @@ impl Loader<'_> {
             }
             self.startup_program_loaded = true;
         }
-        let outcome = match parsed.trigger {
-            None => {
-                self.add_program(source, &parsed, false)?;
-                LineOutcome::Compiled
-            }
+        let loaded = match parsed.trigger {
+            None => self.add_program(source, &parsed, false)?.1,
             Some(trigger) => self.load_program_trigger(source, &parsed, trigger)?,
         };
-        self.record_every_line(source, kind, contents, outcome);
+        let (outcome, needs) = match loaded {
+            LoadedProgram::Compiled => (LineOutcome::Compiled, Vec::new()),
+            LoadedProgram::Ignored => (LineOutcome::Ignored, Vec::new()),
+            LoadedProgram::Needing(needs) => (LineOutcome::NotYetCompiled, needs),
+        };
+        let lines = lines(contents).map(|_| outcome).collect();
+        self.record_needing(source, Some(kind), lines, needs);
         Ok(())
     }
 
@@ -1498,7 +1504,7 @@ impl Loader<'_> {
         source: &Source<'_>,
         parsed: &ParsedProgram<'_>,
         triggered: bool,
-    ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
+    ) -> Result<(debar_image::SignatureProgramId, LoadedProgram), DatabaseError> {
         let identifier = source.member.unwrap_or(source.file).to_owned();
         let database_steps = self
             .proof_steps
@@ -1527,13 +1533,30 @@ impl Loader<'_> {
                 body,
             })
             .map_err(DatabaseError::Image)?;
+        let loaded = match &readiness {
+            ProgramReadiness::Runnable | ProgramReadiness::Inert => LoadedProgram::Compiled,
+            ProgramReadiness::NotYetRunnable(needs) => LoadedProgram::Needing(needs.clone()),
+        };
         self.account.programs.push(ProgramAccount {
             container: source.file_name(),
             identifier,
-            image_program,
+            image_program: Some(image_program),
             readiness,
         });
-        Ok(image_program)
+        Ok((image_program, loaded))
+    }
+
+    fn account_for_a_program_not_in_the_image(
+        &mut self,
+        source: &Source<'_>,
+        needs: &[ProgramNeed],
+    ) {
+        self.account.programs.push(ProgramAccount {
+            container: source.file_name(),
+            identifier: source.member.unwrap_or(source.file).to_owned(),
+            image_program: None,
+            readiness: ProgramReadiness::NotYetRunnable(needs.to_vec()),
+        });
     }
 
     fn load_program_trigger(
@@ -1541,7 +1564,7 @@ impl Loader<'_> {
         source: &Source<'_>,
         parsed: &ParsedProgram<'_>,
         trigger: &[u8],
-    ) -> Result<LineOutcome, DatabaseError> {
+    ) -> Result<LoadedProgram, DatabaseError> {
         let read =
             logical_lines::read_program_trigger(trigger, &self.ignored).map_err(|reason| {
                 DatabaseError::MalformedProgramTrigger {
@@ -1551,8 +1574,12 @@ impl Loader<'_> {
                 }
             })?;
         let signature = match read {
-            ReadLogicalLine::Ignored => return Ok(LineOutcome::Ignored),
-            ReadLogicalLine::NotYetCompiled { .. } => return Ok(LineOutcome::NotYetCompiled),
+            ReadLogicalLine::Ignored => return Ok(LoadedProgram::Ignored),
+            ReadLogicalLine::NotYetCompiled { .. } => {
+                let needs = vec![ProgramNeed::TriggerForm];
+                self.account_for_a_program_not_in_the_image(source, &needs);
+                return Ok(LoadedProgram::Needing(needs));
+            }
             ReadLogicalLine::Comment
             | ReadLogicalLine::NameNotText(_)
             | ReadLogicalLine::OutsideFunctionalityLevel
@@ -1565,7 +1592,7 @@ impl Loader<'_> {
             }
             ReadLogicalLine::Signature(signature) => signature,
         };
-        let program = self.add_program(source, parsed, true)?;
+        let (program, loaded) = self.add_program(source, parsed, true)?;
         let outcome = if parsed.kind == ProgramKind::Logical {
             LogicalOutcome::RunProgram(program)
         } else {
@@ -1589,7 +1616,7 @@ impl Loader<'_> {
                 conditions: &signature.conditions,
             })
             .map_err(DatabaseError::Image)?;
-        Ok(LineOutcome::Compiled)
+        Ok(loaded)
     }
 
     fn add_pattern(
@@ -1660,14 +1687,31 @@ impl Loader<'_> {
     }
 
     fn record(&mut self, source: &Source<'_>, kind: Option<FileKind>, lines: Vec<LineOutcome>) {
+        self.record_needing(source, kind, lines, Vec::new());
+    }
+
+    fn record_needing(
+        &mut self,
+        source: &Source<'_>,
+        kind: Option<FileKind>,
+        lines: Vec<LineOutcome>,
+        needs: Vec<ProgramNeed>,
+    ) {
         self.account.files.push(FileAccount {
             file: source.file.to_owned(),
             member: source.member.map(str::to_owned),
             kind: kind.map_or(NOT_SIGNATURES, kind_description),
             lines,
             signed: source.signed,
+            needs,
         });
     }
+}
+
+enum LoadedProgram {
+    Compiled,
+    Ignored,
+    Needing(Vec<ProgramNeed>),
 }
 
 fn feature_needed_by(signature: &LogicalLine<'_>) -> Option<EngineFeature> {
