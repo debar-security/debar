@@ -217,3 +217,83 @@ fn string<T: Searchable + ?Sized>(text: &T, entry: Entry, kept: usize) -> Option
     .then(|| string_start_at(text, entry.at, entry.end, kept))
     .flatten()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::settings_every_program_reads;
+
+    const HASHES: &str =
+        "/O (oooooooooooooooooooooooooooooooo) /U (uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu)";
+    const HASHES_AND_KEYS: &str = "/O (oooooooooooooooooooooooooooooooooooooooooooooooo) /OE (pppppppppppppppppppppppppppppppp) /U (uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu) /UE (vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv)";
+
+    #[derive(Debug, Clone, Copy)]
+    enum Accepted {
+        WithoutFilters,
+        WithAFilter,
+        WithTheIdentityAlone,
+        WithWrappedKeys,
+    }
+
+    fn dictionary(accepted: Accepted) -> String {
+        let (settings, hashes) = match accepted {
+            Accepted::WithoutFilters => ("/V 2 /R 3 /Length 128", HASHES),
+            Accepted::WithAFilter => (
+                "/V 4 /R 4 /EncryptMetadata true /CF << /StdCF << /CFM /AESV2 >> >> /StmF /StdCF /StrF /StdCF /EFF /StdCF",
+                HASHES,
+            ),
+            Accepted::WithTheIdentityAlone => ("/V 4 /R 4 /StmF /Identity", HASHES),
+            Accepted::WithWrappedKeys => (
+                "/V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> /StmF /StdCF /StrF /StdCF",
+                HASHES_AND_KEYS,
+            ),
+        };
+        format!("<< /Filter /Standard {settings} /P -4 {hashes} >>")
+    }
+
+    #[test]
+    fn settings_one_thing_makes_uncertain_are_none() {
+        for (accepted, from, to) in [
+            (Accepted::WithoutFilters, "/P -4", "/P 4.5"),
+            (Accepted::WithoutFilters, "/Length 128", "/Length 256"),
+            (Accepted::WithoutFilters, "/Length 128", "/Length 100"),
+            (Accepted::WithoutFilters, "(oo", "(\ro"),
+            (Accepted::WithoutFilters, "(uu", "(\ru"),
+            (
+                Accepted::WithAFilter,
+                "/EncryptMetadata true",
+                "/EncryptMetadata 1",
+            ),
+            (
+                Accepted::WithAFilter,
+                "/EncryptMetadata true",
+                "/EncryptMetadata /false",
+            ),
+            (Accepted::WithAFilter, "/EFF /StdCF", "/EFF 5 0 R"),
+            (Accepted::WithAFilter, "/CFM /AESV2", "/CFM /AESV3"),
+            (
+                Accepted::WithTheIdentityAlone,
+                "/StmF /Identity",
+                "/StmF /StdCF",
+            ),
+            (Accepted::WithTheIdentityAlone, "/V 4", "/V 5"),
+            (Accepted::WithWrappedKeys, "(oo", "(\ro"),
+            (Accepted::WithWrappedKeys, "(pp", "(\rp"),
+            (Accepted::WithWrappedKeys, "(uu", "(\ru"),
+            (Accepted::WithWrappedKeys, "(vv", "(\rv"),
+            (Accepted::WithWrappedKeys, "vv)", "vv\\000)"),
+        ] {
+            let certain = dictionary(accepted);
+            let changed = certain.replacen(from, to, 1);
+            assert_ne!(changed, certain, "{accepted:?}: {from:?}");
+            assert!(
+                settings_every_program_reads(certain.as_bytes(), 0).is_some(),
+                "{accepted:?}"
+            );
+            assert_eq!(
+                settings_every_program_reads(changed.as_bytes(), 0),
+                None,
+                "{accepted:?}: {to:?}"
+            );
+        }
+    }
+}
