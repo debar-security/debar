@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T17:07:09Z",
+ "generatedAt": "2026-12-27T17:08:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -31,15 +31,14 @@
     "data: URIs in tag arguments",
     "Normalised plain text",
     "Normalised scripts",
-    "Page without comments, page without tags"
+    "Page without comments, page without tags",
+    "Web pages in UTF-16 and UTF-32"
    ],
-   "gaps": [
-    "UTF-16 web pages"
-   ],
+   "gaps": [],
    "label": "goal: Detection: text and web pages",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 2,
     "closed14d": 0,
     "active": 2,
     "waiting": 0
@@ -73,25 +72,23 @@
      "url": "https://github.com/debar-security/debar/issues/1187",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
-    }
-   ],
-   "pullRequests": [
-    {
-     "number": 868,
-     "title": "Read web pages in UTF-16 and UTF-32",
-     "url": "https://github.com/debar-security/debar/pull/868",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
+     "pr": {
+      "number": 1208,
+      "title": "Report what is found beside a form a database trusts, and the style images of a text in mail",
+      "url": "https://github.com/debar-security/debar/pull/1208",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
      }
     }
-   ]
+   ],
+   "pullRequests": []
   },
   {
    "id": "detect-mail",
@@ -111,11 +108,11 @@
     "Every part of every message proven to be scanned or named"
    ],
    "label": "goal: Detection: mail",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 1,
     "closed14d": 2,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -126,9 +123,20 @@
      "url": "https://github.com/debar-security/debar/issues/1186",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1208,
+      "title": "Report what is found beside a form a database trusts, and the style images of a text in mail",
+      "url": "https://github.com/debar-security/debar/pull/1208",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 781,
@@ -178,57 +186,15 @@
     "XDP packages"
    ],
    "label": "goal: Detection: office documents",
-   "state": "active",
+   "state": "not-started",
    "counts": {
-    "open": 3,
-    "closed14d": 7,
-    "active": 1,
-    "waiting": 2
+    "open": 0,
+    "closed14d": 9,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1035,
-     "title": "VBA modules the reference reads through the project's compiled stream are not matched",
-     "url": "https://github.com/debar-security/debar/issues/1035",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1036,
-     "title": "The macros of Word 6 and Word 95 documents are not read",
-     "url": "https://github.com/debar-security/debar/issues/1036",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 750,
      "title": "Excel 4 macro sheets in OLE2 workbooks are not listed: signatures on the listing and its images are missed",
@@ -298,22 +264,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1035,
+     "title": "VBA modules the reference reads through the project's compiled stream are not matched",
+     "url": "https://github.com/debar-security/debar/issues/1035",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:22Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1036,
+     "title": "The macros of Word 6 and Word 95 documents are not read",
+     "url": "https://github.com/debar-security/debar/issues/1036",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:22Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1073,
-     "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
-     "url": "https://github.com/debar-security/debar/pull/1073",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pdf",
@@ -350,7 +323,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -435,10 +408,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 7,
-    "closed14d": 19,
-    "active": 5,
-    "waiting": 2
+    "open": 2,
+    "closed14d": 21,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -480,48 +453,6 @@
       "gates": {
        "ci": "pending",
        "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1120,
-     "title": "7z archives packed with PPMd at 7-Zip's highest levels are not unpacked at the default memory.decoder",
-     "url": "https://github.com/debar-security/debar/issues/1120",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1177,
-     "title": "The RAR decoders show the steps of reading a stream, not what it means",
-     "url": "https://github.com/debar-security/debar/issues/1177",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
        "harness": "pending"
       }
      }
@@ -715,46 +646,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1120,
+     "title": "7z archives packed with PPMd at 7-Zip's highest levels are not unpacked at the default memory.decoder",
+     "url": "https://github.com/debar-security/debar/issues/1120",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1177,
+     "title": "The RAR decoders show the steps of reading a stream, not what it means",
+     "url": "https://github.com/debar-security/debar/issues/1177",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1143,
-     "title": "Scan 7z archives packed with PPMd at 7-Zip's highest levels",
-     "url": "https://github.com/debar-security/debar/pull/1143",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1145,
-     "title": "Decode bzip2 blocks marked as randomised wherever bzip2 is read",
-     "url": "https://github.com/debar-security/debar/pull/1145",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1179,
-     "title": "Say in the RAR decoders what a stream means, and decode it faster",
-     "url": "https://github.com/debar-security/debar/pull/1179",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-executables",
@@ -792,7 +706,7 @@
       "title": "Report the marks of old file infectors and misshapen animated cursors",
       "url": "https://github.com/debar-security/debar/pull/1192",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -881,9 +795,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 3,
     "closed14d": 2,
-    "active": 3,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -920,18 +834,6 @@
     }
    ],
    "pullRequests": [
-    {
-     "number": 1190,
-     "title": "Run the program that asks about icons, and refuse or name one Debar cannot run",
-     "url": "https://github.com/debar-security/debar/pull/1190",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1200,
      "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
@@ -974,34 +876,13 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 11,
-    "closed14d": 17,
+    "open": 10,
+    "closed14d": 18,
     "active": 4,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 848,
-     "title": "A web page in big-endian UTF-16 or UTF-32 is not read, and is reported clean",
-     "url": "https://github.com/debar-security/debar/issues/848",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1042,
      "title": "Some database kinds the reference loads are refused",
@@ -1055,7 +936,7 @@
       "title": "Test container signatures on the attachments of a mail message",
       "url": "https://github.com/debar-security/debar/pull/1191",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1195,6 +1076,16 @@
      "pr": null
     },
     {
+     "number": 848,
+     "title": "A web page in big-endian UTF-16 or UTF-32 is not read, and is reported clean",
+     "url": "https://github.com/debar-security/debar/issues/848",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 852,
      "title": "A signature whose large regular expression holds a repeated repeat misses files it matches",
      "url": "https://github.com/debar-security/debar/issues/852",
@@ -1281,7 +1172,7 @@
      "title": "Match macro subsignatures and boundaries inside a body",
      "url": "https://github.com/debar-security/debar/pull/1090",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
@@ -1783,12 +1674,12 @@
    ],
    "gaps": [],
    "label": "goal: Scan time and memory bounded",
-   "state": "active",
+   "state": "not-started",
    "counts": {
-    "open": 10,
-    "closed14d": 22,
-    "active": 2,
-    "waiting": 2
+    "open": 6,
+    "closed14d": 24,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1831,48 +1722,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1171,
-     "title": "walk.one-filesystem does not keep a scan out of a mount that no longer answers",
-     "url": "https://github.com/debar-security/debar/issues/1171",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1175,
-     "title": "Many scan threads pass memory.budget with memory that ended scans keep, and the kernel ends the scan",
-     "url": "https://github.com/debar-security/debar/issues/1175",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1197,
@@ -2113,34 +1962,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
-    }
-   ],
-   "pullRequests": [
-    {
-     "number": 1178,
-     "title": "Keep a walk out of a mount that no longer answers when it stays on one filesystem",
-     "url": "https://github.com/debar-security/debar/pull/1178",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
     },
     {
-     "number": 1188,
-     "title": "Keep debar scan within its memory budget however many threads scan",
-     "url": "https://github.com/debar-security/debar/pull/1188",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
+     "number": 1171,
+     "title": "walk.one-filesystem does not keep a scan out of a mount that no longer answers",
+     "url": "https://github.com/debar-security/debar/issues/1171",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1175,
+     "title": "Many scan threads pass memory.budget with memory that ended scans keep, and the kernel ends the scan",
+     "url": "https://github.com/debar-security/debar/issues/1175",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
-   ]
+   ],
+   "pullRequests": []
   },
   {
    "id": "confinement",
@@ -2417,10 +2261,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "7d5a2aeed0e284656014921d9ceaad794923cffe",
-     "committedAt": "2026-12-27T15:55:13Z",
-     "commitsBehindMain": 0,
-     "mainHead": "7d5a2aeed0e284656014921d9ceaad794923cffe"
+     "sha": "7b160c0a66e02b702b0a0cf450326b2a727a1c0c",
+     "committedAt": "2026-12-27T16:31:17Z",
+     "commitsBehindMain": 1,
+     "mainHead": "0a5f6ce0ee45a3e826c7479764a9b27ee166d37e"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2443,78 +2287,15 @@
    ],
    "gaps": [],
    "label": "goal: Serverless deployment",
-   "state": "active",
+   "state": "done",
    "counts": {
-    "open": 5,
-    "closed14d": 5,
-    "active": 2,
-    "waiting": 3
+    "open": 0,
+    "closed14d": 8,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 694,
-     "title": "One scan at the default settings needs about 4 GB of memory and 4 GB of temporary space, more than most serverless functions have",
-     "url": "https://github.com/debar-security/debar/issues/694",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 709,
-     "title": "Nesting multiplies the type finds and walk state each level holds in one scan's peak",
-     "url": "https://github.com/debar-security/debar/issues/709",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 725,
-     "title": "Fit 1 and 2 GiB serverless functions at the defaults by letting memory.picture take what memory.budget leaves",
-     "url": "https://github.com/debar-security/debar/issues/725",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 163,
      "title": "Run one scan per invocation on serverless platforms, fast from a cold start and isolated from every other scan",
@@ -2536,11 +2317,41 @@
      "pr": null
     },
     {
+     "number": 694,
+     "title": "One scan at the default settings needs about 4 GB of memory and 4 GB of temporary space, more than most serverless functions have",
+     "url": "https://github.com/debar-security/debar/issues/694",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:21Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 709,
+     "title": "Nesting multiplies the type finds and walk state each level holds in one scan's peak",
+     "url": "https://github.com/debar-security/debar/issues/709",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:22Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 717,
      "title": "Let auto fit spill space and the memory budget to what the environment has",
      "url": "https://github.com/debar-security/debar/issues/717",
      "state": "closed",
      "closedAt": "2026-12-22T01:46:04Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 725,
+     "title": "Fit 1 and 2 GiB serverless functions at the defaults by letting memory.picture take what memory.budget leaves",
+     "url": "https://github.com/debar-security/debar/issues/725",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -2566,32 +2377,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 718,
-     "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
-     "url": "https://github.com/debar-security/debar/pull/718",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "fail",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1153,
-     "title": "One scan at the default settings fits a function of 1 GiB",
-     "url": "https://github.com/debar-security/debar/pull/1153",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "update-swap",
@@ -2605,57 +2391,15 @@
    ],
    "gaps": [],
    "label": "goal: Updates and live swap",
-   "state": "active",
+   "state": "done",
    "counts": {
-    "open": 4,
-    "closed14d": 6,
-    "active": 2,
-    "waiting": 2
+    "open": 0,
+    "closed14d": 8,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1170,
-     "title": "A mirror's retry-later answer taken while the clock ran ahead stops updates until that far date",
-     "url": "https://github.com/debar-security/debar/issues/1170",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1172,
-     "title": "Limits a certificate states are not read when a database's signature is judged",
-     "url": "https://github.com/debar-security/debar/issues/1172",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 381,
      "title": "Image swap tests: check their own preconditions",
@@ -2715,34 +2459,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
-    }
-   ],
-   "pullRequests": [
-    {
-     "number": 1173,
-     "title": "Ask a mirror again when its kept wait was written while the clock ran ahead",
-     "url": "https://github.com/debar-security/debar/pull/1173",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
     },
     {
-     "number": 1176,
-     "title": "Refuse a database whose signature rests on a certificate used against a limit it states",
-     "url": "https://github.com/debar-security/debar/pull/1176",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "none"
-     }
+     "number": 1170,
+     "title": "A mirror's retry-later answer taken while the clock ran ahead stops updates until that far date",
+     "url": "https://github.com/debar-security/debar/issues/1170",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1172,
+     "title": "Limits a certificate states are not read when a database's signature is judged",
+     "url": "https://github.com/debar-security/debar/issues/1172",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
-   ]
+   ],
+   "pullRequests": []
   },
   {
    "id": "docs",
@@ -2758,10 +2497,10 @@
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
-    "open": 5,
-    "closed14d": 1,
-    "active": 4,
-    "waiting": 1
+    "open": 3,
+    "closed14d": 2,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -2795,36 +2534,15 @@
      "progress": "In Progress",
      "claim": null,
      "pr": {
-      "number": 1212,
-      "title": "Publish the documentation, with its reference generated from the program",
-      "url": "https://github.com/debar-security/debar/pull/1212",
+      "number": 746,
+      "title": "Publish the documentation as a versioned, searchable site",
+      "url": "https://github.com/debar-security/debar/pull/746",
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
-     "number": 1174,
-     "title": "Nothing tells an operator what a Kubernetes pod or a systemd unit needs to run debar scan and debar update",
-     "url": "https://github.com/debar-security/debar/issues/1174",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
+       "ci": "fail",
        "review": "stale",
-       "harness": "pending"
+       "harness": "none"
       }
      }
     },
@@ -2837,30 +2555,28 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1174,
+     "title": "Nothing tells an operator what a Kubernetes pod or a systemd unit needs to run debar scan and debar update",
+     "url": "https://github.com/debar-security/debar/issues/1174",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:23Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
     {
-     "number": 746,
-     "title": "Publish the documentation as a versioned, searchable site",
-     "url": "https://github.com/debar-security/debar/pull/746",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "stale",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1182,
-     "title": "Say what a Kubernetes pod and a systemd unit need to run Debar",
-     "url": "https://github.com/debar-security/debar/pull/1182",
+     "number": 1212,
+     "title": "Publish the documentation, with its reference generated from the program",
+     "url": "https://github.com/debar-security/debar/pull/1212",
      "draft": true,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "stale",
+      "review": "pass",
       "harness": "none"
      }
     }
@@ -3021,7 +2737,7 @@
      "title": "Say where a release runs, how to check it and what it holds",
      "url": "https://github.com/debar-security/debar/pull/1076",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -3219,10 +2935,10 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 207,
-    "closed14d": 2,
+    "open": 204,
+    "closed14d": 4,
     "active": 13,
-    "waiting": 2
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -4191,27 +3907,6 @@
      "pr": null
     },
     {
-     "number": 708,
-     "title": "One scan's spill space at the default settings needs about 4 GB of temporary space",
-     "url": "https://github.com/debar-security/debar/issues/708",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 715,
      "title": "Deflate content is charged only at the central points, with headroom under twice its cost",
      "url": "https://github.com/debar-security/debar/issues/715",
@@ -4237,7 +3932,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4378,7 +4073,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4422,12 +4117,20 @@
      "url": "https://github.com/debar-security/debar/issues/857",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1106,
+      "title": "Match a VBA module's source whole, however it is compressed",
+      "url": "https://github.com/debar-security/debar/pull/1106",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 859,
@@ -4442,7 +4145,7 @@
       "title": "Scan the compressed pictures of Excel workbooks and Word documents",
       "url": "https://github.com/debar-security/debar/pull/1128",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4483,7 +4186,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4554,7 +4257,7 @@
       "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
       "url": "https://github.com/debar-security/debar/pull/1084",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -4868,7 +4571,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5170,7 +4873,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5289,27 +4992,6 @@
      "pr": null
     },
     {
-     "number": 1168,
-     "title": "Version information shared by many resources is read once for each",
-     "url": "https://github.com/debar-security/debar/issues/1168",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1209,
-      "title": "Scan within a function of 1 GiB, match macros and those of Word 6, read web pages in UTF-16 and UTF-32, and unpack PPMd at 7-Zip's highest levels",
-      "url": "https://github.com/debar-security/debar/pull/1209",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1180,
      "title": "Reading many macros of a Word 6 or 95 document takes more time than its size explains",
      "url": "https://github.com/debar-security/debar/issues/1180",
@@ -5420,6 +5102,26 @@
      "pr": null
     },
     {
+     "number": 708,
+     "title": "One scan's spill space at the default settings needs about 4 GB of temporary space",
+     "url": "https://github.com/debar-security/debar/issues/708",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:22Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1168,
+     "title": "Version information shared by many resources is read once for each",
+     "url": "https://github.com/debar-security/debar/issues/1168",
+     "state": "closed",
+     "closedAt": "2026-12-27T17:08:24Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1169,
      "title": "Damage in a slice of a universal binary is named once more when fewer bytes are held",
      "url": "https://github.com/debar-security/debar/issues/1169",
@@ -5436,23 +5138,11 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
       "harness": "none"
-     }
-    },
-    {
-     "number": 1106,
-     "title": "Match a VBA module's source whole, however it is compressed",
-     "url": "https://github.com/debar-security/debar/pull/1106",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
-      "harness": "pending"
      }
     }
    ]
@@ -5470,23 +5160,9 @@
    "pr": null
   }
  ],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 1208,
-   "title": "Report what is found beside a form a database trusts, and the style images of a text in mail",
-   "url": "https://github.com/debar-security/debar/pull/1208",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "pending"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1021 has more than one goal label",
   "#949 has more than one goal label",
   "#881 has more than one goal label"
