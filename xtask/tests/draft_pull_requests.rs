@@ -20,6 +20,12 @@ const CHECKS: &str = "checks.yml";
 const STARTS_UNLESS_CANCELLED: &str = "!cancelled() && ";
 const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
 
+const JUDGE_OF_AMD64: &str = "check-amd64";
+const TESTS_THE_SCRIPTS_ONCE: &str =
+    "      - name: Test the goals dashboard's script and those of the workflows
+        run: python3 -I -m unittest discover -s goals -t goals
+";
+
 const WHEN_CHECKS_RUN: &str = r#"on:
   push:
     branches: [main]
@@ -343,6 +349,63 @@ fn the_jobs_that_share_work_hold_every_share_of_it() {
         );
         assert_eq!(job.text.matches(" --shard \"$PART\"").count(), 1);
     }
+}
+
+#[test]
+fn both_architectures_run_the_same_steps_each_on_its_own_machines() {
+    let jobs = jobs_of_the_checks();
+    let on = |architecture: &str| -> Vec<&Job> {
+        jobs.iter()
+            .filter(|job| job.key.ends_with(architecture))
+            .collect()
+    };
+    let (amd64, arm64) = (on("-amd64"), on("-arm64"));
+
+    assert_eq!(amd64.len(), 5);
+    assert_eq!(arm64.len(), amd64.len());
+    for (one, other) in amd64.into_iter().zip(arm64) {
+        let expected = one
+            .text
+            .replace(TESTS_THE_SCRIPTS_ONCE, "")
+            .replace("ubuntu-24.04", "ubuntu-24.04-arm")
+            .replace("amd64", "arm64");
+        let expected = if one.key == JUDGE_OF_AMD64 {
+            expected.replace("runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04")
+        } else {
+            expected
+        };
+        assert_eq!(other.text.trim_end(), expected.trim_end());
+    }
+}
+
+#[test]
+fn a_test_that_fails_is_not_tried_again() {
+    let settings =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/nextest.toml"))
+            .unwrap();
+
+    assert!(!settings.contains("retries"));
+    assert!(
+        jobs_of_the_checks()
+            .iter()
+            .all(|job| !job.text.contains("--retries") && !job.text.contains("NEXTEST_"))
+    );
+}
+
+#[test]
+fn the_images_of_both_architectures_are_compared_last() {
+    let jobs = jobs_of_the_checks();
+    let compares = jobs
+        .iter()
+        .find(|job| job.name.contains("the same image on amd64 and arm64"))
+        .unwrap();
+
+    assert!(
+        compares
+            .text
+            .trim_end()
+            .ends_with("\n          test \"$amd64\" = \"$arm64\"")
+    );
 }
 
 #[test]

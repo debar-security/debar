@@ -22,6 +22,7 @@ esac
 echo \"$*\" >> \"$RUNS/log\"
 echo \"$DEBAR_BUILT_PROGRAMS $DEBAR_BUILT_UPDATER_TESTS\" > \"$RUNS/told-what-is-built\"
 [ \"$1 $2\" != 'nextest list' ] || cat \"$RUNS/listing\"
+env | grep -E '^(CARGO_PROFILE|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED)' | sort > \"$RUNS/settings-of-$2\"
 env | grep -E '^CARGO_(PKG|MANIFEST)_' >> \"$RUNS/told-the-package\"
 ! echo \"$FAILS\" | grep -qxF -- \"$*\"
 ";
@@ -81,6 +82,8 @@ impl Workspace {
             .env("PATH", search_path)
             .env("RUNS", self.root.join("runs"))
             .env("FAILS", fails)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .output()
             .unwrap()
     }
@@ -210,6 +213,11 @@ fn what_one_machine_builds_another_runs_and_builds_nothing() {
             "nextest archive --workspace --locked --archive-file target/built/tests.tar.zst",
             "release-binaries"
         ]
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(builder.root.join("runs/settings-of-archive")).unwrap(),
+        "CARGO_INCREMENTAL=0\nCARGO_PROFILE_DEV_DEBUG=0\n"
     );
 
     let runner = Workspace::new("runs-what-was-built");

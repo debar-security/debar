@@ -536,9 +536,18 @@ impl Repository {
     }
 
     fn run_listed_for_a_second(&self, listing: &str, own_corpus: Option<&str>) -> Output {
+        self.run_share_of_the_listed(&[], listing, own_corpus)
+    }
+
+    fn run_share_of_the_listed(
+        &self,
+        share: &[&str],
+        listing: &str,
+        own_corpus: Option<&str>,
+    ) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
         let mut xtask = Command::new(env!("CARGO_BIN_EXE_xtask"));
-        let mut command = hermetic(xtask.args(["fuzz", "1"]))
+        let mut command = hermetic(xtask.args(["fuzz", "1"]).args(share))
             .current_dir(&self.root)
             .env(
                 "PATH",
@@ -683,6 +692,32 @@ fn a_target_the_others_slow_most_is_given_twice_the_time() {
             "{target} is no fuzz target"
         );
     }
+}
+
+#[test]
+fn the_shares_together_run_every_target_once() {
+    let repository = Repository::with_targets("shares", &[REGISTERED_TARGET]);
+    let targets = [
+        &["one", "two", "three", "four", "five"][..],
+        &xtask::fuzz_run::SLOWED_MOST_BESIDE_OTHERS,
+    ]
+    .concat();
+
+    for share in ["1/3", "2/3", "3/3"] {
+        let outcome =
+            repository.run_share_of_the_listed(&["--shard", share], &targets.join("\n"), None);
+        assert!(outcome.status.success(), "{outcome:?}");
+    }
+
+    let invocations = repository.cargo_invocations();
+    let mut ran: Vec<&str> = invocations
+        .lines()
+        .filter_map(|line| line.split_once(" fuzz run ")?.1.split(' ').next())
+        .collect();
+    ran.sort_unstable();
+    let mut every = targets;
+    every.sort_unstable();
+    assert_eq!(ran, every);
 }
 
 #[test]

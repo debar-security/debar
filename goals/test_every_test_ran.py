@@ -1,6 +1,8 @@
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -84,6 +86,18 @@ class EveryTestRan(unittest.TestCase):
     def test_no_share_or_an_empty_list_is_no_run_of_every_test(self):
         self.assert_refused("no share says what it ran")
         self.assert_refused("the list of the tests is empty", ({"scan": {}}, []))
+
+    def test_the_step_that_starts_the_script_fails_when_it_refuses_and_passes_when_it_does_not(self):
+        script = ROOT / ".github" / "scripts" / "every_test_ran.py"
+        for tests, code in (([], 1), ([QUICK], 0)):
+            with tempfile.TemporaryDirectory() as folder:
+                share = Path(folder) / "shares" / "share-0"
+                share.mkdir(parents=True)
+                (share / "listed.json").write_text(listing(QUICK_ALONE), encoding="utf-8")
+                (share / "junit.xml").write_text(report(tests), encoding="utf-8")
+                ran = subprocess.run([sys.executable, "-I", script, share.parent, Path(folder) / "seconds.json"],
+                                     capture_output=True, check=False)
+                self.assertEqual(ran.returncode, code, ran)
 
 
 if __name__ == "__main__":
