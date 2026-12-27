@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T14:00:06Z",
+ "generatedAt": "2026-12-27T14:26:05Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -444,7 +444,7 @@
    "counts": {
     "open": 8,
     "closed14d": 17,
-    "active": 5,
+    "active": 6,
     "waiting": 2
    },
    "measurement": null,
@@ -560,9 +560,20 @@
      "url": "https://github.com/debar-security/debar/issues/1177",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1179,
+      "title": "Say in the RAR decoders what a stream means, and decode it faster",
+      "url": "https://github.com/debar-security/debar/pull/1179",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 882,
@@ -800,7 +811,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -2498,10 +2509,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "ae52ecdc0a276ad525ddc3475e3426d1eee1950c",
-     "committedAt": "2026-12-27T12:17:25Z",
+     "sha": "c1d52ea574de2b8b19fa66d6e298abefeaff2443",
+     "committedAt": "2026-12-27T14:25:16Z",
      "commitsBehindMain": 0,
-     "mainHead": "ae52ecdc0a276ad525ddc3475e3426d1eee1950c"
+     "mainHead": "c1d52ea574de2b8b19fa66d6e298abefeaff2443"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3054,10 +3065,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 13,
     "active": 0,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3197,18 +3208,6 @@
      "number": 631,
      "title": "Bump oss-fuzz-base/base-builder-rust from `b68760c` to `6072f42` in /.clusterfuzzlite",
      "url": "https://github.com/debar-security/debar/pull/631",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1199,
-     "title": "Build the tests once and share them by measured time",
-     "url": "https://github.com/debar-security/debar/pull/1199",
      "draft": false,
      "conflicts": false,
      "gates": {
@@ -5443,20 +5442,7 @@
    "pr": null
   }
  ],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 1179,
-   "title": "Say in the RAR decoders what a stream means, and decode it faster",
-   "url": "https://github.com/debar-security/debar/pull/1179",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "none"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
