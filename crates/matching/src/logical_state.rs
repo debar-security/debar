@@ -6,7 +6,7 @@ use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
     LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
     LogicalSignatureRecord, MacroBodyId, MacrosMalformed, MatchingPass, NameId, ObjectKind,
-    SignatureGroup, UnwantedCategory,
+    SignatureGroup, SubsignatureRecord, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
@@ -306,8 +306,47 @@ impl LogicalFindings {
 
 pub(crate) struct StartsLeftToCount<'s> {
     pub(crate) left: usize,
+    pub(crate) form: FormOfABody,
     recorded: &'s [u64],
     completed_at: &'s [u64],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormOfABody {
+    First,
+    Second,
+}
+
+impl FormOfABody {
+    fn of(pattern: u32, subsignature: &SubsignatureRecord) -> Option<Self> {
+        match pattern.checked_sub(subsignature.pattern?.0)? {
+            0 => Some(Self::First),
+            1 => Some(Self::Second),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OfEachForm<T> {
+    first: T,
+    second: T,
+}
+
+impl<T> OfEachForm<T> {
+    const fn of(&self, form: FormOfABody) -> &T {
+        match form {
+            FormOfABody::First => &self.first,
+            FormOfABody::Second => &self.second,
+        }
+    }
+
+    const fn of_mut(&mut self, form: FormOfABody) -> &mut T {
+        match form {
+            FormOfABody::First => &mut self.first,
+            FormOfABody::Second => &mut self.second,
+        }
+    }
 }
 
 impl StartsLeftToCount<'_> {
@@ -328,6 +367,7 @@ pub(crate) enum CountedMatches {
     },
     CompletionsAt {
         places: Vec<u64>,
+        form: FormOfABody,
         first_part_start: Option<u64>,
     },
 }
@@ -335,7 +375,7 @@ pub(crate) enum CountedMatches {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SubsignatureCount {
     completions: u32,
-    completed_at: Vec<u64>,
+    completed_at: OfEachForm<Vec<u64>>,
     starts: Vec<u64>,
 }
 
@@ -346,11 +386,11 @@ impl SubsignatureCount {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ProgramCount {
     counted: u32,
     last_counted: Option<u64>,
-    last_completed_at: Option<u64>,
+    last_completed_at: OfEachForm<Option<u64>>,
     first_start: Option<u64>,
 }
 
@@ -371,13 +411,15 @@ impl ProgramCount {
             } => self.add_completion(*start),
             CountedMatches::CompletionsAt {
                 places,
+                form,
                 first_part_start,
             } => {
                 for place in places.iter().copied() {
-                    if self.last_completed_at.is_some_and(|last| place <= last) {
+                    let last_completed_at = self.last_completed_at.of_mut(*form);
+                    if last_completed_at.is_some_and(|last| place <= last) {
                         continue;
                     }
-                    self.last_completed_at = Some(place);
+                    *last_completed_at = Some(place);
                     match first_part_start {
                         Some(start) => self.add_completion(*start),
                         None => self.counted = self.counted.saturating_add(1),
@@ -641,7 +683,8 @@ impl<'m> LogicalState<'m> {
                         count
                             .starts
                             .capacity()
-                            .saturating_add(count.completed_at.capacity())
+                            .saturating_add(count.completed_at.first.capacity())
+                            .saturating_add(count.completed_at.second.capacity())
                             .saturating_mul(std::mem::size_of::<u64>()),
                     )
             }))
@@ -659,6 +702,7 @@ impl<'m> LogicalState<'m> {
         &self,
         id: LogicalSignatureId,
         index: u16,
+        pattern: u32,
     ) -> Result<Option<StartsLeftToCount<'_>>, PatternScanError> {
         let record = self
             .view
@@ -668,9 +712,12 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
+        let form = FormOfABody::of(pattern, &subsignature)
+            .ok_or_else(|| self.malformed(LogicalGroupMalformed::Layout))?;
         if runs_a_program(&record) {
             return Ok(Some(StartsLeftToCount {
                 left: usize::MAX,
+                form,
                 recorded: &[],
                 completed_at: &[],
             }));
@@ -687,8 +734,9 @@ impl<'m> LogicalState<'m> {
         Ok(Some(StartsLeftToCount {
             left: usize::try_from(subsignature.ceiling.saturating_sub(matches))
                 .unwrap_or(usize::MAX),
+            form,
             recorded: count.map_or(&[][..], |count| count.starts.as_slice()),
-            completed_at: count.map_or(&[][..], |count| count.completed_at.as_slice()),
+            completed_at: count.map_or(&[][..], |count| count.completed_at.of(form).as_slice()),
         }))
     }
 
@@ -814,14 +862,15 @@ impl<'m> LogicalState<'m> {
                     }
                 }
             }
-            CountedMatches::CompletionsAt { places, .. } => {
+            CountedMatches::CompletionsAt { places, form, .. } => {
                 for place in places {
                     if count.matches() >= ceiling {
                         break;
                     }
-                    if let Err(at) = count.completed_at.binary_search(place) {
+                    let completed_at = count.completed_at.of_mut(*form);
+                    if let Err(at) = completed_at.binary_search(place) {
                         self.counted_starts_held = one_more(self.counted_starts_held)?;
-                        count.completed_at.insert(at, *place);
+                        completed_at.insert(at, *place);
                         count.completions = count.completions.saturating_add(1);
                     }
                 }

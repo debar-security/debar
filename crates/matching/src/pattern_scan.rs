@@ -4259,16 +4259,16 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .get(candidate.group)
             .filter(|_| !of_one_length)
             .and_then(|group| group.logical.as_ref())
-            .map(|state| state.starts_left_to_count(logical, index))
+            .map(|state| state.starts_left_to_count(logical, index, header.signature.get()))
             .transpose()?
             .flatten();
         let Some(left) = left else {
             return Ok(CountedMatches::Completion { first_part_start });
         };
         let placing_step = program
-            .step_that_places_it()
-            .map_err(|_| GroupMalformed::Program(candidate.program))?
-            .unwrap_or(0);
+            .placing_step
+            .and_then(|step| usize::try_from(step).ok())
+            .ok_or(GroupMalformed::Program(candidate.program))?;
         let mut places = BTreeSet::new();
         let mut stopped = None;
         each_window_of_starts(
@@ -4303,6 +4303,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         Ok(CountedMatches::CompletionsAt {
             places: places.into_iter().collect(),
+            form: left.form,
             first_part_start,
         })
     }
@@ -4320,7 +4321,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .groups
             .get(candidate.group)
             .and_then(|group| group.logical.as_ref())
-            .map(|state| state.starts_left_to_count(logical, index))
+            .map(|state| state.starts_left_to_count(logical, index, header.signature.get()))
             .transpose()?
             .flatten()
         else {

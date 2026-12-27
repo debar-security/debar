@@ -516,6 +516,7 @@ fn image_of_a_detection_before_a_rescan() -> Vec<u8> {
                     count: None,
                 },
                 subsignatures: &[Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![Pattern {
                         before: None,

@@ -142,6 +142,9 @@ fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
         counted_up_to_three("LoneByte", "3c3d*61[1-3]000041(4141|41)414141"),
         counted_up_to_three("ZerosFirst", "3e3f*00000000(0000|00)410000::i"),
         counted_up_to_three("ZerosBefore", "4041*000000(2c|002c)2d2e2f::i"),
+        counted_up_to_three("BothForms", "6869*6162(41|4242)610062::wa"),
+        counted_up_to_three("BothForLetters", "6a6b*6162(41|4242)610062::iwa"),
+        counted_up_to_three("BoundaryAndLone", "6e6f*61[0-2](W)000041(4141|41)414141"),
     ]
     .concat();
     let (directory, compiled) = loose_databases("logical-counts", &[("local.ldb", &signatures)]);
@@ -163,6 +166,9 @@ fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
         (b"<=.a.\0\0AAAAAAA.", "LoneByte.1"),
         (b">?\0\0\0\0\0\0A\0\0.", "ZerosFirst.2"),
         (b"@A\0\0\0\0,-./.", "ZerosBefore.2"),
+        (b"h\0i\0hiabAa\0b\0A\0a\0\0\0b\0.", "BothForms.2"),
+        (b"j\0k\0jkabAa\0b\0A\0a\0\0\0b\0.", "BothForLetters.2"),
+        (b"no.a.\0\0AAAAAAA.", "BoundaryAndLone.1"),
     ] {
         assert_eq!(
             detected(&directory, &compiled.image, &[object]),

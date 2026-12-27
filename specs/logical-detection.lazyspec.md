@@ -25,6 +25,7 @@ What a scan reports for a file whose content a logical signature describes.
 - A lone byte or a boundary asked for before the part's first bytes does not change what the part begins with.
 - With the modifier `i`, zero bytes place the part as any other bytes do.
 - Matches placed at one point count once, whichever alternatives fit before and after it.
+- A body with the modifiers `w` and `a` has a wide and a narrow form. Each counts on its own, also where both are placed at one point.
 - Matches placed at two points count twice, also where they share their start or their end.
 
 ## A Logical Expression Is Read Without Operator Precedence

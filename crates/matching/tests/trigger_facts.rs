@@ -18,7 +18,7 @@ use debar_image::{
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
-    PatternSettings, ScanEnd, SubsignatureFacts, UnwantedCategories,
+    PatternSettings, ScanEnd, SubsignatureFacts, UnwantedCategories, WorkMeter,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -567,4 +567,81 @@ fn a_body_ending_in_several_lengths_holds_no_more_places_than_its_expression_cou
     assert!(short_of_it >= none + (COUNTED - 1) * std::mem::size_of::<u64>());
     assert_eq!((undetected, detected), (0, 1));
     assert_eq!(state_after(500), (all, 1));
+}
+
+fn in_two_forms_placed_alike() -> Subsignature {
+    let form = |last: &[u8]| {
+        let mut body = pattern(bytes(b"AB"));
+        body.elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: None,
+        });
+        body.elements.extend(bytes(b"xyz"));
+        body.elements.push(PatternElement::Choice(vec![
+            b"E".map(MaskedByte::exactly).to_vec(),
+            b"EE".map(MaskedByte::exactly).to_vec(),
+        ]));
+        body.elements.extend(bytes(last));
+        body
+    };
+    Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
+        placement: Placement::Anywhere,
+        patterns: vec![form(b"E"), form(b"EF")],
+    })
+}
+
+#[test]
+fn two_forms_of_a_body_placed_at_one_point_count_twice() {
+    let object = b"..AB..xyzEEF..";
+    let triggered = trigger_image(&leaf(0), &[in_two_forms_placed_alike()]);
+    assert_eq!(facts(&triggered, object)[0].count, 2);
+    for (more, detections) in [(1, 1), (2, 0)] {
+        let counted = image_of(
+            LogicalOutcome::Detection,
+            &more_than(0, more),
+            &[in_two_forms_placed_alike()],
+        );
+        let found = outcomes_of(&counted, object).logical.detections().count();
+        assert_eq!(found, detections, "more than {more}");
+    }
+}
+
+#[test]
+fn work_running_out_while_places_are_counted_is_never_taken_for_no_match() {
+    const TRIED: u64 = 400;
+    let image = image_of(
+        LogicalOutcome::Detection,
+        &more_than(0, 6),
+        &[ending_in_two_lengths()],
+    );
+    let image = Image::open(&image).unwrap();
+    let object = repeated(b"ABCD..xyE]]]]]]]].", 9);
+    let scanned_within = |work: &WorkMeter| {
+        let mut scan = PatternScan::reusing_with_layout_for(
+            &image,
+            request(&object),
+            &object[..],
+            |_| Ok(None),
+            &MatchedGroups::default(),
+            work,
+        )
+        .unwrap();
+        let outcomes = match scan.feed(&object) {
+            Ok(_) => scan.finish().and_then(ScanEnd::into_outcomes),
+            Err(_) => scan.cut_short(),
+        };
+        outcomes.map_or(0, |outcomes| outcomes.logical.detections().count())
+    };
+    let unbounded = WorkMeter::allowing(u64::MAX);
+    assert_eq!(scanned_within(&unbounded), 1);
+    let whole = unbounded.spent();
+    let mut ran_out = 0;
+    for tried in 1..=TRIED {
+        let work = WorkMeter::allowing(whole * tried / TRIED);
+        let found = scanned_within(&work);
+        assert!(found == 1 || work.ran_out(), "allowance {tried}/{TRIED}");
+        ran_out += usize::from(work.ran_out());
+    }
+    assert!(ran_out > 0);
 }
