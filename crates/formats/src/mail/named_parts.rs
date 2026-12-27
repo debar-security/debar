@@ -107,3 +107,32 @@ const fn kept_in_a_name(byte: u8) -> u8 {
         BYTE_IN_PLACE_OF_ONE_NO_NAME_KEEPS
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{NamesHeld, PartName};
+    use crate::context::NamesOfMailParts;
+    use crate::held_bytes::BoundedMemory;
+
+    #[test]
+    fn no_name_is_held_behind_one_the_list_had_no_place_for() {
+        let memory = BoundedMemory::bounded_by(Some(1000));
+        let mut names = NamesHeld::within(&memory, NamesOfMailParts::Tested);
+        let mut held = 0usize;
+        let taken_by_something_else = memory.room_for(1000 - 4 * size_of_name()).unwrap();
+        while names.held(PartName::Fixed(b"first")) {
+            held += 1;
+        }
+        assert_eq!(held, 4);
+        drop(taken_by_something_else);
+
+        assert!(!names.held(PartName::Fixed(b"later")));
+
+        assert_eq!(names.in_order().unwrap().count(), held);
+    }
+
+    fn size_of_name() -> u64 {
+        u64::try_from(size_of::<PartName>()).unwrap()
+    }
+}

@@ -66,7 +66,9 @@ A name whose bytes hold 80 in hexadecimal is cut there, since that byte loses it
 
 The names are held in the memory `memory.container-reading` allows, and only while a loaded signature has a name to test on mail. When that memory runs short the names are left out and the attachments still scanned; the result then says that this limit was reached.
 
-Not tested, since the scanner the format was written for does not test them: the content of a message without parts sent as 7bit or without a stated encoding, a uuencoded block, a message attached without an encoding, and the parts of an attached message Debar scans as extra content. What a message attached without an encoding holds is tested as its own attachments: the container size is the length of the attached message, and what matches is reported on it.
+Not tested, since the scanner the format was written for does not test them: the content of a message without parts sent as 7bit or without a stated encoding, a uuencoded block, and a message attached without an encoding. What a message attached without an encoding holds is tested as its own attachments: the container size is the length of the attached message, and what matches is reported on it.
+
+The parts of an attached message that Debar scans as extra content are not tested either. That scanner does not test them in most messages, but in one malformed kind of message it does: there a container signature on such a part matches in that scanner and not in Debar. The part itself is still scanned with every other signature.
 
 A line for `CL_TYPE_MAIL` or `CL_TYPE_MHTML` that asks for an encrypted attachment, a position other than 0, or a compressed and a real size that cannot be equal can match nothing. It does not fail the compile, as it does not there: the account counts it under `never_reports` and lists its line.
 

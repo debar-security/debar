@@ -12,7 +12,7 @@ use debar_image::{
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Limits, Matching, ObjectObserver,
-    ScanSettings, Unobserved, Verdict, scan_with_modules,
+    ScanSettings, Sight, Unobserved, Verdict, matched_content, scan_with_modules,
 };
 use mail_message_from_fuzz_input::{
     MAIL_MARKER, MailShape, STARTS_OF_MAIL, base64, mail_message_with_a_marker_from,
@@ -1479,6 +1479,35 @@ fn names_of_parts_take_memory_only_when_a_signature_can_be_tested_on_them() {
             report.limits
         );
     }
+}
+
+#[test]
+fn the_names_of_parts_are_in_the_matched_content_without_a_signature_for_them() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let message = section(
+        "--abcd\nContent-Type: application/x; name=seen.bin\nContent-Transfer-Encoding: base64\n\nd29yZHM=\n",
+    );
+
+    let content = matched_content(|observer| {
+        scan_with_modules(
+            &image,
+            &message.as_bytes(),
+            &ScanSettings::default(),
+            FormatModules::built_in(),
+            observer,
+        )
+    });
+
+    let names: Vec<_> = content
+        .seen
+        .iter()
+        .filter_map(|sighting| match &sighting.sight {
+            Sight::Entry(entry) => Some(entry.name.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, [Some(b"seen.bin".as_slice())]);
 }
 
 fn letters_decoded(text: &str) -> Vec<u8> {

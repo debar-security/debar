@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    NamesOfMailParts, OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES,
-    PartBytes, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
-    ZIP_ARCHIVES,
+    BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit, LinksInMail,
+    MAIL_MESSAGES, ModuleContext, ModuleOutput, NamesOfMailParts, OLE2_DOCUMENTS, Object,
+    PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartBytes, PartRole, ProducedBytesHeld,
+    Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
@@ -100,6 +100,8 @@ struct Settings {
     work: WorkMeter,
     type_magic: Option<TypeMagic<'static>>,
     names_of_mail_parts: NamesOfMailParts,
+    links_in_mail: LinksInMail,
+    content_being_scanned: ContentBeingScanned,
 }
 
 impl Settings {
@@ -112,6 +114,8 @@ impl Settings {
             work: WorkMeter::unlimited(),
             type_magic: None,
             names_of_mail_parts: NamesOfMailParts::Tested,
+            links_in_mail: LinksInMail::NotChecked,
+            content_being_scanned: ContentBeingScanned::Required,
         }
     }
 
@@ -149,6 +153,8 @@ impl Settings {
         .keeping_produced_bytes_in(&CountingOnly)
         .typing_by(self.type_magic)
         .testing_the_names_of_mail_parts(self.names_of_mail_parts)
+        .checking_links(self.links_in_mail)
+        .scanning(self.content_being_scanned)
     }
 }
 
@@ -159,6 +165,7 @@ struct Walked {
     parts: usize,
     kept_parts: usize,
     names: usize,
+    texts_with_links: usize,
     work_spent: u64,
     refusals: Vec<Reached>,
 }
@@ -194,6 +201,7 @@ fn walked(
     let mut parts_scanned = 0usize;
     let mut kept_parts = 0usize;
     let mut names = 0usize;
+    let mut texts_with_links = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -214,6 +222,9 @@ fn walked(
         if let ModuleOutput::Entry(entry) = &output {
             names = names.saturating_add(usize::from(entry.name.is_some()));
         }
+        if let ModuleOutput::TextWithLinks(_) = &output {
+            texts_with_links = texts_with_links.saturating_add(1);
+        }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
         }
@@ -228,6 +239,7 @@ fn walked(
         parts: parts_scanned,
         kept_parts,
         names,
+        texts_with_links,
         work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
@@ -1456,31 +1468,35 @@ fn a_name_held_for_a_part_is_charged_for_its_length() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn names_left_out_for_the_room_of_the_parts_name_the_limit_whatever_the_room() -> Outcome {
-    const PARTS: usize = 100;
-    let file = message_of_parts_named(&[500; PARTS]);
-    let within = |memory: usize, names_of_mail_parts| {
+fn names_give_way_whatever_the_room(file: &[u8], settings: impl Fn() -> Settings) -> Outcome {
+    let within = |memory: Option<usize>, names_of_mail_parts| {
         walked(
             &MAIL_MESSAGES,
-            file.clone(),
+            file.to_vec(),
             &Settings {
-                regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(memory)?)),
+                regenerated_reading: BoundedMemory::bounded_by(
+                    memory.map(u64::try_from).transpose()?,
+                ),
                 names_of_mail_parts,
-                ..Settings::unbounded(ObjectKind::Mail)
+                ..settings()
             },
         )
     };
-    let mut left_out = 0usize;
-    for memory in (0..128 * KIBIBYTE).step_by(512) {
-        let without_names = within(memory, NamesOfMailParts::NotTested)?;
-        let with_names = within(memory, NamesOfMailParts::Tested)?;
+    let parts_and_texts = |walked: &Walked| (walked.parts, walked.texts_with_links);
+    let every_name = within(None, NamesOfMailParts::Tested)?.names;
+    let whole = within(None, NamesOfMailParts::NotTested)?;
+    let mut only_the_names_were_left_out = false;
+    for memory in (0..64 * KIBIBYTE).step_by(128) {
+        let without_names = within(Some(memory), NamesOfMailParts::NotTested)?;
+        let with_names = within(Some(memory), NamesOfMailParts::Tested)?;
         assert_eq!(
-            with_names.parts, without_names.parts,
+            parts_and_texts(&with_names),
+            parts_and_texts(&without_names),
             "within {memory} bytes"
         );
-        if with_names.names < PARTS {
-            left_out = left_out.saturating_add(1);
+        if with_names.names < every_name {
+            only_the_names_were_left_out |=
+                parts_and_texts(&without_names) == parts_and_texts(&whole);
             assert!(
                 with_names.named(Limit::RegeneratedReadingMemory),
                 "{} names within {memory} bytes",
@@ -1488,7 +1504,137 @@ fn names_left_out_for_the_room_of_the_parts_name_the_limit_whatever_the_room() -
             );
         }
     }
-    assert!(left_out > 0);
+    assert!(only_the_names_were_left_out);
+    Ok(())
+}
+
+#[test]
+fn names_left_out_for_the_room_of_the_parts_name_the_limit_whatever_the_room() -> Outcome {
+    names_give_way_whatever_the_room(&message_of_parts_named(&[500; 60]), || {
+        Settings::unbounded(ObjectKind::Mail)
+    })
+}
+
+fn message_of_named_parts_before(count: usize, part: &str) -> Vec<u8> {
+    let mut file = message_of_parts_named(&[1500; 20]);
+    file.truncate(file.len() - b"--b--\n".len());
+    file.extend_from_slice(part.repeat(count).as_bytes());
+    file.extend_from_slice(b"--b--\n");
+    file
+}
+
+#[test]
+fn names_give_way_to_what_is_scanned_after_the_parts() -> Outcome {
+    let mut mailbox = b"From a@b.c Thu Jan  1 00:00:00 1970\n".to_vec();
+    mailbox.extend_from_slice(&message_of_parts_named(&[1500; 20]));
+    mailbox.extend_from_slice(
+        &b"\nFrom a@b.c Thu Jan  1 00:00:00 1970\nFrom: a@b.c\nSubject: g\n\nwords\n".repeat(200),
+    );
+    names_give_way_whatever_the_room(&mailbox, || Settings::unbounded(ObjectKind::Mail))
+}
+
+#[test]
+fn names_give_way_to_the_text_of_a_message() -> Outcome {
+    let related = b"--b\nContent-Type: multipart/related; boundary=c\n\n--c\nContent-Type: text/plain\n\nwords\n--c--\n";
+    let mut file = message_of_parts_named(&[1500; 20]);
+    file.truncate(file.len() - b"--b--\n".len());
+    file.extend_from_slice(&related.repeat(60));
+    file.extend_from_slice(b"--b--\n");
+    let start = b"From: a@b.c\nContent-Type: multipart/mixed";
+    let mut of_related_parts = b"From: a@b.c\nContent-Type: multipart/related".to_vec();
+    of_related_parts.extend_from_slice(file.get(start.len()..).ok_or("the message has a body")?);
+    let within = |memory: Option<u64>, names_of_mail_parts| {
+        walked(
+            &MAIL_MESSAGES,
+            of_related_parts.clone(),
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(memory),
+                names_of_mail_parts,
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )
+    };
+    let whole = within(None, NamesOfMailParts::Tested)?;
+    let names_in_the_way = within(Some(56 * 1024), NamesOfMailParts::Tested)?;
+    assert_eq!(
+        (names_in_the_way.parts, names_in_the_way.names),
+        (whole.parts, 0)
+    );
+    assert!(names_in_the_way.named(Limit::RegeneratedReadingMemory));
+    let without_names = within(Some(56 * 1024), NamesOfMailParts::NotTested)?;
+    assert_eq!(without_names.parts, whole.parts);
+    Ok(())
+}
+
+#[test]
+fn names_give_way_to_the_texts_checked_for_links() -> Outcome {
+    let part = "--b\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\nPGEgaHJlZj1odHRwOi8vYS5iPg==\n";
+    names_give_way_whatever_the_room(&message_of_named_parts_before(200, part), || Settings {
+        links_in_mail: LinksInMail::Checked,
+        ..Settings::unbounded(ObjectKind::Mail)
+    })
+}
+
+#[test]
+fn names_give_way_to_the_bounces_found_in_the_text_of_a_message() -> Outcome {
+    const NAMED: usize = 40;
+    const BOUNCES: usize = 300;
+    let line_typing = mail_line_typing()?;
+    let mut file = b"From a@b.c Thu Jan  1 00:00:00 1970\n".to_vec();
+    file.extend_from_slice(&message_of_parts_named(&[1500; NAMED]));
+    file.extend_from_slice(b"\nFrom a@b.c Thu Jan  1 00:00:00 1970\nFrom: a@b.c\nSubject: g\n\n");
+    file.extend_from_slice(&b"To: someone\nContent-Type: application/x\n\nbody\n".repeat(BOUNCES));
+    let within = |memory: Option<u64>, names_of_mail_parts| {
+        walked(
+            &MAIL_MESSAGES,
+            file.clone(),
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(memory),
+                type_magic: Some(line_typing),
+                names_of_mail_parts,
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )
+    };
+    let whole = within(None, NamesOfMailParts::Tested)?;
+    assert!(whole.names >= NAMED + BOUNCES);
+
+    let names_in_the_way = within(Some(115 * 1024), NamesOfMailParts::Tested)?;
+    assert_eq!(
+        (names_in_the_way.parts, names_in_the_way.names),
+        (whole.parts, 0)
+    );
+    assert!(names_in_the_way.named(Limit::RegeneratedReadingMemory));
+
+    let no_place_for_the_last_names = within(Some(180 * 1024), NamesOfMailParts::Tested)?;
+    assert_eq!(no_place_for_the_last_names.parts, whole.parts);
+    assert!((NAMED..whole.names).contains(&no_place_for_the_last_names.names));
+    assert!(no_place_for_the_last_names.named(Limit::RegeneratedReadingMemory));
+    Ok(())
+}
+
+#[test]
+fn no_name_is_held_for_extra_content() -> Outcome {
+    let file = message_of_parts_named(&[1000; 100]);
+    let extra = |names_of_mail_parts| {
+        walked(
+            &MAIL_MESSAGES,
+            file.clone(),
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(Some(40_000)),
+                names_of_mail_parts,
+                content_being_scanned: ContentBeingScanned::Extra,
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )
+    };
+
+    let tested = extra(NamesOfMailParts::Tested)?;
+    let not_tested = extra(NamesOfMailParts::NotTested)?;
+
+    assert_eq!((tested.parts, tested.names), (100, 0));
+    assert!(!tested.named(Limit::RegeneratedReadingMemory));
+    assert_eq!(tested.work_spent, not_tested.work_spent);
     Ok(())
 }
 
