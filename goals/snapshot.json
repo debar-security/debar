@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T01:49:18Z",
+ "generatedAt": "2026-12-27T02:11:48Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -780,7 +780,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1138,7 +1138,7 @@
      "title": "Detect Windows programs by the hash of their import table",
      "url": "https://github.com/debar-security/debar/pull/1097",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1218,7 +1218,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1945,10 +1945,10 @@
       "title": "Count what formats keep in memory between the parts of a file",
       "url": "https://github.com/debar-security/debar/pull/1092",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -2648,7 +2648,7 @@
    "label": "goal: Updates and live swap",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 4,
     "active": 1,
     "waiting": 0
@@ -2675,6 +2675,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 1141,
+     "title": "Compiling databases that repeat an entry takes time that grows with the square of their size",
+     "url": "https://github.com/debar-security/debar/issues/1141",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 381,
