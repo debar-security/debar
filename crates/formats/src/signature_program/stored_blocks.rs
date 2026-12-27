@@ -5,7 +5,6 @@ use super::{ByteWork, ProgramLimit, Run, RunStop, malformed, stopped_by_the_stor
 
 const SMALLEST_BLOCK_SHIFT: u32 = 4;
 const PAGE_SHIFT: u32 = 12;
-const LARGEST_BLOCK_SHIFT: u32 = 31;
 const BLOCK_SIZES: usize = 32;
 const LINK_BYTES: usize = 8;
 const BLOCK_WORK: u64 = 4;
@@ -60,13 +59,11 @@ pub struct BlockSize(u32);
 
 impl BlockSize {
     pub fn holding(bytes: u64) -> Result<Self, RunStop> {
-        let shift = bytes
+        let bytes = bytes
             .checked_next_power_of_two()
-            .map_or(u32::MAX, u64::trailing_zeros)
-            .max(SMALLEST_BLOCK_SHIFT);
-        if shift > LARGEST_BLOCK_SHIFT {
-            return Err(RunStop::Limit(ProgramLimit::Buffers(Limit::ProgramBuffers)));
-        }
+            .and_then(|bytes| u32::try_from(bytes).ok())
+            .ok_or(RunStop::Limit(ProgramLimit::Buffers(Limit::ProgramBuffers)))?;
+        let shift = bytes.trailing_zeros().max(SMALLEST_BLOCK_SHIFT);
         Ok(Self(shift))
     }
 

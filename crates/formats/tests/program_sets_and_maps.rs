@@ -609,7 +609,7 @@ fn a_value_size_a_map_was_not_made_for_is_refused_and_leaves_the_value() {
 #[test]
 fn keys_that_agree_up_to_a_zero_byte_are_one_key_where_their_walks_meet() {
     let first = &keys_of_one_first_place(1, b"\0first")[0];
-    let same = &(0u32..)
+    let same = &(0u32..100_000)
         .map(|number| [&first[..2], b"\0", format!("{number:05}").as_bytes()].concat())
         .find(|key| mixed_key(key) % 64 == 3)
         .unwrap();
@@ -643,7 +643,7 @@ fn maps_answer_as_a_table_searched_place_by_place() {
                 .collect()
         };
         let mut model = MapPlaceByPlace::default();
-        let mut plain = std::collections::BTreeMap::new();
+        let mut plain = std::collections::BTreeSet::new();
         let mut steps = vec![new_map(4, 0)];
         let mut expected = vec![0];
         for turn in 0..if few { 60u32 } else { 700 } {
@@ -654,18 +654,18 @@ fn maps_answer_as_a_table_searched_place_by_place() {
                     (
                         add_key(key),
                         u32::from(is_new),
-                        u32::from(plain.insert(key.clone(), ()).is_none()),
+                        u32::from(plain.insert(key.clone())),
                     )
                 }
                 5..7 => (
                     remove_key(key),
                     u32::from(model.remove(key)),
-                    u32::from(plain.remove(key).is_some()),
+                    u32::from(plain.remove(key)),
                 ),
                 _ => (
                     find_key(key),
                     u32::from(model.find(key).is_some()),
-                    u32::from(plain.contains_key(key)),
+                    u32::from(plain.contains(key)),
                 ),
             };
             steps.push(step);
