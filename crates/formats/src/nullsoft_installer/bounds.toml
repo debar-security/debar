@@ -1,5 +1,5 @@
 [[bound]]
-path = "crates/formats/src/nullsoft_installer/in_place.rs"
+path = "crates/formats/src/nullsoft_installer/block_stream.rs"
 name = "MOST_BYTES_AN_INFLATING_DECODER_HOLDS"
 security = "an inflating decoder made again whose window, tables and pieces are stated too small would hold more than the setting for memory allows"
 
@@ -7,6 +7,11 @@ security = "an inflating decoder made again whose window, tables and pieces are 
 path = "crates/formats/src/nullsoft_installer/lzma_block.rs"
 name = "LARGEST_DICTIONARY"
 format = "makensis refuses a SetCompressorDictSize over 1024 MiB"
+
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/lzma_block.rs"
+name = "MOST_BYTES_A_FILTER_HOLDS"
+security = "a filter that waits with its pieces while a file is scanned, stated too small, would hold more than the setting for memory allows"
 
 [[bound]]
 path = "crates/formats/src/nullsoft_installer/script.rs"
