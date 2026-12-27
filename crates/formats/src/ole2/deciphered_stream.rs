@@ -110,6 +110,7 @@ impl<'o> DecipheredStream<'o> {
         accounts: Option<&Accounts>,
         work: WorkMeter,
     ) -> Result<Self, InputError> {
+        let stream = stream.knowing_where_its_units_lie()?.unwrap_or(stream);
         let stated = read_within(&stream, 0, STATED_LENGTH_BYTES)?
             .map(|beginning| Fields::of(&beginning).u64_at(0));
         let mut deciphered = Self {

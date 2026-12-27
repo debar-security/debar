@@ -1,6 +1,6 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -8,13 +8,25 @@ use crate::byte_store::{Production, StoreError, write_within};
 
 const PIECE_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ProducedBytesHeld(Rc<HeldCounts>);
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct HeldCounts {
     now: Cell<u64>,
     most: Cell<u64>,
+    spare: Cell<u64>,
+    lent: RefCell<Vec<Lent>>,
+}
+
+#[derive(Debug)]
+struct Lent {
+    most: Option<u64>,
+    to: Weak<dyn GivesMemoryBack>,
+}
+
+pub trait GivesMemoryBack {
+    fn give_half_back(&self);
 }
 
 impl ProducedBytesHeld {
@@ -31,7 +43,43 @@ impl ProducedBytesHeld {
     fn charge(&self, bytes: u64) {
         let now = self.0.now.get().saturating_add(bytes);
         self.0.now.set(now);
-        self.0.most.set(self.0.most.get().max(now));
+        if self.0.spare.get() > 0 {
+            self.take_back_what_was_lent();
+        }
+        self.note_the_most();
+    }
+
+    fn note_the_most(&self) {
+        self.0
+            .most
+            .set(self.0.most.get().max(self.with_the_spare()));
+    }
+
+    fn with_the_spare(&self) -> u64 {
+        let list = self
+            .0
+            .lent
+            .borrow()
+            .capacity()
+            .saturating_mul(size_of::<Lent>());
+        self.bytes()
+            .saturating_add(self.0.spare.get())
+            .saturating_add(widened(list))
+    }
+
+    fn take_back_what_was_lent(&self) {
+        for lent in self.0.lent.borrow().iter() {
+            let Some(holder) = lent.to.upgrade() else {
+                continue;
+            };
+            while lent.most.is_some_and(|most| self.with_the_spare() > most) {
+                let before = self.0.spare.get();
+                holder.give_half_back();
+                if self.0.spare.get() >= before {
+                    break;
+                }
+            }
+        }
     }
 
     fn release(&self, bytes: u64) {
@@ -82,9 +130,30 @@ impl BoundedMemory {
 
     #[must_use]
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let held_with_it = self.held.bytes().checked_add(bytes)?;
-        let fits = self.most.is_none_or(|most| held_with_it <= most);
-        fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
+        self.has_room_for(bytes)
+            .then(|| ChargedRoom::charged_to(&self.held, bytes))
+    }
+
+    #[must_use]
+    pub fn has_room_for(&self, bytes: u64) -> bool {
+        self.held
+            .bytes()
+            .checked_add(bytes)
+            .is_some_and(|held| self.most.is_none_or(|most| held <= most))
+    }
+
+    #[must_use]
+    pub fn spare_held(&self) -> u64 {
+        self.held.with_the_spare().saturating_sub(self.held())
+    }
+
+    #[must_use]
+    pub fn spare_room(&self, holder: Weak<dyn GivesMemoryBack>) -> SpareRoom {
+        SpareRoom {
+            memory: self.clone(),
+            holder,
+            charged: Cell::new(0),
+        }
     }
 
     #[must_use]
@@ -92,6 +161,61 @@ impl BoundedMemory {
         GrowingRoom {
             memory: self.clone(),
             charged: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SpareRoom {
+    memory: BoundedMemory,
+    holder: Weak<dyn GivesMemoryBack>,
+    charged: Cell<u64>,
+}
+
+impl SpareRoom {
+    #[must_use]
+    pub fn grown_by(&self, bytes: u64) -> bool {
+        let held = &self.memory.held;
+        let Some(held_with_it) = held.with_the_spare().checked_add(bytes) else {
+            return false;
+        };
+        if self.memory.most.is_some_and(|most| held_with_it > most) {
+            return false;
+        }
+        if self.charged.get() == 0 {
+            held.0.lent.borrow_mut().push(Lent {
+                most: self.memory.most,
+                to: Weak::clone(&self.holder),
+            });
+        }
+        self.count(self.charged.get().saturating_add(bytes));
+        held.note_the_most();
+        true
+    }
+
+    pub fn shrunk_to(&self, bytes: u64) {
+        self.count(bytes.min(self.charged.get()));
+    }
+
+    fn count(&self, bytes: u64) {
+        let spare = &self.memory.held.0.spare;
+        spare.set(
+            spare
+                .get()
+                .saturating_sub(self.charged.replace(bytes))
+                .saturating_add(bytes),
+        );
+    }
+}
+
+impl Drop for SpareRoom {
+    fn drop(&mut self) {
+        self.count(0);
+        if let Ok(mut lent) = self.memory.held.0.lent.try_borrow_mut() {
+            lent.retain(|lent| lent.to.strong_count() > 0);
+            if lent.is_empty() {
+                *lent = Vec::new();
+            }
         }
     }
 }
@@ -109,10 +233,7 @@ impl GrowingRoom {
 
     #[must_use]
     pub fn grown_by(&mut self, bytes: u64) -> bool {
-        let Some(held_with_it) = self.memory.held.bytes().checked_add(bytes) else {
-            return false;
-        };
-        if self.memory.most.is_some_and(|most| held_with_it > most) {
+        if !self.memory.has_room_for(bytes) {
             return false;
         }
         self.memory.held.charge(bytes);

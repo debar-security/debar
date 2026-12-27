@@ -1,9 +1,10 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, Holds, WhereItLies};
+use crate::charged_list::ChargedList;
 use crate::held_bytes::ChargedRoom;
 use crate::module::ObjectWindow;
 use crate::object::{Object, ReadApart, ReadingCharged, Regenerable};
@@ -33,8 +34,9 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
-    waymarks: RefCell<Waymarks>,
-    lies: RefCell<Option<Box<WhereItLies>>>,
+    units: Option<ChargedList<i32>>,
+    waymarks: Waymarks,
+    lies: Cell<Option<Box<WhereItLies>>>,
     _held: ChargedRoom,
 }
 
@@ -80,14 +82,14 @@ impl<'o> ChainedStream<'o> {
         drop(measuring);
         drop(charge);
         let cursor = RefCell::new(Cursor::reading(&sectors, chain, length));
-        let waymarks = RefCell::new(Waymarks::none_yet(sectors.memory()));
         let reading = HowTheSectorsAreRead::of(&sectors);
         Ok(Some(Self {
             sectors,
             chain,
             length,
             cursor,
-            waymarks,
+            units: None,
+            waymarks: Waymarks::default(),
             lies: lies.of_a_stream(chain, length, reading),
             _held: held,
         }))
@@ -117,8 +119,9 @@ impl<'o> ChainedStream<'o> {
             chain,
             length,
             cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
-            waymarks: RefCell::new(Waymarks::none_yet(sectors.memory())),
-            lies: RefCell::new(None),
+            units: None,
+            waymarks: Waymarks::default(),
+            lies: Cell::new(None),
             _held: held,
         }))
     }
@@ -154,8 +157,9 @@ impl<'o> ChainedStream<'o> {
             chain: self.chain,
             length: self.length,
             cursor: RefCell::new(Cursor::reading(sectors, self.chain, self.length)),
-            waymarks: RefCell::new(Waymarks::none_yet(sectors.memory())),
-            lies: RefCell::new(None),
+            units: None,
+            waymarks: Waymarks::default(),
+            lies: Cell::new(None),
             _held: sectors.room_for(held_beside_a_stream())?,
         })
     }
@@ -259,7 +263,8 @@ impl<'o> ChainedStream<'o> {
                 chain,
                 length,
                 cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
-                waymarks: RefCell::new(Waymarks::none_yet(sectors.memory())),
+                units: None,
+                waymarks: Waymarks::default(),
                 lies: lies.of_a_stream(chain, length, HowTheSectorsAreRead::of(sectors)),
                 _held: held,
             },
@@ -268,6 +273,25 @@ impl<'o> ChainedStream<'o> {
             lies_where_the_other_reading_puts_it: cursor.left == 0
                 && other.is_some_and(|(_, along)| along.left == 0),
         })))
+    }
+
+    pub fn knowing_where_its_units_lie(&self) -> Result<Option<Self>, InputError> {
+        let Some(mut knowing) = self.read_apart() else {
+            return Ok(None);
+        };
+        let mut units = ChargedList::within(self.sectors.memory());
+        let mut cursor = Cursor::reading(&self.sectors, self.chain, self.length);
+        loop {
+            let unit = cursor.current;
+            if cursor.next_unit(&self.sectors)?.is_none() {
+                break;
+            }
+            if !self.sectors.kept(&mut units, unit) {
+                return Ok(None);
+            }
+        }
+        knowing.units = Some(units);
+        Ok(Some(knowing))
     }
 
     fn cursor_at(&self, place: Option<PlaceOnAChain>) -> Cursor {
@@ -279,28 +303,36 @@ impl<'o> ChainedStream<'o> {
         Cursor {
             current: unit,
             left: self.length.saturating_sub(before),
-            units_passed,
             next_stream_offset: before,
             ..start
         }
+    }
+
+    fn place_remembered_up_to(&self, units_passed: u64) -> Option<PlaceOnAChain> {
+        let Some(units) = &self.units else {
+            return self.waymarks.last_up_to(units_passed);
+        };
+        let unit = *units.as_slice().get(usize::try_from(units_passed).ok()?)?;
+        Some(PlaceOnAChain { units_passed, unit })
     }
 
     fn bring_close_to(&self, cursor: &mut Cursor, offset: u64) {
         let units_passed = offset
             .checked_div(cursor.unit_bytes(&self.sectors))
             .unwrap_or(0);
-        let nearest = self.waymarks.borrow().last_up_to(units_passed);
-        let is_farther_on = nearest.is_some_and(|mark| mark.units_passed > cursor.units_passed);
+        let nearest = self.place_remembered_up_to(units_passed);
+        let reached = cursor.place(&self.sectors).units_passed;
+        let is_farther_on = nearest.is_some_and(|mark| mark.units_passed > reached);
         if is_farther_on || cursor.is_past(offset) {
             *cursor = self.cursor_at(nearest);
         }
     }
 
     fn unit_after(&self, cursor: &mut Cursor) -> Result<Option<Unit>, InputError> {
-        let place = cursor.place();
+        let place = cursor.place(&self.sectors);
         let unit = cursor.next_unit(&self.sectors)?;
-        if unit.is_some() {
-            self.waymarks.borrow_mut().passes(place);
+        if unit.is_some() && self.units.is_none() {
+            self.waymarks.passes(place, self.sectors.memory());
         }
         Ok(unit)
     }
@@ -323,7 +355,7 @@ impl ObjectBytes for ChainedStream<'_> {
 impl Regenerable for ChainedStream<'_> {
     fn release_reading_state(&self) {
         *self.cursor.borrow_mut() = Cursor::reading(&self.sectors, self.chain, self.length);
-        *self.waymarks.borrow_mut() = Waymarks::none_yet(self.sectors.memory());
+        self.waymarks.forget_all();
         self.sectors.a_stream_is_no_longer_read();
     }
 
@@ -363,7 +395,7 @@ impl Regenerable for ChainedStream<'_> {
     }
 
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
-        self.lies.borrow_mut().take()
+        self.lies.take()
     }
 
     fn waits_holding_only_its_place(&self) -> bool {
@@ -524,14 +556,14 @@ impl PlaceNoted {
         chain: StreamChain,
         length: u64,
         reading: HowTheSectorsAreRead,
-    ) -> RefCell<Option<Box<WhereItLies>>> {
+    ) -> Cell<Option<Box<WhereItLies>>> {
         if let Some(lies) = &mut self.0
             && reading == HowTheSectorsAreRead::AsTheFormatStates
             && length < u64::from(chain.declared_size)
         {
             lies.now_holds(Holds::LessThanItDeclares);
         }
-        RefCell::new(self.0)
+        Cell::new(self.0)
     }
 }
 
@@ -590,7 +622,6 @@ struct Cursor {
     in_the_mini_stream: bool,
     current: i32,
     left: u64,
-    units_passed: u64,
     next_stream_offset: u64,
     visited: Option<Visited>,
     current_unit: Option<Unit>,
@@ -609,7 +640,6 @@ impl Cursor {
             in_the_mini_stream: chain.declared_size < sectors.geometry().mini_stream_cutoff,
             current: chain.start,
             left: length,
-            units_passed: 0,
             next_stream_offset: 0,
             visited: None,
             current_unit: None,
@@ -624,9 +654,12 @@ impl Cursor {
         }
     }
 
-    const fn place(&self) -> PlaceOnAChain {
+    fn place(&self, sectors: &Sectors<'_>) -> PlaceOnAChain {
         PlaceOnAChain {
-            units_passed: self.units_passed,
+            units_passed: self
+                .next_stream_offset
+                .checked_div(self.unit_bytes(sectors))
+                .unwrap_or(0),
             unit: self.current,
         }
     }
@@ -678,7 +711,6 @@ impl Cursor {
         };
         self.left = self.left.saturating_sub(taken);
         self.next_stream_offset = self.next_stream_offset.saturating_add(taken);
-        self.units_passed = self.units_passed.saturating_add(1);
         self.current = next;
         self.current_unit = Some(unit);
         Ok(Some(unit))
@@ -700,7 +732,7 @@ mod tests {
     use crate::held_bytes::BoundedMemory;
     use crate::object::Object;
     use crate::ole2::header::{AS_THE_REFERENCE_READS, Geometry, HEADER_FAT_SECTORS};
-    use crate::ole2::sectors::ChainOf;
+    use crate::ole2::sectors::{ChainOf, PIECE_BYTES};
 
     const SECTOR_BYTES: usize = 512;
     const STREAM_SECTORS: usize = 8;
@@ -1087,6 +1119,22 @@ mod tests {
                 "remembering within {most} bytes"
             );
         }
+    }
+
+    #[test]
+    fn a_table_is_kept_from_the_first_sector_there_is_room_for_it_at() {
+        const ROOM: u64 = 1024;
+        let memory = BoundedMemory::bounded_by(Some(ROOM));
+        let document = Object::held(document(), WorkMeter::unlimited());
+        let sectors = Sectors::new(document, geometry(), &memory);
+        let everything = memory.room_for(ROOM).unwrap();
+        assert_eq!(sectors.next_sector(Sector(1)).unwrap(), Sector(2));
+        assert_eq!(memory.held(), ROOM);
+        drop(everything);
+
+        assert_eq!(sectors.next_sector(Sector(2)).unwrap(), Sector(3));
+
+        assert!(memory.held() > PIECE_BYTES, "{}", memory.held());
     }
 
     #[test]

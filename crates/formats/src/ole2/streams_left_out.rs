@@ -589,7 +589,10 @@ impl<'o> StreamsLeftOut<'o> {
         let Some(stream) = ChainedStream::measured(Rc::clone(sectors), presentation.chain)? else {
             return Ok(None);
         };
-        let Some(document) = stream.into_an_object() else {
+        let Some(document) = stream
+            .knowing_where_its_units_lie()?
+            .and_then(ChainedStream::into_an_object)
+        else {
             return Ok(None);
         };
         let Some(listed) = places_listed(&document, &self.current_edits, memory)? else {

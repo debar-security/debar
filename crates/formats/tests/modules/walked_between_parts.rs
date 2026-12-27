@@ -217,8 +217,8 @@ fn opened_alone(kind: ObjectKind) -> ContextOfTheObject {
     }
 }
 
-fn state_beyond_what_is_stated(part: &dyn Regenerable, charged: impl Fn() -> u64) -> usize {
-    let (unread, charged_unread) = (ALLOCATOR.allocated(), charged());
+fn state_beyond_what_is_stated(part: &dyn Regenerable, spare: impl Fn() -> u64) -> usize {
+    let (unread, spare_unread) = (ALLOCATOR.allocated(), spare());
     let half = part.length() / 2;
     let mut some = [0u8; 16];
     let wanted = usize::try_from(part.length() - half)
@@ -226,7 +226,7 @@ fn state_beyond_what_is_stated(part: &dyn Regenerable, charged: impl Fn() -> u64
         .min(some.len());
     part.read_at(half, &mut some[..wanted]).unwrap();
     let state = ALLOCATOR.allocated().saturating_sub(unread);
-    let bounded = part.most_reading_state_bytes() + charged().saturating_sub(charged_unread);
+    let bounded = part.most_reading_state_bytes() + spare().saturating_sub(spare_unread);
     state.saturating_sub(usize::try_from(bounded).unwrap())
 }
 
@@ -464,7 +464,7 @@ fn walked(
                 walked.most_state_beyond_what_was_stated = walked
                     .most_state_beyond_what_was_stated
                     .max(state_beyond_what_is_stated(&*part, || {
-                        reading.held() + extra.held()
+                        reading.spare_held() + extra.spare_held()
                     }));
                 seen_in(&*part, 0, part.length())
             }
