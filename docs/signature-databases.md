@@ -21,6 +21,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
+| `.ioc` | OpenIOC documents: the hashes of files in them, below |
 
 One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb`, `.hsb`, `.mdb` or `.msb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
 
@@ -29,7 +30,7 @@ One hash listed more than once at one size is reported under one name. With `mat
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.ioc` | indicators of compromise |
+| `.ioc` | a document that declares an encoding whose bytes do not include those of ASCII, below |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
@@ -79,9 +80,22 @@ A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT
 
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
+## Indicators of compromise
+
+An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the hashes of files from it and nothing else.** An indicator whose context is `FileItem/Md5sum`, `FileItem/Sha1sum` or `FileItem/Sha256sum`, or whose content has the type `md5`, `sha1` or `sha256`, detects every file with that hash, whatever its size.
+
+- The name reported is the document's file name, a dot and the hash as written, such as `campaign.ioc.44d88612fea8a8f36de82e1278abb02f.UNOFFICIAL`. A space, and each of `\ / ? % * : | " < >`, is an underscore in it.
+- The logic of the document is not followed: one hash detects alone, though the document asks for others with it or negates it. Take a hash that marks no malware out of the document.
+- File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from, as does the `debar update` that publishes.
+- An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
+- A document is read in UTF-8, UTF-16 or UTF-32, told by its first bytes, or in the encoding it declares when the bytes of that include those of ASCII: ASCII and its national forms, the ISO 8859, Windows, DOS and Macintosh code pages, KOI8, Shift JIS, EUC, Big5, GBK, GB 18030, Johab, TCVN, T.61 and the like, about 700 names in any capitals. One that declares UTF-7, an EBCDIC code page, an ISO-2022 encoding, a 7-bit set without Latin letters, or a name Debar does not know, is refused by name, with or without a byte order mark.
+- Entities and attribute defaults the document itself declares count, those in its parameter entities too. Nothing a document refers to is fetched. An entity nobody declared is passed over where the document names an outside definition or uses a parameter entity of its own, unless it says `standalone='yes'`; elsewhere it is damage. So are entities more than 40 deep and parameter entities that add more text than the document is long, or more than 64 KiB to a shorter one. An attribute value above 256 bytes names no hash. These bounds are fixed.
+
+**A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep, or in which a kind or a context holds an entity from outside the document, or a kind, a context or a hash an `&` that starts no reference. An entity the document names in a hash is no damage: what stands before it is read as the hash, so `HASH&x;` detects, and where that is no hash, none is loaded there. Its hashes before the damage detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler`, and the `debar update` that publishes, print a line such as `indicators: own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with an encryption flag above 2. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, an archive entry signature with an encryption flag above 2, or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

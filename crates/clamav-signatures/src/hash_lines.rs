@@ -177,7 +177,7 @@ fn read_size(
         .ok_or(MalformedLine::SizeNotANumberInRange)
 }
 
-fn read_digest(field: &[u8]) -> Result<Digest, MalformedLine> {
+pub fn read_digest(field: &[u8]) -> Result<Digest, MalformedLine> {
     let bytes = field
         .chunks(2)
         .map(|pair| match pair {
