@@ -1,7 +1,8 @@
 use debar_image::{
-    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
-    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
-    RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
+    ByteSet, ContentKinds, ContentScannedAs, EmbeddedObject, EngineFeature, FoundAtAnOffset,
+    FoundBy, HeldStarts, Hosts, ImageBuilder, KindDescription, MaskedByte, ObjectKind,
+    OffsetsRecorded, OwnBytes, Placement, RecognitionRank, SignatureGroup, TypingRules,
+    WideTextRetry,
 };
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
@@ -622,6 +623,26 @@ pub fn type_named(name: &str) -> Option<NamedType> {
                 NamedType::Kind(*kind)
             }
         })
+}
+
+pub fn kinds_a_program_may_give_its_content() -> ContentKinds {
+    ContentKinds {
+        by_ascending_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, kind, number)| {
+                let scanned_as = match kind {
+                    ObjectKind::Untyped => ContentScannedAs::WhatItIsRecognisedAs,
+                    ObjectKind::Unreadable => ContentScannedAs::Nothing,
+                    kind => ContentScannedAs::Given(*kind),
+                };
+                (*number, scanned_as)
+            })
+            .collect(),
+        last_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, _, number)| *number)
+            .fold(0, u32::max),
+    }
 }
 
 pub fn describe_object_kinds(

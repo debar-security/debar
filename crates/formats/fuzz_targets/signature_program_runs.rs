@@ -9,8 +9,8 @@ use debar_formats::{
     ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts, run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, DivisionOverflow, Fact, FactField, FactRegion,
+    GlobalSpan, HookRules, HostCall, Indicator, NameClasses, ObjectKind, Operand, PointerNumbering,
     ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
     SectionRecord, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
     build_program_section,
@@ -51,7 +51,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 18] = [
+const HOST_CALLS: [HostCall; 20] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -70,6 +70,8 @@ const HOST_CALLS: [HostCall; 18] = [
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
+    HostCall::ChooseContentKind,
+    HostCall::SwitchInput,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -262,7 +264,17 @@ fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            content_kinds: ContentKinds {
+                by_ascending_number: vec![
+                    (0, ContentScannedAs::WhatItIsRecognisedAs),
+                    (1, ContentScannedAs::Nothing),
+                    (2, ContentScannedAs::Given(ObjectKind::Elf)),
+                ],
+                last_number: 3,
+            },
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
