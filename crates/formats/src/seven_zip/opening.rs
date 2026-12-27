@@ -11,6 +11,7 @@ use crate::seven_zip::archive_header::{
 use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
+use crate::seven_zip::header_meter::HeaderMeter;
 use crate::seven_zip::header_reader::{BesideTheList, HeaderReader, Unread};
 use crate::seven_zip::packed_read::PackedRead;
 use crate::seven_zip::walk::Walk;
@@ -122,7 +123,8 @@ pub fn opened(
     }
     let damaged = Opened::Damaged { at: header_at };
     archive.charge_decoded(header.len())?;
-    let mut reader = HeaderReader::new(&header, allowance(&header, decoder_memory));
+    let meter = HeaderMeter::charging(archive.work());
+    let mut reader = paid_reader(&header, decoder_memory, &meter);
     let decoded;
     let _decoded_header_charged;
     let mut header_ended_short = false;
@@ -148,18 +150,20 @@ pub fn opened(
                 Decoded::Refused(refused) => return Ok(refused),
             }
             archive.charge_decoded(decoded.len())?;
-            reader = HeaderReader::new(&decoded, allowance(&decoded, decoder_memory));
-            if !matches!(first_property(&mut reader), Ok(FirstProperty::Header)) {
-                return Ok(damaged);
+            reader = paid_reader(&decoded, decoder_memory, &meter);
+            match first_property(&mut reader) {
+                Ok(FirstProperty::Header) => {}
+                Err(Unread::WorkSpent) => return Err(InputError::WorkSpent),
+                Ok(FirstProperty::EncodedHeader | FirstProperty::Other)
+                | Err(Unread::Damaged | Unread::BeyondTheAllowance) => return Ok(damaged),
             }
         }
-        Ok(FirstProperty::Other) | Err(Unread::Damaged) => return Ok(damaged),
-        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
+        Ok(FirstProperty::Other) => return Ok(damaged),
+        Err(unread) => return left_unread(unread, damaged),
     }
     let (header, mut streams_of_folders) = match archive_header(&mut reader) {
         Ok(read) => read,
-        Err(Unread::Damaged) => return Ok(damaged),
-        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
+        Err(unread) => return left_unread(unread, damaged),
     };
     let Ok(header_charged) = decoder_memory.charged(
         reader
@@ -168,23 +172,35 @@ pub fn opened(
     ) else {
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
     };
-    archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
-    if Walk::take_every_file(&header, &mut streams_of_folders).is_err() {
-        return Ok(damaged);
+    if let Err(unread) = Walk::paid_through(meter).take_every_file(&header, &mut streams_of_folders)
+    {
+        return left_unread(unread, damaged);
     }
     if beside_the_packed_streams == BesideTheList::Content {
         reader.holds_content_beside_the_list();
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
+    let beside_the_list = match reader.ended() {
+        Ok(beside_the_list) => beside_the_list,
+        Err(unread) => return left_unread(unread, damaged),
+    };
     Ok(Opened::Archive(Box::new(Archive {
         packs_reach_past_the_header: header.packs_reach_past(header_at),
         header,
         data_start,
         header_ended_short,
         header_unpacked_from,
-        beside_the_list: reader.ended(),
+        beside_the_list,
         _header_charged: header_charged,
     })))
+}
+
+fn left_unread(unread: Unread, damaged: Opened) -> Result<Opened, InputError> {
+    match unread {
+        Unread::Damaged => Ok(damaged),
+        Unread::BeyondTheAllowance => Ok(Opened::HeaderBeyondTheDecoderLimit),
+        Unread::WorkSpent => Err(InputError::WorkSpent),
+    }
 }
 
 impl ArchiveHeader {
@@ -298,15 +314,13 @@ fn encoded_header(
     decoder_memory: &DecoderMemory,
 ) -> Result<Decoded, InputError> {
     let largest_history = decoder_memory.room_left();
-    let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
+    let unopened = Opened::Damaged { at: 0 };
     let (streams, mut streams_of_folders) = match streams_info(&mut reader) {
         Ok(read) => read,
-        Err(Unread::Damaged) => return Ok(damaged),
-        Err(Unread::BeyondTheAllowance) => {
-            return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
-        }
+        Err(unread) => return left_unread(unread, unopened).map(Decoded::Refused),
     };
-    let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
+    let damaged = Decoded::Refused(unopened);
+    let (Some(folder), Some(pack_sizes)) = (streams.folders.only_one(), &streams.pack_sizes) else {
         return Ok(damaged);
     };
     let decoding = folder.decoding();
@@ -351,13 +365,27 @@ fn encoded_header(
         return Ok(damaged);
     }
     streams_of_folders.taken();
+    let beside_its_streams = match reader.ended() {
+        Ok(beside_its_streams) => beside_its_streams,
+        Err(unread) => {
+            return left_unread(unread, Opened::Damaged { at: 0 }).map(Decoded::Refused);
+        }
+    };
     Ok(Decoded::Header {
         bytes: decoded,
         ended_short: bytes.ended_short(),
         unpacked_from: bytes.packed_read(),
-        beside_its_streams: reader.ended(),
+        beside_its_streams,
         charged,
     })
+}
+
+fn paid_reader<'h>(
+    header: &'h [u8],
+    decoder_memory: &DecoderMemory,
+    meter: &HeaderMeter,
+) -> HeaderReader<'h> {
+    HeaderReader::new(header, allowance(header, decoder_memory), meter.clone())
 }
 
 fn allowance(header: &[u8], decoder_memory: &DecoderMemory) -> u64 {

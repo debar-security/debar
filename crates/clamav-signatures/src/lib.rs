@@ -2,6 +2,7 @@
 
 mod account;
 mod address_endings;
+mod archive_entry_lines;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;
@@ -50,6 +51,7 @@ mod url_lines;
 pub use account::{
     Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
+pub use archive_entry_lines::{MalformedArchiveEntryLine, NumberField};
 pub use body_pattern::MalformedBody;
 pub use byte_comparison_subsignatures::MalformedByteComparison;
 pub use certificate_lines::MalformedCertificateLine;

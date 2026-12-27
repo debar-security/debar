@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use regex_syntax::hir::Hir;
 
 use crate::expression_tree::ExpressionTree;
@@ -562,6 +564,7 @@ pub struct ContainerSignature<'a> {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
