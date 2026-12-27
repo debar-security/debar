@@ -113,6 +113,7 @@ impl<'o> EncryptedPackages<'o> {
         if let Some(chain) = self.parts.information.pop_first() {
             for sectors in self.sectors.that_place_apart(chain) {
                 self.try_information(&sectors, chain, keys, units_read, context)?;
+                name_a_reading_refused(&sectors, context);
             }
             return Ok(true);
         }
@@ -125,6 +126,7 @@ impl<'o> EncryptedPackages<'o> {
                 for cipher in &self.ciphers {
                     hand_over(&package, chain, cipher, before, context, pending)?;
                 }
+                name_a_reading_refused(&sectors, context);
             }
             return Ok(true);
         }
@@ -172,9 +174,7 @@ fn read_alone<'o>(
 ) -> Result<Option<Box<StreamAlone<'o>>>, InputError> {
     let read =
         ChainedStream::read_alone(sectors, chain, units_read, otherwise, context.accounts())?;
-    if sectors.take_reading_refused() {
-        context.reached_silently(Limit::RegeneratedReadingMemory);
-    }
+    name_a_reading_refused(sectors, context);
     Ok(match read {
         ReadAlone::Read(read) => Some(read),
         ReadAlone::SharesMoreThanMayBeReadAgain => {
@@ -183,6 +183,12 @@ fn read_alone<'o>(
         }
         ReadAlone::WithoutMemory => None,
     })
+}
+
+fn name_a_reading_refused(sectors: &Sectors<'_>, context: &mut ModuleContext) {
+    if sectors.take_reading_refused() {
+        context.reached_silently(Limit::RegeneratedReadingMemory);
+    }
 }
 
 fn hand_over<'o>(
