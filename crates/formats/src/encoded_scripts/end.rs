@@ -1,8 +1,10 @@
 use debar_platform::input::InputError;
 
-use crate::encoded_scripts::block_of_a_text::{Block, HighBytes};
+use crate::encoded_scripts::block_of_a_text::Block;
 use crate::encoded_scripts::marks_in_a_text::MarksInAText;
-use crate::encoded_scripts::readings_of_a_block::{ReadInPairs, read_in_pairs};
+use crate::encoded_scripts::readings_of_a_block::readings_of;
+use crate::encoded_scripts::script_of_a_block::script_of;
+use crate::encoded_scripts::splitting_rule::SplittingRule;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -33,21 +35,18 @@ fn whole_readings_of(
     block: Block,
     marks: &mut MarksInAText<'_>,
 ) -> Result<WholeReadings, ModuleError> {
-    let standing_alone = block.decode(marks.characters(), HighBytes::StandAlone, None)?;
-    let in_pairs = match read_in_pairs(block, standing_alone, marks)? {
-        ReadInPairs::No => None,
-        ReadInPairs::Instead(block) | ReadInPairs::AsWell(block) => {
-            Some(block.decode(marks.characters(), HighBytes::LeadPairs, None)?)
-        }
-    };
-    let ends: Vec<u64> = [Some(standing_alone), in_pairs]
-        .into_iter()
-        .flatten()
-        .filter(|read| read.is_whole)
-        .map(|read| read.ends_at)
+    let text = marks.characters();
+    let each_byte_alone = script_of(block, text, SplittingRule::EachByteAlone, None)?;
+    let readings = readings_of(block, each_byte_alone, text)?;
+    let mut ends: Vec<u64> = readings
+        .whole
+        .iter()
+        .map(|reading| reading.ends_at)
         .collect();
+    ends.sort_unstable();
+    ends.dedup();
     Ok(WholeReadings {
-        goes_on_at: ends.first().copied().unwrap_or(standing_alone.ends_at),
+        goes_on_at: readings.go_on_at(each_byte_alone),
         ends,
     })
 }

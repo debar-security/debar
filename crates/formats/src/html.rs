@@ -1803,6 +1803,30 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
+    fn a_name_an_encoded_script_cuts_off_goes_on_in_the_next_entity() {
+        assert_views(&[
+            (
+                b"<html><%@ language=jscript.encode %>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ &ute; y &eac",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@ &ute; y run(\"a<b>\"); \xe9 y &eac",
+                b" //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ y run(\"a \"); y ",
+                b"",
+            ),
+            (
+                b"<html><%@ language=jscript.encode %>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ <b>plain</b> &amp",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@ <b>plain</b>run(\"a<b>\"); <b>plain</b>&ampamp",
+                b" //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ plain run(\"a \"); plain ",
+                b"",
+            ),
+            (
+                b"<html><%@ language=jscript.encode %>#@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ &x &am",
+                b"<html><%@ language=jscript.encode %>//~^egaaaa==.!xcrb@!4@*r#p@#@&wqmaaa==^#~@ &x run(\"a<b>\"); &amx &am",
+                b" //~^egaaaa==.!xcrb@!4@*r#p@#@ ==^#~@ run(\"a \"); ",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
     fn a_style_left_behind_a_piece_shortened_by_decoding_ends_the_page() {
         assert_views(&[
             (

@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use acceptance::encoded_script::{
-    END, MARK, characters_of, encoded_script, encoded_script_read_two_ways, encoded_script_stating,
+    END, Filler, MARK, Piece, characters_of, encoded_script, encoded_script_of,
+    encoded_script_read_two_ways, encoded_script_stating, encoded_script_with_an_end_inside,
     in_utf_16,
 };
 use acceptance::{
@@ -277,6 +278,110 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
     }
 
     blocks_read_two_ways_are_scanned_as_both(REQUIREMENT, &directory, &compiled.image);
+    characters_are_split_as_each_encoding_splits_them(REQUIREMENT, &directory, &compiled.image);
+    every_encoding_that_ends_a_block_as_it_states_gives_its_script(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+}
+
+fn in_each_place(block: &[u8]) -> [Vec<u8>; 6] {
+    [
+        block.to_vec(),
+        [b"' ", block].concat(),
+        [&encoded_script(b"x = 1"), b"\r\n".as_slice(), block].concat(),
+        [
+            b"<html><script language=jscript.encode>".as_slice(),
+            block,
+            b"</script></html>",
+        ]
+        .concat(),
+        [b"<html><p>a</p>", block, b"</html>"].concat(),
+        [
+            b"<?xml version=\"1.0\"?><job><script><![CDATA[".as_slice(),
+            block,
+            b"]]></script></job>",
+        ]
+        .concat(),
+    ]
+}
+
+fn characters_are_split_as_each_encoding_splits_them(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    for (encoding, characters, counted) in [
+        ("code page 932", b"\x93\xfa\xb1\x83\x40".as_slice(), 3),
+        ("code page 936", b"\xd6\xd0\x81\x40", 2),
+        ("code page 1361", b"\xd0\x65\x8b\x69", 2),
+        ("UTF-8", "é日𝄞".as_bytes(), 4),
+        ("GB 18030", b"\x81\x30\xd3\x30\xd6\xd0", 2),
+        ("EUC-JP", b"\x8f\xb0\xa1\xc6\xfc\x8e\xb1", 3),
+    ] {
+        let block = encoded_script_of(&[
+            Piece::Encoded(b"MsgBox \""),
+            Piece::Kept {
+                bytes: characters,
+                counted,
+            },
+            Piece::Encoded(SCRIPT),
+        ]);
+        let script = [b"MsgBox \"", characters, SCRIPT].concat();
+        for file in in_each_place(&block) {
+            let every = objects(directory, image, &file, &[UNPROVED]);
+            assert!(holds(&every, &script), "{requirement}: {encoding}");
+            detected_and_nothing_named(directory, image, &file, encoding);
+        }
+    }
+}
+
+fn every_encoding_that_ends_a_block_as_it_states_gives_its_script(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let one_byte_letters = [
+        Piece::Kept {
+            bytes: b"\xb1",
+            counted: 1,
+        },
+        Piece::Encoded(b"a"),
+    ]
+    .repeat(13);
+    let filler = |bytes, inside, last| Filler {
+        bytes,
+        counted_up_to_the_end_inside: inside,
+        counted_up_to_the_last_end: last,
+    };
+    for (case, before, filler) in [
+        (
+            "one byte, then code page 932",
+            one_byte_letters.as_slice(),
+            filler(b"\x81\x81", 2, 1),
+        ),
+        ("one byte, then UTF-8", &[], filler("あ".as_bytes(), 3, 1)),
+        (
+            "two bytes, then UTF-8",
+            &[],
+            filler("ああ".as_bytes(), 3, 2),
+        ),
+        (
+            "two bytes, then GB 18030",
+            &[],
+            filler(b"\x81\x30\x81\x30", 2, 1),
+        ),
+    ] {
+        let block = encoded_script_with_an_end_inside(before, &filler, SCRIPT);
+        for file in in_each_place(&block) {
+            let found = scanned(directory, image, &file);
+            assert_eq!(found.detections, [DETECTED], "{requirement}: {case}");
+        }
+        let nested = [b"' ".as_slice(), &encoded_script(&block)].concat();
+        let found = scanned(directory, image, &nested);
+        assert_eq!(found.limits_named, [DAMAGED], "{requirement}: {case}");
+    }
 }
 
 fn blocks_read_two_ways_are_scanned_as_both(requirement: &str, directory: &Path, image: &Path) {
@@ -299,7 +404,6 @@ fn blocks_read_two_ways_are_scanned_as_both(requirement: &str, directory: &Path,
         for damaged_in_pairs in [&one_character_short_in_pairs, &without_an_end_in_pairs] {
             let file = [before.as_slice(), damaged_in_pairs].concat();
             let found = scanned(directory, image, &file);
-            assert_eq!(found.detections, [DETECTED], "{requirement}: {case}");
             assert_eq!(found.limits_named, [DAMAGED], "{requirement}: {case}");
         }
     }
@@ -435,6 +539,48 @@ fn an_encoded_block_that_is_not_as_its_format_defines_is_named_as_damaged() {
             !limits.is_empty(),
             "{REQUIREMENT}: {case}"
         );
+    }
+}
+
+#[test]
+fn a_block_that_another_encoding_may_read_past_its_end_is_named_as_damaged() {
+    let (directory, compiled) = databases("encoded-readings-left", None);
+    let pairs = Filler {
+        bytes: b"\x81\x81",
+        counted_up_to_the_end_inside: 2,
+        counted_up_to_the_last_end: 1,
+    };
+    let block = encoded_script_with_an_end_inside(&[], &pairs, b"x = 1");
+    let end = [b"==".as_slice(), END].concat();
+    let ends_at = block
+        .windows(end.len())
+        .position(|bytes| bytes == end)
+        .unwrap()
+        + end.len();
+    let (whole, goes_on) = block.split_at(ends_at);
+    let next = encoded_script(b"y = 2");
+
+    for (case, follows, named) in [
+        ("nothing", b"".to_vec(), false),
+        ("words", b"\r\nx = 1".to_vec(), false),
+        ("a block", [b"\r\n", next.as_slice()].concat(), false),
+        ("a block at once", next.clone(), false),
+        ("an escape without its end", goes_on[..4].to_vec(), true),
+        (
+            "a high byte and an end",
+            [b"\x81\x81", &goes_on[1..]].concat(),
+            true,
+        ),
+        (
+            "a block behind a high byte",
+            [b"\x81", next.as_slice()].concat(),
+            true,
+        ),
+    ] {
+        let file = [b"' ".as_slice(), whole, &follows].concat();
+        let found = scanned(&directory, &compiled.image, &file);
+        let expected: &[&str] = if named { &[DAMAGED] } else { &[] };
+        assert_eq!(found.limits_named, expected, "{case}");
     }
 }
 

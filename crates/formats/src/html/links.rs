@@ -389,6 +389,14 @@ mod tests {
     }
 
     #[test]
+    fn an_anchor_left_open_before_an_encoded_script_is_read_shows_the_text_from_the_script_on() {
+        assert_links(
+            b"<html><%@ language=jscript.encode %>before #@~^EgAAAA==.!xcrb@!4@*r#p@#@&WQMAAA==^#~@ behind <a href=x:a>b",
+            &[("x:a", "bEgAAAA= run(\"A\");\r  behind "), ("x:a", "b")],
+        );
+    }
+
+    #[test]
     fn a_title_a_picture_a_frame_and_a_form_each_make_a_link_of_their_own() {
         assert_links(b"<a href=x:a title=b>c</a>", &[("x:a", "b"), ("x:a", "c")]);
         assert_links(

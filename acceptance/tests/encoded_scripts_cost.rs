@@ -27,7 +27,7 @@ const FEWEST_BYTES: usize = 32 * 1024;
 const DOUBLINGS: u32 = 2;
 const GROWS_AT_MOST_BY_TENTHS: u64 = 23;
 const LARGEST_LENGTH: u32 = u32::MAX;
-const FEWEST_LEVELS: usize = 3;
+const LEVELS: [usize; 3] = [3, 6, DEEPEST];
 const DEEPEST: usize = 12;
 
 type Shape = (&'static str, fn(usize) -> Vec<u8>);
@@ -95,7 +95,41 @@ const NESTED: [NestedShape; 3] = [
     ),
 ];
 
-const SHAPES: [Shape; 26] = [
+fn split_in_many_ways(bytes: usize) -> Vec<u8> {
+    filled_with(
+        b"\xb1a\x81\x81\xe3\x81\x82\x8f\xa2\xaf\xe1a\x81\x30\x81\x30\x80a",
+        bytes,
+    )
+}
+
+const SHAPES: [Shape; 30] = [
+    (
+        "a text of a block every encoding splits in another way",
+        |bytes| in_a_text(&stating_the_largest_length(&split_in_many_ways(bytes))),
+    ),
+    (
+        "a text of small blocks every encoding splits in another way",
+        |bytes| in_a_text(&filled_with(&encoded_script(&split_in_many_ways(1)), bytes)),
+    ),
+    (
+        "a text of marks behind bytes every encoding splits in another way",
+        |bytes| {
+            let mark = stating_the_largest_length(b"");
+            in_a_text(&filled_with(
+                &[mark.split_at(12).0, &split_in_many_ways(1), b"\x81"].concat(),
+                bytes,
+            ))
+        },
+    ),
+    (
+        "blocks in blocks every encoding splits in another way",
+        |bytes| {
+            let characters = split_in_many_ways(1);
+            (0..DEEPEST).fold(vec![b'x'; bytes], |inside, _| {
+                encoded_script(&[characters.as_slice(), &inside].concat())
+            })
+        },
+    ),
     ("blocks in blocks", |bytes| {
         blocks_in_blocks(vec![b'x'; bytes], DEEPEST)
     }),
@@ -286,13 +320,16 @@ fn scripts_encoded_in_each_other_are_charged_in_step_with_how_deep_they_lie() {
             write_file(&input, &file_of(vec![b'x'; FEWEST_BYTES], depth)).unwrap();
             units_to_scan(&compiled.image, &input).saturating_sub(charged_at_the_start)
         };
-        let shallow = charged_for(FEWEST_LEVELS);
-        let deepest = charged_for(DEEPEST);
-        let times_deeper = u64::try_from(DEEPEST / FEWEST_LEVELS).unwrap();
-        println!("{shape}: {shallow} units, then {deepest}");
+        let [shallow, deeper, deepest] = LEVELS.map(charged_for);
+        println!("{shape}: {shallow} units, then {deeper}, then {deepest}");
+        let for_a_level = |more: u64, fewer: u64, levels: usize| {
+            more.saturating_sub(fewer) / u64::try_from(levels).unwrap()
+        };
+        let at_first = for_a_level(deeper, shallow, LEVELS[1] - LEVELS[0]);
+        let at_last = for_a_level(deepest, deeper, LEVELS[2] - LEVELS[1]);
         assert!(
-            deepest * 10 <= shallow * times_deeper * GROWS_AT_MOST_BY_TENTHS / 2,
-            "{shape}: {deepest} units at {times_deeper} times the depth of {shallow}"
+            at_last * 10 <= at_first * GROWS_AT_MOST_BY_TENTHS / 2,
+            "{shape}: {at_last} units for a level after {at_first}"
         );
     }
 }

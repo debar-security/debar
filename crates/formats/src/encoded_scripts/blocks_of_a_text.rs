@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::FoundBy;
@@ -6,9 +7,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::{Production, StoreError};
 use crate::context::{ContentBeingScanned, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
-use crate::encoded_scripts::block_of_a_text::{Block, BlockRead, HighBytes, MarkFound};
+use crate::encoded_scripts::block_of_a_text::{Block, MarkFound};
 use crate::encoded_scripts::marks_in_a_text::MarksInAText;
-use crate::encoded_scripts::readings_of_a_block::{ReadInPairs, read_in_pairs};
+use crate::encoded_scripts::readings_of_a_block::readings_of;
+use crate::encoded_scripts::script_of_a_block::{ScriptRead, script_of};
+use crate::encoded_scripts::splitting_rule::SplittingRule;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -21,10 +24,16 @@ pub enum MarkNoBlockFollows {
     IsDamage,
 }
 
+struct ReadingLeft {
+    mark: MarkFound,
+    block: Block,
+    rule: SplittingRule,
+}
+
 pub struct BlocksOfAText<'o> {
     marks: MarksInAText<'o>,
     a_mark_alone: MarkNoBlockFollows,
-    also_read_in_pairs: Option<(MarkFound, Block)>,
+    also_whole_split_by: VecDeque<ReadingLeft>,
 }
 
 impl<'o> BlocksOfAText<'o> {
@@ -36,7 +45,7 @@ impl<'o> BlocksOfAText<'o> {
     ) -> Self {
         Self {
             a_mark_alone,
-            also_read_in_pairs: None,
+            also_whole_split_by: VecDeque::new(),
             marks: MarksInAText::from(text.clone().read_again_and_metered_by(beyond.work()), at),
         }
     }
@@ -78,13 +87,13 @@ impl<'o> BlocksOfAText<'o> {
     }
 
     fn next_script(&mut self, beyond: &mut ModuleContext) -> Result<Option<Part<'o>>, ModuleError> {
-        while let Some((mark, block, high_bytes)) = self.next_to_read()? {
+        while let Some((mark, block, already_known)) = self.next_to_read()? {
             if let Some(limit) = beyond.no_place_beyond_the_reference() {
                 return Err(ModuleError::Store(StoreError::Refused(limit)));
             }
-            let (read, script) = match high_bytes {
-                HighBytes::StandAlone => self.decoded(mark, block, beyond)?,
-                HighBytes::LeadPairs => self.decoded_with(block, high_bytes, beyond)?,
+            let (read, script) = match already_known {
+                Some(rule) => self.decoded_with(block, rule, beyond)?,
+                None => self.decoded(mark, block, beyond)?,
             };
             if !read.is_whole {
                 beyond.reached_silently(Limit::DamagedStructure);
@@ -103,12 +112,14 @@ impl<'o> BlocksOfAText<'o> {
         Ok(None)
     }
 
-    fn next_to_read(&mut self) -> Result<Option<(MarkFound, Block, HighBytes)>, InputError> {
-        if let Some((mark, block)) = self.also_read_in_pairs.take() {
-            return Ok(Some((mark, block, HighBytes::LeadPairs)));
+    fn next_to_read(
+        &mut self,
+    ) -> Result<Option<(MarkFound, Block, Option<SplittingRule>)>, InputError> {
+        if let Some(ReadingLeft { mark, block, rule }) = self.also_whole_split_by.pop_front() {
+            return Ok(Some((mark, block, Some(rule))));
         }
         let next = self.marks.next_block()?;
-        Ok(next.map(|(mark, block)| (mark, block, HighBytes::StandAlone)))
+        Ok(next.map(|(mark, block)| (mark, block, None)))
     }
 
     fn decoded(
@@ -116,40 +127,51 @@ impl<'o> BlocksOfAText<'o> {
         mark: MarkFound,
         block: Block,
         beyond: &mut ModuleContext,
-    ) -> Result<(BlockRead, Box<dyn Production>), ModuleError> {
-        let (standing_alone, script) = self.decoded_with(block, HighBytes::StandAlone, beyond)?;
-        self.marks.go_on_from(standing_alone.ends_at);
-        match read_in_pairs(block, standing_alone, &mut self.marks)? {
-            ReadInPairs::No => {}
-            ReadInPairs::Instead(block) => {
-                drop(script);
-                let in_pairs = self.decoded_with(block, HighBytes::LeadPairs, beyond)?;
-                self.marks.go_on_from(in_pairs.0.ends_at);
-                return Ok(in_pairs);
-            }
-            ReadInPairs::AsWell(block) => match beyond.content_being_scanned() {
-                ContentBeingScanned::Required => self.also_read_in_pairs = Some((mark, block)),
-                ContentBeingScanned::Extra => beyond.reached_silently(Limit::DamagedStructure),
-            },
+    ) -> Result<(ScriptRead, Box<dyn Production>), ModuleError> {
+        let (each_byte_alone, script) =
+            self.decoded_with(block, SplittingRule::EachByteAlone, beyond)?;
+        let readings = readings_of(block, each_byte_alone, self.marks.characters())?;
+        self.marks.go_on_from(readings.go_on_at(each_byte_alone));
+        if readings.another_may_go_on {
+            beyond.reached_silently(Limit::DamagedStructure);
         }
-        Ok((standing_alone, script))
+        let Some((first, others)) = readings.whole.split_first() else {
+            return Ok((each_byte_alone, script));
+        };
+        match beyond.content_being_scanned() {
+            ContentBeingScanned::Required => {
+                self.also_whole_split_by
+                    .extend(others.iter().map(|other| ReadingLeft {
+                        mark,
+                        block,
+                        rule: other.rule,
+                    }));
+            }
+            ContentBeingScanned::Extra if others.is_empty() => {}
+            ContentBeingScanned::Extra => beyond.reached_silently(Limit::DamagedStructure),
+        }
+        if first.rule == SplittingRule::EachByteAlone {
+            return Ok((each_byte_alone, script));
+        }
+        drop(script);
+        self.decoded_with(block, first.rule, beyond)
     }
 
     fn decoded_with(
         &mut self,
         block: Block,
-        high_bytes: HighBytes,
+        rule: SplittingRule,
         beyond: &ModuleContext,
-    ) -> Result<(BlockRead, Box<dyn Production>), ModuleError> {
+    ) -> Result<(ScriptRead, Box<dyn Production>), ModuleError> {
         let mut script = beyond.produce()?;
-        let read = block.decode(self.marks.characters(), high_bytes, Some(script.as_mut()))?;
+        let read = script_of(block, self.marks.characters(), rule, Some(script.as_mut()))?;
         Ok((read, script))
     }
 }
 
 fn script_alone<'o>(
     mark: MarkFound,
-    read: BlockRead,
+    read: ScriptRead,
     script: Rc<dyn ObjectBytes>,
     beyond: &ModuleContext,
 ) -> Part<'o> {

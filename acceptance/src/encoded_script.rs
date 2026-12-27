@@ -32,6 +32,75 @@ pub fn encoded_script_stating(script: &[u8], length: u32) -> Vec<u8> {
     .concat()
 }
 
+#[derive(Clone, Copy)]
+pub enum Piece<'a> {
+    Encoded(&'a [u8]),
+    Kept { bytes: &'a [u8], counted: u32 },
+}
+
+#[must_use]
+pub fn encoded_script_of(pieces: &[Piece<'_>]) -> Vec<u8> {
+    let (characters, counted) = encoded_pieces(pieces);
+    [MARK, &number(counted), &characters, &number(0), END].concat()
+}
+
+pub struct Filler<'a> {
+    pub bytes: &'a [u8],
+    pub counted_up_to_the_end_inside: u32,
+    pub counted_up_to_the_last_end: u32,
+}
+
+#[must_use]
+pub fn encoded_script_with_an_end_inside(
+    before: &[Piece<'_>],
+    filler: &Filler<'_>,
+    after: &[u8],
+) -> Vec<u8> {
+    let (start, counted_at_the_start) = encoded_pieces(before);
+    let up_to_the_end_inside = [before, &[Piece::Encoded(FALSE_END_DECODES_TO)]].concat();
+    let gained_by_each = filler
+        .counted_up_to_the_end_inside
+        .abs_diff(filler.counted_up_to_the_last_end)
+        .max(1);
+    let mut after = after.to_vec();
+    let (rest, fillers) = loop {
+        let whole = [&up_to_the_end_inside[..], &[Piece::Encoded(&after)]].concat();
+        let (rest, counted) = encoded_behind(&up_to_the_end_inside, &whole);
+        let owed = u32::try_from(CHARACTERS_OF_A_FALSE_END)
+            .unwrap_or(u32::MAX)
+            .saturating_add(counted);
+        if owed.is_multiple_of(gained_by_each) {
+            break (rest, owed.checked_div(gained_by_each).unwrap_or_default());
+        }
+        after.push(b' ');
+    };
+    let length = fillers
+        .saturating_mul(filler.counted_up_to_the_end_inside)
+        .saturating_add(counted_at_the_start);
+    [
+        MARK,
+        &number(length),
+        &start,
+        &filler
+            .bytes
+            .repeat(usize::try_from(fillers).unwrap_or(usize::MAX)),
+        FALSE_END,
+        &rest,
+        &number(0),
+        END,
+    ]
+    .concat()
+}
+
+fn encoded_behind(before: &[Piece<'_>], whole: &[Piece<'_>]) -> (Vec<u8>, u32) {
+    let (start, counted_before) = encoded_pieces(before);
+    let (all, counted) = encoded_pieces(whole);
+    (
+        all.get(start.len()..).unwrap_or_default().to_vec(),
+        counted.saturating_sub(counted_before),
+    )
+}
+
 #[must_use]
 pub fn encoded_script_read_two_ways(before: &[u8], after: &[u8]) -> Vec<u8> {
     let filler = vec![b' '; pairs_of_high_bytes_in(before)];
@@ -77,20 +146,41 @@ pub fn in_utf_16(text: &[u8], unit: fn(u16) -> [u8; 2]) -> Vec<u8> {
 }
 
 fn encoded_characters(script: &[u8]) -> Vec<u8> {
+    encoded_pieces(&[Piece::Encoded(script)]).0
+}
+
+fn encoded_pieces(pieces: &[Piece<'_>]) -> (Vec<u8>, u32) {
     let mut encoded = Vec::new();
+    let mut counted = 0u32;
     let mut ways = WAY_AT_EACH_PLACE.iter().cycle();
-    for byte in script {
-        let way = byte.is_ascii().then(|| ways.next()).flatten();
-        match byte {
-            b'<' => encoded.extend_from_slice(b"@!"),
-            b'>' => encoded.extend_from_slice(b"@*"),
-            b'@' => encoded.extend_from_slice(b"@$"),
-            b'\r' => encoded.extend_from_slice(b"@#"),
-            b'\n' => encoded.extend_from_slice(b"@&"),
-            _ => encoded.push(written(*byte, way).unwrap_or(*byte)),
+    for piece in pieces {
+        let script = match piece {
+            Piece::Encoded(script) => script,
+            Piece::Kept {
+                bytes,
+                counted: as_many,
+            } => {
+                encoded.extend_from_slice(bytes);
+                counted = counted.saturating_add(*as_many);
+                continue;
+            }
+        };
+        let from = encoded.len();
+        for byte in *script {
+            let way = byte.is_ascii().then(|| ways.next()).flatten();
+            match byte {
+                b'<' => encoded.extend_from_slice(b"@!"),
+                b'>' => encoded.extend_from_slice(b"@*"),
+                b'@' => encoded.extend_from_slice(b"@$"),
+                b'\r' => encoded.extend_from_slice(b"@#"),
+                b'\n' => encoded.extend_from_slice(b"@&"),
+                _ => encoded.push(written(*byte, way).unwrap_or(*byte)),
+            }
         }
+        let written = encoded.len().saturating_sub(from);
+        counted = counted.saturating_add(u32::try_from(written).unwrap_or(u32::MAX));
     }
-    encoded
+    (encoded, counted)
 }
 
 fn written(byte: u8, way: Option<&usize>) -> Option<u8> {

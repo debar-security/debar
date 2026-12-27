@@ -1,20 +1,11 @@
 use debar_platform::input::InputError;
 
-use crate::encoded_scripts::block_of_a_text::{
-    BLOCK_ENDS, Block, MarkFound, block_starts_at, holds,
-};
-use crate::encoded_scripts::mark::MARK;
+use crate::encoded_scripts::block_of_a_text::{Block, MarkFound, block_starts_at, holds};
+use crate::encoded_scripts::mark::{MARK, MARK_STARTS};
 use crate::encoded_text::{Characters, EncodedDataInAText};
 use crate::object::Object;
 
-const MARK_STARTS: u8 = b'#';
 const CHARACTERS_OF_A_CHECK: u64 = 4;
-const BYTES_OF_AN_END_BEFORE_ITS_NUMBER_SIGN: u64 = 3;
-
-pub struct Stretch {
-    pub ends_at: u64,
-    pub holds_the_end_of_a_block: bool,
-}
 
 pub struct MarksInAText<'o> {
     characters: EncodedDataInAText<'o>,
@@ -59,34 +50,6 @@ impl<'o> MarksInAText<'o> {
             self.passed_a_mark_no_block_follows = true;
         }
         Ok(None)
-    }
-
-    pub fn stretch_up_to_the_next_block(&mut self, from: u64) -> Result<Stretch, InputError> {
-        let mut holds_the_end_of_a_block = false;
-        let mut at = from;
-        while let Some(found) = self.characters.next_of(MARK_STARTS, at)? {
-            if let Some(mark) = self.mark_at(found)?
-                && block_starts_at(&mut self.characters, mark)?.is_some()
-            {
-                return Ok(Stretch {
-                    ends_at: found,
-                    holds_the_end_of_a_block,
-                });
-            }
-            let end_starts = found.saturating_sub(BYTES_OF_AN_END_BEFORE_ITS_NUMBER_SIGN);
-            holds_the_end_of_a_block = holds_the_end_of_a_block
-                || holds(
-                    &mut self.characters,
-                    Characters::OneByte,
-                    end_starts,
-                    BLOCK_ENDS,
-                )?;
-            at = found.saturating_add(1);
-        }
-        Ok(Stretch {
-            ends_at: u64::MAX,
-            holds_the_end_of_a_block,
-        })
     }
 
     fn mark_at(&mut self, at: u64) -> Result<Option<MarkFound>, InputError> {

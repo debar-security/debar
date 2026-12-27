@@ -1,41 +1,86 @@
-use crate::encoded_scripts::alphabet::escaped;
-use crate::encoded_scripts::block_of_a_text::{Block, BlockRead, HighBytes};
-use crate::encoded_scripts::marks_in_a_text::MarksInAText;
+use crate::encoded_scripts::block_of_a_text::Block;
+use crate::encoded_scripts::script_of_a_block::ScriptRead;
+use crate::encoded_scripts::splitting_rule::{EVERY_RULE, SplittingRule};
+use crate::encoded_scripts::walk_of_a_block::{Walk, walk_of};
+use crate::encoded_text::{Characters, EncodedDataInAText};
 use crate::module::ModuleError;
 
-#[derive(Debug, Clone, Copy)]
-pub enum ReadInPairs {
-    No,
-    Instead(Block),
-    AsWell(Block),
+pub struct Readings {
+    pub whole: Vec<WholeReading>,
+    pub another_may_go_on: bool,
 }
 
-pub fn read_in_pairs(
-    block: Block,
-    standing_alone: BlockRead,
-    marks: &mut MarksInAText<'_>,
-) -> Result<ReadInPairs, ModuleError> {
-    if !standing_alone.held_a_high_byte || !block.is_in_one_byte_characters() {
-        return Ok(ReadInPairs::No);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WholeReading {
+    pub rule: SplittingRule,
+    pub ends_at: u64,
+}
+
+impl Readings {
+    pub fn go_on_at(&self, each_byte_alone: ScriptRead) -> u64 {
+        self.whole
+            .iter()
+            .map(|reading| reading.ends_at)
+            .min()
+            .unwrap_or(each_byte_alone.ends_at)
     }
-    let stretch = marks.stretch_up_to_the_next_block(standing_alone.ends_at)?;
-    let block = block.cut_at(stretch.ends_at);
-    if standing_alone.is_whole {
-        let its_last_character_opens_an_escape = marks
-            .characters()
-            .byte(standing_alone.ends_at)?
-            .is_some_and(|follows| escaped(follows).is_some());
-        let may_go_on = its_last_character_opens_an_escape || stretch.holds_the_end_of_a_block;
-        return Ok(if may_go_on {
-            ReadInPairs::AsWell(block)
-        } else {
-            ReadInPairs::No
+}
+
+pub fn readings_of(
+    block: Block,
+    each_byte_alone: ScriptRead,
+    text: &mut EncodedDataInAText<'_>,
+) -> Result<Readings, ModuleError> {
+    if !each_byte_alone.held_a_high_byte || block.characters() != Characters::OneByte {
+        let whole = WholeReading {
+            rule: SplittingRule::EachByteAlone,
+            ends_at: each_byte_alone.ends_at,
+        };
+        return Ok(Readings {
+            whole: each_byte_alone
+                .is_whole
+                .then_some(whole)
+                .into_iter()
+                .collect(),
+            another_may_go_on: false,
         });
     }
-    let read = block.decode(marks.characters(), HighBytes::LeadPairs, None)?;
-    Ok(if read.is_whole {
-        ReadInPairs::Instead(block)
-    } else {
-        ReadInPairs::No
+    let walks = walks_that_differ(block, text)?;
+    let whole: Vec<WholeReading> = walks
+        .iter()
+        .filter_map(|(rule, walk)| {
+            walk.whole_up_to().map(|ends_at| WholeReading {
+                rule: *rule,
+                ends_at,
+            })
+        })
+        .collect();
+    let another_may_go_on = match whole.iter().map(|reading| reading.ends_at).min() {
+        Some(end) => {
+            let end = block.end_at(text, end)?;
+            walks
+                .iter()
+                .any(|(_, walk)| walk.whole_up_to().is_none() && walk.may_go_on_past(end))
+        }
+        None => false,
+    };
+    Ok(Readings {
+        whole,
+        another_may_go_on,
     })
+}
+
+fn walks_that_differ(
+    block: Block,
+    text: &mut EncodedDataInAText<'_>,
+) -> Result<Vec<(SplittingRule, Walk)>, ModuleError> {
+    let mut walks = Vec::with_capacity(EVERY_RULE.len());
+    let mut left = EVERY_RULE.to_vec();
+    while let Some((rule, others)) = left.split_first() {
+        let rule = *rule;
+        let (walk, others_that_differ) = walk_of(block, text, rule, others)?;
+        walks.push((rule, walk));
+        left = others_that_differ;
+    }
+    Ok(walks)
 }

@@ -3,11 +3,16 @@ mod as_the_reference_reads;
 pub(crate) mod block_in_chunks;
 mod block_of_a_text;
 mod blocks_of_a_text;
+mod characters_of_a_block;
+mod decoded_text;
 mod end;
 mod length_field;
 pub(crate) mod mark;
 mod marks_in_a_text;
 mod readings_of_a_block;
+mod script_of_a_block;
+mod splitting_rule;
+mod walk_of_a_block;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;
