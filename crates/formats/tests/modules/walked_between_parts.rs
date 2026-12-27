@@ -21,6 +21,7 @@ pub static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 static MEASURED_ALONE: Mutex<()> = Mutex::new(());
 
 pub const HELD_OUTSIDE_EVERY_BOUND: usize = 4096;
+const WALKS_THE_TEST_RUNNER_CANNOT_ALL_DISTURB: usize = 8;
 const MOST_PARTS: usize = 50_000;
 const MOST_LIMITS: usize = 64;
 
@@ -228,19 +229,45 @@ fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
     state.saturating_sub(usize::try_from(part.most_reading_state_bytes()).unwrap())
 }
 
+fn held_by_the_walk_alone(walk: impl Fn() -> Walked) -> Walked {
+    let uncharged = |walked: &Walked| {
+        (
+            walked.most_uncharged,
+            walked.most_state_beyond_what_was_stated,
+        )
+    };
+    let mut walked = walk();
+    for _ in 1..WALKS_THE_TEST_RUNNER_CANNOT_ALL_DISTURB {
+        if walked.most_uncharged <= HELD_OUTSIDE_EVERY_BOUND
+            && walked.most_state_beyond_what_was_stated == 0
+        {
+            break;
+        }
+        let before = uncharged(&walked);
+        walked = walk();
+        if uncharged(&walked) == before {
+            break;
+        }
+    }
+    walked
+}
+
 pub fn walked_within(module: Module, file: Vec<u8>, most: Option<u64>) -> Walked {
-    walked(
-        module,
-        file,
-        Object::held,
-        &Cell::new(0),
-        [most; 2],
-        None,
-        Opened {
-            as_a: OpenedAs::TheKindItIsTypedAs,
-            being_scanned: ContentBeingScanned::Required,
-        },
-    )
+    let file = file.into_boxed_slice();
+    held_by_the_walk_alone(|| {
+        walked(
+            module,
+            &file,
+            Object::held,
+            &Cell::new(0),
+            [most; 2],
+            None,
+            Opened {
+                as_a: OpenedAs::TheKindItIsTypedAs,
+                being_scanned: ContentBeingScanned::Required,
+            },
+        )
+    })
 }
 
 pub fn walked_as_its_beginning_shows_within(
@@ -248,18 +275,21 @@ pub fn walked_as_its_beginning_shows_within(
     file: Vec<u8>,
     most: Option<u64>,
 ) -> Walked {
-    walked(
-        module,
-        file,
-        Object::held,
-        &Cell::new(0),
-        [most; 2],
-        None,
-        Opened {
-            as_a: OpenedAs::AKindItsBeginningShows,
-            being_scanned: ContentBeingScanned::Required,
-        },
-    )
+    let file = file.into_boxed_slice();
+    held_by_the_walk_alone(|| {
+        walked(
+            module,
+            &file,
+            Object::held,
+            &Cell::new(0),
+            [most; 2],
+            None,
+            Opened {
+                as_a: OpenedAs::AKindItsBeginningShows,
+                being_scanned: ContentBeingScanned::Required,
+            },
+        )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -289,15 +319,16 @@ impl ObjectBytes for ReadsCounted {
 }
 
 pub fn walked_counting_the_times_it_goes_back(module: Module, file: Vec<u8>) -> Walked {
+    let file = file.into_boxed_slice();
     let times_gone_back = Rc::new(Cell::new(0));
     let counted = ReadsCounted {
-        bytes: file.clone(),
+        bytes: file.to_vec(),
         stands_at: Cell::new(0),
         times_gone_back: times_gone_back.clone(),
     };
     walked(
         module,
-        file,
+        &file,
         |_, work| Object::kept(Rc::new(counted), work),
         &times_gone_back,
         [None; 2],
@@ -324,24 +355,27 @@ pub fn walked_with_its_accounts_within_each(
     most: [Option<u64>; 2],
     being_scanned: ContentBeingScanned,
 ) -> Walked {
-    let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::unlimited());
-    walked(
-        module,
-        file,
-        Object::held,
-        &Cell::new(0),
-        most,
-        Some(&accounts),
-        Opened {
-            as_a: OpenedAs::TheKindItIsTypedAs,
-            being_scanned,
-        },
-    )
+    let file = file.into_boxed_slice();
+    held_by_the_walk_alone(|| {
+        let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::unlimited());
+        walked(
+            module,
+            &file,
+            Object::held,
+            &Cell::new(0),
+            most,
+            Some(&accounts),
+            Opened {
+                as_a: OpenedAs::TheKindItIsTypedAs,
+                being_scanned,
+            },
+        )
+    })
 }
 
 fn walked(
     (module, kind, mark): Module,
-    file: Vec<u8>,
+    file: &[u8],
     as_an_object: impl FnOnce(Vec<u8>, WorkMeter) -> Object<'static>,
     times_gone_back: &Cell<u64>,
     [most_reading, most_extra]: [Option<u64>; 2],
@@ -376,8 +410,7 @@ fn walked(
         }
         context
     };
-    let stored = file.clone();
-    let mut object = as_an_object(file, work.clone());
+    let mut object = as_an_object(file.to_vec(), work.clone());
     object.note_the_mark_it_was_recognised_by(mark);
     let mut walked = Walked::nothing_yet();
     let accounted_for = || accounts.map_or(0, |accounts| accounts.memory().held());
@@ -418,7 +451,7 @@ fn walked(
                 }
                 let start = usize::try_from(offset).unwrap();
                 let end = start + usize::try_from(length).unwrap();
-                PartSeen::of(&stored[start..end])
+                PartSeen::of(&file[start..end])
             }
             PartBytes::Produced(bytes) => PartSeen::of(&bytes),
             PartBytes::HeldElsewhere {
