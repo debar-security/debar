@@ -107,12 +107,29 @@ pub struct Binaries {
     pub process_gate_probe: PathBuf,
     pub update_at_a_stated_moment: PathBuf,
     pub compile_at_a_stated_moment: PathBuf,
+    examples: PathBuf,
 }
+
+impl Binaries {
+    fn in_directory(release: &Path) -> Self {
+        Self {
+            compiler: release.join("debar-compiler"),
+            debar: release.join("debar"),
+            swap_cost: release.join("swap-cost"),
+            process_gate_probe: release.join("process-gate-probe"),
+            update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
+            compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
+            examples: release.join("examples"),
+        }
+    }
+}
+
+pub const BUILT_PROGRAMS_SETTING: &str = "DEBAR_BUILT_PROGRAMS";
+pub const BUILT_UPDATER_TESTS_SETTING: &str = "DEBAR_BUILT_UPDATER_TESTS";
 
 const OF_THE_PACKAGE_A_PROCESS_BELONGS_TO: [&str; 2] = ["CARGO_PKG_", "CARGO_MANIFEST_"];
 
-#[must_use]
-pub fn cargo() -> Command {
+fn cargo() -> Command {
     let mut cargo = Command::new(option_env!("CARGO").unwrap_or("cargo"));
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(|name| {
@@ -123,16 +140,25 @@ pub fn cargo() -> Command {
             cargo.env_remove(name);
         }
     }
+    cargo.current_dir(workspace_root());
     cargo
+}
+
+fn already_built(setting: &str) -> Option<PathBuf> {
+    std::env::var_os(setting)
+        .filter(|built| !built.is_empty())
+        .map(PathBuf::from)
 }
 
 pub fn release_binaries() -> Outcome<&'static Binaries> {
     static BUILT: OnceLock<Result<Binaries, String>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
+            if let Some(built) = already_built(BUILT_PROGRAMS_SETTING) {
+                return Ok(Binaries::in_directory(&built));
+            }
             let status = cargo()
                 .arg("release-binaries")
-                .current_dir(workspace_root())
                 .status()
                 .map_err(|error| format!("cannot run cargo: {error}"))?;
             if !status.success() {
@@ -140,18 +166,33 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                     "building Debar's release binaries failed: {status}"
                 ));
             }
-            let release = target_directory().join("release");
-            Ok(Binaries {
-                compiler: release.join("debar-compiler"),
-                debar: release.join("debar"),
-                swap_cost: release.join("swap-cost"),
-                process_gate_probe: release.join("process-gate-probe"),
-                update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
-                compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
-            })
+            Ok(Binaries::in_directory(&target_directory().join("release")))
         })
         .as_ref()
         .map_err(|reason| Failure(reason.clone()))
+}
+
+pub fn release_example(name: &str) -> Outcome<PathBuf> {
+    Ok(release_binaries()?.examples.join(name))
+}
+
+#[must_use]
+pub fn tests_of_the_updater() -> Command {
+    already_built(BUILT_UPDATER_TESTS_SETTING).map_or_else(
+        || {
+            let mut built_first = cargo();
+            built_first.args([
+                "test",
+                "--locked",
+                "--package",
+                "debar-updater",
+                "--lib",
+                "--",
+            ]);
+            built_first
+        },
+        Command::new,
+    )
 }
 
 pub const OWN_PINNED_DATABASES_SETTING: &str = "DEBAR_PINNED_DATABASES";
