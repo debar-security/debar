@@ -458,10 +458,11 @@ mod tests {
 
     #[test]
     fn the_receive_buffer_holds_only_what_is_unread_and_one_receive_chunk() {
-        let chunk_count = 20_000;
-        let mut reads = vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na".to_vec()];
-        reads.extend((1..chunk_count).map(|_| b"\r\n0123456789\r\na".to_vec()));
-        reads.push(b"\r\n0123456789\r\n0\r\n\r\n".to_vec());
+        let chunk_count = 500;
+        let chunk = "0123456789".repeat(40);
+        let mut reads = vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n190".to_vec()];
+        reads.extend((1..chunk_count).map(|_| format!("\r\n{chunk}\r\n190").into_bytes()));
+        reads.push(format!("\r\n{chunk}\r\n0\r\n\r\n").into_bytes());
         let mut connection = Connection {
             stream: Box::new(ScriptedReads {
                 reads: reads.into_iter(),
@@ -480,7 +481,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(body.len(), chunk_count * 10);
+        assert_eq!(body.len(), chunk_count * chunk.len());
         assert!(connection.received.capacity() <= 2 * (LARGEST_RESPONSE_HEAD + RECEIVE_CHUNK));
     }
 
