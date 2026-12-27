@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T16:19:31Z",
+ "generatedAt": "2026-12-27T16:33:20Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -350,7 +350,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -455,7 +455,7 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -476,7 +476,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -824,11 +824,11 @@
    ],
    "gaps": [],
    "label": "goal: Detection: pictures",
-   "state": "active",
+   "state": "done",
    "counts": {
-    "open": 1,
+    "open": 0,
     "closed14d": 3,
-    "active": 1,
+    "active": 0,
     "waiting": 0
    },
    "measurement": null,
@@ -864,20 +864,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 744,
-     "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
-     "url": "https://github.com/debar-security/debar/pull/744",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "fail",
-      "review": "pending",
-      "harness": "none"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-programs",
@@ -894,9 +881,9 @@
    "label": "goal: Detection: signature programs",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 2,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -949,6 +936,18 @@
      "number": 1200,
      "title": "Run programs attached to ELF and Mach-O files, and let a program choose its content's kind and read it back",
      "url": "https://github.com/debar-security/debar/pull/1200",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1214,
+     "title": "Answer the signature program calls that need no new machinery",
+     "url": "https://github.com/debar-security/debar/pull/1214",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -2784,11 +2783,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "t3/starlight-docs-site",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 1212,
+      "title": "Publish the documentation, with its reference generated from the program",
+      "url": "https://github.com/debar-security/debar/pull/1212",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1174,
@@ -2870,7 +2877,7 @@
    "counts": {
     "open": 5,
     "closed14d": 6,
-    "active": 1,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -2881,9 +2888,20 @@
      "url": "https://github.com/debar-security/debar/issues/238",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1213,
+      "title": "Take serde_json 1.0.157 and cpufeatures 0.3.2",
+      "url": "https://github.com/debar-security/debar/pull/1213",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 391,
@@ -2891,9 +2909,20 @@
      "url": "https://github.com/debar-security/debar/issues/391",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1213,
+      "title": "Take serde_json 1.0.157 and cpufeatures 0.3.2",
+      "url": "https://github.com/debar-security/debar/pull/1213",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1023,
@@ -3160,7 +3189,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "none",
       "harness": "none"
      }
