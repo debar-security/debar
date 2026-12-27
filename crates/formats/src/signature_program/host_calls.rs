@@ -111,20 +111,9 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             settings_described(run, &run.rules.hooks.host_answers.database_settings)
         }
         HostCall::DescribeOrigin => Ok(origin_described(run)),
-        HostCall::DocumentObjectBytes => return documents::object_bytes(run, arguments),
+        HostCall::OnTheDocument(call) => return documents::answer(run, call, arguments),
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
-        HostCall::DocumentObjectCount => documents::object_count(run),
-        HostCall::DocumentFlags => documents::flags(run),
-        HostCall::SetDocumentFlags => documents::set_flags(run, arguments),
-        HostCall::FindDocumentObject => documents::find_object(run, arguments),
-        HostCall::DocumentObjectSize => documents::object_size(run, arguments),
-        HostCall::DocumentObjectId => documents::object_id(run, arguments),
-        HostCall::DocumentObjectFlags => documents::object_flags(run, arguments),
-        HostCall::SetDocumentObjectFlags => documents::set_object_flags(run, arguments),
-        HostCall::DocumentObjectStart => documents::object_start(run, arguments),
-        HostCall::DocumentPhase => documents::phase(run),
-        HostCall::ExtractedDocumentObject => documents::extracted_object(run),
     })
 }
 

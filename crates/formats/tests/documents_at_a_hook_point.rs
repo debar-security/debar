@@ -12,11 +12,11 @@ use debar_formats::{
     ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Comparison, DocumentPhaseAnswers, Fact, FactField, FactRegion,
-    HookRules, HostAnswers, HostCall, Indicator, NameClasses, Operand, PointerNumbering,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
-    ProgramRules, SectionRecord, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Comparison, DocumentCall, DocumentPhaseAnswers, Fact, FactField,
+    FactRegion, HookRules, HostAnswers, HostCall, Indicator, NameClasses, Operand,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I,
+    ProgramKind, ProgramRules, SectionRecord, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use document_in_memory::DocumentInMemory;
@@ -42,10 +42,10 @@ const EVERY_PHASE: [DocumentPhase; 4] = [
 ];
 const FOUND: DocumentPhase = DocumentPhase::ItsObjectsAreFound;
 const ASKED_ABOUT_AN_OBJECT: [HostCall; 4] = [
-    HostCall::DocumentObjectId,
-    HostCall::DocumentObjectFlags,
-    HostCall::SetDocumentObjectFlags,
-    HostCall::DocumentObjectStart,
+    HostCall::OnTheDocument(DocumentCall::ObjectId),
+    HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+    HostCall::OnTheDocument(DocumentCall::ObjectStart),
 ];
 
 #[derive(Clone, Copy)]
@@ -266,7 +266,7 @@ impl Pdf {
     fn copied(&self, index: u32, amount: u32) -> Option<Vec<u8>> {
         let copying = [
             (
-                HostCall::DocumentObjectBytes,
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
                 &[Number(index), Number(amount)][..],
             ),
             (
@@ -293,7 +293,7 @@ impl Pdf {
     fn is_nowhere_at(&self, phase: DocumentPhase, index: u32, amount: u32) -> bool {
         let mut asking = program(
             &[(
-                HostCall::DocumentObjectBytes,
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
                 &[Number(index), Number(amount)],
             )],
             I::Compare {
@@ -334,9 +334,12 @@ fn returned(end: &RunEnd) -> u32 {
 fn a_program_is_told_the_point_it_runs_at_and_which_object_was_extracted() {
     let pdf = Pdf::of_four_objects();
     let told = |call| EVERY_PHASE.map(|phase| pdf.told_at(phase, call, &[]));
-    assert_eq!(told(HostCall::DocumentPhase), [41, 42, 43, 44]);
     assert_eq!(
-        told(HostCall::ExtractedDocumentObject),
+        told(HostCall::OnTheDocument(DocumentCall::Phase)),
+        [41, 42, 43, 44]
+    );
+    assert_eq!(
+        told(HostCall::OnTheDocument(DocumentCall::ExtractedObject)),
         [MINUS_ONE, MINUS_ONE, 0, MINUS_ONE]
     );
 }
@@ -345,23 +348,44 @@ fn a_program_is_told_the_point_it_runs_at_and_which_object_was_extracted() {
 fn a_program_reads_and_changes_the_flags_of_the_document_and_every_bit_is_kept() {
     let pdf = Pdf::of_four_objects();
     pdf.document.flags.set(0x8000_4001);
-    assert_eq!(pdf.told(HostCall::DocumentFlags, &[]), 0x8000_4001);
     assert_eq!(
-        pdf.told(HostCall::SetDocumentFlags, &[Number(MINUS_ONE)]),
+        pdf.told(HostCall::OnTheDocument(DocumentCall::Flags), &[]),
+        0x8000_4001
+    );
+    assert_eq!(
+        pdf.told(
+            HostCall::OnTheDocument(DocumentCall::SetFlags),
+            &[Number(MINUS_ONE)]
+        ),
         0
     );
     assert_eq!(pdf.document.flags.get(), MINUS_ONE);
-    assert_eq!(pdf.told(HostCall::DocumentFlags, &[]), MINUS_ONE);
+    assert_eq!(
+        pdf.told(HostCall::OnTheDocument(DocumentCall::Flags), &[]),
+        MINUS_ONE
+    );
 }
 
 #[test]
 fn an_object_is_known_by_its_index_alone_and_no_other_index_is_one() {
     let pdf = Pdf::of_four_objects();
-    assert_eq!(pdf.told(HostCall::DocumentObjectCount, &[]), 4);
+    assert_eq!(
+        pdf.told(HostCall::OnTheDocument(DocumentCall::ObjectCount), &[]),
+        4
+    );
     let told = |call| [0, 1, 2, 3].map(|index| pdf.told(call, &[Number(index)]));
-    assert_eq!(told(HostCall::DocumentObjectId), [7, 9, 7, MINUS_ONE]);
-    assert_eq!(told(HostCall::DocumentObjectFlags), [0x8000_0001, 2, 3, 4]);
-    assert_eq!(told(HostCall::DocumentObjectStart), [8, 23, 26, 53]);
+    assert_eq!(
+        told(HostCall::OnTheDocument(DocumentCall::ObjectId)),
+        [7, 9, 7, MINUS_ONE]
+    );
+    assert_eq!(
+        told(HostCall::OnTheDocument(DocumentCall::ObjectFlags)),
+        [0x8000_0001, 2, 3, 4]
+    );
+    assert_eq!(
+        told(HostCall::OnTheDocument(DocumentCall::ObjectStart)),
+        [8, 23, 26, 53]
+    );
     for outside in [4, PAST_THE_SIGN, MINUS_ONE] {
         for call in ASKED_ABOUT_AN_OBJECT {
             assert_eq!(
@@ -371,7 +395,10 @@ fn an_object_is_known_by_its_index_alone_and_no_other_index_is_one() {
             );
         }
         assert_eq!(
-            pdf.told(HostCall::DocumentObjectSize, &[Number(outside)]),
+            pdf.told(
+                HostCall::OnTheDocument(DocumentCall::ObjectSize),
+                &[Number(outside)]
+            ),
             0,
             "{outside}"
         );
@@ -383,7 +410,7 @@ fn a_program_changes_the_flags_of_the_object_it_names_and_of_no_other() {
     let pdf = Pdf::of_four_objects();
     assert_eq!(
         pdf.told(
-            HostCall::SetDocumentObjectFlags,
+            HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
             &[Number(1), Number(0xf000_000f)]
         ),
         0
@@ -403,13 +430,16 @@ fn flags_a_run_changed_before_it_failed_stay_changed() {
     let end = pdf.end_at(
         FOUND,
         &[
-            (HostCall::SetDocumentFlags, &[Number(6)]),
             (
-                HostCall::SetDocumentObjectFlags,
+                HostCall::OnTheDocument(DocumentCall::SetFlags),
+                &[Number(6)],
+            ),
+            (
+                HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
                 &[Number(0), Number(MINUS_ONE)],
             ),
             (
-                HostCall::DocumentObjectBytes,
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
                 &[Number(MINUS_ONE), Number(0)],
             ),
         ],
@@ -430,7 +460,10 @@ fn the_first_object_with_an_id_is_the_one_found() {
         (0, MINUS_ONE),
     ] {
         assert_eq!(
-            pdf.told(HostCall::FindDocumentObject, &[Number(id)]),
+            pdf.told(
+                HostCall::OnTheDocument(DocumentCall::FindObject),
+                &[Number(id)]
+            ),
             index,
             "{id}"
         );
@@ -441,7 +474,13 @@ fn the_first_object_with_an_id_is_the_one_found() {
 fn an_object_reaches_to_four_bytes_before_the_next_and_the_last_to_the_end_of_the_document() {
     let pdf = Pdf::of_four_objects();
     let sizes = |phase| {
-        [0, 1, 2, 3].map(|index| pdf.told_at(phase, HostCall::DocumentObjectSize, &[Number(index)]))
+        [0, 1, 2, 3].map(|index| {
+            pdf.told_at(
+                phase,
+                HostCall::OnTheDocument(DocumentCall::ObjectSize),
+                &[Number(index)],
+            )
+        })
     };
     for phase in [
         DocumentPhase::ItsObjectsAreFound,
@@ -452,11 +491,17 @@ fn an_object_reaches_to_four_bytes_before_the_next_and_the_last_to_the_end_of_th
     assert_eq!(sizes(DocumentPhase::AnObjectIsExtracted), [0; 4]);
     let wrapping = Pdf::holding([(1, 40, 0), (2, 10, 0), (3, MINUS_ONE, 0)]);
     assert_eq!(
-        [0, 1, 2].map(|index| wrapping.told(HostCall::DocumentObjectSize, &[Number(index)])),
+        [0, 1, 2].map(|index| wrapping.told(
+            HostCall::OnTheDocument(DocumentCall::ObjectSize),
+            &[Number(index)]
+        )),
         [30u32.wrapping_neg().wrapping_sub(4), MINUS_ONE - 14, 61]
     );
     assert_eq!(
-        wrapping.told(HostCall::DocumentObjectStart, &[Number(2)]),
+        wrapping.told(
+            HostCall::OnTheDocument(DocumentCall::ObjectStart),
+            &[Number(2)]
+        ),
         HEADER_AT - 1
     );
 }
@@ -497,7 +542,10 @@ fn no_bytes_of_an_object_that_is_not_there_end_the_run_as_a_fault() {
     let asking = |pdf: &Pdf, phase, index| {
         pdf.end_at(
             phase,
-            &[(HostCall::DocumentObjectBytes, &[Number(index), Number(0)])],
+            &[(
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+                &[Number(index), Number(0)],
+            )],
         )
     };
     let fault = RunEnd::Fault(ProgramFault::OutsideRegion);
@@ -525,17 +573,17 @@ fn at_an_extracted_object_no_object_has_bytes() {
 #[test]
 fn a_call_about_a_document_in_a_run_without_one_ends_the_run_as_a_fault() {
     for call in [
-        HostCall::DocumentObjectCount,
-        HostCall::DocumentFlags,
-        HostCall::SetDocumentFlags,
-        HostCall::FindDocumentObject,
-        HostCall::DocumentObjectSize,
-        HostCall::DocumentObjectId,
-        HostCall::DocumentObjectFlags,
-        HostCall::SetDocumentObjectFlags,
-        HostCall::DocumentObjectStart,
-        HostCall::DocumentPhase,
-        HostCall::ExtractedDocumentObject,
+        HostCall::OnTheDocument(DocumentCall::ObjectCount),
+        HostCall::OnTheDocument(DocumentCall::Flags),
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        HostCall::OnTheDocument(DocumentCall::FindObject),
+        HostCall::OnTheDocument(DocumentCall::ObjectSize),
+        HostCall::OnTheDocument(DocumentCall::ObjectId),
+        HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        HostCall::OnTheDocument(DocumentCall::ObjectStart),
+        HostCall::OnTheDocument(DocumentCall::Phase),
+        HostCall::OnTheDocument(DocumentCall::ExtractedObject),
     ] {
         let (run, _) = run_within(
             &answering_the_last(&[(call, &[Number(0), Number(0)])]),
@@ -559,7 +607,10 @@ fn a_program_copying_an_object_for_ever_is_stopped_by_the_bound_on_its_buffers()
     let pdf = Pdf::of_four_objects();
     let buffers = ProgramBuffersInMemory::bounded_by(Some(PAGE * 8));
     let (run, _) = run_within(
-        &repeating(HostCall::DocumentObjectBytes, &[Number(0), Number(11)]),
+        &repeating(
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            &[Number(0), Number(11)],
+        ),
         &pdf.bytes,
         Some(pdf.point(FOUND)),
         &Bounds {
@@ -578,10 +629,22 @@ fn a_program_copying_an_object_for_ever_is_stopped_by_the_bound_on_its_buffers()
 fn a_program_asking_for_ever_is_stopped_by_the_bound_on_its_work() {
     let pdf = Pdf::of_four_objects();
     for (call, given) in [
-        (HostCall::DocumentObjectBytes, vec![Number(0), Number(12)]),
-        (HostCall::DocumentObjectSize, vec![Number(0)]),
-        (HostCall::FindDocumentObject, vec![Number(9)]),
-        (HostCall::SetDocumentObjectFlags, vec![Number(0), Number(1)]),
+        (
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            vec![Number(0), Number(12)],
+        ),
+        (
+            HostCall::OnTheDocument(DocumentCall::ObjectSize),
+            vec![Number(0)],
+        ),
+        (
+            HostCall::OnTheDocument(DocumentCall::FindObject),
+            vec![Number(9)],
+        ),
+        (
+            HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+            vec![Number(0), Number(1)],
+        ),
     ] {
         let (run, _) = run_within(
             &repeating(call, &given),
@@ -608,7 +671,10 @@ fn an_object_the_size_of_the_document_is_charged_as_the_bytes_it_holds() {
         pdf.bytes = vec![b'x'; 1 << 20];
         pdf.document.length_from_its_header = 1 << 20;
         let (run, _) = run_within(
-            &answering_the_last(&[(HostCall::DocumentObjectBytes, &[Number(0), Number(amount)])]),
+            &answering_the_last(&[(
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+                &[Number(0), Number(amount)],
+            )]),
             &pdf.bytes,
             Some(pdf.point(FOUND)),
             &Bounds {
@@ -627,13 +693,19 @@ fn an_object_the_size_of_the_document_is_charged_as_the_bytes_it_holds() {
 fn a_program_reading_what_it_wrote_finds_the_bytes_of_an_object_there() {
     let pdf = Pdf::of_four_objects();
     let calls: [(HostCall, &[Given]); 5] = [
-        (HostCall::DocumentObjectBytes, &[Number(1), Number(20)]),
+        (
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            &[Number(1), Number(20)],
+        ),
         (
             HostCall::WriteContent,
             &[WhatTheCallAnswered(0), Number(20)],
         ),
         (HostCall::SwitchInput, &[Number(1)]),
-        (HostCall::DocumentObjectBytes, &[Number(0), Number(2)]),
+        (
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            &[Number(0), Number(2)],
+        ),
         (HostCall::WriteContent, &[WhatTheCallAnswered(3), Number(2)]),
     ];
     let (run, written) = run_within(
@@ -675,7 +747,10 @@ fn an_object_of_one_byte_is_charged_for_the_whole_page_it_fills() {
         let mut pdf = Pdf::holding([(1, 0, 0)]);
         pdf.document.length_from_its_header = 1;
         pdf.bytes = vec![b'x'];
-        let call: (HostCall, &[Given]) = (HostCall::DocumentObjectBytes, &[Number(0), Number(1)]);
+        let call: (HostCall, &[Given]) = (
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            &[Number(0), Number(1)],
+        );
         let (run, _) = run_within(
             &answering_the_last(&vec![call; calls]),
             &pdf.bytes,

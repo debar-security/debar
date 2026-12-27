@@ -1,11 +1,12 @@
 use std::fmt;
 
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, DocumentPhaseAnswers, Fact,
-    FactField, FactRegion, GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall,
-    MOST_OPERAND_OFFSET, NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
-    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
+    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, DocumentCall,
+    DocumentPhaseAnswers, Fact, FactField, FactRegion, GlobalSpan, HandBackAnswers, HookRules,
+    HostAnswers, HostCall, MOST_OPERAND_OFFSET, NumbersRecognised, Operand, OriginAnswers,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered,
+    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -519,52 +520,58 @@ const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
     ),
     (
         "pdf_getobj",
-        CallMapping::Host(HostCall::DocumentObjectBytes),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectBytes)),
     ),
 ];
 
 const PDF_CALLS_AT_A_PDF_HOOK: [(&str, CallMapping); 12] = [
     (
         "pdf_get_obj_num",
-        CallMapping::Host(HostCall::DocumentObjectCount),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectCount)),
     ),
-    ("pdf_get_flags", CallMapping::Host(HostCall::DocumentFlags)),
+    (
+        "pdf_get_flags",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::Flags)),
+    ),
     (
         "pdf_set_flags",
-        CallMapping::Host(HostCall::SetDocumentFlags),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::SetFlags)),
     ),
     (
         "pdf_lookupobj",
-        CallMapping::Host(HostCall::FindDocumentObject),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::FindObject)),
     ),
     (
         "pdf_getobjsize",
-        CallMapping::Host(HostCall::DocumentObjectSize),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectSize)),
     ),
     (
         "pdf_getobj",
-        CallMapping::Host(HostCall::DocumentObjectBytes),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectBytes)),
     ),
     (
         "pdf_getobjid",
-        CallMapping::Host(HostCall::DocumentObjectId),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectId)),
     ),
     (
         "pdf_getobjflags",
-        CallMapping::Host(HostCall::DocumentObjectFlags),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectFlags)),
     ),
     (
         "pdf_setobjflags",
-        CallMapping::Host(HostCall::SetDocumentObjectFlags),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::SetObjectFlags)),
     ),
     (
         "pdf_get_offset",
-        CallMapping::Host(HostCall::DocumentObjectStart),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ObjectStart)),
     ),
-    ("pdf_get_phase", CallMapping::Host(HostCall::DocumentPhase)),
+    (
+        "pdf_get_phase",
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::Phase)),
+    ),
     (
         "pdf_get_dumpedobjid",
-        CallMapping::Host(HostCall::ExtractedDocumentObject),
+        CallMapping::Host(HostCall::OnTheDocument(DocumentCall::ExtractedObject)),
     ),
 ];
 
@@ -1696,9 +1703,9 @@ mod tests {
     use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
-        OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
-        SettingsAnswer, Width,
+        ContentScannedAs, DocumentCall, HostCall, Indicator, NumbersRecognised, ObjectKind,
+        Operand, OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind,
+        SettingInForce, SettingsAnswer, Width,
     };
 
     const I8: u16 = 8;
@@ -2218,7 +2225,10 @@ mod tests {
             ("disable_jit_if", HostCall::CheckTextAndRefuse),
             ("json_get_object", HostCall::CheckTextAndRefuse),
             ("json_get_string", HostCall::CheckTextAndRefuse),
-            ("pdf_getobj", HostCall::DocumentObjectBytes),
+            (
+                "pdf_getobj",
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            ),
         ] {
             let lowered = first_instruction(name);
             let expected = if name == "pdf_getobj" {
@@ -2236,18 +2246,54 @@ mod tests {
     #[test]
     fn a_program_attached_to_pdfs_asks_its_document_what_other_programs_are_told_nothing_of() {
         let asked = [
-            ("pdf_get_obj_num", HostCall::DocumentObjectCount),
-            ("pdf_get_flags", HostCall::DocumentFlags),
-            ("pdf_set_flags", HostCall::SetDocumentFlags),
-            ("pdf_lookupobj", HostCall::FindDocumentObject),
-            ("pdf_getobjsize", HostCall::DocumentObjectSize),
-            ("pdf_getobj", HostCall::DocumentObjectBytes),
-            ("pdf_getobjid", HostCall::DocumentObjectId),
-            ("pdf_getobjflags", HostCall::DocumentObjectFlags),
-            ("pdf_setobjflags", HostCall::SetDocumentObjectFlags),
-            ("pdf_get_offset", HostCall::DocumentObjectStart),
-            ("pdf_get_phase", HostCall::DocumentPhase),
-            ("pdf_get_dumpedobjid", HostCall::ExtractedDocumentObject),
+            (
+                "pdf_get_obj_num",
+                HostCall::OnTheDocument(DocumentCall::ObjectCount),
+            ),
+            (
+                "pdf_get_flags",
+                HostCall::OnTheDocument(DocumentCall::Flags),
+            ),
+            (
+                "pdf_set_flags",
+                HostCall::OnTheDocument(DocumentCall::SetFlags),
+            ),
+            (
+                "pdf_lookupobj",
+                HostCall::OnTheDocument(DocumentCall::FindObject),
+            ),
+            (
+                "pdf_getobjsize",
+                HostCall::OnTheDocument(DocumentCall::ObjectSize),
+            ),
+            (
+                "pdf_getobj",
+                HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            ),
+            (
+                "pdf_getobjid",
+                HostCall::OnTheDocument(DocumentCall::ObjectId),
+            ),
+            (
+                "pdf_getobjflags",
+                HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+            ),
+            (
+                "pdf_setobjflags",
+                HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+            ),
+            (
+                "pdf_get_offset",
+                HostCall::OnTheDocument(DocumentCall::ObjectStart),
+            ),
+            (
+                "pdf_get_phase",
+                HostCall::OnTheDocument(DocumentCall::Phase),
+            ),
+            (
+                "pdf_get_dumpedobjid",
+                HostCall::OnTheDocument(DocumentCall::ExtractedObject),
+            ),
         ];
         for (name, asks) in asked {
             let expected = if name == "pdf_getobj" {

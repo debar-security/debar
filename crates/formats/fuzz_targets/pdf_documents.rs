@@ -7,12 +7,12 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, ByteSet, Category, DocumentPhaseAnswers, HookRules,
-    HostAnswers, HostCall, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup,
-    SignatureProgram, TypingRules, Width, X86InstructionRecord,
+    Argument, ArgumentRange, Arithmetic, ByteSet, Category, DocumentCall, DocumentPhaseAnswers,
+    HookRules, HostAnswers, HostCall, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
+    MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
+    SignatureGroup, SignatureProgram, TypingRules, Width, X86InstructionRecord,
 };
 use debar_scan::{
     DEFAULT_MOST_PRODUCED_BYTES_HELD, DeepestLevel, Facts, FinishedObject, FormatModules, Limits,
@@ -140,9 +140,9 @@ fn setting_the_flags_its_object_spells() -> SignatureProgram {
                     load(0, constant(2)),
                     load(8, constant(3)),
                     load(16, constant(4)),
-                    host(HostCall::SetDocumentFlags, 2, 1),
+                    host(HostCall::OnTheDocument(DocumentCall::SetFlags), 2, 1),
                     keep(24, 8, constant(5)),
-                    host(HostCall::SetDocumentObjectFlags, 3, 2),
+                    host(HostCall::OnTheDocument(DocumentCall::SetObjectFlags), 3, 2),
                     keep(32, 8, constant(6)),
                     ProgramInstruction::Return {
                         width: word,

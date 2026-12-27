@@ -13,8 +13,8 @@ use debar_formats::{
     run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
-    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, DocumentCall,
+    Fact, FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
@@ -71,8 +71,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
-    let program = match kind {
+fn program_repeating(kind: &str) -> Result<SignatureProgram, Box<dyn std::error::Error>> {
+    Ok(match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
         "object-bytes" => object_byte_loop(),
@@ -82,20 +82,29 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "content-kinds" => content_kind_loop(),
         "written-bytes" => written_byte_loop(),
         "document-object-search" => document_call_loop(
-            HostCall::FindDocumentObject,
+            HostCall::OnTheDocument(DocumentCall::FindObject),
             vec![u64::from(DOCUMENT_OBJECT_SOUGHT)],
         ),
-        "document-object-size" => document_call_loop(HostCall::DocumentObjectSize, vec![0]),
-        "document-object-bytes" => document_call_loop(HostCall::DocumentObjectBytes, vec![0, 1]),
+        "document-object-size" => {
+            document_call_loop(HostCall::OnTheDocument(DocumentCall::ObjectSize), vec![0])
+        }
+        "document-object-bytes" => document_call_loop(
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
+            vec![0, 1],
+        ),
         "document-object-pages" => document_call_loop(
-            HostCall::DocumentObjectBytes,
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
             vec![0, LARGE_DOCUMENT_OBJECT_BYTES],
         ),
         "document-hook-points" => doing_nothing(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
         other => return Err(format!("no kind of program work named {other}").into()),
-    };
+    })
+}
+
+fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let program = program_repeating(kind)?;
     let section = build_program_section(&rules_for(kind), &[program])
         .map_err(|refused| format!("the program was not built: {refused:?}"))?;
     let programs =

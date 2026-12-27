@@ -1,9 +1,9 @@
-use debar_image::Arguments;
+use debar_image::{Arguments, DocumentCall};
 
 use crate::document_at_a_hook_point::{DocumentHookPoint, DocumentObject, DocumentPhase};
 use crate::program_buffers::bytes_in_whole_pages;
 
-use super::{FAILED, NULL_POINTER, input_read_into, integer};
+use super::{FAILED, NULL_POINTER, input_read_into, integer, word_result};
 use crate::signature_program::{ByteWork, ProgramFault, Run, RunStop, malformed};
 
 const DONE: u32 = 0;
@@ -28,44 +28,59 @@ fn object_asked_about(
 }
 
 #[inline(never)]
-pub fn object_count(run: &Run<'_>) -> Result<u32, RunStop> {
+pub fn answer(
+    run: &mut Run<'_>,
+    call: DocumentCall,
+    arguments: Arguments<'_>,
+) -> Result<u64, RunStop> {
+    word_result(match call {
+        DocumentCall::ObjectBytes => return object_bytes(run, arguments),
+        DocumentCall::ObjectCount => object_count(run),
+        DocumentCall::Flags => flags(run),
+        DocumentCall::SetFlags => set_flags(run, arguments),
+        DocumentCall::FindObject => find_object(run, arguments),
+        DocumentCall::ObjectSize => object_size(run, arguments),
+        DocumentCall::ObjectId => object_id(run, arguments),
+        DocumentCall::ObjectFlags => object_flags(run, arguments),
+        DocumentCall::SetObjectFlags => set_object_flags(run, arguments),
+        DocumentCall::ObjectStart => object_start(run, arguments),
+        DocumentCall::Phase => phase(run),
+        DocumentCall::ExtractedObject => extracted_object(run),
+    })
+}
+
+fn object_count(run: &Run<'_>) -> Result<u32, RunStop> {
     Ok(hook_point(run)?.document.object_count())
 }
 
-#[inline(never)]
-pub fn flags(run: &Run<'_>) -> Result<u32, RunStop> {
+fn flags(run: &Run<'_>) -> Result<u32, RunStop> {
     Ok(hook_point(run)?.document.flags())
 }
 
-#[inline(never)]
-pub fn set_flags(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn set_flags(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let flags = integer(run, arguments, 0)?;
     hook_point(run)?.document.set_flags(flags);
     Ok(DONE)
 }
 
-#[inline(never)]
-pub fn find_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn find_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let id = integer(run, arguments, 0)?;
     run.charge_work(OBJECT_LOOK_UP_WORK)?;
     let found = hook_point(run)?.document.first_object_with_id(id);
     Ok(found.unwrap_or(FAILED))
 }
 
-#[inline(never)]
-pub fn object_id(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn object_id(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let object = object_asked_about(run, arguments)?;
     Ok(object.map_or(FAILED, |object| object.id))
 }
 
-#[inline(never)]
-pub fn object_flags(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn object_flags(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let object = object_asked_about(run, arguments)?;
     Ok(object.map_or(FAILED, |object| object.flags))
 }
 
-#[inline(never)]
-pub fn set_object_flags(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn set_object_flags(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let index = integer(run, arguments, 0)?;
     let flags = integer(run, arguments, 1)?;
     run.charge_work(OBJECT_LOOK_UP_WORK)?;
@@ -73,8 +88,7 @@ pub fn set_object_flags(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u
     Ok(set.map_or(FAILED, |()| DONE))
 }
 
-#[inline(never)]
-pub fn object_start(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn object_start(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let header_at = hook_point(run)?.document.header_at();
     let object = object_asked_about(run, arguments)?;
     Ok(object.map_or(FAILED, |object| {
@@ -82,8 +96,7 @@ pub fn object_start(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, 
     }))
 }
 
-#[inline(never)]
-pub fn phase(run: &Run<'_>) -> Result<u32, RunStop> {
+fn phase(run: &Run<'_>) -> Result<u32, RunStop> {
     let answers = run.rules.hooks.host_answers.document_phases;
     Ok(match hook_point(run)?.phase {
         DocumentPhase::BeforeItsObjectsAreFound => answers.before_its_objects_are_found,
@@ -93,8 +106,7 @@ pub fn phase(run: &Run<'_>) -> Result<u32, RunStop> {
     })
 }
 
-#[inline(never)]
-pub fn extracted_object(run: &Run<'_>) -> Result<u32, RunStop> {
+fn extracted_object(run: &Run<'_>) -> Result<u32, RunStop> {
     Ok(match hook_point(run)?.phase {
         DocumentPhase::AnObjectIsExtracted => EXTRACTED_OBJECT,
         DocumentPhase::BeforeItsObjectsAreFound
@@ -103,8 +115,7 @@ pub fn extracted_object(run: &Run<'_>) -> Result<u32, RunStop> {
     })
 }
 
-#[inline(never)]
-pub fn object_size(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+fn object_size(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let index = integer(run, arguments, 0)?;
     run.charge_work(OBJECT_AND_THE_NEXT_LOOK_UP_WORK)?;
     let point = hook_point(run)?;
@@ -131,8 +142,7 @@ fn size_of(point: DocumentHookPoint<'_>, index: u32, object: DocumentObject) -> 
     }
 }
 
-#[inline(never)]
-pub fn object_bytes(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
+fn object_bytes(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
     let index = integer(run, arguments, 0)?;
     let wanted = integer(run, arguments, 1)?;
     run.charge_work(OBJECT_AND_THE_NEXT_LOOK_UP_WORK)?;

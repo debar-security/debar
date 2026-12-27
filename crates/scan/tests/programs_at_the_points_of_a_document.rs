@@ -20,10 +20,11 @@ use debar_formats::{
     PartSource, Stage,
 };
 use debar_image::{
-    Argument, ArgumentRange, Comparison, DocumentPhaseAnswers, FoundBy, GlobalSpan, HookRules,
-    HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses, ObjectKind, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I,
-    ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width, X86InstructionRecord,
+    Argument, ArgumentRange, Comparison, DocumentCall, DocumentPhaseAnswers, FoundBy, GlobalSpan,
+    HookRules, HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses, ObjectKind,
+    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width,
+    X86InstructionRecord,
 };
 use debar_platform::input::ObjectBytes;
 use debar_scan::{
@@ -235,7 +236,7 @@ fn instructions_acting(act: Act<'_>) -> Vec<I> {
     };
     let of_the_text = |call| host(call, 0, 2);
     let mut instructions = vec![
-        host(HostCall::DocumentPhase, 0, 0),
+        host(HostCall::OnTheDocument(DocumentCall::Phase), 0, 0),
         I::Compare {
             comparison: Comparison::Equal,
             width: Width::Word,
@@ -277,7 +278,7 @@ fn instructions_acting(act: Act<'_>) -> Vec<I> {
             instructions.push(of_the_text(HostCall::ReportDetection));
         }
         Act::NameWhereTheDocumentHasFlags(_) => {
-            instructions.push(host(HostCall::DocumentFlags, 0, 0));
+            instructions.push(host(HostCall::OnTheDocument(DocumentCall::Flags), 0, 0));
             instructions.extend(unless_it_answered(Operand::Zero));
             instructions.push(of_the_text(HostCall::ReportDetection));
         }
@@ -286,7 +287,9 @@ fn instructions_acting(act: Act<'_>) -> Vec<I> {
             instructions.extend([of_the_text(HostCall::WriteContent), return_the(constant(3))]);
         }
         Act::Stop => instructions.push(return_the(constant(3))),
-        Act::SetTheDocumentsFlags => instructions.push(host(HostCall::SetDocumentFlags, 2, 1)),
+        Act::SetTheDocumentsFlags => {
+            instructions.push(host(HostCall::OnTheDocument(DocumentCall::SetFlags), 2, 1));
+        }
     }
     instructions.push(return_the(Operand::Zero));
     instructions

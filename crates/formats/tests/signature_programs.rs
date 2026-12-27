@@ -13,12 +13,12 @@ use debar_formats::{
     run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, DivisionOverflow, DocumentPhaseAnswers, Fact, FactField,
-    FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall, Indicator, NameClasses,
-    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SettingBits,
-    SettingInForce, SettingsAnswer, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
-    X86Operation, build_program_section,
+    Argument, ArgumentRange, Arithmetic, DivisionOverflow, DocumentCall, DocumentPhaseAnswers,
+    Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall, Indicator,
+    NameClasses, NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
+    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, SignatureProgram,
+    SignatureProgramId, SignaturePrograms, Width, X86Operation, build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -2302,7 +2302,7 @@ fn a_call_refused_whatever_its_text_still_faults_on_a_text_outside_the_programs_
 fn bytes_of_a_document_object_are_nowhere_outside_a_document_and_none_of_them_is_a_fault() {
     let asked = |bytes| {
         asking_with(
-            HostCall::DocumentObjectBytes,
+            HostCall::OnTheDocument(DocumentCall::ObjectBytes),
             &[0, bytes],
             &[Width::Word, Width::Word],
         )

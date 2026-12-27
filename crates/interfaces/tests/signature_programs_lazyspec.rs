@@ -34,17 +34,17 @@ use debar_formats::{
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
-    ContentScannedAs, ContentSubsignature, Digest, DocumentPhaseAnswers, EmbeddedObject,
-    EngineAlert, EngineFeature, Expression, Fact, FactField, FactRegion, FoundAtAnOffset, FoundBy,
-    GlobalSpan, HandBackAnswers, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
-    HostAnswers, HostCall, Hosts, Image, ImageBuilder, Indicator, KindDescription,
-    LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses,
-    ObjectKind, OffsetsRecorded, Operand, OriginAnswers, OwnBytes, PartMemory, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
-    ProgramRules, RecognitionRank, SectionRecord, SettingBits, SettingInForce, SettingsAnswer,
-    SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding, TypingRules,
-    Width, X86Operation, build_program_section,
+    ContentScannedAs, ContentSubsignature, Digest, DocumentCall, DocumentPhaseAnswers,
+    EmbeddedObject, EngineAlert, EngineFeature, Expression, Fact, FactField, FactRegion,
+    FoundAtAnOffset, FoundBy, GlobalSpan, HandBackAnswers, HashPurpose, HashSignature, HashedSize,
+    HeldStarts, HookRules, HostAnswers, HostCall, Hosts, Image, ImageBuilder, Indicator,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
+    NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers, OwnBytes, PartMemory,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering,
+    PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I,
+    ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SettingBits, SettingInForce,
+    SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding,
+    TypingRules, Width, X86Operation, build_program_section,
 };
 use debar_matching::{UnwantedCategories, WorkMeter};
 use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
@@ -2092,7 +2092,7 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber
         | HostCall::DecodeInstruction
-        | HostCall::DocumentObjectBytes => Reach::TheObject,
+        | HostCall::OnTheDocument(DocumentCall::ObjectBytes) => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextOfALengthTextsHave
         | HostCall::CheckTextNotEmpty
@@ -2105,17 +2105,19 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::ExecutableOffsetOfAnAddress
         | HostCall::CheckIconGroupNames
         | HostCall::DescribeOrigin
-        | HostCall::DocumentObjectCount
-        | HostCall::DocumentFlags
-        | HostCall::SetDocumentFlags
-        | HostCall::FindDocumentObject
-        | HostCall::DocumentObjectSize
-        | HostCall::DocumentObjectId
-        | HostCall::DocumentObjectFlags
-        | HostCall::SetDocumentObjectFlags
-        | HostCall::DocumentObjectStart
-        | HostCall::DocumentPhase
-        | HostCall::ExtractedDocumentObject => Reach::TheObjectsFacts,
+        | HostCall::OnTheDocument(
+            DocumentCall::ObjectCount
+            | DocumentCall::Flags
+            | DocumentCall::SetFlags
+            | DocumentCall::FindObject
+            | DocumentCall::ObjectSize
+            | DocumentCall::ObjectId
+            | DocumentCall::ObjectFlags
+            | DocumentCall::SetObjectFlags
+            | DocumentCall::ObjectStart
+            | DocumentCall::Phase
+            | DocumentCall::ExtractedObject,
+        ) => Reach::TheObjectsFacts,
         HostCall::ReportDetection => Reach::TheNameItReports,
         HostCall::WriteContent
         | HostCall::HandBackContent
@@ -2158,20 +2160,20 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::DescribeScanSettings,
         HostCall::DescribeDatabaseSettings,
         HostCall::DescribeOrigin,
-        HostCall::DocumentObjectBytes,
+        HostCall::OnTheDocument(DocumentCall::ObjectBytes),
         HostCall::ChooseContentKind,
         HostCall::SwitchInput,
-        HostCall::DocumentObjectCount,
-        HostCall::DocumentFlags,
-        HostCall::SetDocumentFlags,
-        HostCall::FindDocumentObject,
-        HostCall::DocumentObjectSize,
-        HostCall::DocumentObjectId,
-        HostCall::DocumentObjectFlags,
-        HostCall::SetDocumentObjectFlags,
-        HostCall::DocumentObjectStart,
-        HostCall::DocumentPhase,
-        HostCall::ExtractedDocumentObject,
+        HostCall::OnTheDocument(DocumentCall::ObjectCount),
+        HostCall::OnTheDocument(DocumentCall::Flags),
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        HostCall::OnTheDocument(DocumentCall::FindObject),
+        HostCall::OnTheDocument(DocumentCall::ObjectSize),
+        HostCall::OnTheDocument(DocumentCall::ObjectId),
+        HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        HostCall::OnTheDocument(DocumentCall::ObjectStart),
+        HostCall::OnTheDocument(DocumentCall::Phase),
+        HostCall::OnTheDocument(DocumentCall::ExtractedObject),
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2245,28 +2247,32 @@ impl ObjectBytes for ReadsRecorded<'_> {
 
 fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
     let (first, count) = match call {
-        HostCall::SeekObject | HostCall::RecogniseNumberPair | HostCall::SetDocumentObjectFlags => {
-            (3, 2)
-        }
-        HostCall::DocumentObjectBytes => (4, 2),
+        HostCall::SeekObject
+        | HostCall::RecogniseNumberPair
+        | HostCall::OnTheDocument(DocumentCall::SetObjectFlags) => (3, 2),
+        HostCall::OnTheDocument(DocumentCall::ObjectBytes) => (4, 2),
         HostCall::ObjectByteAt
         | HostCall::HandBackContent
         | HostCall::ChooseContentKind
         | HostCall::ExecutableOffsetOfAnAddress
         | HostCall::RecogniseNumber
-        | HostCall::SetDocumentFlags
-        | HostCall::FindDocumentObject
-        | HostCall::DocumentObjectSize
-        | HostCall::DocumentObjectId
-        | HostCall::DocumentObjectFlags
-        | HostCall::DocumentObjectStart => (3, 1),
+        | HostCall::OnTheDocument(
+            DocumentCall::SetFlags
+            | DocumentCall::FindObject
+            | DocumentCall::ObjectSize
+            | DocumentCall::ObjectId
+            | DocumentCall::ObjectFlags
+            | DocumentCall::ObjectStart,
+        ) => (3, 1),
         HostCall::DescribeScanSettings
         | HostCall::DescribeDatabaseSettings
         | HostCall::DescribeOrigin
-        | HostCall::DocumentObjectCount
-        | HostCall::DocumentFlags
-        | HostCall::DocumentPhase
-        | HostCall::ExtractedDocumentObject => (0, 0),
+        | HostCall::OnTheDocument(
+            DocumentCall::ObjectCount
+            | DocumentCall::Flags
+            | DocumentCall::Phase
+            | DocumentCall::ExtractedObject,
+        ) => (0, 0),
         HostCall::SwitchInput => (1, 1),
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
@@ -5928,7 +5934,10 @@ fn body_of_a_pdf_program(program: PdfProgram<'_>) -> ProgramBody {
             },
         ]);
     };
-    let asking_the_phase = calls((HostCall::DocumentPhase, &[]), &mut constants);
+    let asking_the_phase = calls(
+        (HostCall::OnTheDocument(DocumentCall::Phase), &[]),
+        &mut constants,
+    );
     unless_it_answers(asking_the_phase, frame_constant(0), &mut instructions);
     if let Some((asked, answer)) = program.only_where {
         let asking = calls(asked, &mut constants);
@@ -6177,25 +6186,34 @@ fn a_run_sees_the_pdf_and_its_objects(requirement: &str, file: &[u8]) {
         (
             "no object before they are found",
             BEFORE_ITS_OBJECTS,
-            (HostCall::DocumentObjectCount, [].as_slice()),
+            (
+                HostCall::OnTheDocument(DocumentCall::ObjectCount),
+                [].as_slice(),
+            ),
             0,
         ),
         (
             "every object once they are found",
             found,
-            (HostCall::DocumentObjectCount, &[]),
+            (HostCall::OnTheDocument(DocumentCall::ObjectCount), &[]),
             4,
         ),
         (
             "an object's number",
             found,
-            (HostCall::DocumentObjectId, &[Given::Number(1)]),
+            (
+                HostCall::OnTheDocument(DocumentCall::ObjectId),
+                &[Given::Number(1)],
+            ),
             2 * 256,
         ),
         (
             "the marks of an object",
             found,
-            (HostCall::DocumentObjectFlags, &[Given::Number(2)]),
+            (
+                HostCall::OnTheDocument(DocumentCall::ObjectFlags),
+                &[Given::Number(2)],
+            ),
             2,
         ),
         (
@@ -6253,7 +6271,7 @@ fn objects_debar_alone_reads_have_no_point(requirement: &str) {
         assert!(
             a_run_is_answered(
                 at,
-                (HostCall::DocumentObjectCount, &[]),
+                (HostCall::OnTheDocument(DocumentCall::ObjectCount), &[]),
                 OBJECTS_A_PROGRAM_SEES_AT_MOST,
                 &file
             ),
@@ -6337,7 +6355,10 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
 
     let note = b"\n<< /Note (words of a note)";
     let extracted = marking(2, EXTRACTED_WHATEVER_IT_IS_MARK);
-    let extracted = [(HostCall::SetDocumentObjectFlags, extracted.as_slice())];
+    let extracted = [(
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        extracted.as_slice(),
+    )];
     assert!(!runs_over(note, nothing, &file), "{requirement}");
     assert!(
         runs_over(note, calling_at(found, &extracted), &file),
@@ -6345,7 +6366,10 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
     );
 
     let unmarked = marking(0, 0);
-    let unmarked = [(HostCall::SetDocumentObjectFlags, unmarked.as_slice())];
+    let unmarked = [(
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        unmarked.as_slice(),
+    )];
     assert!(runs_over(FIRST_OF_THE_STREAMS, nothing, &file));
     assert!(
         !runs_over(FIRST_OF_THE_STREAMS, calling_at(found, &unmarked), &file),
@@ -6359,7 +6383,10 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
     );
 
     let page = marking(1, STREAM_MARK | PAGE_TEXT_MARK);
-    let page = [(HostCall::SetDocumentObjectFlags, page.as_slice())];
+    let page = [(
+        HostCall::OnTheDocument(DocumentCall::SetObjectFlags),
+        page.as_slice(),
+    )];
     let scanned = |programs: &[PdfProgram<'_>], file: &[u8]| {
         scanned_running_in_a_pdf(programs, file, &every_match())
     };
@@ -6371,7 +6398,10 @@ fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
 
     let encoded = b"776f726473206f662074686520666972737420";
     let decryptable = [Given::Number(DECRYPTABLE_FLAG)];
-    let decryptable = [(HostCall::SetDocumentFlags, decryptable.as_slice())];
+    let decryptable = [(
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        decryptable.as_slice(),
+    )];
     assert!(!runs_over(encoded, nothing, &file));
     assert!(
         runs_over(encoded, calling_at(found, &decryptable), &file),
@@ -6389,9 +6419,15 @@ fn the_flags_as_programs_left_them_are_told(
     let escaped = pdf_of_two_streams_and_a_note(b"<< /S /J#61vaScript >>");
     let found = ONCE_ITS_OBJECTS_ARE_FOUND;
     let cleared = [Given::Number(0)];
-    let cleared = [(HostCall::SetDocumentFlags, cleared.as_slice())];
+    let cleared = [(
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        cleared.as_slice(),
+    )];
     let set = [Given::Number(ESCAPED_NAME_FLAG)];
-    let set = [(HostCall::SetDocumentFlags, set.as_slice())];
+    let set = [(
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        set.as_slice(),
+    )];
     for (happening, programs, file, told) in [
         ("an escaped name", vec![], &escaped, true),
         (
@@ -6423,7 +6459,10 @@ fn the_flags_as_programs_left_them_are_told(
         "/Root 1 0 R /Encrypt 9 0 R",
     );
     let set = [Given::Number(ENCRYPTED_FLAG)];
-    let set = [(HostCall::SetDocumentFlags, set.as_slice())];
+    let set = [(
+        HostCall::OnTheDocument(DocumentCall::SetFlags),
+        set.as_slice(),
+    )];
     for (happening, programs, file, told) in [
         ("an encrypted PDF", vec![], &encrypted, true),
         (
