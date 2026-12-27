@@ -233,6 +233,7 @@ pub struct HashBucket {
     pub key: PartitionKey,
     pub size: HashedSize,
     pub entries_in_load_order: Vec<(HashEntryId, Digest)>,
+    pub looked_up_beside: BTreeSet<HashEntryId>,
 }
 
 #[derive(Default)]
@@ -830,86 +831,27 @@ impl ImageBuilder {
 
     #[must_use]
     pub fn hash_buckets_with_repeated_keys(&self) -> Vec<HashBucket> {
-        let mut buckets = Vec::new();
-        for (key, pending) in &self.partitions {
-            let mut by_key: Vec<&PendingHash> = pending.iter().collect();
-            by_key.sort_by_key(|hash| (hash.size, hash.digest));
-            let mut sizes_with_repeats: Vec<HashedSize> = by_key
-                .windows(2)
-                .filter_map(|pair| match pair {
-                    [earlier, later]
-                        if earlier.size == later.size && earlier.digest == later.digest =>
-                    {
-                        Some(earlier.size)
-                    }
-                    _ => None,
-                })
-                .collect();
-            sizes_with_repeats.dedup();
-            for size in sizes_with_repeats {
-                buckets.push(HashBucket {
-                    key: *key,
-                    size,
-                    entries_in_load_order: pending
-                        .iter()
-                        .filter(|hash| hash.size == size)
-                        .map(|hash| (hash.id, hash.digest))
-                        .collect(),
-                });
-            }
-        }
-        buckets
+        self.partitions
+            .iter()
+            .flat_map(|(key, own)| {
+                buckets_by_size(*key, own, self.hashes_looked_up_beside(*key))
+                    .into_iter()
+                    .filter(repeats_a_digest)
+            })
+            .collect()
     }
 
-    #[must_use]
-    pub fn hash_buckets_shared_with_unwanted(&self) -> Vec<(HashBucket, Vec<HashEntryId>)> {
-        let mut buckets = Vec::new();
-        for (key, unwanted) in &self.partitions {
-            if key.category != Category::PotentiallyUnwanted {
-                continue;
-            }
-            let malware_key = PartitionKey {
-                category: Category::Malware,
-                ..*key
-            };
-            let Some(malware) = self.partitions.get(&malware_key) else {
-                continue;
-            };
-            let unwanted_keys: BTreeSet<(HashedSize, Digest)> = unwanted
-                .iter()
-                .map(|hash| (hash.size, hash.digest))
-                .collect();
-            let mut shared_sizes: Vec<HashedSize> = malware
-                .iter()
-                .filter(|hash| unwanted_keys.contains(&(hash.size, hash.digest)))
-                .map(|hash| hash.size)
-                .collect();
-            shared_sizes.sort();
-            shared_sizes.dedup();
-            for size in shared_sizes {
-                let mut entries: Vec<(HashEntryId, Digest)> = malware
-                    .iter()
-                    .chain(unwanted)
-                    .filter(|hash| hash.size == size)
-                    .map(|hash| (hash.id, hash.digest))
-                    .collect();
-                entries.sort_by_key(|(id, _)| *id);
-                let unwanted_ids = unwanted
-                    .iter()
-                    .filter(|hash| hash.size == size)
-                    .map(|hash| hash.id)
-                    .collect();
-                buckets.push((
-                    HashBucket {
-                        key: *key,
-                        size,
-                        entries_in_load_order: entries,
-                    },
-                    unwanted_ids,
-                ));
-            }
+    fn hashes_looked_up_beside(&self, key: PartitionKey) -> &[PendingHash] {
+        match key.category {
+            Category::Malware => &[],
+            Category::PotentiallyUnwanted => self
+                .partitions
+                .get(&PartitionKey {
+                    category: Category::Malware,
+                    ..key
+                })
+                .map_or(&[], Vec::as_slice),
         }
-        buckets
     }
 
     pub fn withdraw_hash_signatures(&mut self, ids: impl IntoIterator<Item = HashEntryId>) {
@@ -1292,6 +1234,47 @@ fn name_id(name_ids: &[NameId], pending: u32) -> Result<NameId, BuildError> {
         .and_then(|index| name_ids.get(index))
         .copied()
         .ok_or(BuildError::Names)
+}
+
+fn buckets_by_size(
+    key: PartitionKey,
+    own: &[PendingHash],
+    beside: &[PendingHash],
+) -> Vec<HashBucket> {
+    let mut hashes: Vec<&PendingHash> = own.iter().collect();
+    let mut ids_beside: BTreeMap<HashedSize, BTreeSet<HashEntryId>> = BTreeMap::new();
+    if !beside.is_empty() {
+        let sizes: BTreeSet<HashedSize> = own.iter().map(|hash| hash.size).collect();
+        for hash in beside.iter().filter(|hash| sizes.contains(&hash.size)) {
+            hashes.push(hash);
+            ids_beside.entry(hash.size).or_default().insert(hash.id);
+        }
+    }
+    hashes.sort_unstable_by_key(|hash| (hash.size, hash.id));
+    hashes
+        .chunk_by(|one, other| one.size == other.size)
+        .filter_map(|of_one_size| {
+            of_one_size.first().map(|first| HashBucket {
+                key,
+                size: first.size,
+                entries_in_load_order: of_one_size
+                    .iter()
+                    .map(|hash| (hash.id, hash.digest))
+                    .collect(),
+                looked_up_beside: ids_beside.remove(&first.size).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn repeats_a_digest(bucket: &HashBucket) -> bool {
+    let mut digests: Vec<&Digest> = bucket
+        .entries_in_load_order
+        .iter()
+        .map(|(_, digest)| digest)
+        .collect();
+    digests.sort_unstable();
+    digests.windows(2).any(|pair| pair.first() == pair.last())
 }
 
 fn hash_sections(

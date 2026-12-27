@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
+use debar_formats::{
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_MOST_EXECUTABLE_IMPORTS, LARGEST_WRITE_PAST_A_LIMIT,
+};
 use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{
     DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
@@ -206,6 +208,7 @@ pub struct Limits {
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
+    pub most_executable_imports: u64,
     pub extra_content: ExtraContentLimits,
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
@@ -261,6 +264,7 @@ impl Default for Limits {
             largest_vba_module: Some(LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            most_executable_imports: DEFAULT_MOST_EXECUTABLE_IMPORTS,
             extra_content: ExtraContentLimits::default(),
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),

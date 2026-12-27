@@ -5,10 +5,10 @@ use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
 
 const FILE_SEPARATOR: &[u8] = b"\xff\x00\xff";
-const FILE_COUNT: usize = 19;
+const FILE_COUNT: usize = 20;
 const FILE_NAMES: [&str; FILE_COUNT] = [
     "a.hdb", "a.hsb", "a.hdu", "a.hsu", "a.mdb", "a.msb", "a.mdu", "a.msu", "a.fp", "a.sfp",
-    "a.ign", "a.ign2", "b.ign2", "b.hdb", "a.ndb", "a.cbc", "a.ftm", "a.ldb", "a.ndu",
+    "a.ign", "a.ign2", "b.ign2", "b.hdb", "a.ndb", "a.cbc", "a.ftm", "a.ldb", "a.ndu", "a.imp",
 ];
 
 fn fuzzed(data: &[u8]) {

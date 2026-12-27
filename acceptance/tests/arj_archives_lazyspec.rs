@@ -21,6 +21,8 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
+0:0:474946:GIF:CL_TYPE_ANY:CL_TYPE_GRAPHICS
+0:0:494433:MP3:CL_TYPE_ANY:CL_TYPE_IGNORED
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
@@ -831,6 +833,66 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
             .to_string()
             .contains("extra-content-work"),
         "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn marks_of_no_arj_past_the_recorded_count_name_nothing_and_hide_no_arj() {
+    const REQUIREMENT: &str =
+        "Marks Of No ARJ Past The Recorded Count Name Nothing And Hide No ARJ";
+    let fixture = Fixture::new("arj-marks-past-the-count", "");
+    let what = json!("object-found-past-the-recorded-count");
+    let cause = json!("limit");
+    let marks = |count| recognised_without_a_header().repeat(count);
+    let whole = archive_of_two_files();
+    let mut damaged = whole.clone();
+    damaged[4 + 5] ^= 1;
+    let starts: [(&str, Vec<u8>); 4] = [
+        ("a program", program()),
+        ("a picture", b"GIF89a and more".to_vec()),
+        ("a recording", b"ID3\x03 and more".to_vec()),
+        ("other data", b"\x91\x92\x93 and more".to_vec()),
+    ];
+    for (name, start) in starts {
+        for count in [11, 30, 3_000] {
+            let seen = fixture.seen(&[&start[..], &marks(count)].concat());
+            assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}: {count}, {name}");
+            assert!(seen.content_named().is_empty(), "{REQUIREMENT}: {name}");
+            for (archive, behind) in [
+                (&whole, 0),
+                (&whole, 3_000),
+                (&damaged, 3_000),
+                (&cabinet_storing(&unremarkable(900)), 0),
+            ] {
+                let file = [&start[..], &marks(count), archive, &marks(behind)].concat();
+                let seen = fixture.seen(&file);
+                assert_eq!(
+                    seen.content_named(),
+                    [(&what, &cause)],
+                    "{REQUIREMENT}: {count} before, {behind} behind, {name}"
+                );
+                assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}: {name}");
+            }
+        }
+    }
+    for mark in [
+        &b"MSCF\0\0\0\0 and nothing"[..],
+        b"7z\xbc\xaf'\x1c\0\x04\xff\xff\xff\xff junk",
+    ] {
+        let marks_alone = [&b"GIF89a"[..], &mark.repeat(10)].concat();
+        let seen = fixture.seen(&marks_alone);
+        assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}");
+        let seen = fixture.seen(&[&marks_alone, &whole[..]].concat());
+        assert_eq!(seen.content_named(), [(&what, &cause)], "{REQUIREMENT}");
+        assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+    }
+    let hostile = [&b"GIF89a"[..], &marks(30), &marks_close_together(1_000_000)].concat();
+    let seen = fixture.seen_with(&hostile, &[], &["--limits.extra-content-work=1ms"]);
+    assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+    let named = seen.native["findings"].to_string();
+    assert!(
+        named.contains("extra-content-work"),
+        "{REQUIREMENT}: {named}"
     );
 }
 

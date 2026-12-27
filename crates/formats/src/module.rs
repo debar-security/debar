@@ -10,6 +10,7 @@ use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
+use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
@@ -116,6 +117,15 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByItsBeginning: FormatModule {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool;
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError>;
+}
+
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
 
@@ -214,6 +224,12 @@ pub enum LeftOutOfAFind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAgainAs {
+    pub kind: ObjectKind,
+    pub starts_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtentFound {
     ToTheEnd,
     EndsBefore { length: u64 },
@@ -232,6 +248,7 @@ pub enum ModuleOutput<'o> {
     },
     SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
+    ExecutableImports(ImportsDigested),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
