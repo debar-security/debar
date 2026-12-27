@@ -604,7 +604,7 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
         (
             "encoding",
             "own.ioc",
-            b"<?xml version='1.0' encoding='UTF-7'?><ioc/>\n",
+            b"<?xml version='1.0' encoding='KOI-7'?><ioc/>\n",
             "indicators of compromise in an encoding Debar does not read",
             1,
         ),
@@ -1510,9 +1510,35 @@ fn detects_own_text(directory: &std::path::Path, case: &str, document: &[u8]) ->
     !names_found_by(directory, case, &[("own.ioc", document)], OWN_TEXT).is_empty()
 }
 
+fn in_code_page_037(character: &u8) -> u8 {
+    const RUNS: [(&[u8], u8); 15] = [
+        (b"abcdefghi", 0x81),
+        (b"jklmnopqr", 0x91),
+        (b"stuvwxyz", 0xa2),
+        (b"ABCDEFGHI", 0xc1),
+        (b"JKLMNOPQR", 0xd1),
+        (b"STUVWXYZ", 0xe2),
+        (b"0123456789", 0xf0),
+        (b"\n", 0x25),
+        (b" ", 0x40),
+        (b".", 0x4b),
+        (b"<", 0x4c),
+        (b"-/", 0x60),
+        (b">?", 0x6e),
+        (b":", 0x7a),
+        (b"=\"", 0x7e),
+    ];
+    RUNS.iter()
+        .find_map(|(run, first)| {
+            let place = run.iter().position(|held| held == character)?;
+            Some(first + u8::try_from(place).unwrap())
+        })
+        .unwrap()
+}
+
 #[test]
-fn an_ioc_file_is_read_in_every_encoding_that_extends_ascii() {
-    const REQUIREMENT: &str = "An .ioc File Is Read In Every Encoding That Extends ASCII";
+fn an_ioc_file_is_read_in_every_encoding_such_a_file_may_declare() {
+    const REQUIREMENT: &str = "An .ioc File Is Read In The Encoding It Declares";
     let directory = scratch_directory("indicators-in-other-encodings").unwrap();
     let stated = indicators(&indicator("Sha256sum", "string", &hash_of(OWN_TEXT)));
     let declaring = |encoding: &str, before: &[u8]| -> Vec<u8> {
@@ -1538,21 +1564,27 @@ fn an_ioc_file_is_read_in_every_encoding_that_extends_ascii() {
         ("gb-18030", "GB18030", b"<x>\x81\x30\x81\x30</x>"),
         ("unified-hangul", "UHC", b"<x>\x81\x41</x>"),
         ("johab", "JOHAB", b"<x a='\xd9<'>\xd9<</x>"),
+        ("utf-7", "UTF-7", b"<x>+AOk-</x>"),
+        ("iso-2022", "ISO-2022-JP", b"<x>\x1b$B<<\x1b(B</x>"),
     ] {
         assert!(
             detects_own_text(&directory, case, &declaring(encoding, before)),
             "{REQUIREMENT}: {case}"
         );
     }
-    let mark = b"\xef\xbb\xbf".as_slice();
-    for (case, encoding, before) in [
-        ("utf-7", "UTF-7", b"".as_slice()),
-        ("ebcdic", "IBM037", b""),
-        ("iso-2022", "ISO-2022-JP", b""),
-        ("marked-utf-7", "UTF-7", mark),
-        ("marked-ebcdic", "IBM037", mark),
+    let in_ebcdic: Vec<u8> = declaring("IBM037", b"")
+        .iter()
+        .map(in_code_page_037)
+        .collect();
+    assert!(
+        detects_own_text(&directory, "ebcdic", &in_ebcdic),
+        "{REQUIREMENT}: ebcdic"
+    );
+    for (case, before) in [
+        ("unknown", b"".as_slice()),
+        ("marked-unknown", b"\xef\xbb\xbf"),
     ] {
-        let document = [before, &declaring(encoding, b"")].concat();
+        let document = [before, &declaring("KOI-7", b"")].concat();
         let databases = folder_of(&directory, case, &[("own.ioc", &document)]);
         let refused = compile(&databases, &directory, case).err().unwrap().0;
         assert!(

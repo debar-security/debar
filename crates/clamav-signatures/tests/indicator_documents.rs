@@ -418,19 +418,14 @@ fn declaring(encoding: &str, before_the_hash: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_document_in_an_encoding_that_is_no_extension_of_ascii_is_named_as_not_supported() {
+fn a_document_in_an_encoding_debar_does_not_know_is_named_as_not_supported() {
     for document in [
-        declaring("UTF-7", b""),
-        declaring("UTF-7-IMAP", b""),
-        declaring("ISO-2022-JP", b""),
-        declaring("iso-2022-kr", b""),
-        declaring("IBM037", b""),
         declaring("KOI-7", b""),
-        [UTF_8_MARK, &declaring("UTF-7", b"")].concat(),
-        [UTF_8_MARK, &declaring("ISO-2022-JP", b"")].concat(),
         declaring("ISO-8859-12", b""),
         declaring("x-sjis", b""),
-        b"\x4c\x6f\xa7\x94\x93".to_vec(),
+        [UTF_8_MARK, &declaring("KOI-7", b"")].concat(),
+        in_ebcdic_of_the_united_states(&declaring("IBM930", b"")),
+        in_ebcdic_of_the_united_states(&declaring("nonsense", b"")),
     ] {
         let compiled = compiled("own.ioc", &document);
 
@@ -442,6 +437,223 @@ fn a_document_in_an_encoding_that_is_no_extension_of_ascii_is_named_as_not_suppo
         );
         assert_eq!(left_out[0].because, LeftOutBecause::NotSupported);
         assert_eq!(compiled.name_reported_for(MD5), None);
+    }
+}
+
+const LETTERS_IN_EBCDIC: [(u8, &[u8]); 7] = [
+    (0x81, b"abcdefghi"),
+    (0x91, b"jklmnopqr"),
+    (0xa2, b"stuvwxyz"),
+    (0xc1, b"ABCDEFGHI"),
+    (0xd1, b"JKLMNOPQR"),
+    (0xe2, b"STUVWXYZ"),
+    (0xf0, b"0123456789"),
+];
+const SIGNS_IN_EBCDIC: [(u8, u8); 18] = [
+    (b'\n', 0x25),
+    (b' ', 0x40),
+    (b'.', 0x4b),
+    (b'<', 0x4c),
+    (b'(', 0x4d),
+    (b'+', 0x4e),
+    (b'&', 0x50),
+    (b')', 0x5d),
+    (b';', 0x5e),
+    (b'-', 0x60),
+    (b'/', 0x61),
+    (b'_', 0x6d),
+    (b'>', 0x6e),
+    (b'?', 0x6f),
+    (b':', 0x7a),
+    (b'\'', 0x7d),
+    (b'=', 0x7e),
+    (b'"', 0x7f),
+];
+
+fn in_ebcdic_of_the_united_states(document: &[u8]) -> Vec<u8> {
+    document
+        .iter()
+        .map(|character| {
+            let letter = LETTERS_IN_EBCDIC.iter().find_map(|(first, letters)| {
+                let place = letters.iter().position(|letter| letter == character)?;
+                Some(first + u8::try_from(place).unwrap())
+            });
+            letter.unwrap_or_else(|| {
+                SIGNS_IN_EBCDIC
+                    .iter()
+                    .find(|(sign, _)| sign == character)
+                    .unwrap_or_else(|| panic!("{:?}", char::from(*character)))
+                    .1
+            })
+        })
+        .collect()
+}
+
+fn with_bytes_before_the_hash(document: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let element = in_ebcdic_of_the_united_states(b"<Indicator ");
+    let at = document
+        .windows(element.len())
+        .position(|window| window == element)
+        .unwrap();
+    [&document[..at], bytes, &document[at..]].concat()
+}
+
+#[track_caller]
+fn assert_read_to_its_end(case: &str, document: &[u8]) {
+    let compiled = compiled("own.ioc", document);
+    assert!(compiled.name_reported_for(MD5).is_some(), "{case}");
+    assert_eq!(compiled.account.damaged, [], "{case}");
+}
+
+#[track_caller]
+fn assert_damaged_before_the_hash(case: &str, document: &[u8]) {
+    let compiled = compiled("own.ioc", document);
+    assert_eq!(compiled.name_reported_for(MD5), None, "{case}");
+    assert_eq!(
+        compiled.account.damaged[0].damage,
+        DocumentDamage::Text(TextDamage::NotInItsEncoding),
+        "{case}"
+    );
+}
+
+#[test]
+fn a_document_in_ebcdic_is_read_in_the_code_page_it_declares() {
+    for encoding in [
+        "IBM037",
+        "ebcdic-us",
+        "IBM1047",
+        "IBM500",
+        "EBCDIC-CP-US",
+        "CP1399",
+        "UTF-8",
+        "utf-16",
+    ] {
+        let document = in_ebcdic_of_the_united_states(&declaring(encoding, b""));
+        assert_read_to_its_end(encoding, &document);
+    }
+    let undeclared = String::from_utf8(declaring("x", b""))
+        .unwrap()
+        .replace(" encoding=\"x\"", "");
+    assert_read_to_its_end(
+        "no encoding declared",
+        &in_ebcdic_of_the_united_states(undeclared.as_bytes()),
+    );
+}
+
+#[test]
+fn what_a_byte_means_in_ebcdic_depends_on_the_code_page() {
+    let commented = |encoding: &str, bytes: &[u8]| {
+        let comment = [
+            &in_ebcdic_of_the_united_states(b"<x a='")[..],
+            bytes,
+            &in_ebcdic_of_the_united_states(b"'/>"),
+        ]
+        .concat();
+        let document = in_ebcdic_of_the_united_states(&declaring(encoding, b""));
+        with_bytes_before_the_hash(&document, &comment)
+    };
+
+    assert_read_to_its_end("a letter in 037", &commented("IBM037", b"\x43\xdc\x4a"));
+    assert_read_to_its_end("a pair", &commented("CP1399", b"\x0e\x42\xc1\x4c\x4c\x0f"));
+    assert_damaged_before_the_hash("half a pair", &commented("CP1399", b"\x0e\x42\x0f"));
+    assert_damaged_before_the_hash("never shifted back", &commented("CP1399", b"\x0e"));
+    assert_damaged_before_the_hash("no character", &commented("EBCDIC-US", b"\x41"));
+}
+
+#[test]
+fn a_document_not_written_in_the_encoding_it_declares_is_named_as_damaged() {
+    for (case, document) in [
+        ("EBCDIC declared in ASCII", declaring("IBM037", b"")),
+        (
+            "EBCDIC declared behind a mark",
+            [UTF_8_MARK, &declaring("IBM037", b"")].concat(),
+        ),
+        (
+            "Latin 1 declared in EBCDIC",
+            in_ebcdic_of_the_united_states(&declaring("ISO-8859-1", b"")),
+        ),
+        (
+            "UTF-7 declared in EBCDIC",
+            in_ebcdic_of_the_united_states(&declaring("UTF-7", b"")),
+        ),
+        ("lines in UTF-7-IMAP", declaring("UTF-7-IMAP", b"")),
+    ] {
+        assert_damaged_before_the_hash(case, &document);
+    }
+}
+
+#[test]
+fn a_document_in_iso_2022_is_read_through_its_character_sets() {
+    for (encoding, element) in [
+        ("ISO-2022-JP", b"".as_slice()),
+        ("iso-2022-jp", b"<x>\x1b$B<<>>\x1b(B</x>"),
+        ("ISO-2022-JP", b"<x a='\x1b(J\\~\x1b(B'/>"),
+        ("ISO-2022-JP", b"<x>\x1b$@<<\n<<\x1b(B</x>"),
+        ("ISO-2022-JP-2", b"<x>\x1b(I<&\x1b(B\x1b.A\x1bN<</x>"),
+        ("ISO-2022-JP-3", b"<x>\x1b$(Q<<\x1b(B</x>"),
+        ("ISO-2022-KR", b"<x>\x1b$)C\x0e<<&&\x0f</x>"),
+        ("ISO-2022-CN", b"<x>\x1b$)A\x0e<<\x0f\x1b$*H\x1bN<<</x>"),
+        ("ISO-2022-CN-EXT", b"<x>\x1b$+I\x1bO<<</x>"),
+    ] {
+        let document = declaring(encoding, element);
+        assert_read_to_its_end(encoding, &document);
+        assert_read_to_its_end(encoding, &[UTF_8_MARK, &document].concat());
+    }
+    for (encoding, bytes) in [
+        ("ISO-2022-JP", b"<x>\x80</x>".as_slice()),
+        ("ISO-2022-JP", b"<x>\x1b$B0\n</x>"),
+        ("ISO-2022-JP-2", b"<x>\x1b(I`</x>"),
+        ("ISO-2022-JP-2", b"<x>\x1b.A\x1bN\x80</x>"),
+        ("ISO-2022-KR", b"<x>\x1b$)C\x0e<<\n</x>"),
+        ("ISO-2022-CN", b"<x>\x1b$*H\x1bN< </x>"),
+    ] {
+        assert_damaged_before_the_hash(encoding, &declaring(encoding, bytes));
+    }
+}
+
+#[test]
+fn a_document_in_utf_7_is_read_through_its_encoded_characters() {
+    for before in [
+        b"".as_slice(),
+        b"<x>+-</x>",
+        b"+ADw-x/>",
+        b"<x>+AOkA6Q-</x>",
+        b"<x>+AOkA6Q</x>",
+        b"<x>+2D3cAA-</x>",
+        b"+ADwAeAAvAD4",
+    ] {
+        let document = declaring("UTF-7", before);
+        assert_read_to_its_end(&String::from_utf8_lossy(before), &document);
+        let document = [UTF_8_MARK, &declaring("utf7", before)].concat();
+        assert_read_to_its_end(&String::from_utf8_lossy(before), &document);
+    }
+    for before in [
+        b"<x>\xe9</x>".as_slice(),
+        b"<x>~</x>",
+        b"<x>\\</x>",
+        b"<x>+AOl-</x>",
+        b"<x>+AD-</x>",
+        b"<x>+2D0-</x>",
+        b"<x>+3AA-</x>",
+    ] {
+        let document = declaring("UTF-7", before);
+        assert_damaged_before_the_hash(&String::from_utf8_lossy(before), &document);
+    }
+    let one_line = |before: &[u8]| {
+        let mut document = declaring("UTF-7-IMAP", before);
+        document.retain(|byte| *byte != b'\n');
+        document
+    };
+    for before in [
+        b"".as_slice(),
+        b"<x>&-lt;</x>",
+        b"&ADw-x/>",
+        b"<x a='~\\+'/>",
+    ] {
+        assert_read_to_its_end(&String::from_utf8_lossy(before), &one_line(before));
+    }
+    for before in [b"<x>&lt;</x>".as_slice(), b"<x>&AOk</x>"] {
+        assert_damaged_before_the_hash(&String::from_utf8_lossy(before), &one_line(before));
     }
 }
 

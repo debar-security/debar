@@ -142,11 +142,14 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - Indicators of any other kind are not loaded, and the account counts them.
 - The compiler names each document it reads no hash from. A folder that holds nothing else fails the compile.
 
-## An .ioc File Is Read In Every Encoding That Extends ASCII
+## An .ioc File Is Read In The Encoding It Declares
 
 - Without a declaration it is read as UTF-8, UTF-16 or UTF-32, by its first bytes. One that declares an encoding whose bytes include those of ASCII is read in it, under each name the signature format knows for it, in any capitals.
-- A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one.
-- One that declares any other encoding, such as UTF-7, EBCDIC or ISO-2022-JP, is not supported, behind a byte order mark of UTF-8 too, and the refusal names it.
+- A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one, and in ISO-2022 each byte while a set of two-byte characters is in use.
+- One that declares an ISO-2022 encoding or UTF-7 is read in it, behind a byte order mark of UTF-8 too. In UTF-7 an encoded character counts as the character it stands for.
+- One whose first bytes are a declaration in EBCDIC is read in the EBCDIC code page it declares, and in that of the United States when it declares none.
+- Bytes that are no character of the encoding are damage where they stand, and a document written in another encoding than it declares is damaged from its start.
+- One that declares an encoding Debar does not know is not supported, behind a byte order mark of UTF-8 too, and the refusal names it.
 
 ## What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched
 
