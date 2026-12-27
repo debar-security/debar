@@ -124,7 +124,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 ## What A Program Reads At A ZIP Mark Inside Another File Is Scanned In Native Mode
 
-- A program may hold a ZIP mark as data of its own, with code or other data behind it. What stands there is read as the programs that open such a file read it. 7-Zip opens a member behind the bytes of a program whatever version and flags its header states.
+- A program may hold a ZIP mark as data of its own, with code or other data behind it. What stands there is read as the programs that open such a file read it.
 - A header that states a method some program reads there is scanned as that member, as extra content, whatever its version, flags, name and sizes say. Data that does not decode names nothing where the header does not read as one.
 - A header that states another method, and whose version, flags, sizes and name do not read as those of a header, holds no member and names nothing.
 - The reference scanner goes past every find in the bytes it takes such a mark to span. `debar scan` looks at each: a ZIP member there is scanned as extra content, and a cabinet, a program or another archive there names `damaged-structure`. So does a find past the count of finds acted on, as `object-found-past-the-recorded-count`.
