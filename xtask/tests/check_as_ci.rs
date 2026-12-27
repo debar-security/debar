@@ -10,13 +10,15 @@ use std::process::{Command, Output};
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
 const ONLY_ON_MAIN: &str = "\n    if: github.event_name == 'push'\n";
-const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
-    "failed=0",
-    "if [ \"$PART\" = 1/2 ]; then",
-    "fi",
-    "exit \"$failed\"",
+const SPLITS_THE_WORK_ACROSS_MACHINES: [&str; 2] = [" --shard \"$PART\"", " --built-before"];
+const BUILDS_FOR_ANOTHER_MACHINE: [&str; 2] = [
+    "./in-toolchain cargo xtask build-tests",
+    "./in-toolchain cargo xtask build-programs",
 ];
-const ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD: &str = "python3 -I .github/scripts/main_speed.py";
+const ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD: [&str; 2] = [
+    "python3 -I .github/scripts/main_speed.py",
+    "python3 -I .github/scripts/every_test_ran.py shares test-seconds.json",
+];
 const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
 echo "$(basename "$0") $* [${GH_TOKEN-no token}] [${NEXTEST_PROFILE-every test}]" >> "$COMMANDS_RUN"
 case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
@@ -68,12 +70,6 @@ fn read(relative: &str) -> String {
     fs::read_to_string(repository_root().join(relative)).unwrap()
 }
 
-fn shares_of(job: &str) -> Vec<&str> {
-    job.lines()
-        .find_map(|line| line.trim().strip_prefix("part: [")?.strip_suffix(']'))
-        .map_or_else(|| vec![""], |shares| shares.split(", ").collect())
-}
-
 fn commands_ci_runs() -> BTreeSet<String> {
     let workflow = read(WORKFLOW);
     let (_, jobs) = workflow.split_once("\njobs:\n").unwrap();
@@ -101,15 +97,19 @@ fn commands_ci_runs() -> BTreeSet<String> {
                     continue;
                 }
             };
-            if SHELL_AROUND_THE_COMMANDS.contains(&command)
-                || command == ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD
+            if ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD.contains(&command)
+                || BUILDS_FOR_ANOTHER_MACHINE.contains(&command)
+                || command.starts_with("test \"$")
             {
                 continue;
             }
-            let command = command.trim_end_matches(" || failed=1");
-            for share in shares_of(job) {
-                commands.insert(command.replace("\"$PART\"", share));
-            }
+            commands.insert(
+                SPLITS_THE_WORK_ACROSS_MACHINES
+                    .iter()
+                    .fold(command.to_owned(), |command, split| {
+                        command.replace(split, "")
+                    }),
+            );
         }
     }
     commands
@@ -278,7 +278,7 @@ fn result_line(output: &Output) -> String {
 fn it_runs_every_command_the_required_jobs_run_and_no_other() {
     let ci = commands_ci_runs();
 
-    assert!(ci.len() >= 7, "{ci:?}");
+    assert!(ci.len() >= 6, "{ci:?}");
     assert_eq!(commands_the_script_runs(), ci);
 }
 
@@ -907,14 +907,14 @@ fn it_leaves_the_tests_that_need_ipv6_to_ci_only_where_there_is_none() {
     assert!(!result_line(&complete).contains("IPv6"));
     assert!(
         with.commands_run()
-            .contains("--shard 1/2 [a-token] [every test]")
+            .contains("xtask tests [a-token] [every test]")
     );
     assert_eq!(partial.status.code(), Some(0), "{partial:?}");
     assert!(result_line(&partial).contains("the test that needs IPv6"));
     assert!(
         without
             .commands_run()
-            .contains("--shard 1/2 [a-token] [without-ipv6]")
+            .contains("xtask tests [a-token] [without-ipv6]")
     );
 }
 
@@ -957,23 +957,4 @@ fn a_machine_without_ipv6_leaves_out_one_test_that_exists_and_ci_leaves_out_none
             .contains(&format!("fn {test}()"))
     );
     assert!(!read(WORKFLOW).contains("NEXTEST_PROFILE"));
-}
-
-#[test]
-fn every_job_ci_shares_out_runs_every_share() {
-    let workflow = read(WORKFLOW);
-    let (_, jobs) = workflow.split_once("\njobs:\n").unwrap();
-    let jobs_in_parts: Vec<&str> = jobs
-        .split("\n\n")
-        .filter(|job| job.contains("matrix.part"))
-        .collect();
-
-    assert_eq!(jobs_in_parts.len(), 2);
-    for job in jobs_in_parts {
-        let shares = shares_of(job);
-        let expected: Vec<String> = (1..=shares.len())
-            .map(|number| format!("{number}/{}", shares.len()))
-            .collect();
-        assert_eq!(shares, expected);
-    }
 }
