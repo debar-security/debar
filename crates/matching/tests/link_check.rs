@@ -268,24 +268,38 @@ fn an_expression_compiled_for_the_first_link_is_charged_once_by_its_size() {
     }
 }
 
+fn units_of_making_room_for(states: u64) -> u64 {
+    states * FEWEST_INSTRUCTIONS_MAKING_ROOM_FOR_A_STATE / MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
+}
+
 #[test]
-fn each_later_search_is_charged_for_room_for_every_state_of_its_expression() {
-    for (few_states, many_states) in [
-        (
-            image_monitoring_expression("[.]com/", Some("[.]com/")),
-            image_monitoring_expression("[.]com/", Some("[.]com/|q{30000}")),
-        ),
-        (
-            image_monitoring_expression(TOO_LARGE_FOR_THE_IMAGE, None),
-            image_monitoring_expression(TOO_LARGE_WITH_MANY_STATES, None),
-        ),
-    ] {
-        let few = units_of_each_check(&few_states, 2)[1];
-        let many = units_of_each_check(&many_states, 2)[1];
+fn each_later_search_for_an_ending_is_charged_for_room_for_every_state_of_it() {
+    let few = image_monitoring_expression("[.]com/", Some("[.]com/"));
+    let many = image_monitoring_expression("[.]com/", Some("[.]com/|q{30000}"));
+    let few = units_of_each_check(&few, 2)[1];
+    let many = units_of_each_check(&many, 2)[1];
+    assert!(
+        many.saturating_sub(few) >= units_of_making_room_for(30_000),
+        "{few} {many}"
+    );
+}
+
+#[test]
+fn the_room_an_expression_is_searched_in_is_charged_once_since_it_is_kept() {
+    let few = image_monitoring_expression(TOO_LARGE_FOR_THE_IMAGE, None);
+    let many = image_monitoring_expression(TOO_LARGE_WITH_MANY_STATES, None);
+    let few = units_of_each_check(&few, 3);
+    let many = units_of_each_check(&many, 3);
+    let to_compile =
+        30_000 * FEWEST_INSTRUCTIONS_COMPILING_A_STATE / MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR;
+    assert!(
+        many[0].saturating_sub(few[0]) >= to_compile + units_of_making_room_for(30_000),
+        "{few:?} {many:?}"
+    );
+    for later in [1, 2] {
         assert!(
-            many.saturating_sub(few) * MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
-                >= 30_000 * FEWEST_INSTRUCTIONS_MAKING_ROOM_FOR_A_STATE,
-            "{few} {many}"
+            many[later].abs_diff(few[later]) <= units_of_making_room_for(30_000) / 10,
+            "{few:?} {many:?}"
         );
     }
 }
