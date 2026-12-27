@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T02:11:48Z",
+ "generatedAt": "2026-12-27T02:48:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -397,7 +397,7 @@
    "counts": {
     "open": 8,
     "closed14d": 15,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -489,9 +489,20 @@
      "url": "https://github.com/debar-security/debar/issues/1120",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1143,
+      "title": "Scan 7z archives packed with PPMd at 7-Zip's highest levels",
+      "url": "https://github.com/debar-security/debar/pull/1143",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 882,
@@ -1150,10 +1161,10 @@
      "title": "Read regular expressions as the signature format means them",
      "url": "https://github.com/debar-security/debar/pull/1108",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass",
+      "review": "pass-merges",
       "harness": "pending"
      }
     },
@@ -1162,7 +1173,7 @@
      "title": "Detect files by the hashes of OpenIOC documents",
      "url": "https://github.com/debar-security/debar/pull/1109",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1844,7 +1855,7 @@
      "title": "Match files typed as never scanned as data",
      "url": "https://github.com/debar-security/debar/pull/1110",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -2650,7 +2661,7 @@
    "counts": {
     "open": 2,
     "closed14d": 4,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -2682,9 +2693,20 @@
      "url": "https://github.com/debar-security/debar/issues/1141",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1142,
+      "title": "Compile databases that repeat an entry in time that grows with their number of lines",
+      "url": "https://github.com/debar-security/debar/pull/1142",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 381,
@@ -4765,7 +4787,7 @@
     },
     {
      "number": 1132,
-     "title": "Charge the last readers for what they cost, and count the memory of version information",
+     "title": "Charge the last readers for what they cost",
      "url": "https://github.com/debar-security/debar/issues/1132",
      "state": "open",
      "closedAt": null,
