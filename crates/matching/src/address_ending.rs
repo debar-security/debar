@@ -1,5 +1,3 @@
-use std::cell::OnceCell;
-
 use debar_image::{AutomatonMalformed, compile_text_read_backwards};
 use debar_platform::input::InputError;
 use regex_automata::Anchored;
@@ -7,6 +5,7 @@ use regex_automata::hybrid::LazyStateID;
 use regex_automata::hybrid::dfa::DFA;
 use regex_automata::util::start;
 
+use crate::kept_for_links::{KeptAutomaton, KeptForLinks};
 use crate::link_check::LinkCheckError;
 use crate::measured_cache::{MeasuredCache, StateReached};
 use crate::work_meter::{ExpressionWork, StepsWalked, Walked, WorkMeter};
@@ -14,9 +13,7 @@ use crate::work_meter::{ExpressionWork, StepsWalked, Walked, WorkMeter};
 const COMPARED_BEFORE_AN_ADDRESS_MAY_END: usize = 32;
 
 pub(crate) struct AddressEnding<'m> {
-    text: &'m str,
-    states: u32,
-    compiled: OnceCell<DFA>,
+    automaton: KeptAutomaton<'m>,
 }
 
 struct ReadBackwards<'c> {
@@ -28,34 +25,23 @@ struct ReadBackwards<'c> {
 impl<'m> AddressEnding<'m> {
     pub(crate) const fn new(text: &'m str, states: u32) -> Self {
         Self {
-            text,
-            states,
-            compiled: OnceCell::new(),
+            automaton: KeptAutomaton::new(text, states),
         }
     }
 
     pub(crate) fn is_held_by(
         &self,
         address: &[u8],
+        kept: &KeptForLinks,
         meter: &WorkMeter,
     ) -> Result<bool, LinkCheckError> {
-        let mut text = ReadBackwards::through(self.compiled(meter)?, self.states, meter)?;
-        for end in (1..=address.len()).rev() {
-            let up_to_here = address.get(..end).unwrap_or_default();
-            if text.ends(up_to_here)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn compiled(&self, meter: &WorkMeter) -> Result<&DFA, LinkCheckError> {
-        if let Some(compiled) = self.compiled.get() {
-            return Ok(compiled);
-        }
-        charge_compiling(self.text, self.states, meter)?;
-        let compiled = compile_text_read_backwards(self.text)?;
-        Ok(self.compiled.get_or_init(|| compiled))
+        let automaton = self
+            .automaton
+            .take_or_compile(compile_text_read_backwards, kept, meter)?;
+        let held = ReadBackwards::through(&automaton, self.automaton.states(), meter)?
+            .ends_somewhere_in(address)?;
+        self.automaton.keep(automaton, kept);
+        Ok(held)
     }
 }
 
@@ -84,6 +70,16 @@ impl<'c> ReadBackwards<'c> {
             cache: MeasuredCache::that_goes_on(automaton),
             meter,
         })
+    }
+
+    fn ends_somewhere_in(&mut self, address: &[u8]) -> Result<bool, LinkCheckError> {
+        for end in (1..=address.len()).rev() {
+            let up_to_here = address.get(..end).unwrap_or_default();
+            if self.ends(up_to_here)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn ends(&mut self, address: &[u8]) -> Result<bool, LinkCheckError> {

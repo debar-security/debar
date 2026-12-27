@@ -17,6 +17,7 @@ mod expression_threads;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
+mod kept_for_links;
 mod kept_in_order;
 mod link_addresses;
 mod link_check;

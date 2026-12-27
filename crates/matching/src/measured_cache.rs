@@ -10,6 +10,8 @@ use crate::work_meter::ExpressionWork;
 
 const BYTES_KEPT_BESIDE_A_STATE: usize = 2 * size_of::<&[u8]>() + size_of::<LazyStateID>();
 
+const BYTES_OF_AN_ENTRY_OF_A_HALF_FULL_TREE: usize = 2 * size_of::<(LazyStateID, u64)>();
+
 struct Grown {
     states: u64,
     cleared: bool,
@@ -225,6 +227,17 @@ impl MeasuredCache {
 
     pub(crate) const fn search_begun(&mut self) {
         self.costs_more_than_threads = false;
+    }
+
+    pub(crate) fn bytes_held(&self) -> usize {
+        let states = self
+            .states_in
+            .len()
+            .saturating_mul(BYTES_OF_AN_ENTRY_OF_A_HALF_FULL_TREE);
+        size_of::<Self>()
+            .saturating_add(self.cache.as_ref().map_or(0, Cache::memory_usage))
+            .saturating_add(states)
+            .saturating_add(self.after_a_tagged_state.bytes_held())
     }
 
     pub(crate) const fn gave_up(&self) -> bool {
