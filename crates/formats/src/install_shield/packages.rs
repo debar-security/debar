@@ -6,11 +6,11 @@ use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_th
 use crate::byte_store::released_unfinished;
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
 use crate::facts::{Fact, Unsupported};
+use crate::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::encoded_files::{
     BeforeTheDamage, EncodedFile, MARK_BYTES, NamesLie, PACKAGE_HEADER_BYTES, PackageHeader,
     StreamEnd, Unpacked, is_opened_by_the_reference_at, package_header, unpack,
 };
-use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::setups::{
     FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
 };

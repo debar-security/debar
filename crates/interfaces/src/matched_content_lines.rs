@@ -156,6 +156,18 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
                 "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
             }),
         ),
+        Sight::ImportsHashed {
+            text_length,
+            digests,
+        } => (
+            "imports-hashed",
+            json!({
+                "text_length": text_length,
+                "md5": digests.md5.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha1": digests.sha1.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
+            }),
+        ),
         Sight::Entry(entry) => (
             "entry",
             json!({

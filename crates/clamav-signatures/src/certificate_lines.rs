@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use debar_image::{CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust};
@@ -159,28 +160,87 @@ impl CertificateFile {
     }
 }
 
-#[must_use]
-pub fn repeats_a_stored_rule(stored: &[CertificateRule], rule: &CertificateRule) -> bool {
-    stored.iter().any(|existing| {
-        if existing.trust != rule.trust
-            || existing.subject != rule.subject
-            || existing.modulus != rule.modulus
-            || (existing.compares_serial && existing.serial != rule.serial)
-        {
-            return false;
+#[derive(Default)]
+pub struct CertificateRulesInForce {
+    rules: Vec<CertificateRule>,
+    blocked: BTreeSet<JudgedCertificate>,
+    trusted: BTreeMap<JudgedCertificate, Vec<TrustGranted>>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct JudgedCertificate {
+    subject: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+    modulus: Vec<u8>,
+    exponent: Option<u32>,
+    serial: Option<[u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH]>,
+}
+
+#[derive(Clone, Copy)]
+struct TrustGranted {
+    uses: [bool; 3],
+    not_before: i64,
+}
+
+impl TrustGranted {
+    fn by(rule: &CertificateRule) -> Self {
+        Self {
+            uses: [
+                rule.code_signing,
+                rule.time_stamping,
+                rule.certificate_signing,
+            ],
+            not_before: rule.not_before,
         }
+    }
+
+    fn covers(&self, other: &Self) -> bool {
+        self.not_before <= other.not_before
+            && self
+                .uses
+                .iter()
+                .zip(other.uses)
+                .all(|(granted, asked)| *granted || !asked)
+    }
+}
+
+impl CertificateRulesInForce {
+    pub fn add_unless_repeated(&mut self, rule: CertificateRule) -> bool {
+        let judged = |exponent, serial| JudgedCertificate {
+            subject: rule.subject,
+            modulus: rule.modulus.clone(),
+            exponent,
+            serial,
+        };
+        let compared_serial = rule.compares_serial.then_some(rule.serial);
         match rule.trust {
-            CertificateTrust::Blocked => true,
+            CertificateTrust::Blocked => {
+                if self.blocked.contains(&judged(None, None))
+                    || self.blocked.contains(&judged(None, Some(rule.serial)))
+                {
+                    return false;
+                }
+                self.blocked.insert(judged(None, compared_serial));
+            }
             CertificateTrust::Trusted => {
-                existing.compares_serial == rule.compares_serial
-                    && existing.exponent == rule.exponent
-                    && rule.not_before >= existing.not_before
-                    && (!rule.code_signing || existing.code_signing)
-                    && (!rule.time_stamping || existing.time_stamping)
-                    && (!rule.certificate_signing || existing.certificate_signing)
+                let granted = self
+                    .trusted
+                    .entry(judged(Some(rule.exponent), compared_serial))
+                    .or_default();
+                let trust = TrustGranted::by(&rule);
+                if granted.iter().any(|earlier| earlier.covers(&trust)) {
+                    return false;
+                }
+                granted.retain(|earlier| !trust.covers(earlier));
+                granted.push(trust);
             }
         }
-    })
+        self.rules.push(rule);
+        true
+    }
+
+    pub fn into_rules(self) -> Vec<CertificateRule> {
+        self.rules
+    }
 }
 
 fn identifier(
@@ -249,5 +309,86 @@ mod tests {
                 "{date}: {read:?}"
             );
         }
+    }
+
+    fn rule(trust: u8, subject: u8, serial: Option<u8>, uses: &str, not_before: i64) -> String {
+        let serial = serial.map_or_else(String::new, |byte| format!("{byte:02x}").repeat(20));
+        format!(
+            "R;{trust};{};{serial};{};010001;{uses};{not_before};;",
+            format!("{subject:02x}").repeat(20),
+            "cd".repeat(8)
+        )
+    }
+
+    fn are_in_force(lines: &[String]) -> Vec<bool> {
+        let mut in_force = CertificateRulesInForce::default();
+        lines
+            .iter()
+            .map(
+                |line| match CertificateFile::default().read_line(line.as_bytes()) {
+                    Ok(ReadCertificateLine::Rule(rule)) => in_force.add_unless_repeated(rule),
+                    other => panic!("{line}: {other:?}"),
+                },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn a_block_repeats_only_one_of_its_subject_that_covers_its_serial() {
+        let blocked = |subject, serial| rule(0, subject, serial, "1;1;1", 0);
+        for (lines, in_force) in [
+            ([blocked(1, None), blocked(1, None)], [true, false]),
+            ([blocked(1, None), blocked(1, Some(7))], [true, false]),
+            ([blocked(1, Some(7)), blocked(1, Some(7))], [true, false]),
+            ([blocked(1, Some(7)), blocked(1, Some(8))], [true, true]),
+            ([blocked(1, Some(7)), blocked(1, None)], [true, true]),
+            ([blocked(1, None), blocked(2, None)], [true, true]),
+            (
+                [blocked(1, None), rule(1, 1, None, "1;1;1", 0)],
+                [true, true],
+            ),
+        ] {
+            assert_eq!(are_in_force(&lines), in_force, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_trust_repeats_only_one_of_as_many_uses_from_no_later_a_date() {
+        let trusted = |uses, not_before| rule(1, 1, Some(7), uses, not_before);
+        for (lines, in_force) in [
+            ([trusted("1;0;1", 5), trusted("1;0;1", 5)], [true, false]),
+            ([trusted("1;0;1", 5), trusted("0;0;1", 6)], [true, false]),
+            ([trusted("1;0;1", 5), trusted("1;0;1", 4)], [true, true]),
+            ([trusted("1;0;1", 5), trusted("1;1;0", 5)], [true, true]),
+            ([trusted("1;0;0", 5), trusted("0;1;0", 5)], [true, true]),
+            (
+                [trusted("1;1;1", 5), rule(1, 1, Some(8), "1;1;1", 5)],
+                [true, true],
+            ),
+            (
+                [trusted("1;1;1", 5), rule(1, 1, None, "1;1;1", 5)],
+                [true, true],
+            ),
+            (
+                [trusted("1;1;1", 5), rule(1, 2, Some(7), "1;1;1", 5)],
+                [true, true],
+            ),
+        ] {
+            assert_eq!(are_in_force(&lines), in_force, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_trust_no_later_one_covers_stays_known() {
+        let trusted = |uses, not_before| rule(1, 1, Some(7), uses, not_before);
+        assert_eq!(
+            are_in_force(&[
+                trusted("1;0;0", 5),
+                trusted("0;1;0", 5),
+                trusted("1;0;0", 6),
+                trusted("0;1;0", 6),
+            ]),
+            [true, true, false, false]
+        );
     }
 }

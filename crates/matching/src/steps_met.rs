@@ -48,6 +48,18 @@ impl StepsMet {
         }
     }
 
+    pub(crate) const fn bytes_held(&self) -> usize {
+        let places = self
+            .places
+            .capacity()
+            .saturating_mul(size_of::<Option<StateLeft>>());
+        let steps = self
+            .steps
+            .capacity()
+            .saturating_mul(size_of::<Option<LazyStateID>>());
+        places.saturating_add(steps)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.places.clear();
         self.states = 0;

@@ -31,6 +31,7 @@ pub enum Limit {
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
+    ExecutableImports,
     RtfObjectDataDepth,
     EmailLineFolds,
     EmailHeaderBytes,
@@ -43,6 +44,7 @@ pub enum Limit {
     RegularExpressionStack,
     WaitingCandidates,
     HeldTypeFinds,
+    ResultsMemory,
     TypeFindsLeftOut,
     SignatureTrustMemory,
     RegeneratedReadingMemory,
@@ -100,6 +102,7 @@ impl Limit {
             | Self::SectionHashBytesPerObjectByte
             | Self::LargestHashedSection
             | Self::IconGroupEntries
+            | Self::ExecutableImports
             | Self::EmailLineFolds
             | Self::EmailHeaderBytes
             | Self::EmailHeaders
@@ -110,6 +113,7 @@ impl Limit {
             | Self::RegularExpressionChoices
             | Self::RegularExpressionStack
             | Self::HeldTypeFinds
+            | Self::ResultsMemory
             | Self::TypeFindsLeftOut
             | Self::WaitingCandidates
             | Self::NotBuilt

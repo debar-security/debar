@@ -930,11 +930,19 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
             && ending[2].starts_with(&format!("# {PEAK}: ")),
         "{REQUIREMENT}"
     );
-    let picture_lowered = one_scans_room(&["--memory.picture-or-script=1GiB"]);
+    let peak_at_a_picture_of = |mebibytes: u64| {
+        let setting = format!("--memory.picture-or-script={mebibytes}MiB");
+        bytes_of(&one_scans_room(&[setting.as_str()])[PEAK])
+    };
     assert_eq!(
-        bytes_of(&defaults[PEAK]) - bytes_of(&picture_lowered[PEAK]),
-        1 << 30,
-        "{REQUIREMENT}"
+        bytes_of(&defaults[PEAK]) - peak_at_a_picture_of(448),
+        128 << 20,
+        "{REQUIREMENT}: above what matching holds"
+    );
+    assert_eq!(
+        peak_at_a_picture_of(64),
+        peak_at_a_picture_of(16),
+        "{REQUIREMENT}: below what matching holds"
     );
     let solid_blocks_lowered = one_scans_room(&["--limits.decoded-solid-archive-size=1GiB"]);
     assert_eq!(
@@ -1005,7 +1013,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     let file_size_lowered = one_scans_room(&["--limits.file-size=99MiB"]);
     assert_eq!(
         bytes_of(&defaults[KEPT]) - bytes_of(&file_size_lowered[KEPT]),
-        9 << 20,
+        10 << 20,
         "{REQUIREMENT}"
     );
 
@@ -1275,11 +1283,11 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 19 one scan"),
+            && warned.contains("the 20 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let worst_case_steps = format!("{}B", 19 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 20 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
@@ -1440,14 +1448,15 @@ fn refused_with(arguments: &[&str]) -> String {
 fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and_any_while_that_peak_is_unbounded()
  {
     const REQUIREMENT: &str = "debar scan And debar settings Refuse A memory.budget Below One Scan's Peak, And Any While That Peak Is Unbounded";
-    let peak = match one_scans_peak(&[]) {
+    const SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE: &str = "--spill.space=1GiB";
+    let peak = match one_scans_peak(&[("spill.space", "1GiB")]) {
         debar::PeakMemory::Bounded(peak) => Some(peak),
         debar::PeakMemory::Unbounded => None,
     }
     .unwrap();
 
     let below = format!("--memory.budget={}B", peak - 1);
-    let refused = refused_with(&[&below]);
+    let refused = refused_with(&[SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE, &below]);
     assert!(
         refused.contains("memory.budget")
             && refused.contains(&format!("{} bytes", peak - 1))
@@ -1469,7 +1478,13 @@ fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and
 
     let exactly = format!("{peak}B");
     for budget in [exactly.as_str(), "unbounded"] {
-        let taken = listed(&[&format!("--memory.budget={budget}")], &[]);
+        let taken = listed(
+            &[
+                SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE,
+                &format!("--memory.budget={budget}"),
+            ],
+            &[],
+        );
         assert_eq!(
             taken["memory.budget"].source, "command line",
             "{REQUIREMENT}"
@@ -1489,6 +1504,7 @@ fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and
         .arg("scan")
         .arg("--image")
         .arg(directory.join("no-image"))
+        .arg(SPILL_SPACE_THE_FREE_DISK_DOES_NOT_CHANGE)
         .arg(&below)
         .arg(&scanned)
         .output()

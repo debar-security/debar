@@ -2,13 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 
 use acceptance::install_shield_hostile::hostile_files;
-use acceptance::{
-    instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
-};
+use acceptance::{instruction_counter, release_example, run, scratch_directory, write_file};
 
 const FEWER: usize = 256;
 const MORE: usize = 640;
@@ -32,22 +29,7 @@ struct Measured {
 }
 
 fn cost_example() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "install_shield_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("install_shield_cost")
+    release_example("install_shield_cost").unwrap()
 }
 
 fn counted(example: &Path, content: &str, input: &Path) -> Counted {

@@ -725,3 +725,35 @@ fn partial_content_is_taken_only_when_asked_for_and_from_the_first_byte() {
         "{refused:?}"
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_whole_answer_longer_than_the_file_may_be_is_refused_at_that_length_however_it_is_framed() {
+    let longest = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+    let mirror = serve(
+        None,
+        vec![
+            answering(longest),
+            answering(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nhello!"),
+            answering(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nf4240\r\nhello!"),
+            answering(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n",
+            ),
+            answering(b"HTTP/1.0 200 OK\r\n\r\nhello!"),
+        ],
+    );
+    let address = mirror.address("http", "/daily-1.cvd.sign");
+    let wanted = Wanted::WholeOfAtMost(5);
+    let answer = plain_client().get(&address, wanted, &mut budget()).unwrap();
+    assert_eq!(answer, WebAnswer::Found(b"hello".to_vec()));
+    for _ in 0..4 {
+        let refused = plain_client().get(&address, wanted, &mut budget());
+        assert!(
+            matches!(
+                refused,
+                Err(NetworkError::LongerThanTheFileMayBe { most_bytes: 5 })
+            ),
+            "{refused:?}"
+        );
+    }
+}

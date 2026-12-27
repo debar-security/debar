@@ -4,6 +4,7 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 
+use crate::held_lists::{list_bytes, widened};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const BRIGHTNESS_RANGE: u32 = 255;
@@ -79,6 +80,30 @@ impl IconLikeness {
     #[must_use]
     pub const fn has_icons(&self) -> bool {
         self.icons.is_some()
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let IconGroups {
+            first,
+            second,
+            signatures,
+        } = &self.signatures;
+        let names = first.iter().chain(second).map(list_bytes).chain(
+            signatures
+                .iter()
+                .map(|signature| widened(signature.name.capacity())),
+        );
+        [
+            list_bytes(first),
+            list_bytes(second),
+            list_bytes(signatures),
+            list_bytes(&self.alike),
+            self.icons.as_ref().map_or(0, list_bytes),
+        ]
+        .into_iter()
+        .chain(names)
+        .fold(0, u64::saturating_add)
     }
 
     pub fn set_icons(&mut self, icons: Vec<MeasuredIcon>) {

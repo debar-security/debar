@@ -1,7 +1,8 @@
 use debar_image::{
-    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
-    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
-    RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
+    ByteSet, ContentKinds, ContentScannedAs, EmbeddedObject, EngineFeature, FoundAtAnOffset,
+    FoundBy, HeldStarts, Hosts, ImageBuilder, KindDescription, MaskedByte, ObjectKind,
+    OffsetsRecorded, OwnBytes, Placement, RecognitionRank, SignatureGroup, TypingRules,
+    WideTextRetry,
 };
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
@@ -170,10 +171,12 @@ fn own_bytes_are_matched(
                 || !(enabled.contains(&EngineFeature::DocumentHtml)
                     && enabled.contains(&EngineFeature::DocumentHtmlSkipRaw))
         }
-        ObjectKind::Ignored => false,
         _ => true,
     }
 }
+
+const MATCHED_BY_DEBAR_ALONE: [(ObjectKind, ObjectKind); 1] =
+    [(ObjectKind::Ignored, ObjectKind::Other)];
 
 const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 12] = [
     ObjectKind::Gzip,
@@ -622,6 +625,26 @@ pub fn type_named(name: &str) -> Option<NamedType> {
         })
 }
 
+pub fn kinds_a_program_may_give_its_content() -> ContentKinds {
+    ContentKinds {
+        by_ascending_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, kind, number)| {
+                let scanned_as = match kind {
+                    ObjectKind::Untyped => ContentScannedAs::WhatItIsRecognisedAs,
+                    ObjectKind::Unreadable => ContentScannedAs::Nothing,
+                    kind => ContentScannedAs::Given(*kind),
+                };
+                (*number, scanned_as)
+            })
+            .collect(),
+        last_number: TYPE_NUMBERS
+            .iter()
+            .map(|(_, _, number)| *number)
+            .fold(0, u32::max),
+    }
+}
+
 pub fn describe_object_kinds(
     image: &mut ImageBuilder,
     enabled: &[EngineFeature],
@@ -653,6 +676,9 @@ pub fn describe_object_kinds(
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: enabled
+                .contains(&EngineFeature::PhishingEntityConversion)
+                .then_some(ObjectKind::Html),
         }),
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
     });
@@ -706,7 +732,13 @@ fn description(
         .iter()
         .find(|(targeted, _)| *targeted == kind)
         .map(|(_, group)| *group);
-    let own_bytes = if own_bytes_are_matched(kind, enabled, pages_as_written) {
+    let matched_by_debar_alone_as = MATCHED_BY_DEBAR_ALONE
+        .iter()
+        .find(|(matched, _)| *matched == kind)
+        .map(|(_, as_kind)| *as_kind);
+    let own_bytes = if let Some(as_kind) = matched_by_debar_alone_as {
+        OwnBytes::MatchedByDebarAlone { as_kind }
+    } else if own_bytes_are_matched(kind, enabled, pages_as_written) {
         OwnBytes::Matched {
             as_kind: MATCHED_AS
                 .iter()

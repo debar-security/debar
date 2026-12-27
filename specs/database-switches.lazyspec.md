@@ -17,6 +17,11 @@ What a line of a `.cfg` database file, which turns a part of scanning on or off,
 - With a line turning off `PHISHING` bit `0x2`, a named character reference such as `&eacute;` stays in the page without comments as it is written, lowercased.
 - A numeric reference is still decoded, one of `0x80` or more to the lowest byte of its value.
 
+## A Switch Line Against Decoding Named References Has A Wide Page But A Little-Endian One Read As No Page
+
+- With a line turning off `PHISHING` bit `0x2`, a web page in big-endian UTF-16 or in UTF-32 is matched through no view of a page, but as any file with its first bytes: as its own bytes, and as text where they show text, as a byte-order mark does but for big-endian UTF-32.
+- A page in little-endian UTF-16 is matched through the views of a page all the same.
+
 ## A Switch Line Against The Options Of Regular Expressions Has Them Matched Without Their Options
 
 - With a line turning off `PCRE` bit `0x2`, the flags `i`, `s`, `m`, `x`, `U`, `E` and `A` of a regular expression change nothing.

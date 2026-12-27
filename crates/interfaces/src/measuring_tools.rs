@@ -75,7 +75,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   memory.decoder, the most\n\
   history the MSZIP CAB folders being decoded hold together at every depth, and that each\n\
   PPMd or BCJ2 7z folder or xz block with more than one filter holds on its own, a size such\n\
-  as 1MiB (default 64MiB); limits.scan-work, the work one scan may do, a duration such as 1ms\n\
+  as 1MiB (default as debar settings prints it); limits.scan-work, the work one scan may do, a duration such as 1ms\n\
   or 2s (0ms allows no work; unbounded switches the limit off; default 300000ms);\n\
   limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
   limits.decoded-solid-archive-size, the most decoded bytes the solid blocks a scan keeps at once hold\n\

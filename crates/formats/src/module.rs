@@ -10,10 +10,12 @@ use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
+use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::object_windows::ObjectWindows;
 use crate::signature_program::{ExecutableFacts, ObjectOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +121,21 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByItsBeginning: FormatModule {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool;
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError>;
+}
+
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+
+    fn its_first_bytes_are_its_mark(&self) -> bool {
+        false
+    }
 }
 
 pub trait PartSource<'o> {
@@ -213,6 +228,12 @@ pub enum LeftOutOfAFind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAgainAs {
+    pub kind: ObjectKind,
+    pub starts_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtentFound {
     ToTheEnd,
     EndsBefore { length: u64 },
@@ -231,6 +252,7 @@ pub enum ModuleOutput<'o> {
     },
     SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
+    ExecutableImports(ImportsDigested),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
@@ -311,7 +333,7 @@ pub enum PartBytes<'o> {
     },
     KeptCopy {
         kept: Rc<dyn ObjectBytes>,
-        of: Vec<ObjectWindow>,
+        of: ObjectWindows,
     },
 }
 
@@ -370,10 +392,20 @@ impl ObjectWindow {
     }
 
     #[must_use]
-    pub fn up_to(&self, end: u64) -> Self {
+    pub fn behind(&self, bytes: u64) -> Self {
+        let passed_over = bytes.min(self.length);
         Self {
-            offset: self.offset,
-            length: end.min(self.end()).saturating_sub(self.offset),
+            offset: self.offset.saturating_add(passed_over),
+            length: self.length.saturating_sub(passed_over),
+        }
+    }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        let offset = self.offset.min(end);
+        Self {
+            offset,
+            length: end.min(self.end()).saturating_sub(offset),
         }
     }
 }
@@ -395,6 +427,12 @@ pub enum PartRole {
     View {
         matched_as: ObjectKind,
         of: ViewOf,
+    },
+    AnotherForm {
+        read_as: ObjectKind,
+    },
+    MatchedAlone {
+        kind: ObjectKind,
     },
 }
 

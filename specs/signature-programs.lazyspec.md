@@ -42,6 +42,39 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A 64-bit executable reaches neither, so a program attached to them neither runs nor is named for it.
 - A program a setting switched off does not run at either, and is named as one that did not run.
 
+## The Programs Of An ELF Or Mach-O Executable's Hook Point Run After Its Own Bytes And See No Header
+
+- An ELF file, a Mach-O file and a universal Mach-O binary each have one hook point, which a scan reaches once the object's own bytes are matched, whether or not its headers parse. A raw-only scan does not reach it.
+- There the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
+- A run there sees every fact of an executable as zero, and a count and an offset of zero for each part of its trigger.
+- A strong name ends a scan that stops at the first detection, so no later program runs; a detection in the object's own bytes ends it before the hook point.
+- A name that starts with `BC.Heuristics`, whether or not a dot follows, is potentially unwanted at a hook point.
+- A program that asks there for the reading of the object to end leaves nothing out, and is not named.
+
+## A Name Left By A Program That Failed At A Hook Point Is Reported When The Next There Ends Without One
+
+- Where a run at a hook point fails after it chose a name, and a later run at the same hook point ends without a name of its own, that name is reported once, then.
+- Where the later run chose a name, only the later name is reported.
+- Where no later run there ends, the name is not reported.
+
+## What A Program Writes As A Kind It Chooses Is Scanned As That Kind Within The Same Limits
+
+- A run may choose the kind of what it hands back, by the signature format's number for it, before or after writing it; the choice holds for each content it hands back and for what it leaves when it ends, until it chooses another or the run ends.
+- Content of a chosen kind is scanned as that kind and is not recognised: it reaches that kind's own signatures and hook points, is opened as that kind is, and as no other.
+- Its own bytes are matched also where they are not of that kind, and the same bytes handed back again as another kind are scanned as that one.
+- The number for no kind has the content recognised again, and a number past the format's last changes nothing and answers failure.
+- Content of a kind the format scans nothing of is not scanned, and the run is told so.
+- What such content may start, the program that wrote it among it, ends at `limits.depth` and `limits.objects` as it does for content that is recognised.
+
+## A Program Reads What It Wrote As It Reads Its Object, Until It Turns Back
+
+- A run may turn from its object to what it has written and not yet handed back, and back again. While it is turned, what it reads, searches, seeks in and measures is what it had written when it turned.
+- With nothing written, or all of it handed back, turning fails and the run goes on reading its object.
+- Its position stays where it was; past the end of what it then reads, reading and searching fail until it seeks inside.
+- What it writes while it is turned is read only after it turns back and turns again.
+- What it handed back while it was turned stays readable until it turns back, whether its bytes are kept in memory or in the scan's spill. Content that was refused or passed over does not.
+- Reading there is charged as reading the object is.
+
 ## What A Signature Program Writes Is Scanned As An Object Inside Its Own
 
 - A run may write content and hand it back, more than once; each time it is scanned as an object inside the one the program runs on, and the run then goes on with an answer: scanned, or refused for a limit.
@@ -60,7 +93,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program
 
-- A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing, even a name it had chosen.
+- A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing itself, even a name it had chosen.
 - A file with no detection on which a run fails is `incomplete`, never `clean`, and its result names the program in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `program-fault`.
 
 ## limits.program-work Bounds The Program Work Of One Run
@@ -155,5 +188,5 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
-- A run reads the bytes of the object it runs on, and a read past that object's end fails.
-- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.
+- A run reads the bytes of the object it runs on, or what it wrote itself, and a read past the end of either fails.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object, what it wrote itself and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.

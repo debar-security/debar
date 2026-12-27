@@ -1,20 +1,24 @@
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, write_within};
+use crate::charged_list::ChargedList;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::held_bytes::BoundedMemory;
 use crate::html::data_uri_files::FileBytes;
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
 use crate::html::page_normaliser::View;
+use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::object::Object;
 
+const KEPT_FILE_BYTES: u64 = 160;
+
 pub struct DataUrisOfAPage<'o> {
     chunks: PageInChunks<'o>,
-    written: VecDeque<WrittenFile>,
+    written_last_first: ChargedList<WrittenFile>,
     a_file_handed_on: bool,
 }
 
@@ -29,10 +33,10 @@ struct OpenFile {
 }
 
 impl<'o> DataUrisOfAPage<'o> {
-    pub fn new(page: Object<'o>, reading: PageReading) -> Self {
+    pub fn new(page: Object<'o>, reading: &PageReading, memory: &BoundedMemory) -> Self {
         Self {
             chunks: PageInChunks::new(page, reading),
-            written: VecDeque::new(),
+            written_last_first: ChargedList::within(memory),
             a_file_handed_on: false,
         }
     }
@@ -47,11 +51,12 @@ impl<'o> DataUrisOfAPage<'o> {
             return Ok(None);
         }
         loop {
-            if let Some(file) = self.written.pop_front() {
+            if let Some(file) = self.written_last_first.pop() {
                 if context.admit_a_part(file.length).is_err() {
                     continue;
                 }
                 self.a_file_handed_on = true;
+                self.chunks.give_back_its_buffers();
                 return Ok(Some(Part {
                     bytes: PartBytes::Kept(file.kept),
                     role: PartRole::NormalisedChild,
@@ -65,8 +70,9 @@ impl<'o> DataUrisOfAPage<'o> {
 
     fn written_up_to_a_finished_file(
         &mut self,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
+        self.written_last_first = ChargedList::within(context.regenerated_reading());
         let mut open: Option<OpenFile> = None;
         while self.chunks.normalise_a_chunk(Reread::Yes)? {
             let most_written = context.most_written_before_admission();
@@ -87,11 +93,17 @@ impl<'o> DataUrisOfAPage<'o> {
                 if ends {
                     let kept_whole = file.production.kept_whole().is_ok();
                     let kept = file.production.finished();
-                    if kept_whole {
-                        self.written.push_back(WrittenFile {
-                            kept,
-                            length: file.length,
-                        });
+                    if kept_whole
+                        && !(self.written_last_first.room_for_one_more()
+                            && self
+                                .written_last_first
+                                .holds_beside_its_items(KEPT_FILE_BYTES)
+                            && self.written_last_first.pushed(WrittenFile {
+                                kept,
+                                length: file.length,
+                            }))
+                    {
+                        context.reached_silently(Limit::RegeneratedReadingMemory);
                     }
                 } else {
                     open = Some(file);
@@ -101,10 +113,11 @@ impl<'o> DataUrisOfAPage<'o> {
             for view in View::ALL {
                 self.chunks.output(view).let_go_of(Ready::Every);
             }
-            if open.is_none() && !self.written.is_empty() {
-                return Ok(true);
+            if open.is_none() && !self.written_last_first.is_empty() {
+                break;
             }
         }
-        Ok(!self.written.is_empty())
+        self.written_last_first.reverse_from(0);
+        Ok(!self.written_last_first.is_empty())
     }
 }

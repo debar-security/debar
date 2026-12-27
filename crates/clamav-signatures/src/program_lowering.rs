@@ -9,7 +9,7 @@ use debar_image::{
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
-use crate::name_classes::reported_name_classes;
+use crate::name_classes::{name_classes_at_a_hook_point, reported_name_classes};
 use crate::parsed_program::{
     ProgramFunction as ParsedFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
     ProgramOperation, ProgramType,
@@ -19,6 +19,7 @@ use crate::program_interface::{
     is_an_interface_pointer,
 };
 use crate::program_text::{BeyondThisDebar, ParsedProgram};
+use crate::type_names::kinds_a_program_may_give_its_content;
 
 const BUILT_IN_POINTERS: u16 = 65;
 const POINTER_BYTES: u32 = 8;
@@ -56,14 +57,17 @@ const LARGEST_FRAME: u32 = 65_535;
 const LARGEST_BUFFER: u32 = 134_217_725;
 const EXECUTABLE_FACTS_BYTES: u32 = 648;
 const SECTION_RECORD_BYTES: u32 = 36;
-const HOOK_POINTS_REACHED: [ProgramKind; 2] = [
+const HOOK_POINTS_REACHED: [ProgramKind; 4] = [
     ProgramKind::EveryExecutable,
     ProgramKind::ExecutableUnpacker,
+    ProgramKind::ElfUnpacker,
+    ProgramKind::MachOUnpacker,
 ];
 const RESULT_THAT_STOPS: u32 = 0xc_ea5e;
 const HAND_BACK_ANSWERS: HandBackAnswers = HandBackAnswers {
     scanned: 0,
     too_deep: 23,
+    passed_over: 12,
 };
 const HOST_DESCRIPTION_BYTES: usize = 492;
 const HOST_DESCRIPTION: [(usize, &[u8]); 13] = [
@@ -231,6 +235,8 @@ pub fn program_rules() -> ProgramRules {
                     otherwise: 0x55,
                 },
             },
+            content_kinds: kinds_a_program_may_give_its_content(),
+            name_classes: name_classes_at_a_hook_point(),
         },
     }
 }
@@ -355,7 +361,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 47] = [
+const HOST_CALLS: [(&str, CallMapping); 49] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -478,6 +484,11 @@ const HOST_CALLS: [(&str, CallMapping); 47] = [
         "json_get_int",
         CallMapping::AnswerInTheModeDebarRuns(REFUSED),
     ),
+    (
+        "extract_set_container",
+        CallMapping::Host(HostCall::ChooseContentKind),
+    ),
+    ("input_switch", CallMapping::Host(HostCall::SwitchInput)),
 ];
 
 const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
@@ -1627,8 +1638,8 @@ mod tests {
     use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        HostCall, Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
-        SettingsAnswer, Width,
+        ContentScannedAs, HostCall, Indicator, ObjectKind, Operand, ProgramBody,
+        ProgramInstruction as Lowered, ProgramKind, SettingInForce, SettingsAnswer, Width,
     };
 
     const I8: u16 = 8;
@@ -1643,6 +1654,7 @@ mod tests {
         assert_eq!(hooks.result_that_stops, Some(0xc_ea5e));
         assert_eq!(hooks.hand_back_answers.scanned, 0);
         assert_eq!(hooks.hand_back_answers.too_deep, 23);
+        assert_eq!(hooks.hand_back_answers.passed_over, 12);
     }
 
     #[test]
@@ -2127,6 +2139,92 @@ mod tests {
                 panic!("{name} was lowered in a PDF program");
             };
             assert!(needs.contains(&ProgramNeed::HostCall(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_choosing_what_its_content_is_and_reading_it_back_is_runnable() {
+        const EXTRACT_SET_CONTAINER: u16 = 70;
+        const INPUT_SWITCH: u16 = 71;
+        for (api, host_call) in [
+            (EXTRACT_SET_CONTAINER, HostCall::ChooseContentKind),
+            (INPUT_SWITCH, HostCall::SwitchInput),
+        ] {
+            let asking = ProgramInstruction {
+                callee: Some(u32::from(api - 1)),
+                ..operation(
+                    ProgramOperation::CallApi,
+                    I32,
+                    0,
+                    vec![ProgramOperand::Constant(0)],
+                )
+            };
+            let asking = ParsedProgram {
+                apis: vec![api],
+                ..program(
+                    Vec::new(),
+                    Vec::new(),
+                    vec![returning(vec![value(I32, false)], vec![asking])],
+                )
+            };
+            let entry = &runnable(&asking).functions[0];
+            assert!(
+                matches!(
+                    entry.instructions[0],
+                    Lowered::Host { call, width: Width::Word, .. } if call == host_call
+                ),
+                "{host_call:?}: {:?}",
+                entry.instructions[0]
+            );
+            assert_eq!(entry.arguments[0].width, Width::Word, "{host_call:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_names_every_kind_of_the_format_by_its_number() {
+        let kinds = program_rules().hooks.content_kinds;
+        for (number, scanned_as) in [
+            (0, Some(ContentScannedAs::WhatItIsRecognisedAs)),
+            (1, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
+            (499, Some(ContentScannedAs::Given(ObjectKind::Untyped))),
+            (500, Some(ContentScannedAs::Given(ObjectKind::Text))),
+            (505, Some(ContentScannedAs::Nothing)),
+            (507, Some(ContentScannedAs::Given(ObjectKind::Elf))),
+            (558, Some(ContentScannedAs::Given(ObjectKind::AnyPartition))),
+            (587, Some(ContentScannedAs::Given(ObjectKind::Ignored))),
+            (588, None),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(kinds.numbered(number), scanned_as, "{number}");
+        }
+        assert!(
+            (500..=587).all(|number| kinds
+                .by_ascending_number
+                .binary_search_by_key(&number, |(number, _)| *number)
+                .is_ok()),
+            "every number of the format's kinds is in the table"
+        );
+    }
+
+    #[test]
+    fn a_name_that_starts_as_a_heuristic_is_unwanted_at_a_hook_point_with_or_without_a_dot() {
+        let rules = program_rules();
+        for (name, elsewhere, at_a_hook_point) in [
+            (
+                &b"BC.Heuristics.X"[..],
+                Indicator::PotentiallyUnwanted,
+                Indicator::PotentiallyUnwanted,
+            ),
+            (
+                b"BC.HeuristicsX",
+                Indicator::Strong,
+                Indicator::PotentiallyUnwanted,
+            ),
+            (b"HeuristicsX", Indicator::Strong, Indicator::Strong),
+            (b"BC.Heuristic", Indicator::Strong, Indicator::Strong),
+        ] {
+            assert_eq!(rules.name_classes.class_of(name), elsewhere);
+            assert_eq!(rules.hooks.name_classes.class_of(name), at_a_hook_point);
         }
     }
 

@@ -21,7 +21,8 @@ use crate::layout::{
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
-use crate::model::{Category, HashPurpose, UnwantedCategory};
+use crate::macro_subsignatures::{MacroSubsignatures, MacrosMalformed};
+use crate::model::{Category, HashPurpose, Indicator, UnwantedCategory};
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
@@ -85,6 +86,10 @@ pub enum ImageError {
     LogicalGroupMalformed {
         group: SignatureGroup,
         reason: LogicalGroupMalformed,
+    },
+    MacrosMalformed {
+        group: SignatureGroup,
+        reason: MacrosMalformed,
     },
     ObjectKindsMalformed(KindsMalformed),
     TypeMagicMalformed(MagicMalformed),
@@ -175,6 +180,11 @@ impl fmt::Display for ImageError {
             Self::LogicalGroupMalformed { group, reason } => write!(
                 formatter,
                 "the logical signatures of group {} are malformed: {reason:?}",
+                group.0
+            ),
+            Self::MacrosMalformed { group, reason } => write!(
+                formatter,
+                "the macro subsignatures of group {} are malformed: {reason:?}",
                 group.0
             ),
             Self::ObjectKindsMalformed(reason) => {
@@ -533,6 +543,16 @@ impl<'m> Image<'m> {
             .map_err(|reason| ImageError::LogicalGroupMalformed { group, reason })
     }
 
+    pub fn macro_subsignatures(
+        &self,
+        group: SignatureGroup,
+    ) -> Result<Option<MacroSubsignatures<'m>>, ImageError> {
+        self.optional_section_bytes(SectionKind::MacroSubsignatures, group.0)
+            .map(MacroSubsignatures::read)
+            .transpose()
+            .map_err(|reason| ImageError::MacrosMalformed { group, reason })
+    }
+
     pub fn validated_automaton(
         &self,
         bytes: &'m [u8],
@@ -702,7 +722,8 @@ impl<'m> Image<'m> {
                 | SectionKind::EngineAlerts
                 | SectionKind::SignaturesLeftOut
                 | SectionKind::SwitchedOff
-                | SectionKind::TopLevelDomains => ControlFlow::Continue(()),
+                | SectionKind::TopLevelDomains
+                | SectionKind::MacroSubsignatures => ControlFlow::Continue(()),
             };
             if found.is_break() {
                 return Ok(found);
@@ -717,6 +738,7 @@ impl<'m> Image<'m> {
     ) -> Result<ControlFlow<()>, ImageError> {
         for purpose in [
             HashPurpose::ExecutableSectionDetection,
+            HashPurpose::ExecutableImportDetection,
             HashPurpose::WholeObjectDetection,
         ] {
             for key in PartitionKey::all_with(purpose) {
@@ -741,7 +763,9 @@ impl<'m> Image<'m> {
                 category: Category::Malware,
                 ..key
             }),
-            HashPurpose::ExecutableSectionDetection | HashPurpose::WholeObjectTrust => None,
+            HashPurpose::ExecutableSectionDetection
+            | HashPurpose::ExecutableImportDetection
+            | HashPurpose::WholeObjectTrust => None,
         };
         for entry in partition.entries() {
             let (size, digest) = entry.map_err(malformed)?;
@@ -890,6 +914,12 @@ impl<'m> Image<'m> {
         let names = NamesView::read(self.section_bytes(SectionKind::Names, 0)?)
             .map_err(ImageError::NamesMalformed)?;
         names.signature_name(id).map_err(ImageError::NamesMalformed)
+    }
+
+    pub fn signature_indicator(&self, id: NameId) -> Result<Indicator, ImageError> {
+        let names = NamesView::read(self.section_bytes(SectionKind::Names, 0)?)
+            .map_err(ImageError::NamesMalformed)?;
+        names.indicator(id).map_err(ImageError::NamesMalformed)
     }
 
     pub fn verify_sections(&self) -> Result<(), ImageError> {

@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectOrigin, ObjectWindow,
-    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
+    Accounts, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectOrigin,
+    ObjectWindow, PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead,
+    ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -13,6 +13,7 @@ use debar_platform::input::InputError;
 use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
+use crate::noted_by_offset::NotedByOffset;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::OpenedInPlace;
 use crate::program_runs::BlocksRead;
@@ -51,20 +52,29 @@ pub(crate) enum Arrival {
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
     View(ViewOf),
+    MatchedAlone,
     Embedded(Embedding),
     Retyped,
+    ReadAgain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundByItsBeginning {
+    AsNothingElse,
+    PerhapsAsAnotherKind,
 }
 
 impl Arrival {
     const fn taken_up(self) -> SetupWork {
         match self {
-            Self::View(_) => SetupWork::ViewTakenUp,
+            Self::View(_) | Self::MatchedAlone => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::Embedded(_)
+            | Self::ReadAgain
             | Self::Retyped => SetupWork::ObjectTakenUp,
         }
     }
@@ -75,8 +85,9 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::OwnBytesOnly
             | Self::NormalisedPart
-            | Self::View(_) => true,
-            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
+            | Self::View(_)
+            | Self::MatchedAlone => true,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
         }
     }
 
@@ -85,14 +96,30 @@ impl Arrival {
     }
 
     const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
-        !matches!(self, Self::View(ViewOf::TheObject) | Self::NormalisedPart)
+        !matches!(
+            self,
+            Self::View(ViewOf::TheObject) | Self::NormalisedPart | Self::ReadAgain
+        )
     }
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
-            Self::Embedded(_) | Self::OwnBytesOnly | Self::View(_) | Self::NormalisedPart => false,
+            Self::Embedded(_)
+            | Self::OwnBytesOnly
+            | Self::View(_)
+            | Self::MatchedAlone
+            | Self::NormalisedPart
+            | Self::ReadAgain => false,
         }
+    }
+
+    pub(crate) const fn has_its_hashes_looked_up(self) -> bool {
+        !matches!(self, Self::MatchedAlone)
+    }
+
+    const fn runs_its_owners_programs(self) -> bool {
+        matches!(self, Self::View(_) | Self::MatchedAlone)
     }
 
     pub(crate) const fn brings_data_alone(self) -> bool {
@@ -114,7 +141,9 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::View(_)
+            | Self::MatchedAlone
             | Self::Embedded(_)
+            | Self::ReadAgain
             | Self::Retyped => None,
         }
     }
@@ -142,6 +171,15 @@ impl OwnBytesPass {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LedTo {
+    Nothing,
+    Something,
+}
+
+pub(crate) type StartOfAMember = u64;
+pub(crate) type MemberLeftOut = (StartOfAMember, LeftOutOfAFind);
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -160,6 +198,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
+    pub(crate) its_last_pass_led_to: LedTo,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -167,18 +206,20 @@ pub(crate) struct Layer<'o> {
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
+    pub(crate) installers_its_search_answers_for: NotedByOffset<()>,
     pub(crate) holds_the_mark_ending_archives: Option<bool>,
-    pub(crate) windows_of_parts_waiting: BTreeMap<u64, u64>,
-    pub(crate) members_left_out: Vec<(u64, LeftOutOfAFind)>,
-    pub(crate) members_scanned_where_they_start: Vec<u64>,
-    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) windows_of_parts_waiting: NotedByOffset<u64>,
+    pub(crate) members_left_out: Vec<MemberLeftOut>,
+    pub(crate) members_scanned_where_they_start: Vec<StartOfAMember>,
+    pub(crate) fragments_of_what_its_parts_scanned: NotedByOffset<()>,
+    pub(crate) found_by_its_beginning: FoundByItsBeginning,
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) within: Within,
-    pub(crate) places_once_decoded: PlacesOnceDecoded,
+    pub(crate) places_once_decoded: Option<PlacesOnceDecoded>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
@@ -220,6 +261,15 @@ pub(crate) struct Begins {
     pub(crate) origin: Option<ObjectOrigin>,
 }
 
+impl Begins {
+    pub(crate) fn with_its_tables_alone(self) -> Self {
+        Self {
+            tables_read: self.tables_read,
+            ..Self::default()
+        }
+    }
+}
+
 pub(crate) struct FoundChild<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
@@ -252,7 +302,7 @@ impl<'o> Layer<'o> {
     fn new(id: LayerId, parent: Option<&Self>, arrival: Arrival, bytes: Object<'o>) -> Self {
         Self {
             id,
-            parent: parent.map(|parent| parent.id),
+            parent: parent.map(Self::object_its_children_lie_in),
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
             origin: parent.map_or(ObjectOrigin::AsGiven, |parent| parent.origin),
@@ -268,6 +318,7 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
+            its_last_pass_led_to: LedTo::Something,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
@@ -275,11 +326,13 @@ impl<'o> Layer<'o> {
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
+            installers_its_search_answers_for: NotedByOffset::default(),
             holds_the_mark_ending_archives: None,
-            windows_of_parts_waiting: BTreeMap::new(),
+            windows_of_parts_waiting: NotedByOffset::default(),
             members_left_out: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
-            fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            fragments_of_what_its_parts_scanned: NotedByOffset::default(),
+            found_by_its_beginning: FoundByItsBeginning::AsNothingElse,
             account: None,
             account_of_every_run: None,
             naming: Naming::NothingYet,
@@ -293,13 +346,21 @@ impl<'o> Layer<'o> {
                 | Arrival::PartAnotherOpensAs(_)
                 | Arrival::NormalisedPart
                 | Arrival::View(_)
+                | Arrival::ReadAgain
+                | Arrival::MatchedAlone
                 | Arrival::Embedded(_) => parent.within.of_a_part(),
             }),
-            places_once_decoded: PlacesOnceDecoded::default(),
+            places_once_decoded: None,
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
         }
+    }
+
+    fn object_its_children_lie_in(&self) -> LayerId {
+        self.parent
+            .filter(|_| matches!(self.arrival, Arrival::ReadAgain))
+            .unwrap_or(self.id)
     }
 
     pub(crate) fn verdict(&self) -> Verdict {
@@ -320,16 +381,16 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
+    pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow], memory: &BoundedMemory) {
         let mut stretch: Option<Range<u64>> = None;
         for window in windows {
-            let window_ends = window.offset.saturating_add(window.length);
+            let window_ends = window.end();
             let starts_at = stretch
                 .filter(|before| before.end == window.offset)
                 .map_or(window.offset, |before| before.start);
             stretch = Some(starts_at..window_ends);
-            let ends_at = self.windows_of_parts_waiting.entry(starts_at).or_default();
-            *ends_at = window_ends.max(*ends_at);
+            self.windows_of_parts_waiting
+                .note(starts_at, window_ends, memory);
         }
     }
 
@@ -363,10 +424,9 @@ impl<'o> Layer<'o> {
 
     pub(crate) fn the_part_waiting_around(&self, sought: &Range<u64>) -> Option<Range<u64>> {
         self.windows_of_parts_waiting
-            .range(..=sought.start)
-            .next_back()
+            .last_noted_up_to(sought.start)
             .filter(|(_, ends_at)| sought.end <= **ends_at)
-            .map(|(starts_at, ends_at)| *starts_at..*ends_at)
+            .map(|(starts_at, ends_at)| starts_at..*ends_at)
     }
 
     fn trust(&mut self) {
@@ -426,7 +486,11 @@ impl<'o> Layers<'o> {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = place.parent_depth.saturating_add(1);
+        child.depth = if matches!(arrival, Arrival::ReadAgain) {
+            place.parent_depth
+        } else {
+            place.parent_depth.saturating_add(1)
+        };
         child.reading_of_other_parts = place.reading_of_other_parts;
         child.within = place.within;
         child.origin = place.origin;
@@ -439,11 +503,16 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
+    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>, work: &WorkMeter) {
+        let depth = self.current().depth;
+        self.push(Arrival::ReadAgain, bytes, work);
+        self.current_mut().depth = depth;
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
-        let mut popped = self.nested.pop()?;
-        if !popped.trusted && popped.evidence.alerts_recorded() > 0 {
-            let evidence = std::mem::take(&mut popped.evidence);
-            self.current_mut().evidence.merge(evidence);
+        let popped = self.nested.pop()?;
+        if !popped.trusted {
+            self.current_mut().evidence.merge(popped.evidence);
         }
         if popped.arrival.gives_the_layer_bytes_of_its_own() {
             popped.bytes.release_reading_state();
@@ -480,7 +549,7 @@ impl<'o> Layers<'o> {
         let current = self.current();
         let chain = self.chain();
         PlaceInTheTree {
-            parent: current.id,
+            parent: current.object_its_children_lie_in(),
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             origin: origin.unwrap_or(current.origin),
@@ -524,6 +593,10 @@ impl<'o> Layers<'o> {
         self.chain().kinds_holding_each_other_up().skip(1).collect()
     }
 
+    pub(crate) fn kinds_around_a_part(&self) -> Vec<ObjectKind> {
+        self.chain().kinds_holding_each_other_up().collect()
+    }
+
     pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
         self.chain().kinds_holding_each_other_up().nth(1)
     }
@@ -549,7 +622,7 @@ impl<'o> Layers<'o> {
     pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
         if let Some(owner) = self
             .each_from_the_current_up()
-            .find(|layer| !matches!(layer.arrival, Arrival::View(_)))
+            .find(|layer| !layer.arrival.runs_its_owners_programs())
             && !owner.programs_waiting_at_its_hook_points.contains(&program)
         {
             owner.programs_waiting_at_its_hook_points.push(program);
@@ -616,8 +689,9 @@ impl<'a, 'o> Chain<'a, 'o> {
     }
 
     fn objects_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
-        self.layers_up()
-            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
+        self.layers_up().filter(|layer| {
+            !layer.arrival.holds_text_made_from_a_layer() && layer.arrival != Arrival::ReadAgain
+        })
     }
 
     fn layers_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {

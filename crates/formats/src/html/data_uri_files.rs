@@ -96,6 +96,11 @@ impl DataUriFiles {
         ending.chain(continuing)
     }
 
+    pub fn give_back_its_buffers(&mut self) {
+        self.bytes.shrink_to_fit();
+        self.ends.shrink_to_fit();
+    }
+
     pub fn let_go(&mut self) {
         self.work.take(PageStep::ViewByteWritten, self.bytes.len());
         self.bytes.clear();

@@ -6,12 +6,12 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact, FormatModule,
-    INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact,
+    FormatModule, INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
+    RoomForVersionInformation, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
+use debar_matching::{ExecutableLayout, PlacesMarked, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[global_allocator]
@@ -21,6 +21,7 @@ const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
 const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
 const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
+const UNITS_A_BYTE_OF_A_PROGRAM_COSTS: u64 = 16;
 const RESOURCES_AT: usize = 0x400;
 const RESOURCES_POINTER: u32 = 0x400;
 const RESOURCES_ADDRESS: u32 = 0x2000;
@@ -117,9 +118,9 @@ fn at_most_one_installer_is_named(object: &[u8]) {
     }
 }
 
-fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
-    assert!(keys.is_sorted_by(|before, after| before < after));
-    for key in keys {
+fn version_keys_lie_inside(object: &[u8], keys: &PlacesMarked) {
+    assert!(keys.iter().is_sorted_by(|before, after| before < after));
+    for key in keys.iter() {
         assert!(key.saturating_add(2) <= ObjectBytes::length(object));
     }
 }
@@ -178,7 +179,14 @@ fn layout_of(
     object: &CountedReads<'_>,
     work: &WorkMeter,
 ) -> Option<ExecutableLayout> {
-    executable_layout(kind, object, work, VersionInformationNeed::Wanted).unwrap()
+    executable_layout(
+        kind,
+        object,
+        work,
+        VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
+    )
+    .unwrap()
 }
 
 #[expect(clippy::unwrap_used)]
@@ -216,8 +224,16 @@ fn fuzzed(input: &[u8]) {
                 .saturating_mul(2)
                 .saturating_add(HEADER_READ_ALLOWANCE)
     );
+    let most_units_a_byte = if kind == ObjectKind::WindowsExecutable {
+        UNITS_A_BYTE_OF_A_PROGRAM_COSTS
+    } else {
+        1
+    };
     assert!(
-        work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
+        work.spent()
+            <= length
+                .saturating_mul(most_units_a_byte)
+                .saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
     );
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);

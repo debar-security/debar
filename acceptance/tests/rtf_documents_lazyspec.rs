@@ -897,7 +897,7 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
         REQUIREMENT,
     );
     descendants_spend_the_room_a_waiting_object_is_left(&directory, &compiled.image, REQUIREMENT);
-    group_records_refused_within_the_file_size_name_it(&directory, &compiled.image, REQUIREMENT);
+    group_records_that_do_not_fit_name_container_reading(&directory, &compiled.image, REQUIREMENT);
 
     let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
     let scan_size = (alone.len() + room_left_to_scan).to_string();
@@ -917,39 +917,52 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
     );
 }
 
-fn group_records_refused_within_the_file_size_name_it(
-    directory: &Path,
-    image: &Path,
-    requirement: &str,
-) {
-    let groups = 400_000;
-    let rtf = format!(
-        "{{\\rtf1{{\\object{{\\*\\objdata {}}}}}}}",
-        "{\\objdata ".repeat(groups)
-    );
-    let input = directory.join("group-records-input");
-    write_file(&input, rtf.as_bytes()).unwrap();
+fn scanned_natively(directory: &Path, image: &Path, rtf: &[u8], settings: &[String]) -> Value {
+    let input = directory.join("natively-scanned-input");
+    write_file(&input, rtf).unwrap();
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .arg("scan")
         .arg("--image")
         .arg(image)
-        .arg("--limits.scan-size=unbounded")
-        .arg(format!("--limits.file-size={}B", rtf.len()))
-        .arg(format!("--limits.rtf-object-data-depth={}", groups + 1))
+        .args(settings)
         .arg(&input)
         .output()
         .unwrap();
-    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let limits: Vec<&str> = record["findings"]
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn limits_named(record: &Value) -> Vec<&str> {
+    record["findings"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|finding| finding["limit"].as_str())
-        .collect();
+        .collect()
+}
+
+fn group_records_that_do_not_fit_name_container_reading(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let groups: usize = 400_000;
+    let rtf = format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}}}}}}}",
+        "{\\objdata ".repeat(groups)
+    );
+    let record = scanned_natively(
+        directory,
+        image,
+        rtf.as_bytes(),
+        &[
+            "--limits.scan-size=unbounded".to_owned(),
+            format!("--limits.rtf-object-data-depth={}", groups + 1),
+        ],
+    );
     assert_eq!(
-        (record["verdict"].as_str(), limits),
-        (Some("incomplete"), vec!["file-size"]),
+        (record["verdict"].as_str(), limits_named(&record)),
+        (Some("incomplete"), vec!["container-reading"]),
         "{requirement}: group records under an unbounded scan size"
     );
 }
@@ -1089,21 +1102,17 @@ fn package_with_a_long_label(label_bytes: usize, payload: &[u8]) -> Vec<u8> {
 }
 
 fn the_bookkeeping_of_many_pieces_is_held_too(directory: &Path, image: &Path, requirement: &str) {
-    const ROOM_LEFT_TO_SCAN: usize = 50_000;
-    const ONE_ALLOWANCE: usize = 1 << 20;
+    const PIECES: usize = 2_000;
     let between_pieces = format!(
         "{{\\objdata {}}}",
         hex(&ole1_object(b"Tiny\0", &TINY_NATIVE))
     );
-    let pieces_if_every_byte_opened_one =
-        (ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE) / BOOKKEEPING_PER_PIECE + 1;
-    let hex_per_piece = 2 + between_pieces.len();
-    let window_boundaries_each_dropping_at_most_one_tiny_object =
-        (pieces_if_every_byte_opened_one * hex_per_piece).div_ceil(WINDOW_BYTES) + 1;
-    let pieces = pieces_if_every_byte_opened_one
-        + window_boundaries_each_dropping_at_most_one_tiny_object
-        + BYTES_JOINING_AN_OPEN_PIECE_ONCE_NO_TINY_OBJECT_FITS;
-    let outer = [[0xd0, 0xcf].as_slice(), &vec![BINARY_FILLER; pieces]].concat();
+    let outer = [
+        [0xd0, 0xcf].as_slice(),
+        &[BINARY_FILLER; PIECES],
+        b"MEMBERBODY",
+    ]
+    .concat();
     let outer_hex = hex(&ole1_object(b"Word.Document.8\0", &outer));
     let header_hex = 2 * (8 + 4 + b"Word.Document.8\0".len() + 8 + 4) + 4;
     let (header, filler) = outer_hex.split_at(header_hex);
@@ -1113,18 +1122,25 @@ fn the_bookkeeping_of_many_pieces_is_held_too(directory: &Path, image: &Path, re
         interleaved.push_str(&between_pieces);
     }
     let rtf = embedding(&interleaved);
-    let scan_size = (rtf.len() + ROOM_LEFT_TO_SCAN).to_string();
 
-    let found = objects_with(directory, image, &rtf, &["--max-scan-size", &scan_size]);
+    for (reading, whole) in [("40MiB", true), ("256KiB", false)] {
+        let record = scanned_natively(
+            directory,
+            image,
+            &rtf,
+            &[format!("--memory.container-reading={reading}")],
+        );
 
-    assert!(
-        !sha256s(&found).contains(&sha256(&outer)),
-        "{requirement}: an object kept in many tiny pieces is held with each piece's bookkeeping"
-    );
-    assert!(
-        limits_of(&found[0]).contains(&"scan-size".to_owned()),
-        "{requirement}: an object kept in many tiny pieces is held with each piece's bookkeeping"
-    );
+        assert!(
+            !whole || record["verdict"] == "detected",
+            "{requirement}: an object kept in many tiny pieces is scanned whole"
+        );
+        assert_eq!(
+            limits_named(&record).contains(&"container-reading"),
+            !whole,
+            "{requirement}: {reading} holding the records of an object's pieces names itself"
+        );
+    }
 }
 
 fn the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
@@ -1138,9 +1154,7 @@ fn the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
     const REFUSED_BETWEEN_PULLS: [usize; 3] = [400_000, 800_000, 1_090_000];
     let tiny = [[0xd0, 0xcf].as_slice(), &[BINARY_FILLER; 14]].concat();
     let payload = text_holding(b"MEMBERBODY", "a packaged file at the bound", 300);
-    let outer_pieces = 1 + SCANNED_BETWEEN_PULLS.len() + REFUSED_BETWEEN_PULLS.len();
-    let most_held =
-        ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE - tiny.len() - outer_pieces * BOOKKEEPING_PER_PIECE;
+    let most_held = ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE - tiny.len();
     let ending_at = |native_length: usize| {
         let label = native_length - package_with_a_long_label(0, &payload).len();
         let object_hex = hex(&ole1_object(
@@ -1229,11 +1243,7 @@ fn descendants_spend_the_room_a_waiting_object_is_left(
 }
 
 const BINARY_FILLER: u8 = 0x01;
-const BOOKKEEPING_PER_PIECE: usize = 128;
-const WINDOW_BYTES: usize = 8192;
 const TINY_NATIVE: [u8; 5] = [0xd0, 0xcf, 0x41, 0x41, 0x41];
-const BYTES_JOINING_AN_OPEN_PIECE_ONCE_NO_TINY_OBJECT_FITS: usize =
-    BOOKKEEPING_PER_PIECE + TINY_NATIVE.len();
 
 fn a_packaged_file_past_what_was_kept_names_scan_size(
     directory: &Path,

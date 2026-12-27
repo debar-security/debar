@@ -1,7 +1,7 @@
 use crate::byte_store::{Production, write_within};
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
+use crate::inflated_bytes::charge_inflated;
 use crate::install_shield::cabinet_volumes::{FileData, Volumes};
-use crate::install_shield::inflated_bytes::charge_inflated;
 use crate::install_shield::kept_cabinets::KeptCabinets;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -50,18 +50,14 @@ pub struct FileReader<'o> {
 }
 
 impl<'o> FileReader<'o> {
-    pub fn of(object: Object<'o>) -> Self {
+    pub fn writing_at_most(most_written: u64, object: Object<'o>) -> Self {
         Self {
             inflating: DeflateDecoder::raw(object.work()),
             object,
             piece: Vec::new(),
             output: Vec::new(),
-            most_written: u64::MAX,
+            most_written,
         }
-    }
-
-    pub const fn write_at_most(&mut self, most_written: u64) {
-        self.most_written = most_written;
     }
 
     pub fn stored(

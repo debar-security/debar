@@ -107,7 +107,7 @@ impl<'o> BunzipCalls<'o> {
     pub fn of(packed: &Object<'o>, reading: Reading) -> Self {
         Self(match reading {
             Reading::AsTheReferenceReads => Bzip2::as_the_reference_reads_egg(packed.clone()),
-            Reading::AsTheFormatStates => Bzip2::decoding_randomised_blocks(packed.clone()),
+            Reading::AsTheFormatStates => Bzip2::new(packed.clone()),
         })
     }
 }

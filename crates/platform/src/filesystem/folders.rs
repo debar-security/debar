@@ -139,6 +139,10 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    pub(crate) const fn new(device: u64, file: u64) -> Self {
+        Self { device, file }
+    }
+
     pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),

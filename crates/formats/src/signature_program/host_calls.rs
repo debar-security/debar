@@ -11,8 +11,8 @@ use crate::program_content::{Admitted, HandedBack};
 
 use super::memory::Pointer;
 use super::{
-    ByteWork, FactSources, ObjectOrigin, ProgramFault, Run, RunStop, fill_fields, malformed,
-    stopped_by_the_store,
+    ByteWork, FactSources, ObjectOrigin, ProgramFault, ProgramInput, Run, RunStop, fill_fields,
+    malformed, stopped_by_the_store,
 };
 
 const FAILED: u32 = u32::MAX;
@@ -30,6 +30,7 @@ const MEMORY_SEARCH_PIECE_BYTES: usize = 4096;
 const INSTRUCTION_DECODING_WORK: u64 = 8;
 const CONTENT_WRITE_WORK: u64 = 4;
 const OBJECT_READ_WORK: u64 = 2;
+const INPUT_SWITCH_WORK: u64 = 4;
 const NULL_POINTER: u64 = 0;
 const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
@@ -67,7 +68,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             if length == 0 {
                 return Ok(u64::from(FAILED));
             }
-            let limit = u32::try_from(run.object_length & u64::from(u32::MAX))
+            let limit = u32::try_from(run.input_length & u64::from(u32::MAX))
                 .unwrap_or(0)
                 .cast_signed();
             find(run, needle, length, limit)
@@ -133,17 +134,19 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::DescribeOrigin => Ok(origin_described(run)),
         HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
+        HostCall::ChooseContentKind => choose_content_kind(run, arguments),
+        HostCall::SwitchInput => switch_input(run, arguments),
     })
 }
 
 fn object_byte_at(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
     let offset = run.value(operand(arguments, 0)?, Width::Word)?;
-    if offset >= run.object_length {
+    if offset >= run.input_length {
         return Ok(u64::from(FAILED));
     }
     run.charge_work(1)?;
     let mut byte = [0u8; 1];
-    run.object.read_at(offset, &mut byte)?;
+    run.read_input(offset, &mut byte)?;
     Ok(u64::from(byte[0]))
 }
 
@@ -194,7 +197,9 @@ fn checked_pointer(
 }
 
 fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, RunStop> {
-    let remaining = run.object_length.saturating_sub(run.position);
+    let Some(remaining) = run.input_length.checked_sub(run.position) else {
+        return Ok(if size == 0 { 0 } else { FAILED });
+    };
     let count = u64::from(size).min(remaining);
     let count = u32::try_from(count).map_err(|_| malformed())?;
     if count == 0 {
@@ -203,9 +208,10 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
     run.memory.check(buffer, count)?;
     run.charge_work(OBJECT_READ_WORK)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
-    let (object, position) = (run.object, run.position);
+    let position = run.position;
     if let Some(into) = run.memory.held_bytes_mut(buffer, count)? {
-        object.read_at(position, into)?;
+        run.input
+            .read_at(run.object, &*run.content, position, into)?;
         run.position = position.saturating_add(u64::from(count));
         return Ok(count);
     }
@@ -216,7 +222,7 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
         let held = piece
             .get_mut(..usize::try_from(length).map_err(|_| malformed())?)
             .ok_or_else(malformed)?;
-        object.read_at(position.saturating_add(u64::from(moved)), held)?;
+        run.read_input(position.saturating_add(u64::from(moved)), held)?;
         run.memory
             .write(buffer.moved_within_region(moved.cast_signed()), held)?;
         moved = moved.saturating_add(length);
@@ -229,11 +235,11 @@ fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
     let base = match whence {
         WHENCE_START => 0i64,
         WHENCE_POSITION => i64::try_from(run.position).unwrap_or(i64::MAX),
-        WHENCE_END => i64::try_from(run.object_length).unwrap_or(i64::MAX),
+        WHENCE_END => i64::try_from(run.input_length).unwrap_or(i64::MAX),
         _ => return FAILED,
     };
     let target = base.saturating_add(i64::from(offset));
-    let length = i64::try_from(run.object_length).unwrap_or(i64::MAX);
+    let length = i64::try_from(run.input_length).unwrap_or(i64::MAX);
     if target < 0 || target > length {
         return FAILED;
     }
@@ -299,7 +305,7 @@ fn find(
             return Ok(FAILED);
         }
         let wanted = SEARCH_CHUNK.min(limit.saturating_sub(at));
-        let available = run.object_length.saturating_sub(at).min(wanted);
+        let available = run.input_length.saturating_sub(at).min(wanted);
         if available < u64::from(length) {
             return Ok(FAILED);
         }
@@ -329,6 +335,8 @@ fn found_in_chunk(
         .ok_or_else(malformed)?;
     let Run {
         object,
+        input,
+        content,
         memory,
         search_chunk,
         search_needle,
@@ -340,7 +348,7 @@ fn found_in_chunk(
     };
     search_chunk.clear();
     search_chunk.resize(end.saturating_sub(start), 0);
-    object.read_at(at, search_chunk)?;
+    input.read_at(*object, &**content, at, search_chunk)?;
     Ok(first_found(search_chunk, needle))
 }
 
@@ -359,7 +367,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
     if radix != 10 && radix != 16 {
         return Ok(FAILED);
     }
-    let length = run.object_length;
+    let length = run.input_length;
     loop {
         let window_start = run.position;
         if window_start.saturating_add(NUMBER_WINDOW) > length {
@@ -367,7 +375,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
         }
         run.charge_bytes(ByteWork::NumberParse, NUMBER_WINDOW)?;
         let mut window = [0u8; 16];
-        run.object.read_at(window_start, &mut window)?;
+        run.read_input(window_start, &mut window)?;
         let Some(first) = window.iter().position(|byte| is_digit(*byte, radix)) else {
             run.position = window_start.saturating_add(NUMBER_WINDOW);
             continue;
@@ -383,11 +391,11 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
 }
 
 fn object_byte(run: &Run<'_>, at: u64) -> Result<Option<u8>, RunStop> {
-    if at >= run.object_length {
+    if at >= run.input_length {
         return Ok(None);
     }
     let mut byte = [0u8; 1];
-    run.object.read_at(at, &mut byte)?;
+    run.read_input(at, &mut byte)?;
     Ok(Some(byte[0]))
 }
 
@@ -582,7 +590,7 @@ fn decode_instruction(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         form.bytes,
         PointerCheck::LengthUnlessFrameVariable,
     )?;
-    let available = run.object_length.saturating_sub(run.position);
+    let available = run.input_length.saturating_sub(run.position);
     if available == 0 {
         return Ok(FAILED);
     }
@@ -592,7 +600,7 @@ fn decode_instruction(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         available.min(LONGEST_INSTRUCTION)
     });
     let code = code.get_mut(..length).ok_or_else(malformed)?;
-    run.object.read_at(run.position, code)?;
+    run.read_input(run.position, code)?;
     let record_bytes = usize::try_from(form.bytes).map_err(|_| malformed())?;
     let Some(decoded) = instruction_record(code, form) else {
         let cleared_from = form.places.cleared_when_nothing_decodes;
@@ -642,7 +650,7 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
     fill_fields(
         bytes,
         fields,
-        &FactSources::of_a_section(run.object_length, section),
+        &FactSources::of_a_section(run.input_length, section),
     );
     run.memory.write(record, bytes)?;
     Ok(0)
@@ -686,12 +694,48 @@ fn write_content(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Run
 
 fn hand_back_content(run: &mut Run<'_>) -> Result<u32, RunStop> {
     let answers = run.rules.hooks.hand_back_answers;
-    Ok(match run.content.hand_back(run.memory.held_bytes())? {
+    let handed_back = run.content.hand_back(run.memory.held_bytes())?;
+    if run.input == ProgramInput::WhatItWrote {
+        run.input_length = run.input_length.min(run.content.length_to_read());
+    }
+    Ok(match handed_back {
         HandedBack::NothingWritten => 0,
         HandedBack::KeptForALimit => FAILED,
         HandedBack::Scanned => answers.scanned,
         HandedBack::TooDeep => answers.too_deep,
+        HandedBack::PassedOver => answers.passed_over,
     })
+}
+
+fn choose_content_kind(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let number = integer(run, arguments, 0)?;
+    let kinds = &run.rules.hooks.content_kinds;
+    let Some(scanned_as) = kinds.numbered(number) else {
+        return Ok(FAILED);
+    };
+    run.content.scan_what_is_handed_back_as(scanned_as);
+    Ok(0)
+}
+
+fn switch_input(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let reads_what_it_wrote = integer(run, arguments, 0)? != 0;
+    run.charge_work(INPUT_SWITCH_WORK)?;
+    match (run.input, reads_what_it_wrote) {
+        (ProgramInput::TheObject, false) | (ProgramInput::WhatItWrote, true) => {}
+        (ProgramInput::WhatItWrote, false) => {
+            run.content.stop_reading();
+            run.read_from(ProgramInput::TheObject, run.object.length());
+        }
+        (ProgramInput::TheObject, true) => {
+            let length = run.content.length_to_read();
+            if length == 0 {
+                return Ok(FAILED);
+            }
+            run.content.start_reading();
+            run.read_from(ProgramInput::WhatItWrote, length);
+        }
+    }
+    Ok(0)
 }
 
 fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
@@ -700,7 +744,7 @@ fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u
         return Ok(FAILED);
     };
     if address < executable.header_bytes {
-        let is_inside = u64::from(address) < run.object_length;
+        let is_inside = u64::from(address) < run.input_length;
         return Ok(if is_inside { address } else { FAILED });
     }
     for section in executable.sections.iter().rev() {

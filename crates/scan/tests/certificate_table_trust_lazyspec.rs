@@ -10,9 +10,9 @@
 mod test_container;
 
 use debar_formats::{
-    AccountsForItself, AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule,
-    LeftByASwitch, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole,
-    PartSource, Stage, StoreFault, TrustJudged, TrustJudgement, executable_icons,
+    AccountsForItself, AfterTheEntry, BoundedMemory, ContainerEntry, Fact, FeatureSwitch,
+    FormatModule, LeftByASwitch, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
+    PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement, executable_icons,
     nothing_left_unopened,
 };
 use debar_image::{
@@ -653,7 +653,13 @@ fn add_a_program_triggered_by_the_tables_icon(builder: &mut ImageBuilder) {
         EngineFeature::ExecutableIcons,
     ]);
     let program = program_with_one_icon(&an_icon());
-    let measured = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    let measured = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
     builder.set_icon_groups(IconGroups {
         first: vec![ICON_GROUP.to_vec()],
         second: vec![SECOND_ICON_GROUP.to_vec()],
