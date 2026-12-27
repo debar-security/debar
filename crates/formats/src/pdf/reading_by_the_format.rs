@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 
 use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::context::ModuleContext;
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::ciphers::{Deciphering, Decryption};
@@ -91,6 +92,14 @@ struct StreamByTheFormat<'o> {
     window: StreamWindow<'o>,
 }
 
+impl StreamByTheFormat<'_> {
+    fn bytes_held(&self) -> u64 {
+        u64::try_from(size_of::<Self>())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.read.dictionary.bytes_held_beside_it())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attached {
     Shown,
@@ -120,6 +129,7 @@ enum ObjectsFound<'o> {
 #[derive(Default)]
 struct Alternatives<'o> {
     waiting: Vec<StreamByTheFormat<'o>>,
+    room_for_those_waiting: Option<ChargedRoom>,
     one_was_inflated_whole: bool,
     one_was_refused_outright: bool,
     the_reference_met_damage: bool,
@@ -315,6 +325,7 @@ impl<'o> Extraction<'_, 'o> {
         let read = self.streams_read_otherwise(candidate, attached, context);
         let read = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?;
         if let ObjectsFound::Found(objects) = &mut self.by_the_format.found {
+            objects.let_go_of_the_pages_of_members_read();
             let members_read = objects.failure_to_read_members();
             contained_beyond_the_reference(FoundBy::DebarAlone, members_read, context)?;
         }
@@ -348,7 +359,19 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
         }
-        if let Some(limit) = context.no_place_beyond_the_reference()
+        let held = alternatives
+            .waiting
+            .iter()
+            .map(StreamByTheFormat::bytes_held)
+            .fold(0, u64::saturating_add);
+        alternatives.room_for_those_waiting = context
+            .reading_beyond_the_reference()
+            .and_then(|memory| memory.room_for(held));
+        let no_room = alternatives
+            .room_for_those_waiting
+            .is_none()
+            .then_some(Limit::RegeneratedReadingMemory);
+        if let Some(limit) = context.no_place_beyond_the_reference().or(no_room)
             && !alternatives.waiting.is_empty()
         {
             context.reached_beyond_the_reference(limit);

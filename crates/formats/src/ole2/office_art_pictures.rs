@@ -1,14 +1,17 @@
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::Fields;
 use crate::module::ObjectWindow;
 
 const RECORD_HEADER_BYTES: u64 = 8;
+const RECORD_HEADER: usize = 8;
 const CONTAINER_VERSION: u16 = 0xf;
 const DRAWING_GROUP_CONTAINER: u16 = 0xf000;
 const PICTURE_STORE: u16 = 0xf001;
 const PICTURE_STORE_ENTRY: u16 = 0xf007;
 const PICTURE_STORE_ENTRY_BYTES: u64 = 36;
+const PICTURE_STORE_ENTRY_FIELDS: usize = 36;
 const ENTRY_SIZE_AT: usize = 20;
 const ENTRY_NAME_LENGTH_AT: usize = 33;
 const FIRST_PICTURE_TYPE: u16 = 0xf018;
@@ -60,144 +63,231 @@ enum NextHeader {
     NothingLeft,
 }
 
-pub fn office_art_pictures(
-    drawing_group: &dyn ObjectBytes,
-) -> Result<Vec<ObjectWindow>, InputError> {
-    let mut pictures = Vec::new();
-    let Some(container) = header_at(drawing_group, 0)? else {
-        return Ok(pictures);
-    };
-    if container.version != CONTAINER_VERSION
-        || container.instance != 0
-        || container.kind != DRAWING_GROUP_CONTAINER
-    {
-        return Ok(pictures);
-    }
-    let end = drawing_group.length();
-    let mut at = RECORD_HEADER_BYTES;
-    while let NextHeader::Whole(record) = next_header(drawing_group, at, end)? {
-        let body = at.saturating_add(RECORD_HEADER_BYTES);
-        if record.version == CONTAINER_VERSION && record.kind == PICTURE_STORE {
-            let store_end = body.saturating_add(record.length).min(end);
-            match store_pictures(drawing_group, body, store_end, &mut pictures)? {
-                WalkAfterAStore::GoesOn => {}
-                WalkAfterAStore::Stops => break,
-            }
-        }
-        at = body.saturating_add(record.length);
-    }
-    Ok(pictures)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OfficeArtPictures {
+    walk: Walk,
 }
 
-fn store_pictures(
-    drawing_group: &dyn ObjectBytes,
-    start: u64,
+#[derive(Debug, Clone, Copy, Default)]
+enum Walk {
+    #[default]
+    NotBegun,
+    BetweenStores {
+        at: u64,
+    },
+    InAStore(Store),
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Store {
+    at: u64,
     end: u64,
-    pictures: &mut Vec<ObjectWindow>,
-) -> Result<WalkAfterAStore, InputError> {
-    let mut when_cut_short = WalkAfterAStore::Stops;
-    let mut at = start;
-    loop {
-        let entry = match next_header(drawing_group, at, end)? {
-            NextHeader::Whole(entry) => entry,
-            NextHeader::CutShort => return Ok(when_cut_short),
-            NextHeader::NothingLeft => return Ok(WalkAfterAStore::GoesOn),
+    next_record_at: u64,
+    when_cut_short: WalkAfterAStore,
+}
+
+struct DrawingGroup<'g> {
+    bytes: &'g dyn ObjectBytes,
+    work: &'g WorkMeter,
+}
+
+impl OfficeArtPictures {
+    pub fn next(
+        &mut self,
+        drawing_group: &dyn ObjectBytes,
+        work: &WorkMeter,
+    ) -> Result<Option<ObjectWindow>, InputError> {
+        let drawing_group = DrawingGroup {
+            bytes: drawing_group,
+            work,
+        };
+        loop {
+            let found = match self.walk {
+                Walk::NotBegun => {
+                    self.walk = drawing_group.first_step()?;
+                    None
+                }
+                Walk::BetweenStores { at } => {
+                    self.walk = drawing_group.step_between_stores(at)?;
+                    None
+                }
+                Walk::InAStore(store) => {
+                    let (walk, found) = drawing_group.step_in_a_store(store)?;
+                    self.walk = walk;
+                    found
+                }
+                Walk::Ended => return Ok(None),
+            };
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+    }
+}
+
+impl Store {
+    const fn left_cut_short(self) -> Walk {
+        match self.when_cut_short {
+            WalkAfterAStore::GoesOn => self.left(),
+            WalkAfterAStore::Stops => Walk::Ended,
+        }
+    }
+
+    const fn left(self) -> Walk {
+        Walk::BetweenStores {
+            at: self.next_record_at,
+        }
+    }
+}
+
+impl DrawingGroup<'_> {
+    fn first_step(&self) -> Result<Walk, InputError> {
+        Ok(match self.header_at(0)? {
+            Some(container)
+                if container.version == CONTAINER_VERSION
+                    && container.instance == 0
+                    && container.kind == DRAWING_GROUP_CONTAINER =>
+            {
+                Walk::BetweenStores {
+                    at: RECORD_HEADER_BYTES,
+                }
+            }
+            Some(_) | None => Walk::Ended,
+        })
+    }
+
+    fn step_between_stores(&self, at: u64) -> Result<Walk, InputError> {
+        let end = self.bytes.length();
+        let NextHeader::Whole(record) = self.next_header(at, end)? else {
+            return Ok(Walk::Ended);
         };
         let body = at.saturating_add(RECORD_HEADER_BYTES);
+        let next_record_at = body.saturating_add(record.length);
+        Ok(
+            if record.version == CONTAINER_VERSION && record.kind == PICTURE_STORE {
+                Walk::InAStore(Store {
+                    at: body,
+                    end: next_record_at.min(end),
+                    next_record_at,
+                    when_cut_short: WalkAfterAStore::Stops,
+                })
+            } else {
+                Walk::BetweenStores { at: next_record_at }
+            },
+        )
+    }
+
+    fn step_in_a_store(&self, store: Store) -> Result<(Walk, Option<ObjectWindow>), InputError> {
+        let entry = match self.next_header(store.at, store.end)? {
+            NextHeader::Whole(entry) => entry,
+            NextHeader::CutShort => return Ok((store.left_cut_short(), None)),
+            NextHeader::NothingLeft => return Ok((store.left(), None)),
+        };
+        let body = store.at.saturating_add(RECORD_HEADER_BYTES);
+        let mut went_on = Store {
+            at: body.saturating_add(entry.length),
+            ..store
+        };
+        let mut found = None;
         if entry.kind == PICTURE_STORE_ENTRY {
-            if let Some(embedded) = embedded_picture(drawing_group, body, end)? {
+            if let Some(embedded) = self.embedded_picture(body, store.end)? {
                 if embedded.length < RECORD_HEADER_BYTES {
-                    return Ok(when_cut_short);
+                    return Ok((store.left_cut_short(), None));
                 }
-                picture(drawing_group, embedded.offset, embedded.length, pictures)?;
-                when_cut_short = WalkAfterAStore::GoesOn;
+                went_on.when_cut_short = WalkAfterAStore::GoesOn;
+                found = self
+                    .header_at(embedded.offset)?
+                    .and_then(|record| record.picture(embedded));
             }
         } else if (FIRST_PICTURE_TYPE..=LAST_PICTURE_TYPE).contains(&entry.kind) {
-            picture(drawing_group, at, end.saturating_sub(at), pictures)?;
-            when_cut_short = WalkAfterAStore::GoesOn;
+            went_on.when_cut_short = WalkAfterAStore::GoesOn;
+            found = entry.picture(ObjectWindow {
+                offset: store.at,
+                length: store.end.saturating_sub(store.at),
+            });
         }
-        at = body.saturating_add(entry.length);
+        Ok((Walk::InAStore(went_on), found))
+    }
+
+    fn embedded_picture(
+        &self,
+        entry_body: u64,
+        store_end: u64,
+    ) -> Result<Option<ObjectWindow>, InputError> {
+        let fixed_end = entry_body.saturating_add(PICTURE_STORE_ENTRY_BYTES);
+        if fixed_end > store_end {
+            return Ok(None);
+        }
+        let Some(entry) = self.read_at::<PICTURE_STORE_ENTRY_FIELDS>(entry_body)? else {
+            return Ok(None);
+        };
+        let size = u64::from(Fields::of(&entry).u32_at(ENTRY_SIZE_AT));
+        let name_length = u64::from(entry.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
+        let offset = fixed_end.saturating_add(name_length);
+        Ok(store_end.checked_sub(offset).map(|left| ObjectWindow {
+            offset,
+            length: size.min(left),
+        }))
+    }
+
+    fn next_header(&self, at: u64, end: u64) -> Result<NextHeader, InputError> {
+        let left = end.saturating_sub(at);
+        if left == 0 {
+            return Ok(NextHeader::NothingLeft);
+        }
+        if left < RECORD_HEADER_BYTES {
+            return Ok(NextHeader::CutShort);
+        }
+        Ok(self
+            .header_at(at)?
+            .map_or(NextHeader::CutShort, NextHeader::Whole))
+    }
+
+    fn header_at(&self, at: u64) -> Result<Option<RecordHeader>, InputError> {
+        Ok(self.read_at::<RECORD_HEADER>(at)?.map(|header| {
+            let fields = Fields::of(&header);
+            let version_and_instance = fields.u16_at(0);
+            RecordHeader {
+                version: version_and_instance & 0xf,
+                instance: version_and_instance >> 4,
+                kind: fields.u16_at(2),
+                length: u64::from(fields.u32_at(4)),
+            }
+        }))
+    }
+
+    fn read_at<const LENGTH: usize>(&self, at: u64) -> Result<Option<[u8; LENGTH]>, InputError> {
+        let mut read = [0u8; LENGTH];
+        let length = read.as_slice().length();
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, length)?;
+        if at
+            .checked_add(length)
+            .is_none_or(|end| end > self.bytes.length())
+        {
+            return Ok(None);
+        }
+        self.bytes.read_at(at, &mut read)?;
+        Ok(Some(read))
     }
 }
 
-fn embedded_picture(
-    drawing_group: &dyn ObjectBytes,
-    entry_body: u64,
-    store_end: u64,
-) -> Result<Option<ObjectWindow>, InputError> {
-    let fixed_end = entry_body.saturating_add(PICTURE_STORE_ENTRY_BYTES);
-    if fixed_end > store_end {
-        return Ok(None);
-    }
-    let Some(fields) = bytes_at(drawing_group, entry_body, PICTURE_STORE_ENTRY_BYTES)? else {
-        return Ok(None);
-    };
-    let size = u64::from(Fields::of(&fields).u32_at(ENTRY_SIZE_AT));
-    let name_length = u64::from(fields.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
-    let offset = fixed_end.saturating_add(name_length);
-    Ok(store_end.checked_sub(offset).map(|left| ObjectWindow {
-        offset,
-        length: size.min(left),
-    }))
-}
-
-fn next_header(bytes: &dyn ObjectBytes, at: u64, end: u64) -> Result<NextHeader, InputError> {
-    let left = end.saturating_sub(at);
-    if left == 0 {
-        return Ok(NextHeader::NothingLeft);
-    }
-    if left < RECORD_HEADER_BYTES {
-        return Ok(NextHeader::CutShort);
-    }
-    Ok(header_at(bytes, at)?.map_or(NextHeader::CutShort, NextHeader::Whole))
-}
-
-fn picture(
-    drawing_group: &dyn ObjectBytes,
-    at: u64,
-    extent: u64,
-    pictures: &mut Vec<ObjectWindow>,
-) -> Result<(), InputError> {
-    let Some(record) = header_at(drawing_group, at)? else {
-        return Ok(());
-    };
-    let Some(skipped) = PICTURE_KINDS
-        .iter()
-        .find(|(of, instance, _)| of.contains(&record.kind) && *instance == record.instance)
-        .map(|(_, _, skipped)| *skipped)
-    else {
-        return Ok(());
-    };
-    let header_and_skipped = RECORD_HEADER_BYTES.saturating_add(skipped);
-    if extent < header_and_skipped {
-        return Ok(());
-    }
-    let length = record.length.min(extent.saturating_sub(header_and_skipped));
-    if length > 0 {
-        pictures.push(ObjectWindow {
-            offset: at.saturating_add(header_and_skipped),
+impl RecordHeader {
+    fn picture(self, within: ObjectWindow) -> Option<ObjectWindow> {
+        let skipped = PICTURE_KINDS
+            .iter()
+            .find(|(of, instance, _)| of.contains(&self.kind) && *instance == self.instance)
+            .map(|(_, _, skipped)| *skipped)?;
+        let header_and_skipped = RECORD_HEADER_BYTES.saturating_add(skipped);
+        let length = self
+            .length
+            .min(within.length.checked_sub(header_and_skipped)?);
+        (length > 0).then_some(ObjectWindow {
+            offset: within.offset.saturating_add(header_and_skipped),
             length,
-        });
+        })
     }
-    Ok(())
-}
-
-fn header_at(bytes: &dyn ObjectBytes, at: u64) -> Result<Option<RecordHeader>, InputError> {
-    let Some(header) = bytes_at(bytes, at, RECORD_HEADER_BYTES)? else {
-        return Ok(None);
-    };
-    let fields = Fields::of(&header);
-    let version_and_instance = fields.u16_at(0);
-    Ok(Some(RecordHeader {
-        version: version_and_instance & 0xf,
-        instance: version_and_instance >> 4,
-        kind: fields.u16_at(2),
-        length: u64::from(fields.u32_at(4)),
-    }))
-}
-
-fn bytes_at(bytes: &dyn ObjectBytes, at: u64, length: u64) -> Result<Option<Vec<u8>>, InputError> {
-    crate::little_endian::read_within(bytes, at, length)
 }
 
 #[cfg(test)]
@@ -209,6 +299,16 @@ mod tests {
     )]
 
     use super::*;
+
+    fn office_art_pictures(group: &dyn ObjectBytes) -> Result<Vec<ObjectWindow>, InputError> {
+        let work = WorkMeter::unlimited();
+        let mut pictures = OfficeArtPictures::default();
+        let mut found = Vec::new();
+        while let Some(picture) = pictures.next(group, &work)? {
+            found.push(picture);
+        }
+        Ok(found)
+    }
 
     fn record(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
         let mut record = (version | instance << 4).to_le_bytes().to_vec();

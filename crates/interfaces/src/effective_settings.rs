@@ -198,6 +198,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
+            | SettingId::ResultsMemory
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::CertificateTrustMemory
@@ -307,6 +308,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
+            | SettingId::ResultsMemory
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::Decoder
@@ -472,6 +474,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
+            | SettingId::ResultsMemory
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::CertificateTrustMemory
@@ -1637,6 +1640,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::HeldTypeFinds, Value::Amount(amount)) => {
             limits.matching.held_type_finds = amount.limit();
         }
+        (SettingId::ResultsMemory, Value::Amount(amount)) => {
+            limits.most_held_for_results = amount.limit();
+        }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
@@ -1768,6 +1774,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
+            | SettingId::ResultsMemory
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::CertificateTrustMemory

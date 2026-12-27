@@ -243,7 +243,7 @@ fn scanned(image: &[u8], object: &[u8], matching: Matching) -> Scanned {
         names: report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect(),
     }
 }
@@ -329,7 +329,7 @@ fn the_extra_pass_follows_the_kind_typed_from_the_first_bytes_even_when_the_obje
     let names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     assert_eq!(names, ["Test.OtherData"]);
 }

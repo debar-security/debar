@@ -3,9 +3,9 @@
 use std::cell::Cell;
 use std::error::Error;
 
-use debar_formats::executable_layout;
+use debar_formats::{BoundedMemory, RoomForVersionInformation, executable_layout};
 use debar_image::ObjectKind;
-use debar_matching::{VersionInformationNeed, WorkMeter};
+use debar_matching::{PlacesMarked, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
@@ -256,12 +256,13 @@ fn keys_found(bytes: &[u8]) -> Outcome<Vec<String>> {
         &bytes,
         &WorkMeter::unlimited(),
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?
     .ok_or("the header parses")?;
     layout
         .version_information
         .iter()
-        .map(|at| key_at(bytes, usize::try_from(*at)?))
+        .map(|at| key_at(bytes, usize::try_from(at)?))
         .collect()
 }
 
@@ -504,7 +505,8 @@ fn a_header_that_does_not_parse_has_no_layout_and_so_no_version_information() ->
             ObjectKind::WindowsExecutable,
             &pe.as_slice(),
             &WorkMeter::unlimited(),
-            VersionInformationNeed::Wanted
+            VersionInformationNeed::Wanted,
+            &mut RoomForVersionInformation::within(&BoundedMemory::default())
         )?,
         None
     );
@@ -587,11 +589,12 @@ fn language_directories_overlapping_in_one_run_are_read_once_in_work_bounded_by_
         &counted,
         &work,
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?
     .ok_or("the header parses")?;
 
     let length = u64::try_from(pe.len())?;
-    assert_eq!(layout.version_information, Vec::<u64>::new());
+    assert_eq!(layout.version_information, PlacesMarked::default());
     assert!(
         counted.read.get() <= length.saturating_mul(2),
         "{} bytes read from a {length}-byte file",
@@ -614,10 +617,11 @@ fn version_information_is_not_read_unless_wanted() -> Outcome {
         &pe.as_slice(),
         &WorkMeter::unlimited(),
         VersionInformationNeed::NotWanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?
     .ok_or("the header parses")?;
 
-    assert_eq!(layout.version_information, Vec::<u64>::new());
+    assert_eq!(layout.version_information, PlacesMarked::default());
     assert_eq!(layout.sections.len(), 2);
     Ok(())
 }
@@ -631,6 +635,7 @@ fn running_out_of_work_in_the_version_information_is_reported_and_no_layout_is_g
         &pe.as_slice(),
         &whole,
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?;
 
     for allowed in [0, whole.spent().saturating_sub(1)] {
@@ -640,6 +645,7 @@ fn running_out_of_work_in_the_version_information_is_reported_and_no_layout_is_g
             &pe.as_slice(),
             &work,
             VersionInformationNeed::Wanted,
+            &mut RoomForVersionInformation::within(&BoundedMemory::default()),
         );
 
         assert!(
@@ -729,9 +735,10 @@ fn work_spent_with_aliases(aliases: u32) -> Outcome<u64> {
         &pe.as_slice(),
         &work,
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?
     .ok_or("the header parses")?;
-    assert_eq!(layout.version_information.len(), 100);
+    assert_eq!(layout.version_information.count(), 100);
     Ok(work.spent())
 }
 
@@ -833,20 +840,89 @@ fn a_key_beyond_four_gibibytes_keeps_its_whole_offset() -> Outcome {
         &executable,
         &WorkMeter::unlimited(),
         VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )?
     .ok_or("the header parses")?;
 
-    assert_eq!(layout.version_information.len(), 40);
+    assert_eq!(layout.version_information.count(), 40);
     let beyond = layout
         .version_information
         .iter()
-        .filter(|at| **at > u64::from(u32::MAX))
+        .filter(|at| *at > u64::from(u32::MAX))
         .count();
     assert!(beyond > 0, "{:x?}", layout.version_information);
-    for at in &layout.version_information {
+    for at in layout.version_information.iter() {
         let mut key = [0u8; 6];
-        executable.read_at(*at, &mut key)?;
+        executable.read_at(at, &mut key)?;
         assert_eq!(&key, b"K\0e\0y\0");
+    }
+    Ok(())
+}
+
+fn many_resources(resources: u32) -> Outcome<Vec<u8>> {
+    let strings: Vec<(String, String)> = (0..1500)
+        .map(|index| (format!("K{index:04}"), "v".to_owned()))
+        .collect();
+    let strings: Vec<(&str, &str)> = strings
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let languages = (0..resources)
+        .map(|_| data(&strings))
+        .collect::<Outcome<Vec<Entry>>>()?;
+    pe_with(&versions(languages))
+}
+
+fn keys_within(pe: &[u8], most: u64) -> Outcome<(Vec<u64>, bool, u64)> {
+    let memory = BoundedMemory::bounded_by(Some(most));
+    let mut room = RoomForVersionInformation::within(&memory);
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &pe,
+        &WorkMeter::unlimited(),
+        VersionInformationNeed::Wanted,
+        &mut room,
+    )?
+    .ok_or("the header parses")?;
+    Ok((
+        layout.version_information.iter().collect(),
+        room.left_some_out(),
+        memory.held(),
+    ))
+}
+
+#[test]
+fn the_keys_of_the_version_information_are_held_in_less_than_a_seventh_of_the_file() -> Outcome {
+    let pe = many_resources(40)?;
+
+    let (keys, left_some_out, held) = keys_within(&pe, u64::MAX)?;
+
+    assert_eq!(keys.len(), 60_000);
+    assert!(!left_some_out);
+    let length = u64::try_from(pe.len())?;
+    assert!(
+        held > 0 && held <= length / 7 + 2 * 768,
+        "{held} bytes held for the keys of a {length}-byte file"
+    );
+    Ok(())
+}
+
+#[test]
+fn keys_of_the_version_information_past_the_room_are_told_to_be_left_out() -> Outcome {
+    let pe = many_resources(8)?;
+    let (every_key, ..) = keys_within(&pe, u64::MAX)?;
+
+    for most in [0, 3_000, 30_000] {
+        let (keys, left_some_out, held) = keys_within(&pe, most)?;
+
+        assert!(left_some_out, "{most} bytes");
+        assert!(held <= most, "{held} of {most} bytes");
+        assert!(
+            keys.len() < every_key.len() && keys.iter().all(|key| every_key.contains(key)),
+            "{} keys within {most} bytes",
+            keys.len()
+        );
+        assert_eq!(keys.is_empty(), most == 0, "{most} bytes");
     }
     Ok(())
 }

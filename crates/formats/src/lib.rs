@@ -23,7 +23,7 @@ mod bzip2_stream;
 mod cabinet;
 mod charged_instructions;
 mod charged_list;
-pub use charged_list::ChargedItems;
+pub use charged_list::{ChargedItems, ChargedList};
 mod compressed_bits;
 mod compressed_input;
 mod context;
@@ -78,11 +78,13 @@ mod lzx;
 mod mach_o_universal;
 mod made_again;
 mod mail;
+mod memory_held;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
 mod nullsoft_installer;
 mod object;
+mod object_windows;
 mod ole1_package;
 mod ole2;
 mod ole2_behind_its_size;
@@ -132,7 +134,6 @@ mod upx_packed_executables;
 mod utf_16;
 mod utf_16_pages;
 mod uuencoded_files;
-mod walk_state;
 mod want_of_work;
 mod where_it_ends;
 mod window_digest;
@@ -167,13 +168,16 @@ pub use context::{
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoder_history::{
+    DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT, DecoderHistoryHeld, DecoderMemory, RoomLent,
+};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
-    ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
+    ExecutableIcons, RoomForVersionInformation, executable_icons, executable_layout,
+    program_executable_facts,
 };
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
@@ -201,6 +205,7 @@ pub use module::{
     Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
+pub use object_windows::ObjectWindows;
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
@@ -227,7 +232,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
-pub use html::{HTML_PAGES, HtmlPages, links_in};
+pub use html::{HTML_PAGES, HtmlPages, LinksInAText, links_in};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
 };
@@ -270,7 +275,6 @@ pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
-pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
 };

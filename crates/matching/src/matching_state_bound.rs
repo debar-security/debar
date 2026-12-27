@@ -1,6 +1,7 @@
 use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts, SectionKind};
 
 use crate::container_entries::container_tests_held_bytes;
+use crate::held_lists::widened;
 use crate::pattern_scan::{
     ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
     HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
@@ -124,8 +125,4 @@ fn held_by_one_pass(programs_at_one_position: u64, positional_programs: u64) -> 
     programs_at_one_position
         .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS))
         .saturating_add(positional_programs.saturating_mul(widened(HELD_PER_POSITIONAL_PROGRAM)))
-}
-
-fn widened(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap_or(u64::MAX)
 }

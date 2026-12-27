@@ -106,6 +106,17 @@ fn found_at_every_offset_without_a_count(priority: u32) -> KindDescription {
     }
 }
 
+fn named(image: &Image<'_>, outcomes: &PatternOutcomes) -> Vec<(String, Indicator)> {
+    outcomes
+        .detections
+        .iter()
+        .map(|detection| {
+            let name = image.signature_name(detection.name).unwrap();
+            (name.text, detection.indicator)
+        })
+        .collect()
+}
+
 fn outcomes_described(
     image: &Image<'_>,
     object: &[u8],
@@ -116,7 +127,9 @@ fn outcomes_described(
     let outcomes = outcomes_fed_in_chunks(image, object, chunks, every_match, bounds);
     format!(
         "detections {:?}\ntypes {:?}\nlogical {:?}",
-        outcomes.detections, outcomes.types_found, outcomes.logical.events
+        named(image, &outcomes),
+        outcomes.types_found,
+        outcomes.logical.events
     )
 }
 
@@ -130,7 +143,7 @@ fn outcomes_and_waiting_limit_described(
     let outcomes = outcomes_fed_in_chunks(image, object, chunks, every_match, bounds);
     format!(
         "detections {:?}\ntypes {:?}\nlogical {:?}\nwaiting candidates given up {}",
-        outcomes.detections,
+        named(image, &outcomes),
         outcomes.types_found,
         outcomes.logical.events,
         outcomes.waiting_candidates_given_up
@@ -154,6 +167,7 @@ fn outcomes_fed_in_chunks(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -1793,6 +1807,7 @@ fn fed_until_stopped(image: &Image<'_>, object: &[u8], chunk_length: usize) -> O
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -2125,6 +2140,7 @@ fn units_spent_on(bytes: &[u8], object: &[u8]) -> u64 {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,

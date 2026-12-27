@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_platform::input::InputError;
@@ -7,20 +7,72 @@ use debar_platform::untouched_memory::UntouchedMemory;
 use crate::decoding_tally::DecodingTally;
 use crate::limits::Limit;
 
+pub const DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct RoomOfOneScan {
+    held: Cell<u64>,
+    most_while_lent: RefCell<Vec<u64>>,
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct DecoderHistoryHeld(Rc<Cell<u64>>);
+pub struct DecoderHistoryHeld(Rc<RoomOfOneScan>);
 
 impl DecoderHistoryHeld {
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.0.get()
+        self.0.held.get()
+    }
+
+    #[must_use]
+    pub fn lent_to_a_picture_or_script(&self, most: Option<u64>) -> RoomLent {
+        let most_while_lent = self.bytes().max(DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT);
+        let taken = most_while_lent.saturating_sub(DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT);
+        self.0.most_while_lent.borrow_mut().push(most_while_lent);
+        RoomLent {
+            most: most.map(|most| most.saturating_sub(taken)),
+            most_while_lent,
+            room: self.clone(),
+        }
     }
 
     fn charged(&self, bytes: u64) -> HistoryCharged {
-        self.0.set(self.0.get().saturating_add(bytes));
+        self.0.held.set(self.bytes().saturating_add(bytes));
         HistoryCharged {
             bytes,
             held: self.clone(),
+        }
+    }
+
+    fn room_left_of(&self, largest: u64) -> u64 {
+        self.0
+            .most_while_lent
+            .borrow()
+            .iter()
+            .fold(largest, |most, while_lent| most.min(*while_lent))
+            .saturating_sub(self.bytes())
+    }
+}
+
+#[derive(Debug)]
+pub struct RoomLent {
+    most: Option<u64>,
+    most_while_lent: u64,
+    room: DecoderHistoryHeld,
+}
+
+impl RoomLent {
+    #[must_use]
+    pub const fn most(&self) -> Option<u64> {
+        self.most
+    }
+}
+
+impl Drop for RoomLent {
+    fn drop(&mut self) {
+        let mut lent = self.room.0.most_while_lent.borrow_mut();
+        if let Some(at) = lent.iter().position(|most| *most == self.most_while_lent) {
+            lent.swap_remove(at);
         }
     }
 }
@@ -40,7 +92,8 @@ impl Drop for HistoryCharged {
     fn drop(&mut self) {
         self.held
             .0
-            .set(self.held.0.get().saturating_sub(self.bytes));
+            .held
+            .set(self.held.bytes().saturating_sub(self.bytes));
     }
 }
 
@@ -65,7 +118,7 @@ impl DecoderMemory {
     }
 
     pub(crate) fn room_left(&self) -> u64 {
-        self.largest.saturating_sub(self.held.bytes())
+        self.held.room_left_of(self.largest)
     }
 
     pub(crate) fn nothing_charged(&self) -> HistoryCharged {
@@ -76,7 +129,7 @@ impl DecoderMemory {
         if more > self.room_left() || !Rc::ptr_eq(&charge.held.0, &self.held.0) {
             return Err(Limit::LargestDecoderHistory);
         }
-        self.held.0.set(self.held.0.get().saturating_add(more));
+        self.held.0.held.set(self.held.bytes().saturating_add(more));
         charge.bytes = charge.bytes.saturating_add(more);
         Ok(())
     }
@@ -96,7 +149,7 @@ impl DecoderMemory {
     }
 
     pub(crate) fn charged(&self, bytes: u64) -> Result<HistoryCharged, Limit> {
-        if self.held.bytes().saturating_add(bytes) > self.largest {
+        if bytes > self.room_left() {
             return Err(Limit::LargestDecoderHistory);
         }
         Ok(self.held.charged(bytes))
@@ -129,7 +182,7 @@ impl DecoderHistory {
         length: usize,
     ) -> Result<Self, Limit> {
         let wanted = u64::try_from(length).map_err(|_| Limit::LargestDecoderHistory)?;
-        if held.bytes().saturating_add(wanted) > largest {
+        if wanted > held.room_left_of(largest) {
             return Err(Limit::LargestDecoderHistory);
         }
         let charged = held.charged(wanted);
@@ -154,7 +207,7 @@ impl DecoderHistory {
         largest: u64,
     ) -> Result<(), Limit> {
         let wanted = u64::try_from(self.length).map_err(|_| Limit::LargestDecoderHistory)?;
-        if held.bytes().saturating_add(wanted) > largest {
+        if wanted > held.room_left_of(largest) {
             return Err(Limit::LargestDecoderHistory);
         }
         self.charged_to(held.charged(wanted));
@@ -344,11 +397,56 @@ mod tests {
 
     use debar_matching::{Codec, Decoded, WorkMeter};
 
-    use super::{DecoderHistory, DecoderHistoryHeld};
+    use super::{DecoderHistory, DecoderHistoryHeld, DecoderMemory};
     use crate::decoding_tally::DecodingTally;
 
     fn tally() -> DecodingTally {
         DecodingTally::new(WorkMeter::unlimited(), Codec::Rar)
+    }
+
+    #[test]
+    fn a_picture_or_script_gets_what_the_decoders_past_64_mebibytes_leave_of_its_room() {
+        const MEBIBYTE: u64 = 1024 * 1024;
+        let held = DecoderHistoryHeld::default();
+        let memory = DecoderMemory::within(held.clone(), 264 * MEBIBYTE);
+        let room = || {
+            held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE))
+                .most()
+        };
+        assert_eq!(room(), Some(576 * MEBIBYTE));
+        let small = memory.charged(64 * MEBIBYTE);
+        assert_eq!(room(), Some(576 * MEBIBYTE));
+        let large = memory.charged(192 * MEBIBYTE);
+        assert_eq!(room(), Some(384 * MEBIBYTE));
+        assert_eq!(
+            held.lent_to_a_picture_or_script(Some(MEBIBYTE)).most(),
+            Some(0)
+        );
+        assert_eq!(held.lent_to_a_picture_or_script(None).most(), None);
+        drop(large);
+        assert_eq!(room(), Some(576 * MEBIBYTE));
+        assert!(small.is_ok());
+    }
+
+    #[test]
+    fn a_decoder_takes_none_of_the_room_lent_to_a_picture_or_script() {
+        const MEBIBYTE: u64 = 1024 * 1024;
+        let held = DecoderHistoryHeld::default();
+        let memory = DecoderMemory::within(held.clone(), 264 * MEBIBYTE);
+        let around = memory.charged(100 * MEBIBYTE);
+        let outer = held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE));
+        assert_eq!(outer.most(), Some(540 * MEBIBYTE));
+        assert_eq!(memory.room_left(), 0);
+        assert!(memory.charged(1).is_err());
+        assert!(memory.history(1).is_err());
+        drop(around);
+        assert_eq!(memory.room_left(), 100 * MEBIBYTE);
+        let inner = held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE));
+        assert_eq!(memory.room_left(), 64 * MEBIBYTE);
+        drop(outer);
+        assert_eq!(memory.room_left(), 64 * MEBIBYTE);
+        drop(inner);
+        assert_eq!(memory.room_left(), 264 * MEBIBYTE);
     }
 
     #[test]

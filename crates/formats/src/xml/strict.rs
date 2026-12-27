@@ -3,6 +3,7 @@ mod tags;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::memory_held::bytes_of;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::xml::bytes::{HELD_AT_ONCE, XmlBytes};
@@ -237,6 +238,14 @@ impl<'o> StrictReader<'o> {
 
     pub fn position(&self) -> u64 {
         self.bytes.position()
+    }
+
+    pub fn bytes_held(&self) -> usize {
+        self.bytes
+            .bytes_held()
+            .saturating_add(bytes_of::<OpenElement>(self.open.capacity()))
+            .saturating_add(bytes_of::<NameHash>(self.prefixes.capacity()))
+            .saturating_add(bytes_of::<NameHash>(self.attribute_names.capacity()))
     }
 
     pub fn into_bytes(self) -> XmlBytes<'o> {

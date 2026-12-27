@@ -78,6 +78,11 @@ pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {
     cause: NotScannedCause::Limit,
 };
 
+pub(crate) const ASKED_FOR_PAST_THE_ROOM: LeftUnscanned = LeftUnscanned {
+    what: "what-signatures-asked-for",
+    cause: NotScannedCause::Limit,
+};
+
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
     what: "object-found-past-the-recorded-count",
     cause: NotScannedCause::Limit,

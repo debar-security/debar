@@ -219,6 +219,7 @@ impl Recognition<'_, '_, '_> {
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: Some(0),
             },
             object_length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             context: ObjectContext::TOP_LEVEL,

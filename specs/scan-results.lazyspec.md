@@ -20,7 +20,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - `path` is the file's path as it was reached.
 - `verdict` is `clean`, `detected` or `incomplete`.
 - `detections` lists each detection's `name`.
-- `findings` lists each part not scanned as `not-scanned`: a part a limit left names the `limit` reached and, where one bounds it, the `setting`; content Debar does not open names `what` it is and its `cause`.
+- `findings` lists each part not scanned as `not-scanned`: a part a limit left names the `limit` reached and, where one bounds it, the `setting`; content Debar does not open names `what` it is and its `cause`. Where detections or findings of the file found no room in the result, `not-listed` names the `limit` and the `setting`, and the verdict stands.
 - The `limit` is the name of the setting that bounds it without its scope, such as `scan-work` for `limits.scan-work`; but `memory.picture-or-script` bounds two, `picture` and `script`, and `spill.space` is named `spill-space`. The comparison report keeps names of its own, so a comparison reads the same whatever Debar's settings are called.
 - `image` is the digest the compiler wrote into the image's header, over that header and the digest of each section: it names the image as compiled, and is the same for the same image and different for a different one.
 - `settings` is a digest of the effective settings that can change a result: `walk.depth` changes it, and output and thread settings leave it unchanged.

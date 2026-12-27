@@ -14,7 +14,7 @@ use debar_image::{
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
-    PatternScan, PatternSettings, UnwantedCategories,
+    PatternScan, PatternSettings, PlacesMarked, UnwantedCategories,
 };
 use debar_platform::input::ObjectBytes;
 
@@ -346,6 +346,7 @@ fn fuzzed(data: &[u8]) {
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
@@ -361,7 +362,7 @@ fn fuzzed(data: &[u8]) {
                 start: 4,
                 length: 9,
             }],
-            version_information: Vec::new(),
+            version_information: PlacesMarked::default(),
         }))
     };
     if let Ok(mut scan) = PatternScan::new(&image, request, OBJECT, layout) {

@@ -1,6 +1,6 @@
 use debar_image::{
     Category, DigestAlgorithm, HashPurpose, HeldHashPartition, Image, ImageError, Indicator,
-    PartitionKey,
+    NameId, PartitionKey,
 };
 
 use crate::digests::{DigestNeed, ObjectDigests};
@@ -12,9 +12,9 @@ pub struct HashSettings<'s> {
     pub unwanted_categories: UnwantedCategories<'s>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HashDetection {
-    pub name: String,
+    pub name: NameId,
     pub indicator: Indicator,
 }
 
@@ -227,10 +227,9 @@ fn detections(
             }
         }
         for name in [at_exact_size, at_any_size].into_iter().flatten() {
-            let signature = image.signature_name(name)?;
             found.push(HashDetection {
-                name: signature.text,
-                indicator: signature.indicator,
+                name,
+                indicator: image.signature_indicator(name)?,
             });
         }
     }

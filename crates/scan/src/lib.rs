@@ -5,14 +5,18 @@ mod archives_ending_the_object;
 mod behind_the_end;
 mod byte_store;
 mod carried_bytes;
+mod detection_name;
 mod evidence;
 mod extra_work;
+mod finds_kept;
 mod format_modules;
 mod layers;
 mod ledger;
+mod limits_reached;
 mod matched_content;
 mod names_held_back;
 mod not_scanned;
+mod noted_by_offset;
 mod object_bytes;
 mod opened_stretches;
 mod own_bytes;
@@ -21,6 +25,7 @@ mod process_spill;
 mod program_runs;
 mod readings_of_other_parts;
 mod report;
+mod results_held;
 mod room_for_names;
 mod scan;
 mod scan_end;
@@ -34,6 +39,7 @@ mod typing;
 pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault, UnprovedExtraContent};
 pub use debar_matching::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
+pub use detection_name::DetectionName;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
 pub use not_scanned::{ContentNotScanned, NotScannedCause, SwitchedOff, WhatWasNotScanned};
@@ -58,8 +64,9 @@ pub use settings::{
     DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
     DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_HELD_FOR_RESULTS,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READ_AHEAD, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, ExtraContentLimits, Facts,

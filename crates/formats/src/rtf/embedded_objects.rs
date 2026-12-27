@@ -163,7 +163,7 @@ impl EmbeddedObjects {
                         declared,
                         still_to_come: declared,
                         kind: None,
-                        stored: StoredNative::default(),
+                        stored: writer.an_empty_native(),
                     };
                     if declared == 0 {
                         self.header = Header::default();

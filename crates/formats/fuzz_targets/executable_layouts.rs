@@ -6,12 +6,12 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact, FormatModule,
-    INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact,
+    FormatModule, INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
+    RoomForVersionInformation, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
+use debar_matching::{ExecutableLayout, PlacesMarked, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[global_allocator]
@@ -117,9 +117,9 @@ fn at_most_one_installer_is_named(object: &[u8]) {
     }
 }
 
-fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
-    assert!(keys.is_sorted_by(|before, after| before < after));
-    for key in keys {
+fn version_keys_lie_inside(object: &[u8], keys: &PlacesMarked) {
+    assert!(keys.iter().is_sorted_by(|before, after| before < after));
+    for key in keys.iter() {
         assert!(key.saturating_add(2) <= ObjectBytes::length(object));
     }
 }
@@ -178,7 +178,14 @@ fn layout_of(
     object: &CountedReads<'_>,
     work: &WorkMeter,
 ) -> Option<ExecutableLayout> {
-    executable_layout(kind, object, work, VersionInformationNeed::Wanted).unwrap()
+    executable_layout(
+        kind,
+        object,
+        work,
+        VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
+    )
+    .unwrap()
 }
 
 #[expect(clippy::unwrap_used)]
@@ -215,6 +222,7 @@ fn fuzzed(input: &[u8]) {
             <= length
                 .saturating_mul(2)
                 .saturating_add(HEADER_READ_ALLOWANCE)
+                .saturating_add(work.spent().saturating_mul(DECODED_BYTES_PER_WORK_UNIT))
     );
     assert!(
         work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)

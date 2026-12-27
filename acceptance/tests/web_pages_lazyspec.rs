@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
+use acceptance::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const TYPED_FROM_FIRST_BYTES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
+const SEVEN_ZIP_TYPED_FROM_FIRST_BYTES: &str = "0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n";
 const MAIL_TYPED_FROM_FIRST_BYTES: &str = "0:0:46726f6d20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n";
 const FOUND_WHILE_MATCHED: &str = "1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
 const EVERY_MATCH: &[&str] = &["--every-match"];
@@ -351,13 +353,59 @@ fn names_detected(result: &Value) -> Vec<String> {
     names
 }
 
+fn assert_a_script_shares_the_room_of_the_decoders_around_it(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let input = directory.join("page");
+    let page = format!(
+        "<html><b>gamma</b> <script>{}</script></html>",
+        "a;".repeat(512 * 1024)
+    );
+    for (model, verdict, findings) in [
+        (64 << 20, "clean", json!([])),
+        (
+            256 << 20,
+            "incomplete",
+            json!([
+                {"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"},
+            ]),
+        ),
+    ] {
+        let archive = Archive::new(
+            &[Folder::of(Method::PpmdOfOrder {
+                order: 32,
+                memory: model,
+            })],
+            vec![Entry::file("page.html", page.as_bytes(), 0)],
+        );
+        write_file(&input, &seven_zip_archive(&archive).unwrap().bytes).unwrap();
+        let result = native_scan_within_memory(
+            MOST_KIBIBYTES,
+            image,
+            &["--memory.picture-or-script=193MiB"],
+            &input,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                &result["verdict"],
+                result.get("findings").unwrap_or(&json!([]))
+            ),
+            (&json!(verdict), &findings),
+            "{requirement}: a page in an archive whose model takes {model} bytes: {result}"
+        );
+    }
+}
+
 #[test]
 fn a_page_of_any_size_the_file_size_admits_is_matched_through_every_view() {
     const REQUIREMENT: &str =
         "A Page Of Any Size limits.file-size Admits Is Matched Through Every View";
     let (directory, compiled) = pattern_databases(
         "web-pages-any-size",
-        TYPED_FROM_FIRST_BYTES,
+        &format!("{TYPED_FROM_FIRST_BYTES}{SEVEN_ZIP_TYPED_FROM_FIRST_BYTES}"),
         &[
             padded_page_signatures().concat(),
             signature("Test.ScriptsAsText", 7, "*", b"n000=\"ab\""),
@@ -426,6 +474,11 @@ fn a_page_of_any_size_the_file_size_admits_is_matched_through_every_view() {
         result["findings"],
         json!([{"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"}]),
         "{REQUIREMENT}: {result}"
+    );
+    assert_a_script_shares_the_room_of_the_decoders_around_it(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
     );
 }
 

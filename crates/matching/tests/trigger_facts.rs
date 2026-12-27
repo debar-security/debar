@@ -133,6 +133,7 @@ fn request(object: &[u8]) -> PatternRequest<'static> {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,

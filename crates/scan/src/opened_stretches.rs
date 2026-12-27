@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use debar_formats::{Object, ObjectWindow};
 use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes as _;
@@ -31,11 +29,14 @@ pub(crate) struct FirstFind {
 
 #[derive(Debug, Default)]
 pub(crate) struct OpenedStretches {
-    opened: Vec<ObjectWindow>,
-    ends_by_start: BTreeMap<u64, u64>,
+    with_a_stated_end: Vec<ObjectWindow>,
+    with_no_stated_end: Vec<ObjectWindow>,
     first_finds: Vec<FirstFind>,
     named_from: Option<u64>,
 }
+
+#[derive(Debug)]
+pub(crate) struct OpenedInOrder(OpenedStretches);
 
 impl OpenedStretches {
     pub(crate) fn opened<'o>(
@@ -44,17 +45,14 @@ impl OpenedStretches {
         bytes: Object<'o>,
         its_end: ItsEnd,
     ) -> OpenedInPlace<'o> {
-        let end = starts_at.saturating_add(bytes.length());
-        self.ends_by_start
-            .entry(starts_at)
-            .and_modify(|known| *known = end.max(*known))
-            .or_insert(end);
-        if its_end == ItsEnd::Stated {
-            self.opened.push(ObjectWindow {
-                offset: starts_at,
-                length: bytes.length(),
-            });
-        }
+        let opened_alike = match its_end {
+            ItsEnd::Stated => &mut self.with_a_stated_end,
+            ItsEnd::NotStated => &mut self.with_no_stated_end,
+        };
+        opened_alike.push(ObjectWindow {
+            offset: starts_at,
+            length: bytes.length(),
+        });
         OpenedInPlace { bytes }
     }
 
@@ -68,32 +66,60 @@ impl OpenedStretches {
         }
     }
 
-    pub(crate) fn end_of_the_one_opened_at(&self, starts_at: u64) -> Option<u64> {
-        self.ends_by_start.get(&starts_at).copied()
-    }
-
-    pub(crate) fn first_start_from(&self, offset: u64) -> Option<u64> {
-        self.ends_by_start.range(offset..).next().map(|(at, _)| *at)
-    }
-
     pub(crate) fn everything_is_named_from(&mut self, offset: u64) {
         self.named_from.get_or_insert(offset);
     }
 
+    pub(crate) fn in_order(mut self) -> OpenedInOrder {
+        for opened_alike in [&mut self.with_a_stated_end, &mut self.with_no_stated_end] {
+            opened_alike.sort_unstable_by_key(|opened| (opened.offset, opened.length));
+        }
+        OpenedInOrder(self)
+    }
+}
+
+impl OpenedInOrder {
+    fn opened_alike(&self) -> [&[ObjectWindow]; 2] {
+        [&self.0.with_a_stated_end, &self.0.with_no_stated_end]
+    }
+
+    pub(crate) fn end_of_the_one_opened_at(&self, starts_at: u64) -> Option<u64> {
+        self.opened_alike()
+            .into_iter()
+            .filter_map(|opened| {
+                let up_to_there = opened.partition_point(|opened| opened.offset <= starts_at);
+                opened.get(..up_to_there)?.last()
+            })
+            .filter(|longest| longest.offset == starts_at)
+            .map(ObjectWindow::end)
+            .max()
+    }
+
+    pub(crate) fn first_start_from(&self, offset: u64) -> Option<u64> {
+        self.opened_alike()
+            .into_iter()
+            .filter_map(|opened| {
+                opened
+                    .get(opened.partition_point(|opened| opened.offset < offset))
+                    .map(|first| first.offset)
+            })
+            .min()
+    }
+
     pub(crate) fn left_unopened(
-        mut self,
+        self,
         object_length: u64,
     ) -> impl Iterator<Item = (FirstFind, Vec<ObjectWindow>)> {
-        self.opened.sort_by_key(|opened| opened.offset);
-        let end = self.named_from.unwrap_or(object_length).min(object_length);
-        let Self {
-            opened,
+        let OpenedStretches {
+            with_a_stated_end,
             first_finds,
+            named_from,
             ..
-        } = self;
+        } = self.0;
+        let end = named_from.unwrap_or(object_length).min(object_length);
         first_finds
             .into_iter()
-            .map(move |find| (find, between(&opened, find.starts_at, end)))
+            .map(move |find| (find, between(&with_a_stated_end, find.starts_at, end)))
     }
 }
 
@@ -144,7 +170,7 @@ mod tests {
         if let Some(offset) = named_from {
             stretches.everything_is_named_from(offset);
         }
-        let (_, left) = stretches.left_unopened(LENGTH).next().unwrap();
+        let (_, left) = stretches.in_order().left_unopened(LENGTH).next().unwrap();
         left.iter()
             .map(|window| (window.offset, window.end()))
             .collect()
@@ -195,8 +221,34 @@ mod tests {
             let object = Object::held(vec![0; length], WorkMeter::unlimited());
             stretches.opened(20, object, its_end);
         }
+        let stretches = stretches.in_order();
+        assert_eq!(stretches.end_of_the_one_opened_at(19), None);
         assert_eq!(stretches.end_of_the_one_opened_at(20), Some(29));
         assert_eq!(stretches.end_of_the_one_opened_at(21), None);
+    }
+
+    #[test]
+    fn the_first_start_from_a_place_is_known_in_whatever_order_objects_were_opened() {
+        let mut stretches = OpenedStretches::default();
+        for (starts_at, its_end) in [
+            (40, ItsEnd::Stated),
+            (20, ItsEnd::NotStated),
+            (30, ItsEnd::NotStated),
+            (10, ItsEnd::Stated),
+        ] {
+            let object = Object::held(vec![0; 5], WorkMeter::unlimited());
+            stretches.opened(starts_at, object, its_end);
+        }
+        let stretches = stretches.in_order();
+        for (offset, first) in [
+            (0, Some(10)),
+            (11, Some(20)),
+            (30, Some(30)),
+            (31, Some(40)),
+            (41, None),
+        ] {
+            assert_eq!(stretches.first_start_from(offset), first);
+        }
     }
 
     #[test]
@@ -209,7 +261,7 @@ mod tests {
         let object = Object::held(vec![0; 50], WorkMeter::unlimited());
         let opened = stretches.opened(50, object, ItsEnd::NotStated);
         assert_eq!(opened.into_bytes().length(), 50);
-        let left: Vec<_> = stretches.left_unopened(LENGTH).collect();
+        let left: Vec<_> = stretches.in_order().left_unopened(LENGTH).collect();
         let whole = ObjectWindow {
             offset: 10,
             length: 80,

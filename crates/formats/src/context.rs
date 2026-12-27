@@ -10,7 +10,9 @@ use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
+use crate::decoder_history::{
+    DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomLent,
+};
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
@@ -743,10 +745,16 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub(crate) const fn script_bounds(&self) -> ScriptBounds {
+    pub(crate) fn room_lent_to_scripts(&self) -> RoomLent {
+        self.decoder_history_held
+            .lent_to_a_picture_or_script(self.most_held_for_a_script)
+    }
+
+    #[must_use]
+    pub(crate) const fn script_bounds_within(&self, room: &RoomLent) -> ScriptBounds {
         ScriptBounds {
             decoding_allowance: self.most_decoded_script_bytes,
-            most_held: self.most_held_for_a_script,
+            most_held: room.most(),
         }
     }
 

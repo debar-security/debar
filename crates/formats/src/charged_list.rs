@@ -14,11 +14,17 @@ pub struct ChargedItems<T> {
 }
 
 impl<T> ChargedList<T> {
+    #[must_use]
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             items: Vec::new(),
             room: memory.growing_room(),
         }
+    }
+
+    #[must_use]
+    pub const fn memory(&self) -> &BoundedMemory {
+        self.room.memory()
     }
 
     #[must_use]
@@ -41,15 +47,33 @@ impl<T> ChargedList<T> {
     #[must_use]
     pub fn grown(&mut self) -> bool {
         let more = self.items.capacity().max(FIRST_CAPACITY);
-        let bytes = u64::try_from(more)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(u64::try_from(size_of::<T>()).unwrap_or(u64::MAX));
-        if !self.room.grown_by(bytes) {
+        if !self.room.grown_by(Self::bytes_of(more)) {
             return false;
         }
         let free = self.items.capacity().saturating_sub(self.items.len());
         self.items.reserve_exact(more.saturating_add(free));
         true
+    }
+
+    #[must_use]
+    pub fn holds_beside_its_items(&mut self, bytes: u64) -> bool {
+        self.room.grown_by(bytes)
+    }
+
+    pub fn give_back_what_most_items_left(&mut self) {
+        let capacity = self.items.capacity();
+        if self.items.is_empty() {
+            self.items.shrink_to_fit();
+        } else if capacity > FIRST_CAPACITY && self.items.len() <= capacity / 4 {
+            self.items.shrink_to(capacity / 2);
+        }
+        let given_back = Self::bytes_of(capacity.saturating_sub(self.items.capacity()));
+        self.room
+            .shrunk_to(self.room.charged().saturating_sub(given_back));
+    }
+
+    fn bytes_of(items: usize) -> u64 {
+        u64::try_from(items.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
     }
 
     pub fn pop(&mut self) -> Option<T> {
@@ -64,6 +88,7 @@ impl<T> ChargedList<T> {
         self.items.get_mut(at)
     }
 
+    #[must_use]
     pub fn as_slice(&self) -> &[T] {
         &self.items
     }
@@ -72,14 +97,22 @@ impl<T> ChargedList<T> {
         &mut self.items
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.items.capacity()
     }
 
+    #[must_use]
     pub fn is_full(&self) -> bool {
         self.items.len() == self.items.capacity()
     }
@@ -90,6 +123,10 @@ impl<T> ChargedList<T> {
 
     pub fn join_neighbours(&mut self, mut joined: impl FnMut(&mut T, &T) -> bool) {
         self.items.dedup_by(|next, before| joined(before, next));
+    }
+
+    pub fn retain(&mut self, is_kept: impl FnMut(&T) -> bool) {
+        self.items.retain(is_kept);
     }
 
     pub fn clear(&mut self) {
@@ -125,6 +162,7 @@ impl<T> ChargedList<T> {
         }
     }
 
+    #[must_use]
     pub fn into_items(self) -> ChargedItems<T> {
         ChargedItems {
             items: self.items.into_iter(),

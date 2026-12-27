@@ -20,10 +20,18 @@ const SERVERLESS_PAGE: &str = include_str!("../../docs/serverless.md");
 const MEBIBYTE: u64 = 1024 * 1024;
 const GIBIBYTE: u64 = 1024 * MEBIBYTE;
 const STEP: u64 = 16_842_752;
+const DEFAULT_LARGEST_PICTURE: u64 = 576 * MEBIBYTE;
+const DEFAULT_DECODER: u64 = 264 * MEBIBYTE;
+const DECODERS_BESIDE_A_PICTURE: u64 = 64 * MEBIBYTE;
 const READY_PROCESS: u64 = 64 * MEBIBYTE;
 const SPILL_DIRECTORY: &str = "/function/tmp";
 const CRAFTED_FILES_HEADING: &str = "## What a crafted file reaches first";
-const SERVERLESS_PROFILE: [&str; 7] = [
+const SETTINGS_OF_A_SMALLER_FUNCTION: [&str; 3] = [
+    "memory.decoder=64MiB",
+    "memory.picture-or-script=160MiB",
+    "memory.matching-state=96MiB",
+];
+const LOWERED_LIMITS: [&str; 7] = [
     "limits.scan-size=100MiB",
     "limits.file-size=50MiB",
     "limits.objects=1000",
@@ -254,11 +262,43 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
         "what memory.picture-or-script=64MiB lowers the peak by",
         defaults.peak - picture_lowered.peak,
     );
-    assert_eq!(
-        defaults.peak - picture_lowered.peak,
-        2 * GIBIBYTE - 64 * MEBIBYTE,
-        "the page says the 2 GiB less 64 MiB lowered"
+    let costing_nothing = DEFAULT_LARGEST_PICTURE - (defaults.peak - picture_lowered.peak);
+    let held_by_matching_one_object = costing_nothing + DECODERS_BESIDE_A_PICTURE - DEFAULT_DECODER;
+    page.quotes(
+        "what matching one object holds",
+        held_by_matching_one_object,
     );
+    let largest_costing_nothing = costing_nothing / MEBIBYTE;
+    page.says(&format!(
+        "any value up to {largest_costing_nothing} MiB gives this peak"
+    ));
+    page.says(&format!(
+        "{largest_costing_nothing} MiB gives the same peak and leaves fewer"
+    ));
+    let both_lowered = room(&["memory.picture-or-script=64MiB", "memory.decoder=64MiB"]);
+    page.quotes(
+        "peak at memory.picture-or-script=64MiB and memory.decoder=64MiB",
+        both_lowered.peak,
+    );
+    page.quotes(
+        "what both lower the peak by",
+        defaults.peak - both_lowered.peak,
+    );
+    page.says(&format!(
+        "any `memory.picture-or-script` up to {} MiB gives this peak",
+        held_by_matching_one_object / MEBIBYTE
+    ));
+    for gibibytes in [1, 2] {
+        let raised = room(&[&format!("memory.picture-or-script={gibibytes}GiB")]);
+        page.quotes(
+            &format!("peak at memory.picture-or-script={gibibytes}GiB"),
+            raised.peak,
+        );
+        page.quotes(
+            &format!("what memory.picture-or-script={gibibytes}GiB raises the peak by"),
+            raised.peak - defaults.peak,
+        );
+    }
 
     let uploads_of_10_mib = [
         "limits.scan-size=100MiB",
@@ -278,8 +318,7 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
         (depth_16.peak - depth_8.peak) / 8,
     );
 
-    let serverless = room(&SERVERLESS_PROFILE);
-    page.quotes_the_room("the serverless profile", serverless);
+    page.quotes_the_room("the lowered limits", room(&LOWERED_LIMITS));
 
     for upload_mebibytes in [1, 10, 50, 100] {
         let decoded = format!("{}MiB", upload_mebibytes * 10);
@@ -376,19 +415,27 @@ fn the_serverless_page_quotes_the_figures_debar_settings_prints() {
     };
     page.quotes("one scan's peak at the defaults", defaults.peak);
     page.quotes("one scan's worst-case spill", defaults.temporary);
-    page.quotes(
-        "memory.budget at auto in a function of 4 GiB",
-        budget_of(4 * GIBIBYTE),
-    );
-    page.quotes(
-        "memory.budget at auto in a function of 10 GiB",
-        budget_of(10 * GIBIBYTE),
-    );
-    for gibibytes in [1, 2] {
-        let seven_eighths = (gibibytes * GIBIBYTE - READY_PROCESS) / 8 * 7;
+    for gibibytes in [1, 4, 10] {
         page.quotes(
-            &format!("seven eighths of a function of {gibibytes} GiB"),
-            seven_eighths,
+            &format!("memory.budget at auto in a function of {gibibytes} GiB"),
+            budget_of(gibibytes * GIBIBYTE),
+        );
+    }
+    let in_a_smaller_function = room(&SETTINGS_OF_A_SMALLER_FUNCTION).peak;
+    page.quotes("peak in a function of 512 MiB", in_a_smaller_function);
+    let budget_of_512_mib = (512 * MEBIBYTE - READY_PROCESS) / 8 * 7;
+    page.quotes("7/8 of a function of 512 MiB", budget_of_512_mib);
+    assert!(in_a_smaller_function <= budget_of_512_mib);
+    page.quotes(
+        "the ready process, one scan's peak and a full /tmp of 512 MiB",
+        READY_PROCESS + defaults.peak + 512 * MEBIBYTE,
+    );
+    for (picture, function) in [("1GiB", 1536), ("2GiB", 3072)] {
+        let peak = room(&[&format!("memory.picture-or-script={picture}")]).peak;
+        page.quotes(&format!("peak at memory.picture-or-script={picture}"), peak);
+        assert!(
+            peak <= (function * MEBIBYTE - READY_PROCESS) / 8 * 7,
+            "{picture} does not fit the function of {function} MiB the page names"
         );
     }
     let share_of_512_mib = spill_space_of(512 * MEBIBYTE);
@@ -405,6 +452,5 @@ fn the_serverless_page_quotes_the_figures_debar_settings_prints() {
         "the page's steps for a 4 GiB /tmp are not {}",
         spill_space_of(4 * GIBIBYTE) / STEP
     );
-    page.quotes_the_room("the example's limits", room(&SERVERLESS_PROFILE));
     page.quotes_nothing_else();
 }
