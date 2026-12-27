@@ -25,6 +25,9 @@ fn fuzzed(data: &[u8]) {
         let _ = magic.first_match(MagicTable::Files, data);
         let _ = magic.first_match(MagicTable::Partitions, data);
     }
+    if let Some(passwords) = image.archive_passwords() {
+        let _ = passwords.ciphers_in_the_order_tried().count();
+    }
     for group in 0..20 {
         if let Ok(Some(group)) = image.pattern_group(SignatureGroup(group)) {
             let _ = group.signature_count();

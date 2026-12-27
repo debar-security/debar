@@ -13,6 +13,7 @@ use crate::engine_alerts::{EngineAlert, EngineAlerts};
 use crate::engine_features::EngineFeatures;
 use debar_platform::checked_automata::CheckedAutomata;
 
+use crate::archive_passwords::ArchivePasswords;
 use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
 use crate::hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 use crate::icon_signatures::{self, IconGroups};
@@ -240,6 +241,7 @@ pub struct Image<'m> {
     type_reaches: Vec<TypeReach>,
     type_anchor_reach: u64,
     type_magic: Option<TypeMagic<'m>>,
+    archive_passwords: Option<ArchivePasswords<'m>>,
     object_kinds: Option<ObjectKinds<'m>>,
     kinds_within_their_matching_counts:
         [AtomicBool; ObjectKind::ALL.len() * SelectionShape::ALL.len()],
@@ -328,6 +330,7 @@ impl<'m> Image<'m> {
             type_reaches: Vec::new(),
             type_anchor_reach: 0,
             type_magic: None,
+            archive_passwords: None,
             object_kinds: None,
             kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
@@ -336,6 +339,7 @@ impl<'m> Image<'m> {
         image.object_kinds = image.checked_object_kinds()?;
         (image.type_reaches, image.type_anchor_reach) = image.checked_type_recognition()?;
         image.type_magic = image.checked_type_magic()?;
+        image.archive_passwords = image.checked_archive_passwords()?;
         Ok(image)
     }
 
@@ -723,6 +727,7 @@ impl<'m> Image<'m> {
                 | SectionKind::SignaturesLeftOut
                 | SectionKind::SwitchedOff
                 | SectionKind::TopLevelDomains
+                | SectionKind::ArchivePasswords
                 | SectionKind::MacroSubsignatures => ControlFlow::Continue(()),
             };
             if found.is_break() {
@@ -851,6 +856,19 @@ impl<'m> Image<'m> {
             .checked_mul(SelectionShape::ALL.len())
             .and_then(|first| first.checked_add(selection.index()))
             .and_then(|index| self.kinds_within_their_matching_counts.get(index))
+    }
+
+    #[must_use]
+    pub const fn archive_passwords(&self) -> Option<ArchivePasswords<'m>> {
+        self.archive_passwords
+    }
+
+    fn checked_archive_passwords(&self) -> Result<Option<ArchivePasswords<'m>>, ImageError> {
+        let kind = SectionKind::ArchivePasswords;
+        self.optional_section_bytes(kind, 0)
+            .map(ArchivePasswords::read)
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
     }
 
     pub const fn type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {

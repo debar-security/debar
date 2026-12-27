@@ -1,15 +1,16 @@
 use std::ops::Range;
 
 use acceptance::zip_archive::{Member as ZipMember, zip_archive};
+use acceptance::zip_encryption::{Locked, locked_archive};
 
 use super::{
     BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
-    text_starting_with,
+    text_starting_with, texts_starting_with_each_marker,
 };
 
 pub const FORMAT: Format = Format {
     name: "zip",
-    samples: |marks| vec![planted_zip_archive(marks, b"")],
+    samples: |marks| vec![planted_zip_archive(marks, b""), locked_zip_archive(marks)],
     holding: |file| zip_archive(&[ZipMember::stored("held", file)]),
     holds_multiples_of: 1,
     names_what_it_holds: false,
@@ -43,6 +44,33 @@ pub const FORMAT: Format = Format {
 };
 
 const ZIP_MAGIC_BYTES: usize = 4;
+pub const PASSWORD_LISTED: &str = "listed-for-the-samples";
+
+fn locked_zip_archive(marks: &Marks) -> Planted {
+    let members: Vec<Locked> = texts_starting_with_each_marker(marks)
+        .iter()
+        .enumerate()
+        .map(|(number, text)| {
+            let name = format!("{number}.txt");
+            let password = PASSWORD_LISTED.as_bytes();
+            if number == 1 {
+                Locked::stored(&name, text, password)
+            } else {
+                Locked::deflated(&name, text, password)
+                    .whose(|member| member.sizes_follow = number == 2)
+            }
+        })
+        .collect();
+    Planted {
+        name: "zip-encrypted".to_owned(),
+        markers: marks.len(),
+        file: locked_archive(&members),
+        structure: Vec::new(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
 
 pub fn planted_zip_archive(marks: &Marks, inside: &[u8]) -> Planted {
     let members: Vec<ZipMember> = marks

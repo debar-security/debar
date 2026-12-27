@@ -25,6 +25,7 @@ const NO_MARK: [u8; 4] = *b"PK\x03\x05";
 const ELSEWHERE: u32 = u32::MAX;
 const STILL_ELSEWHERE: u64 = 0xffff_ffff;
 const NOWHERE: u64 = 0xfff0_0000;
+const NOTHING_SO_LONG: u32 = 0x7fff_0000;
 const HEADER: u64 = 30;
 const ZIP64_SIZES: u64 = 20;
 const RECORD: u64 = 46;
@@ -228,6 +229,7 @@ impl Reading {
 struct AlreadyRead {
     opened_at: Vec<u64>,
     apart: Vec<Range<u64>>,
+    beside_listed_passwords: bool,
 }
 
 impl AlreadyRead {
@@ -248,6 +250,7 @@ impl AlreadyRead {
 
 struct HandedOn {
     readings: Vec<Reading>,
+    told_of_each: Vec<usize>,
     behind_their_headers: usize,
     settled: Settled,
     units: u64,
@@ -264,6 +267,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
     };
     let memory = BoundedMemory::default();
     let mut readings = Vec::new();
+    let mut told_of_each = Vec::new();
     let mut behind_their_headers = 0;
     let settled = ZIP_ARCHIVES
         .archives_inside_settled(
@@ -277,11 +281,13 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
                     each: &|_| AfterTheWindow::GoOn,
                     not_learned: &|| {},
                 },
+                passwords_are_listed: read.beside_listed_passwords,
             },
             &mut |member: ListedMember| match member.told.read_as {
                 ReadAs::AMemberBehindItsHeader => behind_their_headers += 1,
                 ReadAs::DataAlone { flags, if_it_fails } => {
                     assert_eq!(member.length, member.told.compressed_size);
+                    told_of_each.push(member.told.contents.len());
                     readings.push(Reading {
                         data_at: member.starts_at,
                         length: member.length,
@@ -296,6 +302,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
         .unwrap();
     HandedOn {
         readings,
+        told_of_each,
         behind_their_headers,
         settled,
         units: work.spent(),
@@ -507,7 +514,7 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             vec![reading(0, 40, 60, DEFLATED)],
         ),
         case(
-            "otherwise in all three",
+            "otherwise in all three, each once as it is and once encrypted",
             fields(DEFLATED, 40, 60),
             fields(BZIP2, 50, 70).flagged(ENCRYPTED),
             [(40, 60), (50, 70)]
@@ -532,6 +539,12 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
                 reading(0, 50, 70, STORED).naming_nothing(),
                 reading(0, 60, 60, STORED),
             ],
+        ),
+        where_its_header_was_read(
+            "stored and encrypted behind a header of twelve bytes",
+            fields(STORED, 52, 40).flagged(ENCRYPTED),
+            fields(STORED, 52, 40).flagged(ENCRYPTED),
+            Vec::new(),
         ),
         where_its_header_was_read(
             "stored in fewer bytes than its size and read",
@@ -576,7 +589,12 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             "encrypted in the record of a member read as plain",
             fields(STORED, 40, 40),
             fields(STORED, 40, 40).flagged(ENCRYPTED),
-            vec![reading(0, 40, 40, STORED).flagged(ENCRYPTED)],
+            vec![
+                reading(0, 40, 28, STORED).flagged(ENCRYPTED),
+                reading(0, 40, 40, STORED)
+                    .flagged(ENCRYPTED)
+                    .naming_nothing(),
+            ],
         ),
         where_its_header_was_read(
             "plain in the record of a member read as encrypted",
@@ -1358,16 +1376,21 @@ fn a_directory_many_end_records_lead_to_is_walked_in_work_proportionate_to_the_f
 }
 
 fn listed_soundly(header: &Fields, data: &[u8], times: u16) -> Vec<u8> {
+    let listed = if header.packed == ELSEWHERE {
+        member()
+    } else {
+        header.clone()
+    };
+    listed_as(&listed, header, data, times)
+}
+
+fn listed_as(listed: &Fields, header: &Fields, data: &[u8], times: u16) -> Vec<u8> {
     let mut archive = Archive::default();
     archive.put(&header.holding(data));
     let listed = Fields {
         mark: CENTRAL,
         extra: Vec::new(),
-        ..if header.packed == ELSEWHERE {
-            member()
-        } else {
-            header.clone()
-        }
+        ..listed.clone()
     };
     let directory_at = archive.put(&listed.listed_at(0).repeat(usize::from(times)));
     let length = archive.here() - directory_at;
@@ -1389,6 +1412,201 @@ fn a_member_a_sound_archive_lists_is_handed_on_once_unless_it_lies_in_a_member_r
         assert_eq!(found.behind_their_headers, 0);
         assert_eq!(found.settled, Settled::EveryListedMemberIsAccountedFor);
     }
+}
+
+#[test]
+fn a_listed_member_is_read_again_as_its_record_tells_where_its_header_tells_otherwise() {
+    const ANOTHER_ENCRYPTION: u16 = 0x0040;
+    const FIELDS_ENCRYPTED: u16 = 0x2000;
+    let encrypted = member().flagged(ENCRYPTED);
+    let imploded = |flags| fields(IMPLODED, 40, 60).flagged(flags);
+    for (told, header, listed, again) in [
+        (
+            "another encryption",
+            encrypted.clone(),
+            encrypted.clone().flagged(ENCRYPTED | ANOTHER_ENCRYPTION),
+            ENCRYPTED | ANOTHER_ENCRYPTION,
+        ),
+        (
+            "encrypted fields",
+            encrypted.clone(),
+            encrypted.clone().flagged(ENCRYPTED | FIELDS_ENCRYPTED),
+            ENCRYPTED | FIELDS_ENCRYPTED,
+        ),
+        (
+            "another shape of imploded data",
+            imploded(2),
+            imploded(4),
+            4,
+        ),
+    ] {
+        let file = listed_as(&listed, &header, &DATA, 1);
+        let found = read_from(file);
+        assert_eq!(found.behind_their_headers, 1, "{told}");
+        assert!(
+            found.readings.iter().any(|reading| reading.flags == again),
+            "{told}: {:?}",
+            found.readings
+        );
+    }
+}
+
+fn beside_listed_passwords(file: Vec<u8>) -> HandedOn {
+    let read = AlreadyRead {
+        beside_listed_passwords: true,
+        ..AlreadyRead::at_the_start()
+    };
+    handed_on(file, &read)
+}
+
+#[test]
+fn each_record_that_tells_of_an_encrypted_member_is_read_beside_listed_passwords() {
+    let encrypted = member().flagged(ENCRYPTED);
+    let header_and_data = encrypted.holding(&DATA);
+    let another = Fields {
+        method: BZIP2,
+        ..encrypted.clone()
+    };
+    let with = |record: &[u8]| [&header_and_data[..], record].concat();
+
+    let alike = beside_listed_passwords(with(&encrypted.listed_at(0)));
+    assert_eq!(alike.readings, []);
+    assert_eq!(alike.settled, Settled::EveryListedMemberIsAccountedFor);
+
+    let otherwise = beside_listed_passwords(with(&another.listed_at(0)));
+    assert!(
+        otherwise
+            .readings
+            .iter()
+            .any(|reading| (reading.method, reading.flags) == (BZIP2, ENCRYPTED)),
+        "{:?}",
+        otherwise.readings
+    );
+    let at = length_of(&header_and_data);
+    assert_eq!(otherwise.settled, Settled::SomeReadingIsLeftOut { at });
+
+    let end_leading_nowhere = [end_record([1, 1], 1, 1), vec![0; 40]].concat();
+    for record in [
+        another.listed_at(NOWHERE),
+        another.listed_at(0)[..40].to_vec(),
+        end_leading_nowhere,
+    ] {
+        let found = beside_listed_passwords(with(&record));
+        assert_eq!(found.readings, []);
+        assert_eq!(found.settled, Settled::SomeReadingIsLeftOut { at });
+
+        let plain = [&member().holding(&DATA)[..], &record].concat();
+        let beside_a_plain_member = beside_listed_passwords(plain);
+        assert_eq!(beside_a_plain_member.readings, []);
+        assert_eq!(
+            beside_a_plain_member.settled,
+            Settled::EveryListedMemberIsAccountedFor
+        );
+    }
+
+    let marks_a_program_knows_archives_by = [
+        b"\x7fELF".to_vec(),
+        fields(DEFLATED, NOTHING_SO_LONG, 0)
+            .flagged(ENCRYPTED)
+            .header(),
+        another.listed_at(NOWHERE),
+        vec![0; 40],
+    ]
+    .concat();
+    let in_a_program = AlreadyRead {
+        beside_listed_passwords: true,
+        ..AlreadyRead::default()
+    };
+    let found = handed_on(marks_a_program_knows_archives_by, &in_a_program);
+    assert_eq!(found.readings, []);
+    assert_eq!(found.settled, Settled::EveryListedMemberIsAccountedFor);
+
+    let without_passwords = handed_on(with(&another.listed_at(0)), &AlreadyRead::at_the_start());
+    assert_eq!(without_passwords.readings, []);
+    assert_eq!(
+        without_passwords.settled,
+        Settled::EveryListedMemberIsAccountedFor
+    );
+}
+
+#[test]
+fn records_that_tell_otherwise_of_the_same_encrypted_bytes_are_handed_on_as_one_reading() {
+    const MODIFIED_AT: usize = 13;
+    const CHECK: usize = 16;
+    const LENGTH: usize = 24;
+    let header = fields(STORED, 50, 60).flagged(ENCRYPTED);
+    let listed = Fields {
+        method: DEFLATED,
+        ..header.clone()
+    }
+    .listed_at(0);
+    let changed_at = |at: usize| {
+        let mut record = listed.clone();
+        record[at] ^= 1;
+        record
+    };
+    let records = [
+        listed.clone(),
+        changed_at(MODIFIED_AT),
+        changed_at(CHECK),
+        changed_at(LENGTH),
+        listed.clone(),
+    ]
+    .concat();
+    let member = header.holding(&DATA);
+    let ends = end_record([5, 5], length_of(&records), length_of(&member));
+    let found = read_from([member, records, ends].concat());
+    let of_the_records: Vec<usize> = found
+        .readings
+        .iter()
+        .zip(&found.told_of_each)
+        .filter(|(reading, _)| (reading.method, reading.length) == (DEFLATED, 50))
+        .map(|(_, told)| *told)
+        .collect();
+    assert_eq!(of_the_records, [4], "{:?}", found.readings);
+}
+
+#[test]
+fn encrypted_bytes_told_of_in_two_ways_are_read_again_as_the_record_alone_tells() {
+    let header = fields(DEFLATED, 50, 60).flagged(ENCRYPTED);
+    let mut told_alike = header.listed_at(0);
+    let member = header.holding(&DATA);
+    let read_alone = |record: &[u8]| {
+        let ends = end_record([1, 1], length_of(record), length_of(&member));
+        let found = read_from([&member[..], record, &ends].concat());
+        assert_eq!(found.behind_their_headers, 1);
+        let as_told = reading(0, 50, 60, DEFLATED).flagged(ENCRYPTED);
+        found.readings.contains(&as_told)
+    };
+    assert!(!read_alone(&told_alike));
+    told_alike[16] ^= 1;
+    assert!(read_alone(&told_alike));
+}
+
+#[test]
+fn records_found_by_their_mark_are_charged_for_as_their_number_grows() {
+    let encrypted = member().flagged(ENCRYPTED);
+    let units = |records: usize| {
+        let directory = encrypted.listed_at(0).repeat(records);
+        beside_listed_passwords([encrypted.holding(&DATA), directory].concat()).units
+    };
+    let [some, twice, four_times] = [2_000, 4_000, 8_000].map(units);
+    let more = twice - some;
+    assert!(more > 2_000, "{more}");
+    let again = four_times - twice;
+    assert!(
+        (more * 19 / 10..=more * 21 / 10).contains(&again),
+        "{more}, then {again}"
+    );
+}
+
+#[test]
+fn an_encrypted_member_told_to_hold_nothing_is_read_as_its_record_tells() {
+    let file = listed_soundly(&fields(DEFLATED, 14, 0).flagged(ENCRYPTED), &DATA[..14], 1);
+    assert_eq!(
+        read_from(file).readings,
+        [reading(0, 14, 0, DEFLATED).flagged(ENCRYPTED)]
+    );
 }
 
 #[test]

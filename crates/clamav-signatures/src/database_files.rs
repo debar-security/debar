@@ -12,7 +12,7 @@ use debar_image::{
     LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
-    TextNormalisation, TypeFinding, UnwantedCategory,
+    TextNormalisation, TypeFinding, UnwantedCategory, ZipCipher,
 };
 
 use crate::account::{
@@ -40,6 +40,7 @@ use crate::indicator_documents::{is_space_in_c, read_document};
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
 use crate::name_classes::indicator_named;
+use crate::password_lines::{self, MalformedPasswordLine, ReadPasswordLine, TriedOn};
 use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering, ProgramNeed};
 use crate::program_text::{
@@ -120,6 +121,16 @@ pub enum DatabaseError {
         file: String,
         member: Option<String>,
     },
+    MalformedPasswordLine {
+        file: String,
+        member: Option<String>,
+        line: usize,
+        reason: MalformedPasswordLine,
+    },
+    NoPasswordLoaded {
+        file: String,
+        member: Option<String>,
+    },
     MalformedSwitchLine {
         file: String,
         member: Option<String>,
@@ -162,6 +173,7 @@ pub enum DatabaseError {
 }
 
 impl fmt::Display for DatabaseError {
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = |file: &str, member: &Option<String>| match member {
             Some(member) => format!("{file}, member {member}"),
@@ -212,6 +224,17 @@ impl fmt::Display for DatabaseError {
             Self::NoFileTypeLoaded { file, member } => write!(
                 formatter,
                 "{} holds no file type that loads",
+                place(file, member)
+            ),
+            Self::MalformedPasswordLine {
+                file,
+                member,
+                line,
+                reason,
+            } => write!(formatter, "{} line {line}: {reason}", place(file, member)),
+            Self::NoPasswordLoaded { file, member } => write!(
+                formatter,
+                "{} holds no password that loads",
                 place(file, member)
             ),
             Self::MalformedSwitchLine {
@@ -275,6 +298,7 @@ enum FileKind {
     Switches,
     CertificateRules,
     Icons,
+    ArchivePasswords,
     UrlRules(UrlFile),
     Programs,
     Hashes(HashFile),
@@ -367,7 +391,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("ndb", FileKind::Extended(Category::Malware)),
     ("ndu", FileKind::Extended(Category::PotentiallyUnwanted)),
     ("pdb", FileKind::UrlRules(UrlFile::Monitored)),
-    ("pwdb", FileKind::NotYetCompiled("archive passwords")),
+    ("pwdb", FileKind::ArchivePasswords),
     ("rmd", FileKind::ArchiveEntries(ObjectKind::Rar)),
     ("sdb", FileKind::ExtendedWithPagesAsWritten),
     ("wdb", FileKind::UrlRules(UrlFile::Allowed)),
@@ -405,6 +429,7 @@ fn kind_description(kind: FileKind) -> &'static str {
         FileKind::Switches => "engine switches",
         FileKind::CertificateRules => "certificate rules",
         FileKind::Icons => "icon signatures",
+        FileKind::ArchivePasswords => "archive passwords",
         FileKind::UrlRules(UrlFile::Monitored) => "monitored URL rules",
         FileKind::UrlRules(UrlFile::Allowed) => "allowed URL rules",
         FileKind::Programs => "signature programs",
@@ -583,6 +608,8 @@ struct Loader<'i> {
     certificate_rules: CertificateRulesInForce,
     icon_groups: Option<IconGroups>,
     url_rules: UrlRulesInForce,
+    zip_passwords: Vec<ZipCipher>,
+    passwords_of_any_archive: Vec<ZipCipher>,
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
@@ -628,6 +655,8 @@ impl<'i> Loader<'i> {
             certificate_rules: CertificateRulesInForce::default(),
             icon_groups: None,
             url_rules: UrlRulesInForce::default(),
+            zip_passwords: Vec::new(),
+            passwords_of_any_archive: Vec::new(),
             startup_program_loaded: false,
             proof_steps: BTreeMap::new(),
             proof_bounds,
@@ -709,6 +738,13 @@ impl<'i> Loader<'i> {
         for rule in url_rules {
             self.image.add_url_rule(rule);
         }
+        self.image.set_archive_passwords_in_the_order_tried(
+            self.zip_passwords
+                .drain(..)
+                .rev()
+                .chain(self.passwords_of_any_archive.drain(..).rev())
+                .collect(),
+        );
         self.image
             .record_signatures_left_out(self.account.signatures_left_out());
         Ok(self.account)
@@ -838,6 +874,7 @@ impl<'i> Loader<'i> {
             }
             FileKind::Switches => self.load_switches(source, kind, contents),
             FileKind::CertificateRules => self.load_certificate_rules(source, kind, contents),
+            FileKind::ArchivePasswords => self.load_archive_passwords(source, kind, contents),
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
@@ -1247,6 +1284,64 @@ impl<'i> Loader<'i> {
             })
             .map_err(DatabaseError::Image)?;
         Ok(LineOutcome::Compiled)
+    }
+
+    fn load_archive_passwords(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        let mut outcomes = Vec::new();
+        let mut loads_a_password = false;
+        for (index, line) in lines(contents).enumerate() {
+            let read = password_lines::read_line(without_line_ending(line), &self.ignored)
+                .map_err(|reason| DatabaseError::MalformedPasswordLine {
+                    file: source.file_name(),
+                    member: source.member_name(),
+                    line: index.saturating_add(1),
+                    reason,
+                })?;
+            outcomes.push(match read {
+                ReadPasswordLine::Comment => LineOutcome::Comment,
+                ReadPasswordLine::Ignored => LineOutcome::Ignored,
+                ReadPasswordLine::OutsideFunctionalityLevel => {
+                    LineOutcome::OutsideFunctionalityLevel
+                }
+                ReadPasswordLine::TargetNotLoaded => LineOutcome::TargetNotLoaded,
+                ReadPasswordLine::NotLoaded => LineOutcome::NotLoaded,
+                ReadPasswordLine::Password { tried_on, cipher } => {
+                    loads_a_password = true;
+                    let tried_in_this_order = match tried_on {
+                        TriedOn::ZipArchives => Some(&mut self.zip_passwords),
+                        TriedOn::AnyArchive => Some(&mut self.passwords_of_any_archive),
+                        TriedOn::RarArchives => None,
+                    };
+                    match tried_in_this_order {
+                        Some(passwords) => {
+                            passwords.push(cipher);
+                            self.lines_needing_a_feature.push((
+                                LinePlace {
+                                    file: self.account.files.len(),
+                                    line: index,
+                                },
+                                EngineFeature::ArchiveEncrypted,
+                            ));
+                            LineOutcome::Compiled
+                        }
+                        None => LineOutcome::NeverReports,
+                    }
+                }
+            });
+        }
+        if !loads_a_password {
+            return Err(DatabaseError::NoPasswordLoaded {
+                file: source.file_name(),
+                member: source.member_name(),
+            });
+        }
+        self.record(source, Some(kind), outcomes);
+        Ok(())
     }
 
     fn load_file_types(

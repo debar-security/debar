@@ -2,24 +2,25 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
-    ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
-    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
-    MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
-    NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
-    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
-    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
-    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
-    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
-    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, EncryptedMembers, ExecutableFacts,
+    ExtentFound, Fact, FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack,
+    HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember,
+    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
+    ListedMember, LzwStreams, MagistrBody, MembersReadInside, MessagesOpened, ModuleContext,
+    ModuleError, ModuleOutput, NamesOfMailParts, NormalisedText, Object, ObjectWindow,
+    ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
+    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
+    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
+    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
+    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
+    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
+    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
+    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -620,7 +621,7 @@ enum TypesSought {
 }
 
 impl TypesSought {
-    const fn of(recognising_types: bool, arrival: Arrival) -> Self {
+    const fn of(recognising_types: bool, arrival: &Arrival) -> Self {
         match (recognising_types, arrival) {
             (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
@@ -666,9 +667,10 @@ impl MembersNotRead {
             self.more_were_listed = true;
             return;
         }
+        let starts_at = member.starts_at;
         let is_listed = self.starts_at.room_for_one_more()
             && self.listed.pushed(member)
-            && self.starts_at.pushed(member.starts_at);
+            && self.starts_at.pushed(starts_at);
         self.some_found_no_room |= !is_listed;
     }
 }
@@ -1089,7 +1091,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             text,
             ..
         } = waiting;
-        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
+        if let (Arrival::ReadAgain, Some(kind)) = (&arrival, kind) {
             let of = place.parent();
             self.layers
                 .push_in_its_place(arrival, bytes, place, self.ledger.work());
@@ -2220,6 +2222,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.extra_content.most_bytes_held,
         );
         let in_no_member = Cell::new(Ok(None));
+        let passwords_are_listed = self.image.archive_passwords().is_some();
         let scan = RefCell::new(&mut *self);
         let settled = modules.archives_inside_settled(
             &apart,
@@ -2247,6 +2250,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     },
                     not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
                 },
+                passwords_are_listed,
             },
             &mut |member| not_read.add(member),
         );
@@ -3182,6 +3186,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn links_in_mail(&self) -> Result<LinksInMail, ScanFailure> {
+        Ok(if self.image.monitors_addresses()? {
+            LinksInMail::Checked
+        } else {
+            LinksInMail::NotChecked
+        })
+    }
+
     fn module_context<'c>(
         &self,
         last_part: Option<PartOutcome>,
@@ -3197,11 +3209,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let links_in_mail = if self.image.monitors_addresses()? {
-            LinksInMail::Checked
-        } else {
-            LinksInMail::NotChecked
-        };
+        let links_in_mail = self.links_in_mail()?;
         let type_magic = self.image.type_magic()?;
         let unpackers_switched_on = self.unpackers_switched_on()?;
         let imports_wanted = self.imports_wanted()?;
@@ -3225,7 +3233,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: matches!(
-                    self.current().arrival,
+                    &self.current().arrival,
                     Arrival::Embedded(embedding) if embedding.was_found_by_marks_inside_another()
                 ),
                 facts_wanted: self.settings.facts == Facts::Gathered
@@ -3266,7 +3274,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .leaving_no_place_beyond_the_reference(no_place_beyond_the_reference)
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
-            .read_as_told_by(self.current().arrival.listing())
+            .read_as_told_by(self.current().arrival.listing().cloned())
             .holding_a_script_within(room_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
@@ -3279,6 +3287,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(type_magic)
+            .trying(self.image.archive_passwords())
             .unpacking_with(unpackers_switched_on)
             .keeping_accounts(accounts)
             .where_the_tables_read_are(tables_read)
@@ -4297,6 +4306,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
             apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
         };
+        if self.feature_switched_off(EngineFeature::ArchiveEncrypted)? {
+            switches.encrypted_members = EncryptedMembers::PassedOver;
+        }
         for (infector, feature) in [
             (
                 InfectorLookedFor::Parite,
@@ -5094,7 +5106,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             OwnBytes::NotMatched => return self.own_bytes_not_matched(kind),
         };
         let matched_as = as_kind.unwrap_or(kind);
-        let sought = match TypesSought::of(recognising_types, self.current().arrival) {
+        let sought = match TypesSought::of(recognising_types, &self.current().arrival) {
             TypesSought::BeyondTheReferenceEndingTheObject => {
                 self.sought_where_types_are_not_searched()?
             }
@@ -5311,8 +5323,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         found_in: ObjectKind,
     ) -> Result<Flow, ScanFailure> {
         let is_another_reading_of_bytes_searched_already = matches!(
-            self.current().arrival,
-            Arrival::Embedded(embedding) if embedding != Embedding::WhatStandsBehindAnEnd
+            &self.current().arrival,
+            Arrival::Embedded(embedding) if *embedding != Embedding::WhatStandsBehindAnEnd
         );
         if is_another_reading_of_bytes_searched_already
             || !self

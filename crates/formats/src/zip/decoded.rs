@@ -1,5 +1,6 @@
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
+use flate2::Crc;
 
 use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
@@ -19,6 +20,7 @@ const OUTPUT_BUFFER_BYTES: u64 = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
+    Stored,
     Deflate,
     Deflate64,
     Bzip2,
@@ -40,18 +42,48 @@ pub struct DecodedMember {
     pub read: u64,
 }
 
+impl DecodedMember {
+    pub const fn whole_length(&self) -> u64 {
+        match (self.extent, &self.decoded) {
+            (
+                Extent::Cut {
+                    dropped_bytes_end_at,
+                },
+                _,
+            ) => dropped_bytes_end_at,
+            (
+                Extent::Whole,
+                Decoded::Failed { length }
+                | Decoded::CutShort { length }
+                | Decoded::Whole { length },
+            ) => *length,
+        }
+    }
+}
+
+pub struct WhereItIsKept<'p> {
+    pub production: &'p mut dyn Production,
+    pub most_written: u64,
+    pub summed_in: Option<&'p mut Crc>,
+}
+
 pub fn decode(
     method: Method,
     compressed: &Object<'_>,
     largest_file: Option<u64>,
-    production: &mut dyn Production,
-    most_written: u64,
+    kept: WhereItIsKept<'_>,
 ) -> Result<DecodedMember, ModuleError> {
-    let whole_buffers_allowed = largest_file.map(|largest| {
-        largest
+    let WhereItIsKept {
+        production,
+        most_written,
+        mut summed_in,
+    } = kept;
+    let whole_buffers_allowed = largest_file.map(|largest| match method {
+        Method::Stored => largest,
+        Method::Deflate | Method::Deflate64 | Method::Bzip2 | Method::Implode { .. } => largest
             .checked_div(OUTPUT_BUFFER_BYTES)
             .unwrap_or(0)
-            .saturating_mul(OUTPUT_BUFFER_BYTES)
+            .saturating_mul(OUTPUT_BUFFER_BYTES),
     });
     let decoded_at_most = whole_buffers_allowed.map_or(u64::MAX, |allowed| {
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
@@ -66,6 +98,13 @@ pub fn decode(
         let fresh = window.filled(produced);
         if fresh.is_empty() {
             break;
+        }
+        if let Some(sum) = &mut summed_in {
+            compressed.work().charge_bytes_within_the_budget(
+                ByteWork::Digested,
+                u64::try_from(fresh.len()).unwrap_or(u64::MAX),
+            )?;
+            sum.update(fresh);
         }
         let kept_now = usize::try_from(kept_as_decoded.saturating_sub(before))
             .unwrap_or(usize::MAX)
@@ -112,6 +151,7 @@ pub struct Stream<'o> {
 }
 
 enum Decoder<'o> {
+    Stored(CompressedBytes<'o>),
     Deflate(Deflate<'o>),
     Deflate64(Box<Deflate64<'o>>),
     Bzip2(Box<Bzip2<'o>>),
@@ -121,6 +161,7 @@ enum Decoder<'o> {
 impl Decoder<'_> {
     fn bytes_taken(&self) -> u64 {
         match self {
+            Self::Stored(input) => input.taken(),
             Self::Deflate(decoder) => decoder.input.taken(),
             Self::Deflate64(decoder) => decoder.bytes_taken(),
             Self::Bzip2(decoder) => decoder.bytes_taken(),
@@ -133,6 +174,7 @@ impl<'o> Stream<'o> {
     pub fn new(method: Method, compressed: Object<'o>, most_produced: u64) -> Self {
         let work = compressed.work();
         let decoder = match method {
+            Method::Stored => Decoder::Stored(CompressedBytes::new(compressed)),
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
             Method::Deflate64 => Decoder::Deflate64(Box::new(Deflate64::new(compressed))),
             Method::Bzip2 => Decoder::Bzip2(Box::new(Bzip2::new(compressed))),
@@ -165,6 +207,7 @@ impl<'o> Stream<'o> {
                 break;
             };
             let filled = match &mut self.decoder {
+                Decoder::Stored(input) => copied(input, rest)?,
                 Decoder::Deflate(decoder) => decoder.fill(rest)?,
                 Decoder::Deflate64(decoder) => decoder.fill(rest)?,
                 Decoder::Bzip2(decoder) => decoder.fill(rest)?,
@@ -193,6 +236,23 @@ impl<'o> Stream<'o> {
             .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
         Ok(written)
     }
+}
+
+fn copied(input: &mut CompressedBytes<'_>, into: &mut [u8]) -> Result<Filled, InputError> {
+    let unused = input.unused()?;
+    let copied = unused.len().min(into.len());
+    if let (Some(into), Some(from)) = (into.get_mut(..copied), unused.get(..copied)) {
+        into.copy_from_slice(from);
+    }
+    input.consume(copied);
+    Ok(Filled {
+        written: copied,
+        decoding: if copied == 0 {
+            Decoding::Ended
+        } else {
+            Decoding::Going
+        },
+    })
 }
 
 struct Deflate<'o> {
@@ -303,7 +363,17 @@ mod tests {
 
         let DecodedMember {
             decoded, extent, ..
-        } = decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
+        } = decode(
+            Method::Deflate,
+            &compressed,
+            None,
+            WhereItIsKept {
+                production: &mut production,
+                most_written: ROOM,
+                summed_in: None,
+            },
+        )
+        .unwrap();
 
         assert!(
             matches!(decoded, Decoded::Whole { length } if length == u64::try_from(DECODED_BYTES).unwrap())

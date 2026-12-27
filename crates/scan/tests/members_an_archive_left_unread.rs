@@ -5,12 +5,13 @@
 #[allow(dead_code)]
 mod test_container;
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use debar_formats::{
     AccountsForItself, FormatModule, Limit, ListedMember, MembersReadInside, ModuleContext,
     ModuleError, ModuleOutput, Object, PartSource, ReadAs, Settled, Stage, ToldByItsListing,
-    UnprovedExtraContent,
+    ToldOfItsContent, UnprovedExtraContent,
 };
 use debar_image::{Image, KindDescription, ObjectKind, OwnBytes, RecognitionRank};
 use debar_scan::{
@@ -25,7 +26,7 @@ use test_container::{
 const MEMBERS: usize = 40;
 const MEMBER_BYTES: usize = 16;
 const EXTRA_FILES: u64 = 1_000;
-const NOTED_FOR_EACH_BYTES: u64 = 48;
+const NOTED_FOR_EACH_BYTES: usize = size_of::<ListedMember>().saturating_add(size_of::<u64>());
 
 struct HoldsNoPart;
 
@@ -79,6 +80,12 @@ impl FormatModule for ListsMembersItDidNotRead {
                     compressed_size: 16,
                     real_size: 16,
                     method: 0,
+                    contents: Rc::from([ToldOfItsContent {
+                        check: None,
+                        real_size: 16,
+                        modified_at: [0; 2],
+                        is_understood: true,
+                    }]),
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
             });
@@ -155,7 +162,7 @@ fn the_members_an_archive_left_unread_wait_within_the_container_reading_memory()
         (MEMBERS, Vec::new())
     );
 
-    let room_for_eight_members = 8 * NOTED_FOR_EACH_BYTES;
+    let room_for_eight_members = u64::try_from(8 * NOTED_FOR_EACH_BYTES).unwrap();
     let (opened, limits) = members_opened(settled, Some(room_for_eight_members), EXTRA_FILES);
 
     assert_eq!(opened, 8, "the members that found room are still scanned");
@@ -180,9 +187,7 @@ fn members_opened_in_a_file_of(parts: usize, part: &[u8], most_files: u64) -> (u
         .end()
         .finish();
     let settled = Settled::EveryListedMemberIsAccountedFor;
-    let room_for_the_members = u64::try_from(MEMBERS)
-        .unwrap()
-        .saturating_mul(NOTED_FOR_EACH_BYTES);
+    let room_for_the_members = u64::try_from(MEMBERS * NOTED_FOR_EACH_BYTES).unwrap();
     members_opened_in(&file, settled, Some(room_for_the_members), most_files)
 }
 

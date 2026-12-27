@@ -123,6 +123,7 @@ use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_
 use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
 use acceptance::xz_files::{Check, compressed_xz_file, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::zip_encryption::{Locked, locked_archive};
 
 const TEXT: &[u8] = b"Quarterly notes\n\nThe team met on Monday to review the plan.\nAction items:\n  - update the schedule\n  - send the report to finance\n  - book the room for Friday\n";
 const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4,delta,120.00\n";
@@ -296,6 +297,18 @@ fn archives() {
             Member::stored("data/records.csv", CSV),
             Member::deflated("src/main.c", C_SOURCE),
             Member::stored("binary.dat", &(0u8..64).collect::<Vec<_>>()),
+        ]),
+    );
+    let password = b"infected";
+    out(
+        "zip",
+        "encrypted_members.zip",
+        &locked_archive(&[
+            Locked::deflated("docs/notes.txt", TEXT, password),
+            Locked::stored("data/records.csv", CSV, password),
+            Locked::deflated("src/main.c", C_SOURCE, password)
+                .whose(|member| member.sizes_follow = true),
+            Locked::deflated("docs/other.txt", TEXT, b"in no list"),
         ]),
     );
     out(

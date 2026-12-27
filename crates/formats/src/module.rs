@@ -172,6 +172,7 @@ pub struct MembersReadInside<'a> {
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
     pub bytes_in_no_member: JudgedBytesInNoMember<'a>,
+    pub passwords_are_listed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +182,7 @@ pub struct JudgedBytesInNoMember<'a> {
     pub not_learned: &'a dyn Fn(),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedMember {
     pub starts_at: u64,
     pub length: u64,
@@ -198,12 +199,21 @@ impl ListedMember {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToldByItsListing {
     pub compressed_size: u64,
     pub real_size: u64,
     pub method: u16,
+    pub contents: Rc<[ToldOfItsContent]>,
     pub read_as: ReadAs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ToldOfItsContent {
+    pub check: Option<u32>,
+    pub real_size: u64,
+    pub modified_at: [u16; 2],
+    pub is_understood: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -19,6 +19,7 @@ use acceptance::{
     workspace_root, write_file,
 };
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
+use samples::zip::PASSWORD_LISTED;
 use samples::{
     FORMATS, Format, Marks, Pair, Planted, WhatFollows, named_in_a_sample_alone, text_starting_with,
 };
@@ -102,6 +103,8 @@ fn scanner(directory: &Path) -> (Image, Scanner) {
         )
         .collect();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    let password = format!("Samples;Engine:81-255;0;{PASSWORD_LISTED}\n");
+    write_file(&databases.join("local.pwdb"), password.as_bytes()).unwrap();
     let compiled = compile(&databases, directory, "marks").unwrap();
     let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,

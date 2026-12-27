@@ -337,9 +337,8 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::OtherImageFuzzyHash
         | EngineFeature::PhishingEngine
         | EngineFeature::ProgramInterpreter
-        | EngineFeature::RegularExpressionSupport => {
-            ThingSwitched::ByDebar(WhenSwitchedOff::ScansLess)
-        }
+        | EngineFeature::RegularExpressionSupport
+        | EngineFeature::ArchiveEncrypted => ThingSwitched::ByDebar(WhenSwitchedOff::ScansLess),
         EngineFeature::DocumentHtmlSkipRaw
         | EngineFeature::PhishingEntityConversion
         | EngineFeature::RegularExpressionOptions
@@ -353,7 +352,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveIso9660
         | EngineFeature::ArchiveXar
         | EngineFeature::ArchiveHfsPlus
-        | EngineFeature::ArchiveEncrypted
         | EngineFeature::ArchiveMbr
         | EngineFeature::ArchiveGpt
         | EngineFeature::ArchiveApm

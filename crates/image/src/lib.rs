@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod anchor_steering;
+mod archive_passwords;
 mod backtracking_program;
 mod builder;
 mod byte_rarity;
@@ -46,6 +47,7 @@ mod url_rules;
 mod what_may_follow;
 mod x86_instruction_records;
 
+pub use archive_passwords::{ArchivePasswords, ArchivePasswordsMalformed, ZipCipher};
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
     DEEPEST_NESTED_ASSERTION, Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM,

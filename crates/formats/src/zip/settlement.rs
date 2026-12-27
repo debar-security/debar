@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -7,6 +8,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     JudgedBytesInNoMember, ListedMember, MembersReadInside, ReadAs, Settled, ToldByItsListing,
+    ToldOfItsContent,
 };
 use crate::object::Object;
 use crate::zip::bytes_in_use::each_stretch_in_no_member;
@@ -17,6 +19,7 @@ use crate::zip::directories::{
     holds_the_magic, last_end_record,
 };
 use crate::zip::every_reading::{EveryReading, ReadAsTold, ReadingsMade};
+use crate::zip::every_statement::{DataOfAMember, EveryStatement, is_understood_with};
 use crate::zip::headers::{
     DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
 };
@@ -24,6 +27,7 @@ use crate::zip::listed_sizes::told_by_a_central_record;
 use crate::zip::marks::{MarksOf, RecordsMarked};
 use crate::zip::passed_over::may_be_passed_over;
 use crate::zip::read_in_pieces::ReadInPieces;
+use crate::zip::told_of_encrypted_data::ToldOfEncryptedData;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
 const ENCRYPTED: u16 = 0x0001;
@@ -53,6 +57,8 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
+    fn passwords_are_listed(&self) -> bool;
+
     fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>>;
 
     fn bytes_in_no_member(&self) -> Option<JudgedBytesInNoMember<'_>>;
@@ -78,6 +84,10 @@ impl MembersRead for MembersReadInside<'_> {
 
     fn is_the_archives_own_module(&self) -> bool {
         false
+    }
+
+    fn passwords_are_listed(&self) -> bool {
+        self.passwords_are_listed
     }
 
     fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>> {
@@ -262,7 +272,7 @@ pub fn settled(
     read: &dyn MembersRead,
     not_read: &mut dyn FnMut(ListedMember),
 ) -> Result<Settled, InputError> {
-    Settling {
+    let mut settling = Settling {
         archive,
         read,
         not_read,
@@ -272,9 +282,17 @@ pub fn settled(
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
         end_records_followed_to: 0,
+        leads_to_no_directory_at: None,
         made: ReadingsMade::none(),
+        encrypted: ToldOfEncryptedData::default(),
+        first_left_untold_at: None,
+    };
+    let settled = settling.settled();
+    settling.encrypted.hand_on(settling.not_read);
+    match (settled?, settling.first_left_untold_at) {
+        (settled @ Settled::Contradicted { .. }, _) | (settled, None) => Ok(settled),
+        (_, Some(at)) => Ok(Settled::SomeReadingIsLeftOut { at }),
     }
-    .settled()
 }
 
 struct Settling<'a, 'o> {
@@ -287,7 +305,10 @@ struct Settling<'a, 'o> {
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
     end_records_followed_to: u64,
+    leads_to_no_directory_at: Option<u64>,
     made: ReadingsMade,
+    encrypted: ToldOfEncryptedData,
+    first_left_untold_at: Option<u64>,
 }
 
 struct CentralRecord {
@@ -307,16 +328,22 @@ enum Followed {
     Contradicted,
 }
 
+struct Unread {
+    header: [u8; 30],
+    data_at: u64,
+    length: u64,
+}
+
 enum Standing {
     AsListed,
-    NotRead { data_at: u64, length: u64 },
+    NotRead(Unread),
     ToldOtherwise,
     NothingLiesThere,
 }
 
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
-        if self.marked.holds_no_record()? {
+        if self.marked.holds_no_record()? && !self.read.passwords_are_listed() {
             return self.settled_by_its_first_header();
         }
         let by_its_own_statements = self.settled_by_its_own_statements()?;
@@ -326,6 +353,8 @@ impl Settling<'_, '_> {
             &mut self.marked,
             &mut self.made,
             self.not_read,
+            &mut self.encrypted,
+            self.leads_to_no_directory_at,
         )?;
         Ok(match (by_its_own_statements, left_out_at) {
             (Settled::Contradicted { at }, _) => Settled::Contradicted { at },
@@ -344,7 +373,10 @@ impl Settling<'_, '_> {
             }
             let statement = Statement::of(self.archive, end_record)?;
             match &statement.leads_to {
-                LeadsTo::NoDirectory => {}
+                LeadsTo::NoDirectory if statement.lists_nothing => {}
+                LeadsTo::NoDirectory => {
+                    self.leads_to_no_directory_at.get_or_insert(at);
+                }
                 LeadsTo::Several => return Ok(Self::contradicted(&statement)),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     match self.followed(directory, *ends_at)? {
@@ -425,8 +457,19 @@ impl Settling<'_, '_> {
         }
     }
 
-    fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, data_at: u64, length: u64) {
+    fn handed_on(
+        &mut self,
+        record: &CentralRecord,
+        starts_at: u64,
+        unread: &Unread,
+    ) -> Result<(), InputError> {
+        let Unread {
+            header,
+            data_at,
+            length,
+        } = *unread;
         if let Some(sizes) = record.sizes {
+            let local = Fields::of(&header);
             let fields = Fields::of(&record.fixed);
             let method = fields.u16_at(10);
             let packed = starts_at.saturating_add(length).saturating_sub(data_at);
@@ -434,20 +477,45 @@ impl Settling<'_, '_> {
                 method,
                 packed,
                 real: sizes.real,
-                flags: fields.u16_at(8),
+                flags: local.u16_at(6),
             };
-            self.made.note(data_at, read);
-            (self.not_read)(ListedMember {
+            let content = ToldOfItsContent {
+                check: Some(fields.u32_at(16)),
+                real_size: sizes.real,
+                modified_at: [fields.u16_at(12), local.u16_at(10)],
+                is_understood: is_understood_with(fields.u16_at(8)),
+            };
+            let data = DataOfAMember {
+                at: data_at,
+                packed: sizes.compressed,
+                real: sizes.real,
+            };
+            let member = ListedMember {
                 starts_at,
                 length,
                 told: ToldByItsListing {
                     compressed_size: sizes.compressed,
                     real_size: sizes.real,
                     method,
+                    contents: Rc::from([content]),
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
-            });
+            };
+            let is_left_unjudged = read.is_encrypted() && member.holds_nothing();
+            if !is_left_unjudged {
+                self.made.note(data_at, read, || {
+                    Ok(EveryStatement::in_its_header_and_its_listing(
+                        &local, data, content,
+                    ))
+                })?;
+            }
+            if !read.is_encrypted() {
+                (self.not_read)(member);
+            } else if !self.encrypted.takes_in(member) {
+                self.first_left_untold_at.get_or_insert(starts_at);
+            }
         }
+        Ok(())
     }
 
     fn followed(&mut self, directory: &Directory, ends_at: u64) -> Result<Followed, InputError> {
@@ -470,11 +538,11 @@ impl Settling<'_, '_> {
             let place = directory.place_of(told_at).unwrap_or(u64::MAX);
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
-                Standing::NotRead { data_at, length } => {
+                Standing::NotRead(unread) => {
                     some_share_bytes |=
                         self.carried.member_holding(place)?.is_some() || handed_on.contains(&place);
-                    self.handed_on(&record, place, data_at, length);
-                    handed_on = data_at..place.saturating_add(length);
+                    self.handed_on(&record, place, &unread)?;
+                    handed_on = unread.data_at..place.saturating_add(unread.length);
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise => return Ok(Followed::Contradicted),
@@ -561,7 +629,9 @@ impl Settling<'_, '_> {
             return Ok(Standing::AsListed);
         }
         let agree = is_whole
-            && headers_agree(&local, record)
+            && record
+                .sizes
+                .is_some_and(|told| headers_agree(&local, &Fields::of(&record.fixed), told))
             && read.is_none_or(|read| read_as_listed(read, &local, record))
             && self.names_agree(record, place, &local)?;
         if !agree {
@@ -575,7 +645,11 @@ impl Settling<'_, '_> {
         {
             return Ok(Standing::ToldOtherwise);
         }
-        Ok(Standing::NotRead { data_at, length })
+        Ok(Standing::NotRead(Unread {
+            header,
+            data_at,
+            length,
+        }))
     }
 
     fn holds_nothing(&self, record: &CentralRecord, data_at: u64) -> Result<bool, InputError> {
@@ -602,7 +676,7 @@ impl Settling<'_, '_> {
         };
         Ok(match self.standing_of(record, found_at)? {
             Standing::AsListed => Some(found_at),
-            Standing::NotRead { .. } | Standing::ToldOtherwise | Standing::NothingLiesThere => None,
+            Standing::NotRead(_) | Standing::ToldOtherwise | Standing::NothingLiesThere => None,
         })
     }
 
@@ -694,11 +768,7 @@ const NOTHING: DeclaredSizes = DeclaredSizes {
     real: 0,
 };
 
-fn headers_agree(local: &Fields<'_>, record: &CentralRecord) -> bool {
-    let central = Fields::of(&record.fixed);
-    let Some(told) = record.sizes else {
-        return false;
-    };
+pub fn headers_agree(local: &Fields<'_>, central: &Fields<'_>, told: DeclaredSizes) -> bool {
     let follow_the_data = local.u16_at(6) & SIZES_IN_A_DATA_DESCRIPTOR != 0;
     let size_agrees = |field: usize, told: u64| match local.u32_at(field) {
         SIZE_IN_A_ZIP64_FIELD => true,

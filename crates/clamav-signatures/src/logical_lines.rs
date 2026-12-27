@@ -263,27 +263,14 @@ fn read_logical_line<'a>(
     if subsignature_fields.len() > MOST_SUBSIGNATURES {
         return Err(MalformedLogicalLine::TooManySubsignatures);
     }
-    let Some(description) = read_description(description_field)? else {
-        return Ok(ReadLogicalLine::NotLoaded);
+    let (target, conditions) = match read_target_description(description_field, None)? {
+        ReadDescription::NotLoaded => return Ok(ReadLogicalLine::NotLoaded),
+        ReadDescription::OutsideFunctionalityLevel => {
+            return Ok(ReadLogicalLine::OutsideFunctionalityLevel);
+        }
+        ReadDescription::TargetNotLoaded => return Ok(ReadLogicalLine::TargetNotLoaded),
+        ReadDescription::Applies { target, conditions } => (target, *conditions),
     };
-    if let Some(engine) = description.engine
-        && !engine.holds(u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(0))
-    {
-        return Ok(ReadLogicalLine::OutsideFunctionalityLevel);
-    }
-    let target = description.target.ok_or(MalformedLogicalLine::NoTarget)?;
-    if target >= TARGET_COUNT {
-        return Ok(ReadLogicalLine::TargetNotLoaded);
-    }
-    if description.conditions.icon_groups.names_any() && target != PORTABLE_EXECUTABLE_TARGET {
-        return Err(MalformedLogicalLine::IconGroupOnTarget { target });
-    }
-    if (description.conditions.entry_point.is_some()
-        || description.conditions.number_of_sections.is_some())
-        && !EXECUTABLE_TARGETS.contains(&target)
-    {
-        return Err(MalformedLogicalLine::ExecutableAttributeOnTarget { target });
-    }
     let name = without_trailer(name_field);
     if name.is_empty() {
         return Err(MalformedLogicalLine::EmptyName);
@@ -310,9 +297,56 @@ fn read_logical_line<'a>(
         name,
         expression: parsed.expression,
         subsignatures,
-        conditions: description.conditions,
+        conditions,
         longest_part,
     }))
+}
+
+pub enum ReadDescription {
+    NotLoaded,
+    OutsideFunctionalityLevel,
+    TargetNotLoaded,
+    Applies {
+        target: u32,
+        conditions: Box<LogicalConditions>,
+    },
+}
+
+pub fn read_target_description(
+    field: &[u8],
+    target_where_none_is_named: Option<u32>,
+) -> Result<ReadDescription, MalformedLogicalLine> {
+    let Some(Description {
+        target,
+        engine,
+        conditions,
+    }) = read_description(field)?
+    else {
+        return Ok(ReadDescription::NotLoaded);
+    };
+    if let Some(engine) = engine
+        && !engine.holds(u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(0))
+    {
+        return Ok(ReadDescription::OutsideFunctionalityLevel);
+    }
+    let target = target
+        .or(target_where_none_is_named)
+        .ok_or(MalformedLogicalLine::NoTarget)?;
+    if target >= TARGET_COUNT {
+        return Ok(ReadDescription::TargetNotLoaded);
+    }
+    if conditions.icon_groups.names_any() && target != PORTABLE_EXECUTABLE_TARGET {
+        return Err(MalformedLogicalLine::IconGroupOnTarget { target });
+    }
+    if (conditions.entry_point.is_some() || conditions.number_of_sections.is_some())
+        && !EXECUTABLE_TARGETS.contains(&target)
+    {
+        return Err(MalformedLogicalLine::ExecutableAttributeOnTarget { target });
+    }
+    Ok(ReadDescription::Applies {
+        target,
+        conditions: Box::new(conditions),
+    })
 }
 
 #[derive(Default)]

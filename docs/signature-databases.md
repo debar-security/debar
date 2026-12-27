@@ -21,6 +21,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
+| `.pwdb` | passwords to try on encrypted ZIP members, below |
 | `.ioc` | OpenIOC documents: the hashes of files in them, below |
 
 One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb`, `.hsb`, `.mdb` or `.msb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
@@ -44,7 +45,6 @@ Databases free of these agreed with that scanner in every comparison made. No si
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
 | `.ioc` | a document that declares an encoding Debar does not know, below |
-| `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
@@ -133,6 +133,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | Switches turned off | What a scan does | What the result says |
 | --- | --- | --- |
 | `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `archive-autoit`, `archive-lha`, `archive-binhex`, `archive-sis`, `archive-arj`, `archive-egg`, `archive-alz`, `archive-dmg`, `archive-installshield` (its packages, setup streams and cabinets; files kept behind a program without a mark are still read, as the scanner the format was written for reads them), `document-pdf`, `document-hwp`, `document-rtf`, `document-swf`, `mail-mbox`, `mail-tnef`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
+| `archive-encrypted` | scans nothing of an encrypted ZIP member, and tries no password on it | names `encrypted-archive-member`: with this cause where the folder holds passwords for ZIP archives, and as `encrypted` where it holds none |
 | `document-html` | matches a page as its own bytes, and makes none of its views; the scanner the format was written for matches nothing of it | names `web-page` |
 | `document-script`, `document-javascript-normalisation` | does not match normalised text, or a page's normalised scripts | names `normalised-text` or `web-page-scripts` |
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
@@ -150,6 +151,29 @@ Four more change how something is matched, not how much: turning off `DOCUMENT` 
 A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT` bit `0x10` does: every signature in the folder is then matched against a page's own bytes too, comments and capitals included. It also has a page that starts late in a long text matched as normalised text. The account names no switch for it, since no line of a `.cfg` file turned one.
 
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
+
+## Passwords for archives
+
+Each line of a `.pwdb` file is `Name;Attributes;Storage;Password`, for example:
+
+```
+Own.Sample;Engine:81-255,Container:CL_TYPE_ZIP;0;infected
+Own.Bytes;Engine:81-255;1;3b00ff
+```
+
+- `Attributes` are written as in a logical signature, and may not be empty. `Container:CL_TYPE_ZIP` is for ZIP archives, no container or `CL_TYPE_ANY` for any archive. Passwords for `CL_TYPE_RAR` load and are never tried, as in the scanner the format was written for. The account counts them in `never_reports`.
+- `Storage` is `0` for a password written as it is and `1` for one in hexadecimal. A `;` ends a password written as it is, so write one that holds a `;`, a line end or a zero byte in hexadecimal.
+- A `#` in the first column starts a comment.
+
+Debar tries them on ZIP members in the traditional ZIP encryption: those for ZIP archives first, those for any archive then, each from the last line read to the first. A member whose contents have the CRC-32 and the length its header, the directory and the bytes behind its data tell of is scanned as any other. One that no password opens so is named `encrypted-archive-member`, and so is one of which the archive says two different things; what was decrypted of it is scanned all the same. Members in AES, and encrypted 7z, RAR and other files, are [not opened](not-scanned/not-yet/password-protected-zip-7z-rar-and-ole2-content.md).
+
+**A listed password does not prove that no other one opens the member.** The traditional ZIP encryption keeps nothing that tells the right password from another, only a CRC-32 of the contents, which is no protection against someone who means to deceive. Debar scans what the listed password gives, and where that is what the archive says the member holds, it names nothing. The member can hold something else under another password, one that is not on your list, and other programs given that password may still write it out, some of them with a warning that the checksum is wrong. With no list every such member is named. So where a file with an encrypted member must never pass as `clean`, list no password.
+
+Every password tried on every member is work, counted by `limits.scan-work` and `limits.extra-content-work`. A list of 10,000 passwords, on one core, takes about 1.6 ms for each encrypted member none of them opens, and about 0.8 s for one stored member of 1 MiB, since about one wrong password in 256 passes the check ahead of the data and then decrypts it. A list of 100,000 takes ten times that, so keep a list to what you expect to meet. In a file made to be slow every password can decrypt the member: 10,000 of them take about 5.5 s for 54 KB. However many records tell of the member, that is spent once. Without a list none of it is spent. A scan that spends its work names that, never `clean`.
+
+**A listed password is a secret, and the image holds what opens your archives.** Debar prints no listed password in a result, a message, a log or the account; an error in a line names its file and number. The image holds no password as you wrote it, but the three keys made from each, and whoever has those decrypts what the password encrypts and can work a short password out of them. `debar-compiler` leaves the image readable by every user of the machine. Where some of them must not have the passwords, keep the image, and the folder with your `.pwdb` files, in a folder only Debar's user can enter, and do not list a password that protects anything else.
+
+A folder that holds nothing but passwords holds no signature, and is refused.
 
 ## Indicators of compromise
 
@@ -214,7 +238,7 @@ When only some of them are gone, the update warns, naming every database the gen
 
 A folder that is empty, or in which nothing detects, is refused, naming the folder and what it holds: every file would otherwise scan clean, and a wrong path or a failed copy would look like a healthy scanner. An image that holds no signature is refused in the same way when a scan opens it.
 
-Nothing detects in a folder of comments, false positives, ignore lists, allowed URLs, file types or switches, of signatures for an unknown target or outside the functionality level, of hashes that a false positive of the same hash cancels, or of signature programs proven to report nothing. A folder whose every signature waits for a setting that is off by default, `matching.potentially-unwanted` or `matching.unsigned-programs`, compiles, and `debar-compiler` names the setting.
+Nothing detects in a folder of comments, passwords, false positives, ignore lists, allowed URLs, file types or switches, of signatures for an unknown target or outside the functionality level, of hashes that a false positive of the same hash cancels, or of signature programs proven to report nothing. A folder whose every signature waits for a setting that is off by default, `matching.potentially-unwanted` or `matching.unsigned-programs`, compiles, and `debar-compiler` names the setting.
 
 Debar does not recognise a logical signature whose conditions can never hold together, or one that waits for a byte comparison that can never match, so a folder of nothing else compiles, and nothing says that it detects nothing.
 

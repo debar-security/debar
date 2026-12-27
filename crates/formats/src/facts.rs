@@ -108,6 +108,7 @@ pub enum LeftByASwitch {
     BootRecord,
     GuidPartitionTable,
     ApplePartitionMap,
+    EncryptedArchiveMember,
 }
 
 impl LeftByASwitch {
@@ -139,6 +140,7 @@ impl LeftByASwitch {
             Self::BootRecord => EngineFeature::ArchiveMbr,
             Self::GuidPartitionTable => EngineFeature::ArchiveGpt,
             Self::ApplePartitionMap => EngineFeature::ArchiveApm,
+            Self::EncryptedArchiveMember => EngineFeature::ArchiveEncrypted,
         }
     }
 }
