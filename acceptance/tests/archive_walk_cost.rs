@@ -24,6 +24,7 @@ const FILE_TYPES: &str = "\
 0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 0:0:303730373031:CPIO NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
@@ -288,6 +289,40 @@ fn walks_of_known_headers() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn zip_marks_whose_extra_fields_run_over_each_other(marks: usize) -> Vec<u8> {
+    const EXTRA_BYTES: usize = 0xff00;
+    let field = |length: usize| [[1, 0], u16::try_from(length).unwrap().to_le_bytes()].concat();
+    let mut header = b"PK\x03\x04\x2d\0\0\0\x08\0\0\0\x21\0\x01\x02\x03\x04".to_vec();
+    header.extend_from_slice(&[0xff; 8]);
+    header.extend_from_slice(&[1, 0]);
+    header.extend_from_slice(&u16::try_from(EXTRA_BYTES).unwrap().to_le_bytes());
+    header.push(b'n');
+    let over_the_next = [&[0x77, 0x77][..], &field(header.len())[2..]].concat();
+    [
+        b"bytes of a program ".to_vec(),
+        [header, field(0).repeat(90), over_the_next]
+            .concat()
+            .repeat(marks),
+        field(0).repeat(EXTRA_BYTES / 4),
+    ]
+    .concat()
+}
+
+fn walks_of_zip_marks() -> Vec<(&'static str, Vec<u8>)> {
+    [
+        ("500 ZIP marks", 500),
+        ("1,000 ZIP marks", 1_000),
+        ("2,000 ZIP marks", 2_000),
+    ]
+    .map(|(named, marks)| {
+        (
+            named,
+            zip_marks_whose_extra_fields_run_over_each_other(marks),
+        )
+    })
+    .into()
+}
+
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
@@ -331,6 +366,7 @@ fn walking_an_archive_never_costs_more_than_twice_what_it_is_charged() {
         .into_iter()
         .chain(walks_of_known_headers())
         .chain(walks_of_cabinets())
+        .chain(walks_of_zip_marks())
     {
         write_file(&input, &archive).unwrap();
         let spent =

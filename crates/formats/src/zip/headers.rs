@@ -4,6 +4,8 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
 use crate::module::{ContainerEntry, IfItFails, ListedMember, ReadAs, ToldByItsListing};
+use crate::object::Object;
+use crate::zip::directories::charge_a_structure;
 use crate::zip::listed_sizes::{sizes_however_its_zip64_field_is_read, told_by_a_central_record};
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
@@ -27,6 +29,7 @@ const FIELDS_THAT_TELL_A_HEADER: usize = 2;
 const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
 const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
 pub const STORED: u16 = 0;
+pub const SHRUNK: u16 = 1;
 pub const DEFLATED: u16 = 8;
 pub const DEFLATED_64: u16 = 9;
 pub const BZIP2: u16 = 12;
@@ -204,19 +207,19 @@ pub enum Rejection {
     CutShort,
 }
 
-pub fn extra_length_at(object: &dyn ObjectBytes, header_at: u64) -> Result<u64, InputError> {
-    let fixed = read_within(object, header_at, LOCAL_HEADER_LENGTH)?;
-    Ok(fixed.map_or(0, |fixed| u64::from(Fields::of(&fixed).u16_at(28))))
-}
-
 pub fn record_told_by_its_zip64_field(
-    object: &dyn ObjectBytes,
+    object: &Object<'_>,
     offset: u64,
+    has_room_to_read: &mut dyn FnMut(u64) -> bool,
 ) -> Result<Option<Record>, InputError> {
+    charge_a_structure(object)?;
     let Some(fixed) = read_within(object, offset, LOCAL_HEADER_LENGTH)? else {
         return Ok(None);
     };
     let fields = Fields::of(&fixed);
+    if !has_room_to_read(u64::from(fields.u16_at(28))) {
+        return Ok(None);
+    }
     let Some(sizes) = sizes_however_its_zip64_field_is_read(object, offset, &fields)? else {
         return Ok(None);
     };

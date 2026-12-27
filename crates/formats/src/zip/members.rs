@@ -20,10 +20,11 @@ use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
 use crate::zip::headers::{
     BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ItsStartHeld, LocalParse, Record,
-    STORED, SizesTold, local_record_at, no_program_reads,
+    STORED, SizesTold, local_record_at, no_program_reads, reads_as_a_local_header,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
+use crate::zip::passed_over::is_passed_over_and_tells_of_no_member;
 
 const IMPLODED: u16 = 6;
 const LARGE_IMPLODE_WINDOW: u16 = 0x0002;
@@ -263,7 +264,9 @@ impl<'o> Members<'o> {
             Some(work) => object.read_again_and_metered_by(work),
             None => object,
         };
-        Ok(no_program_reads(&ItsStartHeld::read_from(&object)?))
+        let start = ItsStartHeld::read_from(&object)?;
+        Ok(!reads_as_a_local_header(&start)
+            && (no_program_reads(&start) || is_passed_over_and_tells_of_no_member(&object, 0)?))
     }
 
     fn is_read_as_it_is_stored(&self, record: &Record) -> bool {

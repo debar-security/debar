@@ -69,6 +69,15 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        let _ = (from, has_room_to_read);
+        Ok(ReadByAProgram::NotToldInOneWay)
+    }
+
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
         None
     }
@@ -146,10 +155,16 @@ pub enum HeaderCheck {
         because: &'static str,
     },
     LeavesOut(LeftOutOfAFind),
-    LeavesOutWhatAProgramReads {
-        read_as: ListedMember,
+    LeavesOutWhatAProgramMayRead {
         else_left_out: Option<LeftOutOfAFind>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadByAProgram {
+    AMember(ListedMember),
+    NothingIsHeld,
+    NotToldInOneWay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

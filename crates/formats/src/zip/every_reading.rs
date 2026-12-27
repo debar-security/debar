@@ -26,7 +26,6 @@ use crate::zip::settlement::{HowRead, MembersRead};
 const STORED: u16 = 0;
 const IMPLODED: u16 = 6;
 const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
-const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
 const RECORDS_WALKED_FOR_EACH_BYTE: u64 = 1;
 const RECORDS_READ_FOR_EACH_BYTE: u64 = 4;
@@ -684,10 +683,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     }
 
     fn charge_for_the_fields_of(&self, told: &EachWayTold) -> Result<(), InputError> {
-        self.archive.work().charge_within_the_budget(
-            told.fields_looked_at
-                .saturating_mul(UNITS_FOR_A_ZIP64_FIELD),
-        )
+        told.charge_for_its_fields(&self.archive.work())
     }
 
     fn each_way_told_at(

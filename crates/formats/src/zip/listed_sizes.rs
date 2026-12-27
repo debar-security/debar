@@ -1,8 +1,10 @@
 use std::ops::Range;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
+use crate::object::Object;
 use crate::zip::headers::{CENTRAL_HEADER_LENGTH, DeclaredSizes, LOCAL_HEADER_LENGTH};
 
 const TOLD_IN_A_ZIP64_FIELD: u32 = 0xffff_ffff;
@@ -13,6 +15,8 @@ const LONGEST_ZIP64_FIELD_LENGTH: u64 = 28;
 const FIELD_HEADER_LENGTH_IN_AN_EXTRA: u16 = 4;
 const SHORTEST_THAT_TELLS_ALL: u16 = 28;
 const LATEST_COMPARED: usize = 8;
+const UNITS_FOR_A_BYTE_OF_FIELDS: u64 = 4;
+const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToldByACentralRecord {
@@ -184,12 +188,16 @@ pub fn each_way_a_local_header_tells(
 }
 
 pub fn sizes_however_its_zip64_field_is_read(
-    object: &dyn ObjectBytes,
+    archive: &Object<'_>,
     header_at: u64,
     header: &Fields<'_>,
 ) -> Result<Option<DeclaredSizes>, InputError> {
+    archive.work().charge_within_the_budget(
+        u64::from(header.u16_at(28)).saturating_mul(UNITS_FOR_A_BYTE_OF_FIELDS),
+    )?;
     let told =
-        each_way_a_local_header_tells(object, header_at, header, SizesLeftUntold::default())?;
+        each_way_a_local_header_tells(archive, header_at, header, SizesLeftUntold::default())?;
+    told.charge_for_its_fields(&archive.work())?;
     Ok(match told.ways.as_slice() {
         [one] if !told.left_untold.either() => Some(DeclaredSizes {
             compressed: one.compressed,
@@ -268,6 +276,13 @@ struct Asked {
 }
 
 impl EachWayTold {
+    pub fn charge_for_its_fields(&self, work: &WorkMeter) -> Result<(), InputError> {
+        work.charge_within_the_budget(
+            self.fields_looked_at
+                .saturating_mul(UNITS_FOR_A_ZIP64_FIELD),
+        )
+    }
+
     fn in_four_bytes(raw: [u64; 3], [real, compressed]: [bool; 2]) -> Self {
         let mut told = Self::default();
         told.note(raw);

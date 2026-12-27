@@ -1,7 +1,7 @@
 use debar_formats::{
     AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
     ModuleError, ModuleOutput, Object, OpenedByAMarkAlone, PARTITIONS_OF_ANY_KIND, PartSource,
-    Stage,
+    ReadByAProgram, Stage,
 };
 use debar_image::{
     ByteSet, Category, EngineFeature, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription,
@@ -147,6 +147,14 @@ impl FormatModule for Forgetting {
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         self.module.header_check(from, entries)
+    }
+
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        self.module.read_by_a_program(from, has_room_to_read)
     }
 
     fn refined_kind(

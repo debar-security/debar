@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
     FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
-    OpenedByAMarkAlone, Settled, Stage, StoreError,
+    OpenedByAMarkAlone, ReadByAProgram, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
 
@@ -79,6 +79,21 @@ impl<'r> FormatModules<'r> {
             }
         }
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    pub(crate) fn read_by_a_program(
+        self,
+        kind: ObjectKind,
+        from: &Object<'_>,
+        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        for module in self.claiming(kind) {
+            let read = module.read_by_a_program(from, has_room_to_read)?;
+            if read != ReadByAProgram::NotToldInOneWay {
+                return Ok(read);
+            }
+        }
+        Ok(ReadByAProgram::NotToldInOneWay)
     }
 
     pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {

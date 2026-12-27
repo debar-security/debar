@@ -9,9 +9,9 @@ use debar_formats::{
     ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
     PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
-    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
-    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    Reached, ReadApart, ReadBecause, ReadByAProgram, ReadFrom, ReadingCharged, Regenerable, RunEnd,
+    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
     TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
     UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
     bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
@@ -4918,12 +4918,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     checked_extent(from, length)
                 }
             }
-            Ok(HeaderCheck::LeavesOutWhatAProgramReads {
-                read_as,
-                else_left_out,
-            }) => {
+            Ok(HeaderCheck::LeavesOutWhatAProgramMayRead { else_left_out }) => {
                 let find = EmbeddedFind { starts_at, ..find };
-                return self.read_as_a_program_reads_it(&find, read_as, else_left_out, passed_over);
+                return self.read_as_a_program_reads_it(&find, from, else_left_out, passed_over);
             }
         };
         if self.is_described_as_an_executable(find.scanned_as)?
@@ -4998,11 +4995,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(HeaderCheck::LeavesOut(left_out)) => {
                 return Ok(self.name_a_find_left_out(&find, left_out));
             }
-            Ok(HeaderCheck::LeavesOutWhatAProgramReads {
-                read_as,
-                else_left_out,
-            }) => {
-                return self.read_as_a_program_reads_it(&find, read_as, else_left_out, passed_over);
+            Ok(HeaderCheck::LeavesOutWhatAProgramMayRead { else_left_out }) => {
+                return self.read_as_a_program_reads_it(&find, from, else_left_out, passed_over);
             }
             Ok(HeaderCheck::Holds { length }) if find.scanned_as == FOUND_AS_ONE_MEMBER => {
                 passed_over.are_read_up_to(end_of_checked_header(starts_at, length));
@@ -5017,12 +5011,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
                 return Ok(self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage));
             }
-            Err(ModuleError::Input(error)) => {
-                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
-                let parent = self.current().id;
-                self.left_out_of_the_queue(limit, parent);
-                return Ok(Flow::Continue);
-            }
+            Err(ModuleError::Input(error)) => return self.left_out_of_extra_content_by(error),
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));
             }
@@ -5044,7 +5033,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn read_as_a_program_reads_it(
         &mut self,
         find: &EmbeddedFind,
-        read_as: ListedMember,
+        from: Object<'o>,
         else_left_out: Option<LeftOutOfAFind>,
         passed_over: &mut BehindHeadersPassedOver,
     ) -> Result<Flow, ScanFailure> {
@@ -5061,14 +5050,39 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if is_read_apart {
             return Ok(Flow::Continue);
         }
+        let else_left_out = else_left_out.unwrap_or(LeftOutOfAFind::ForItsDamage);
+        let from = from.read_again_and_metered_by(self.work_beyond_the_reference());
+        let read = self
+            .modules
+            .read_by_a_program(find.scanned_as, &from, &mut |bytes| {
+                passed_over.have_room_to_read(bytes)
+            });
+        let read_as = match read {
+            Ok(ReadByAProgram::AMember(read_as)) => read_as,
+            Ok(ReadByAProgram::NothingIsHeld) => return Ok(Flow::Continue),
+            Ok(ReadByAProgram::NotToldInOneWay)
+            | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
+                return Ok(self.name_a_find_left_out(find, else_left_out));
+            }
+            Err(ModuleError::Input(error)) => return self.left_out_of_extra_content_by(error),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        };
         if !passed_over.have_room_to_read(read_as.length) {
-            let left_out = else_left_out.unwrap_or(LeftOutOfAFind::ForItsDamage);
-            return Ok(self.name_a_find_left_out(find, left_out));
+            return Ok(self.name_a_find_left_out(find, else_left_out));
         }
         self.listed_member_scanned(ListedMember {
             starts_at: find.starts_at.saturating_add(read_as.starts_at),
             ..read_as
         })
+    }
+
+    fn left_out_of_extra_content_by(&mut self, error: InputError) -> Result<Flow, ScanFailure> {
+        let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+        let parent = self.current().id;
+        self.left_out_of_the_queue(limit, parent);
+        Ok(Flow::Continue)
     }
 
     fn is_opened_where_the_object_starts(
@@ -5416,7 +5430,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | HeaderCheck::Holds { .. }
                 | HeaderCheck::HoldsWhatAProgramMayPassOver { .. }
                 | HeaderCheck::LeavesOut(_)
-                | HeaderCheck::LeavesOutWhatAProgramReads { .. },
+                | HeaderCheck::LeavesOutWhatAProgramMayRead { .. },
             ) => modules.refined_kind(marked, &bytes, &mut each_entry),
         };
         if tested? == Flow::Abort {

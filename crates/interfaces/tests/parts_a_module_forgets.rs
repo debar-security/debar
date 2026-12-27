@@ -126,8 +126,8 @@ use debar_formats::{
     CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
     HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
     ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
-    TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    RAR_ARCHIVES, ReadByAProgram, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage,
+    TAR_ARCHIVES, TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -194,6 +194,14 @@ impl FormatModule for Forgetting {
         entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         self.by.header_check(from, entry)
+    }
+
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        self.by.read_by_a_program(from, has_room_to_read)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {

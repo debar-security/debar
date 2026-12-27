@@ -5,11 +5,9 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::module::{ListedMember, ObjectWindow};
 use crate::object::Object;
-use crate::zip::directories::charge_a_structure;
-use crate::zip::headers::{Record, extra_length_at, record_told_by_its_zip64_field};
+use crate::zip::headers::{Record, record_told_by_its_zip64_field};
 
 const BYTES_READ_FOR_EACH_BYTE: u64 = 4;
-const UNITS_FOR_A_BYTE_OF_FIELDS: u64 = 3;
 const READ_HOWEVER_SHORT_THE_FILE: u64 = 64 * 1024;
 
 pub struct MembersReadApart {
@@ -34,15 +32,9 @@ impl MembersReadApart {
         archive: &Object<'_>,
         header_at: u64,
     ) -> Result<Option<u64>, InputError> {
-        charge_a_structure(archive)?;
-        let extra_length = extra_length_at(archive, header_at)?;
-        if !self.has_room_to_read(archive, extra_length) {
-            return Ok(None);
-        }
-        archive
-            .work()
-            .charge_within_the_budget(extra_length.saturating_mul(UNITS_FOR_A_BYTE_OF_FIELDS))?;
-        let told = record_told_by_its_zip64_field(archive, header_at)?;
+        let told = record_told_by_its_zip64_field(archive, header_at, &mut |bytes| {
+            self.has_room_to_read(archive, bytes)
+        })?;
         Ok(told.and_then(|record| self.takes(archive, record).then(|| record.end())))
     }
 

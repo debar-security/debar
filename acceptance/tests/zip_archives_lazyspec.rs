@@ -17,7 +17,9 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
-use crate::zip_of_any_fields::{AnyMember, TOLD_ELSEWHERE, archive_of, end_of, zip64_ends};
+use crate::zip_of_any_fields::{
+    AnyMember, ENCRYPTED, Laid, NO_MEANING, TOLD_ELSEWHERE, archive_of, end_of, zip64_ends,
+};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
@@ -874,6 +876,7 @@ fn central_directory_length(archive: &[u8]) -> usize {
 }
 
 const CABINET_TYPES: &str = "\
+1:*:377abcaf271c:7Z-SFX:CL_TYPE_ANY:CL_TYPE_7ZSFX
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 0:0:303730373031:CPIO-NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
@@ -1962,6 +1965,35 @@ fn told_by_a_zip64_field(member: AnyMember) -> AnyMember {
     })
 }
 
+const MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ: usize = 12;
+const INNERMOST_DATA_BLOCKS: usize = 2_500;
+
+fn archive_of_members_inside_each_other(first: &AnyMember, members: usize) -> Vec<u8> {
+    let mut nested = vec![told_by_a_zip64_field(AnyMember::stored(
+        "in",
+        &b"nothing to find ".repeat(INNERMOST_DATA_BLOCKS),
+    ))];
+    for _ in 1..members {
+        let inside = nested.last().unwrap().local_record();
+        nested.push(told_by_a_zip64_field(AnyMember::stored("in", &inside)));
+    }
+    let members_of_it = [first, nested.last().unwrap()]
+        .map(AnyMember::local_record)
+        .concat();
+    let listed = nested
+        .iter()
+        .map(|member| member.central_record(members_of_it.len() - member.local_record().len()));
+    let archive = Laid {
+        directory: std::iter::once(first.central_record(0))
+            .chain(listed)
+            .collect::<Vec<_>>()
+            .concat(),
+        members: members_of_it.clone(),
+        entries: u16::try_from(members + 1).unwrap(),
+    };
+    archive.ended(b"")
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_in_native_mode() {
@@ -2053,6 +2085,11 @@ fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_i
             "a field cut short",
             another_size(plain.len())[..12].to_vec(),
         ),
+        ("a field telling of nothing", sizes_in_a_zip64_field(0, 0)),
+        (
+            "a field telling of data that makes nothing",
+            another_size(0),
+        ),
     ] {
         let member = innocent.clone().whose(|member| member.local.extra = field);
         let (verdict, found) = named(&archive_of(&[first.clone(), member]));
@@ -2060,6 +2097,31 @@ fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_i
         assert!(
             found.contains(&"zip64-member-sizes".to_owned()),
             "{REQUIREMENT}: {which}: {found:?}"
+        );
+    }
+
+    let stored_in_two_sizes = AnyMember::stored("stored.txt", &plain);
+    let stored_in_two_sizes = told_by_a_zip64_field(stored_in_two_sizes)
+        .whose(|member| member.local.extra = another_size(plain.len()));
+    assert_ne!(innocent.data.len(), plain.len(), "{REQUIREMENT}");
+    let (verdict, found) = named(&archive_of(&[first.clone(), stored_in_two_sizes]));
+    assert_eq!(
+        (
+            verdict.as_str(),
+            found.contains(&"zip64-member-sizes".to_owned())
+        ),
+        ("incomplete", true),
+        "{REQUIREMENT}: a stored member of two sizes: {found:?}"
+    );
+
+    for (members, wanted) in [
+        (2, "clean"),
+        (MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ, "incomplete"),
+    ] {
+        assert_eq!(
+            named(&archive_of_members_inside_each_other(&first, members)).0,
+            wanted,
+            "{REQUIREMENT}: {members} members, each in the data of the one before"
         );
     }
 
@@ -2077,6 +2139,7 @@ fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_i
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn what_a_program_reads_at_a_zip_mark_inside_another_file_is_scanned_in_native_mode() {
     const REQUIREMENT: &str =
         "What A Program Reads At A ZIP Mark Inside Another File Is Scanned In Native Mode";
@@ -2109,6 +2172,13 @@ fn what_a_program_reads_at_a_zip_mark_inside_another_file_is_scanned_in_native_m
             held(|member| {
                 (member.local.version, member.local.flags) = (1, 0x2000);
                 member.local.name = Vec::new();
+            }),
+        ),
+        (
+            "whole, with neither a version, flags nor a name a header has",
+            held(|member| {
+                (member.local.version, member.local.flags) = (1, NO_MEANING);
+                member.local.name = b"\x01\0".to_vec();
             }),
         ),
     ] {
@@ -2151,12 +2221,155 @@ fn what_a_program_reads_at_a_zip_mark_inside_another_file_is_scanned_in_native_m
     let mut cabinet =
         b"MSCF\0\0\0\0\x40\0\0\0\0\0\0\0\x2c\0\0\0\0\0\0\0\x03\x01\x01\0\x01\0".to_vec();
     cabinet.extend_from_slice(&[0; 40]);
-    assert_eq!(
-        named(&behind_constants(&cabinet)),
+    let another_archive = [&b"7z\xbc\xaf\x27\x1c\0\x04"[..], &[0; 40]].concat();
+    for (which, archive) in [("a cabinet", cabinet), ("another archive", another_archive)] {
+        assert_eq!(
+            named(&behind_constants(&archive)),
+            incomplete("damaged-structure"),
+            "{REQUIREMENT}: {which} in the bytes a mark that is none spans"
+        );
+    }
+
+    let ends_past_the_file = |member: &mut AnyMember| {
+        member.local.flags = NO_MEANING;
+        member.local.compressed += 100_000;
+        member.local.name = b"a\0b".to_vec();
+    };
+    let another_header = AnyMember::stored("other.txt", b"another member").local_record();
+    for (which, before) in [
+        ("alone", Vec::new()),
         (
-            "incomplete".to_owned(),
-            vec!["damaged-structure".to_owned()]
+            "behind a header no program reads",
+            constants_of_a_program(3),
         ),
-        "{REQUIREMENT}: a cabinet in the bytes a mark that is none spans"
+        ("behind a member", another_header.clone()),
+    ] {
+        assert_eq!(
+            named(&[HOST, &before, &held(ends_past_the_file), HOST].concat()).0,
+            "detected",
+            "{REQUIREMENT}: a member some program passes over, {which}"
+        );
+    }
+
+    names_only_what_is_told_at_a_mark(REQUIREMENT, &named, &constants_of_a_program);
+    names_what_is_past_a_bound_at_marks(REQUIREMENT, &named, &behind_constants);
+}
+
+type Told = (String, Vec<String>);
+
+fn incomplete(name: &str) -> Told {
+    ("incomplete".to_owned(), vec![name.to_owned()])
+}
+
+fn names_only_what_is_told_at_a_mark(
+    requirement: &str,
+    named: &dyn Fn(&[u8]) -> Told,
+    constants_of_a_program: &dyn Fn(u16) -> Vec<u8>,
+) {
+    const SHRUNK: u16 = 1;
+    const LZMA: u16 = 14;
+    const PAST_THE_CONSTANTS: usize = 39;
+    let clean = ("clean".to_owned(), Vec::new());
+    let of_a_method = |method: u16, flags: u16, data: &[u8]| {
+        let mut code = constants_of_a_program(method);
+        code[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&(NO_MEANING | flags).to_le_bytes());
+        code[HEADER_TO_ITS_NAME..HEADER_TO_ITS_NAME + 3].copy_from_slice(b"a\0b");
+        code[PAST_THE_CONSTANTS..PAST_THE_CONSTANTS + data.len()].copy_from_slice(data);
+        [HOST, &code, HOST].concat()
+    };
+    let shrunk: Vec<u8> = b"what is shrunk is not read".iter().enumerate().fold(
+        vec![0u8; 30],
+        |mut codes, (at, byte)| {
+            let from = at * 9;
+            let code = u16::from(*byte) << (from % 8);
+            for (byte, part) in codes[from / 8..].iter_mut().zip(code.to_le_bytes()) {
+                *byte |= part;
+            }
+            codes
+        },
+    );
+    let encrypted = of_a_method(STORED, ENCRYPTED, b"");
+    let mut encrypted_past_the_file = encrypted.clone();
+    encrypted_past_the_file[HOST.len() + COMPRESSED_SIZE_AT..][..4]
+        .copy_from_slice(&100_000u32.to_le_bytes());
+    for (which, contents, wanted) in [
+        (
+            "code behind a mark, said to be encrypted",
+            encrypted_past_the_file,
+            clean.clone(),
+        ),
+        (
+            "code behind a mark, said to be shrunk",
+            of_a_method(SHRUNK, 0, &[0xff; 30]),
+            clean,
+        ),
+        (
+            "shrunk data",
+            of_a_method(SHRUNK, 0, &shrunk),
+            incomplete("zip-member-compression-method"),
+        ),
+        (
+            "encrypted data, all of it in the file",
+            encrypted,
+            incomplete("encrypted-archive-member"),
+        ),
+        (
+            "data of another method that is not read",
+            of_a_method(LZMA, 0, b""),
+            incomplete("zip-member-compression-method"),
+        ),
+    ] {
+        assert_eq!(named(&contents), wanted, "{requirement}: {which}");
+    }
+}
+
+fn names_what_is_past_a_bound_at_marks(
+    requirement: &str,
+    named: &dyn Fn(&[u8]) -> Told,
+    behind_constants: &dyn Fn(&[u8]) -> Vec<u8>,
+) {
+    const CABINET_MARKS_COUNTED: usize = 9;
+    let filler = b"nothing to find ".repeat(INNERMOST_DATA_BLOCKS);
+    let headers = |count: usize, sizes_are_told: bool| {
+        let mut data = filler.clone();
+        for _ in 0..count {
+            data = AnyMember::stored("in", &data)
+                .whose(|member| {
+                    (member.local.version, member.local.flags) = (1, NO_MEANING);
+                    member.local.name = b"\x01\0".to_vec();
+                    if !sizes_are_told {
+                        member.local.real = 0;
+                    }
+                })
+                .local_record();
+        }
+        data
+    };
+    for (which, sizes_are_told) in [("told whole", true), ("told in part", false)] {
+        for (count, wanted) in [
+            (2, ("clean".to_owned(), Vec::new())),
+            (
+                MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ,
+                incomplete("damaged-structure"),
+            ),
+        ] {
+            assert_eq!(
+                named(&behind_constants(&headers(count, sizes_are_told))),
+                wanted,
+                "{requirement}: {count} headers over the same data, {which}"
+            );
+        }
+    }
+    let cabinet_marks =
+        |count: usize| named(&behind_constants(&b"MSCF no cabinet. ".repeat(count)));
+    assert_eq!(
+        cabinet_marks(CABINET_MARKS_COUNTED),
+        ("clean".to_owned(), Vec::new()),
+        "{requirement}: as many marks as are counted"
+    );
+    assert_eq!(
+        cabinet_marks(CABINET_MARKS_COUNTED + 1),
+        incomplete("object-found-past-the-recorded-count"),
+        "{requirement}: more marks than are counted"
     );
 }

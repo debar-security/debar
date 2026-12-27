@@ -19,6 +19,7 @@ mod passed_over;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
+mod shrunk;
 mod zip64_records;
 
 use debar_image::ObjectKind;
@@ -30,18 +31,18 @@ use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ListedMember,
-    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage,
+    MembersReadInside, ModuleError, ObjectWindow, PartSource, ReadByAProgram, Settled, Stage,
 };
 use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
 use crate::zip::headers::{
-    ItsStartHeld, LocalParse, Record, Rejection, SizesTold, holds_nothing, local_record_at,
+    ItsStartHeld, LocalParse, Rejection, SizesTold, holds_nothing, local_record_at,
     read_by_a_program_that_checks_few_fields, reads_as_a_local_header,
     record_told_by_its_zip64_field,
 };
 use crate::zip::members::Members;
 use crate::zip::members_left_out::left_out_of_a_find;
-use crate::zip::passed_over::may_be_passed_over;
+use crate::zip::passed_over::is_passed_over_and_tells_of_no_member;
 
 const POSITION_OF_A_CHECKED_HEADER: u64 = 0;
 
@@ -103,29 +104,23 @@ impl FormatModule for ZipArchives {
         from: &Object<'_>,
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
-        let object = from;
-        let from = &ItsStartHeld::read_from(object)?;
+        let from = &ItsStartHeld::read_from(from)?;
         let (entry, found) =
             match local_record_at(from, 0, SizesTold::Nowhere, POSITION_OF_A_CHECKED_HEADER)? {
                 LocalParse::NoHeader | LocalParse::HeaderCutShort => {
-                    return refused(object, from, LeftOutOfAFind::ForItsDamage);
+                    return Ok(refused(from, LeftOutOfAFind::ForItsDamage));
                 }
                 LocalParse::Rejected { entry, because } => (entry, Err(because)),
                 LocalParse::Accepted { entry, record } => (entry, Ok(record)),
             };
         let after_the_entry = entries(entry);
         match found {
-            Err(because) => {
-                if because == Rejection::SizesInZip64Fields
-                    && let Some(record) = record_told_by_its_zip64_field(from, 0)?
-                {
-                    return Ok(told_by_its_zip64_field(
-                        &record,
-                        left_out_of_a_find(because),
-                    ));
-                }
-                refused(object, from, left_out_of_a_find(because))
+            Err(because @ Rejection::SizesInZip64Fields) => {
+                Ok(HeaderCheck::LeavesOutWhatAProgramMayRead {
+                    else_left_out: Some(left_out_of_a_find(because)),
+                })
             }
+            Err(because) => Ok(refused(from, left_out_of_a_find(because))),
             Ok(_) if after_the_entry == AfterTheEntry::Stop => {
                 Ok(HeaderCheck::HoldsNothingOfItsFormat {
                     because: "a header whose entry ended the scan",
@@ -137,7 +132,7 @@ impl FormatModule for ZipArchives {
                 })
             }
             Ok(record) if record.compressed_size == 0 || record.real_size == 0 => {
-                refused(object, from, LeftOutOfAFind::ForItsDamage)
+                Ok(refused(from, LeftOutOfAFind::ForItsDamage))
             }
             Ok(record) if !reads_as_a_local_header(from) => {
                 Ok(HeaderCheck::HoldsWhatAProgramMayPassOver {
@@ -148,6 +143,34 @@ impl FormatModule for ZipArchives {
                 length: record.end(),
             }),
         }
+    }
+
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        let start = &ItsStartHeld::read_from(from)?;
+        if let LocalParse::Rejected {
+            because: Rejection::SizesInZip64Fields,
+            ..
+        } = local_record_at(start, 0, SizesTold::Nowhere, POSITION_OF_A_CHECKED_HEADER)?
+        {
+            let told = record_told_by_its_zip64_field(from, 0, has_room_to_read)?;
+            return Ok(match told.map(|record| record.read_apart()) {
+                Some(Some(member)) => ReadByAProgram::AMember(member),
+                Some(None) => ReadByAProgram::NothingIsHeld,
+                None => ReadByAProgram::NotToldInOneWay,
+            });
+        }
+        let Some(member) = read_by_a_program_that_checks_few_fields(start) else {
+            return Ok(ReadByAProgram::NotToldInOneWay);
+        };
+        Ok(if is_passed_over_and_tells_of_no_member(from, 0)? {
+            ReadByAProgram::NothingIsHeld
+        } else {
+            ReadByAProgram::AMember(member)
+        })
     }
 
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
@@ -176,35 +199,16 @@ impl FormatModule for ZipArchives {
     }
 }
 
-fn refused(
-    object: &Object<'_>,
-    from: &ItsStartHeld<'_>,
-    left_out: LeftOutOfAFind,
-) -> Result<HeaderCheck, ModuleError> {
+fn refused(from: &ItsStartHeld<'_>, left_out: LeftOutOfAFind) -> HeaderCheck {
     if reads_as_a_local_header(from) {
-        return Ok(HeaderCheck::LeavesOut(left_out));
+        return HeaderCheck::LeavesOut(left_out);
     }
-    Ok(match read_by_a_program_that_checks_few_fields(from) {
-        Some(read_as) if !may_be_passed_over(object, 0)? => {
-            HeaderCheck::LeavesOutWhatAProgramReads {
-                read_as,
-                else_left_out: None,
-            }
-        }
-        Some(_) | None => HeaderCheck::HoldsNothingOfItsFormat {
-            because: "a ZIP mark with no local header after it",
-        },
-    })
-}
-
-fn told_by_its_zip64_field(record: &Record, else_left_out: LeftOutOfAFind) -> HeaderCheck {
-    match record.read_apart() {
-        Some(read_as) => HeaderCheck::LeavesOutWhatAProgramReads {
-            read_as,
-            else_left_out: Some(else_left_out),
+    match read_by_a_program_that_checks_few_fields(from) {
+        Some(_) => HeaderCheck::LeavesOutWhatAProgramMayRead {
+            else_left_out: None,
         },
         None => HeaderCheck::HoldsNothingOfItsFormat {
-            because: "a ZIP entry whose ZIP64 field says that it holds nothing",
+            because: "a ZIP mark with no local header after it",
         },
     }
 }
