@@ -1,7 +1,7 @@
 use debar_formats::{
-    AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
-    ModuleError, ModuleOutput, Object, OpenedByAMarkAlone, PARTITIONS_OF_ANY_KIND, PartSource,
-    Stage,
+    AccountsForItself, AfterTheEntry, AroundAMark, ContainerEntry, EndTold, FormatModule,
+    HeaderCheck, ModuleContext, ModuleError, ModuleOutput, Object, OpenedByAMarkAlone,
+    PARTITIONS_OF_ANY_KIND, PartSource, ReadByAProgram, Stage,
 };
 use debar_image::{
     ByteSet, Category, EngineFeature, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription,
@@ -147,6 +147,30 @@ impl FormatModule for Forgetting {
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         self.module.header_check(from, entries)
+    }
+
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        around: &mut dyn AroundAMark,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        self.module.read_by_a_program(from, around)
+    }
+
+    fn end_told_by_a_header(
+        &self,
+        object: &Object<'_>,
+        header_at: u64,
+    ) -> Result<EndTold, ModuleError> {
+        self.module.end_told_by_a_header(object, header_at)
+    }
+
+    fn what_follows_a_member_ends_at(
+        &self,
+        object: &Object<'_>,
+        at: u64,
+    ) -> Result<bool, ModuleError> {
+        self.module.what_follows_a_member_ends_at(object, at)
     }
 
     fn refined_kind(

@@ -13,7 +13,7 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
-use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED};
+use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED, IMPLODED};
 use crate::zip::listed_sizes::{
     EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
     each_way_a_central_record_tells, each_way_a_local_header_tells, is_negative,
@@ -24,9 +24,7 @@ use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
 
 const STORED: u16 = 0;
-const IMPLODED: u16 = 6;
 const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
-const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
 const RECORDS_WALKED_FOR_EACH_BYTE: u64 = 1;
 const RECORDS_READ_FOR_EACH_BYTE: u64 = 4;
@@ -684,10 +682,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     }
 
     fn charge_for_the_fields_of(&self, told: &EachWayTold) -> Result<(), InputError> {
-        self.archive.work().charge_within_the_budget(
-            told.fields_looked_at
-                .saturating_mul(UNITS_FOR_A_ZIP64_FIELD),
-        )
+        told.charge_for_its_fields(&self.archive.work())
     }
 
     fn each_way_told_at(

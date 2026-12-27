@@ -1,8 +1,10 @@
 use std::ops::Range;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
+use crate::object::Object;
 use crate::zip::headers::{CENTRAL_HEADER_LENGTH, DeclaredSizes, LOCAL_HEADER_LENGTH};
 
 const TOLD_IN_A_ZIP64_FIELD: u32 = 0xffff_ffff;
@@ -13,6 +15,8 @@ const LONGEST_ZIP64_FIELD_LENGTH: u64 = 28;
 const FIELD_HEADER_LENGTH_IN_AN_EXTRA: u16 = 4;
 const SHORTEST_THAT_TELLS_ALL: u16 = 28;
 const LATEST_COMPARED: usize = 8;
+const FIELDS_WALKED_FOR_A_UNIT: u16 = 4;
+const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToldByACentralRecord {
@@ -183,6 +187,31 @@ pub fn each_way_a_local_header_tells(
     Ok(told)
 }
 
+pub fn sizes_however_its_zip64_field_is_read(
+    archive: &Object<'_>,
+    header_at: u64,
+    header: &Fields<'_>,
+) -> Result<Option<DeclaredSizes>, InputError> {
+    charge_fields_walked(archive, header.u16_at(28))?;
+    let told =
+        each_way_a_local_header_tells(archive, header_at, header, SizesLeftUntold::default())?;
+    told.charge_for_its_fields(&archive.work())?;
+    Ok(match told.ways.as_slice() {
+        [one] if !told.left_untold.either() => Some(DeclaredSizes {
+            compressed: one.compressed,
+            real: one.real,
+        }),
+        _ => None,
+    })
+}
+
+pub fn charge_fields_walked(archive: &Object<'_>, extra_length: u16) -> Result<(), InputError> {
+    let most_fields = extra_length.div_ceil(FIELD_HEADER_LENGTH_IN_AN_EXTRA);
+    archive
+        .work()
+        .charge_within_the_budget(u64::from(most_fields.div_ceil(FIELDS_WALKED_FOR_A_UNIT)))
+}
+
 pub fn a_local_header_asks(header: &Fields<'_>, left_untold_before: SizesLeftUntold) -> bool {
     let own = [header.u32_at(18), header.u32_at(22)].map(is_told_in_eight_bytes);
     (own.contains(&true) || left_untold_before.either())
@@ -252,6 +281,13 @@ struct Asked {
 }
 
 impl EachWayTold {
+    pub fn charge_for_its_fields(&self, work: &WorkMeter) -> Result<(), InputError> {
+        work.charge_within_the_budget(
+            self.fields_looked_at
+                .saturating_mul(UNITS_FOR_A_ZIP64_FIELD),
+        )
+    }
+
     fn in_four_bytes(raw: [u64; 3], [real, compressed]: [bool; 2]) -> Self {
         let mut told = Self::default();
         told.note(raw);

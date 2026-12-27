@@ -69,6 +69,33 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        around: &mut dyn AroundAMark,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        let _ = (from, around);
+        Ok(ReadByAProgram::NotToldInOneWay)
+    }
+
+    fn end_told_by_a_header(
+        &self,
+        object: &Object<'_>,
+        header_at: u64,
+    ) -> Result<EndTold, ModuleError> {
+        let _ = (object, header_at);
+        Ok(EndTold::Nowhere)
+    }
+
+    fn what_follows_a_member_ends_at(
+        &self,
+        object: &Object<'_>,
+        at: u64,
+    ) -> Result<bool, ModuleError> {
+        let _ = (object, at);
+        Ok(false)
+    }
+
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
         None
     }
@@ -135,10 +162,46 @@ pub enum AfterTheEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderCheck {
     NotNeeded,
-    Holds { length: u64 },
+    Holds {
+        length: u64,
+    },
+    HoldsWhatAProgramMayPassOver {
+        length: u64,
+    },
     HoldsToTheEnd,
-    HoldsNothingOfItsFormat { because: &'static str },
+    HoldsNothingOfItsFormat {
+        because: &'static str,
+    },
     LeavesOut(LeftOutOfAFind),
+    LeavesOutWhatAProgramMayRead {
+        else_left_out: Option<LeftOutOfAFind>,
+    },
+}
+
+pub trait AroundAMark {
+    fn has_room_to_read(&mut self, bytes: u64) -> bool;
+
+    fn stands_right_behind_a_member(&mut self) -> Result<bool, ModuleError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandsWhere {
+    AProgramMayReadIt,
+    NoProgramReachesIt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndTold {
+    Nowhere,
+    At(u64),
+    InMoreThanOneWay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadByAProgram {
+    AMember(ListedMember),
+    NothingIsHeld,
+    NotToldInOneWay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

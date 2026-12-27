@@ -24,6 +24,7 @@ const FILE_TYPES: &str = "\
 0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 0:0:303730373031:CPIO NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
@@ -288,6 +289,100 @@ fn walks_of_known_headers() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn zip_marks_each_with_a_long_extra_field(
+    (header, marks): (&[u8], usize),
+    fields_of_each: usize,
+    field: [u8; 4],
+    ends_with: &[u8],
+) -> Vec<u8> {
+    const EXTRA_BYTES: usize = 0xff00;
+    let extra_length = u16::try_from(EXTRA_BYTES).unwrap().to_le_bytes();
+    let header = [header, &[1, 0], &extra_length, b"n"].concat();
+    let over_the_next = u16::try_from(header.len()).unwrap().to_le_bytes();
+    let its_fields = [
+        field.repeat(fields_of_each),
+        b"uu".to_vec(),
+        over_the_next.to_vec(),
+    ]
+    .concat();
+    [
+        b"bytes of a program ".to_vec(),
+        [header, its_fields].concat().repeat(marks),
+        field.repeat(EXTRA_BYTES / field.len()),
+        ends_with.to_vec(),
+    ]
+    .concat()
+}
+
+fn walks_of_zip_marks() -> Vec<(&'static str, Vec<u8>)> {
+    const TOLD_IN_A_ZIP64_FIELD: &[u8] =
+        b"PK\x03\x04\x2d\0\0\0\x08\0\0\0\x21\0\x01\x02\x03\x04\xff\xff\xff\xff\xff\xff\xff\xff";
+    const ENCRYPTED: &[u8] =
+        b"PK\x03\x04\xff\0\x81\x05\x08\0\0\0\x21\0\x01\x02\x03\x04\xff\xff\xff\x7f\x3c\0\0\0";
+    const ENCRYPTED_AND_NOT_BEGUN_WITH: &[u8] =
+        b"PK\x03\x04\xff\0\x81\x05\x08\0\0\0\x21\0\x01\x02\x03\x04\xff\xff\xff\x7f\x3c\0\0\0\x03\0\0\0a\0b and its data";
+    const OF_ZIP64: [u8; 4] = [1, 0, 0, 0];
+    const OF_ANOTHER_KIND: [u8; 4] = *b"uu\0\0";
+    [
+        (
+            "500 ZIP marks",
+            (TOLD_IN_A_ZIP64_FIELD, 500),
+            90,
+            OF_ZIP64,
+            &b""[..],
+        ),
+        (
+            "1,000 ZIP marks",
+            (TOLD_IN_A_ZIP64_FIELD, 1_000),
+            90,
+            OF_ZIP64,
+            b"",
+        ),
+        (
+            "2,000 ZIP marks",
+            (TOLD_IN_A_ZIP64_FIELD, 2_000),
+            90,
+            OF_ZIP64,
+            b"",
+        ),
+        (
+            "1,000 ZIP marks said to be encrypted",
+            (ENCRYPTED, 1_000),
+            4,
+            OF_ANOTHER_KIND,
+            b"",
+        ),
+        (
+            "2,000 ZIP marks said to be encrypted",
+            (ENCRYPTED, 2_000),
+            4,
+            OF_ANOTHER_KIND,
+            b"",
+        ),
+        (
+            "1,000 ZIP marks before one programs do not begin with",
+            (TOLD_IN_A_ZIP64_FIELD, 1_000),
+            4,
+            OF_ANOTHER_KIND,
+            ENCRYPTED_AND_NOT_BEGUN_WITH,
+        ),
+        (
+            "2,000 ZIP marks before one programs do not begin with",
+            (TOLD_IN_A_ZIP64_FIELD, 2_000),
+            4,
+            OF_ANOTHER_KIND,
+            ENCRYPTED_AND_NOT_BEGUN_WITH,
+        ),
+    ]
+    .map(|(named, headers, fields_of_each, field, ends_with)| {
+        (
+            named,
+            zip_marks_each_with_a_long_extra_field(headers, fields_of_each, field, ends_with),
+        )
+    })
+    .into()
+}
+
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
@@ -331,6 +426,7 @@ fn walking_an_archive_never_costs_more_than_twice_what_it_is_charged() {
         .into_iter()
         .chain(walks_of_known_headers())
         .chain(walks_of_cabinets())
+        .chain(walks_of_zip_marks())
     {
         write_file(&input, &archive).unwrap();
         let spent =

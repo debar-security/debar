@@ -122,12 +122,13 @@ use binhex::BinHexFile;
 use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
-    CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
-    HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
-    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
-    TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, AroundAMark,
+    BINHEX_FILES, CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, EndTold,
+    FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES,
+    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS,
+    Object, PartSource, RAR_ARCHIVES, ReadByAProgram, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES,
+    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
+    XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -194,6 +195,30 @@ impl FormatModule for Forgetting {
         entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         self.by.header_check(from, entry)
+    }
+
+    fn read_by_a_program(
+        &self,
+        from: &Object<'_>,
+        around: &mut dyn AroundAMark,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        self.by.read_by_a_program(from, around)
+    }
+
+    fn end_told_by_a_header(
+        &self,
+        object: &Object<'_>,
+        header_at: u64,
+    ) -> Result<EndTold, ModuleError> {
+        self.by.end_told_by_a_header(object, header_at)
+    }
+
+    fn what_follows_a_member_ends_at(
+        &self,
+        object: &Object<'_>,
+        at: u64,
+    ) -> Result<bool, ModuleError> {
+        self.by.what_follows_a_member_ends_at(object, at)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {

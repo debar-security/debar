@@ -18,7 +18,7 @@ use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
 use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
 use crate::mail::MessagesOpened;
-use crate::module::{ModuleError, ToldByItsListing};
+use crate::module::{ModuleError, StandsWhere, ToldByItsListing};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -77,6 +77,7 @@ pub struct ModuleContext<'s> {
     accounts: Option<Accounts>,
     tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
+    stands_where: StandsWhere,
     hook_points: HookPoints,
     content_switches: ContentSwitches,
 }
@@ -400,6 +401,7 @@ impl<'s> ModuleContext<'s> {
             rooms_for_the_lines: Vec::new(),
             tables_read: TablesRead::default(),
             told_by_its_listing: None,
+            stands_where: StandsWhere::AProgramMayReadIt,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
@@ -433,6 +435,17 @@ impl<'s> ModuleContext<'s> {
     pub const fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
         self.told_by_its_listing = listing;
         self
+    }
+
+    #[must_use]
+    pub const fn standing_where(mut self, stands_where: StandsWhere) -> Self {
+        self.stands_where = stands_where;
+        self
+    }
+
+    #[must_use]
+    pub const fn stands_where(&self) -> StandsWhere {
+        self.stands_where
     }
 
     #[must_use]

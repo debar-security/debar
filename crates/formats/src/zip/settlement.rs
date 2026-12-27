@@ -484,7 +484,7 @@ impl Settling<'_, '_> {
                     if another_program_finds_one {
                         return Ok(Followed::Contradicted);
                     }
-                    if record.sizes == Some(NOTHING) {
+                    if record.sizes == Some(DeclaredSizes::NOTHING) {
                         continue;
                     }
                     match self.read_elsewhere(&record, found_after)? {
@@ -688,11 +688,6 @@ impl Settling<'_, '_> {
         Ok(false)
     }
 }
-
-const NOTHING: DeclaredSizes = DeclaredSizes {
-    compressed: 0,
-    real: 0,
-};
 
 fn headers_agree(local: &Fields<'_>, record: &CentralRecord) -> bool {
     let central = Fields::of(&record.fixed);

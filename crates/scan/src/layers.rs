@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
-    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
+    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, StandsWhere, TablesRead,
+    ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -26,6 +27,7 @@ pub(crate) enum Embedding {
     FragmentOfAMemberAPartScanned,
     InBytesAPartWasScannedFrom,
     MemberToldOfByItsListing(ToldByItsListing),
+    MemberNoProgramReaches,
     ObjectOfItsOwn,
     TheObjectAsAnotherFormat,
     WhatStandsBehindAnEnd,
@@ -37,6 +39,7 @@ impl Embedding {
             Self::FragmentOfAMemberAPartScanned
             | Self::InBytesAPartWasScannedFrom
             | Self::MemberToldOfByItsListing(_)
+            | Self::MemberNoProgramReaches
             | Self::ObjectOfItsOwn => true,
             Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd => false,
         }
@@ -105,6 +108,14 @@ impl Arrival {
         )
     }
 
+    pub(crate) fn stands_where(self) -> StandsWhere {
+        if self == Self::Embedded(Embedding::MemberNoProgramReaches) {
+            StandsWhere::NoProgramReachesIt
+        } else {
+            StandsWhere::AProgramMayReadIt
+        }
+    }
+
     pub(crate) const fn listing(self) -> Option<ToldByItsListing> {
         match self {
             Self::Embedded(Embedding::MemberToldOfByItsListing(told)) => Some(told),
@@ -168,6 +179,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) holds_the_mark_ending_archives: Option<bool>,
     pub(crate) windows_of_parts_waiting: BTreeMap<u64, u64>,
+    pub(crate) headers_passed_over_at: BTreeSet<u64>,
+    pub(crate) headers_no_program_reaches_at: BTreeSet<u64>,
     pub(crate) members_left_out: Vec<(u64, LeftOutOfAFind)>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
@@ -269,6 +282,8 @@ impl<'o> Layer<'o> {
             objects_its_search_found: Vec::new(),
             holds_the_mark_ending_archives: None,
             windows_of_parts_waiting: BTreeMap::new(),
+            headers_passed_over_at: BTreeSet::new(),
+            headers_no_program_reaches_at: BTreeSet::new(),
             members_left_out: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
@@ -325,12 +340,13 @@ impl<'o> Layer<'o> {
         }
     }
 
-    pub(crate) fn objects_its_search_opened_as(&self, kind: ObjectKind) -> Vec<u64> {
+    pub(crate) fn members_its_search_opened_for_good(&self, kind: ObjectKind) -> Vec<u64> {
         let mut opened_at: Vec<u64> = self
             .objects_its_search_found
             .iter()
             .filter(|found| found.scanned_as == kind)
             .map(|found| found.starts_at)
+            .filter(|starts_at| !self.headers_passed_over_at.contains(starts_at))
             .collect();
         opened_at.sort_unstable();
         opened_at
