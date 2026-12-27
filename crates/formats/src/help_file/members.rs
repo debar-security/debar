@@ -271,6 +271,7 @@ impl<'o> Walk<'o> {
                     real_size: place.length,
                     encrypted: false,
                     position,
+                    stated_check: None,
                 }))
             }
             Listed::Entry { .. }

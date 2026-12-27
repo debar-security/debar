@@ -1,6 +1,7 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
 use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
+use super::rich_text_work::RichTextWork;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_STEP_TO_THE_END_OF_BLOCK_CODE: u64 = 60;
@@ -129,6 +130,7 @@ pub enum SetupWork {
     RunsRepeated {
         runs: usize,
     },
+    RichText(RichTextWork),
     EncodedTextRead {
         characters: u64,
     },
@@ -235,6 +237,7 @@ impl SetupWork {
             Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
                 .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
             Self::RunsRepeated { runs } => each(runs, INSTRUCTIONS_FOR_A_REPEATED_RUN),
+            Self::RichText(rich_text) => rich_text.instructions(),
             Self::EncodedTextRead { characters } => {
                 characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
             }
