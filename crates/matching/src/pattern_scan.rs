@@ -4990,6 +4990,9 @@ fn check_matching_counts(
         .transpose()
         .map_err(PatternScanError::Kinds)?
         .flatten();
+    if let Some(description) = &description {
+        description.format_name().map_err(PatternScanError::Kinds)?;
+    }
     let held = groups
         .iter()
         .map(|group| {

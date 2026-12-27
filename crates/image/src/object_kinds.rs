@@ -456,7 +456,6 @@ pub struct ObjectKinds<'m> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KindView<'m> {
-    pub format_name: &'m str,
     pub recognition: RecognitionRank,
     pub own_bytes: OwnBytes,
     pub matched_again_as: Option<ObjectKind>,
@@ -466,6 +465,7 @@ pub struct KindView<'m> {
     groups: &'m [U32],
     retypes: &'m [U16],
     offset_hosts: HostsView<'m>,
+    format_name: &'m [u8],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,7 +475,11 @@ enum HostsView<'m> {
     NotIn(&'m [U16]),
 }
 
-impl KindView<'_> {
+impl<'m> KindView<'m> {
+    pub fn format_name(&self) -> Result<&'m str, KindsMalformed> {
+        std::str::from_utf8(self.format_name).map_err(|_| KindsMalformed::Layout)
+    }
+
     #[must_use]
     pub fn matching_counts(&self) -> MatchingCounts {
         MatchingCounts::from_fields(self.matching_counts.iter().map(|field| field.get()))
@@ -590,7 +594,6 @@ impl<'m> ObjectKinds<'m> {
         let format_name = self
             .names
             .get(span(entry.name_start, entry.name_length)?)
-            .and_then(|name| std::str::from_utf8(name).ok())
             .ok_or(KindsMalformed::Layout)?;
         let groups = self
             .groups
@@ -657,7 +660,6 @@ impl<'m> ObjectKinds<'m> {
             (false, true, None) | (true, true, _) => return Err(KindsMalformed::Layout),
         };
         Ok(Some(KindView {
-            format_name,
             recognition: RecognitionRank {
                 priority: entry.priority.get(),
                 always_replaces: flag(ALWAYS_REPLACES),
@@ -673,6 +675,7 @@ impl<'m> ObjectKinds<'m> {
             groups,
             retypes,
             offset_hosts,
+            format_name,
         }))
     }
 
