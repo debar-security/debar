@@ -3,9 +3,10 @@ use debar_scan::{
     DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
     DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME,
-    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXECUTABLE_IMPORTS,
+    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -129,6 +130,7 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
+    ExecutableImports,
     RtfObjectDataDepth,
     RegularExpressionSteps,
     RegularExpressionChoices,
@@ -428,7 +430,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 87] {
+pub fn settings_table() -> [Setting; 88] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -687,6 +689,22 @@ pub fn settings_table() -> [Setting; 87] {
             bound: Bound::Ceiling {
                 bounds: "the icons measured for one Windows program",
                 sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-work`; processor: the cost is linear in the entries measured, a few milliseconds an entry on a current core; memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; disk: none",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ExecutableImports,
+            scope: Scope::Limits,
+            setting: "executable-imports",
+            kind: Kind::BoundedCountFromOne {
+                unit: "functions",
+                default: DEFAULT_MOST_EXECUTABLE_IMPORTS,
+            },
+            does: "How many functions a Windows program's import table may name and still be hashed, for import table hash signatures; the table of a program that names more is not compared, and `executable-imports` is named among the limits reached and the scan is not complete, with no limit alert. No table is read unless such a signature is loaded.",
+            bound: Bound::Ceiling {
+                bounds: "the functions read from one Windows program's import table",
+                sizing: "processor: a program with ordinary names at the default was hashed in 0.06 s, and one naming a 256-byte function of a 256-byte library as many times in 0.6 s, with MD5, SHA-1 and SHA-256 signatures loaded, all of it counted in `limits.scan-work`; memory: 16KiB whatever the value; the longest table of 59 real programs measured names under 1,000 functions",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

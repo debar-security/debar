@@ -154,6 +154,37 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned. The raw deflate streams of an HWP 5 document are not marked so, and only what follows their compressed data is scanned as it is stored (`specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode").
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
 
+## An Office Document Protected With The Default Password Is Scanned Decrypted
+
+- A document's encrypted package is decrypted where the document's encryption information states AES with 128-bit keys and SHA-1 and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`): the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. What it gives is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
+- That is so also where the document is read for its macros or its workbook listing.
+- What is decrypted is scanned beside the document; it never takes the name `encrypted-document` away ("A Protected Document Is Named Whether Or Not It Is Decrypted").
+
+## A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It
+
+- Information that begins four sector sizes from the document's start is read there, whatever stream holds it, as the reference scanner reads it. Where the default password opens it, every stream of at least the size the header calls short is decrypted, whatever its name, unless the document is read for its macros or its workbook listing; its shorter streams are scanned as they are stored.
+- Information there that the default password does not open changes nothing: the document is scanned as if there were none.
+- What is decrypted this way is scanned; neither it nor information there names the document.
+
+## Every Package The Directory Names Is Tried With The Default Password
+
+- A document's own reading takes as encryption information, and as an encrypted package, what every entry of its directory names whose name begins with `EncryptionInfo` or `EncryptedPackage`, in any letter case: whatever length the entry states for its name, whatever its type, also where it is marked unused, whatever storage holds it, and whether anything links to it or not. Where the header calls other streams short than the format does, both places are read.
+- Every such package is decrypted with every key such information gives, and what each gives is scanned. A package both readings decrypt to the same bytes is decrypted and scanned once, and the key of one salt is derived once in a document.
+- This search only adds what is decrypted to what is scanned. What it finds by a name the two are not known by, or in an entry marked unused, does not name the document `encrypted-document`.
+- The verifier is read where the information states that its header ends, and is tried only with the 16 bytes of salt the format fixes.
+- The information in at most eight places is tried in one document. What more of it would open is scanned as it is stored.
+
+## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
+
+- In a document the default password opens, native mode scans every stream it decrypts, the encrypted package among them, as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to, also where a stream is short by the format's own measure and not by the header's. A detection in either reading counts, and the work of both is charged.
+- Where an encrypted package holds more than the length it states, native mode scans it both cut to that length and with all it decrypts to.
+- Where the last bytes of a stream end the reference scanner's walk, native mode scans that stream and those behind it as extra content.
+
+## A Protected Document Is Named Whether Or Not It Is Decrypted
+
+- A document whose directory names an `EncryptionInfo` or an `EncryptedPackage`, in any letter case, names `encrypted-document`, so with nothing detected it is `incomplete`: under another password, another algorithm or a longer key, and also where the default password opens it and its package was scanned decrypted. An ordinary workbook saved under the default password is therefore `incomplete`, never `clean`.
+- What was decrypted is no measure of what a document holds: its parts can be named and placed in ways another program reads otherwise.
+
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 
 - A VBA project, a macro sheet's listing, a drawing group's pictures, a PowerPoint document's storages, a packaged file and a compressed stream are read from the streams only native mode reaches as from any other, and each is scanned as extra content (`extra-content`), as an object one level below the document.

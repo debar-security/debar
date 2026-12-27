@@ -80,6 +80,15 @@ pub fn executable_section_digest_need(
     )
 }
 
+#[must_use]
+pub fn executable_import_digest_need(image: &Image<'_>, settings: HashSettings<'_>) -> DigestNeed {
+    let mut need = DigestNeed::default();
+    for partition in live_partitions(image, HashPurpose::ExecutableImportDetection, settings) {
+        needed_too(&mut need, partition.key.algorithm);
+    }
+    need
+}
+
 #[inline(never)]
 pub fn whole_object_detections(
     image: &Image<'_>,
@@ -106,6 +115,21 @@ pub fn executable_section_detections(
         image,
         HashPurpose::ExecutableSectionDetection,
         size,
+        digests,
+        settings,
+    )
+}
+
+pub fn executable_import_detections(
+    image: &Image<'_>,
+    text_length: u64,
+    digests: &ObjectDigests,
+    settings: HashSettings<'_>,
+) -> Result<Vec<HashDetection>, ImageError> {
+    detections(
+        image,
+        HashPurpose::ExecutableImportDetection,
+        text_length,
         digests,
         settings,
     )
@@ -154,14 +178,18 @@ fn need_at<'p, 'm: 'p>(
         let needed = partition.table.has_any_size_entries()
             || exact_size.is_some_and(|size| partition.table.has_size(size));
         if needed {
-            match partition.key.algorithm {
-                DigestAlgorithm::Md5 => need.md5 = true,
-                DigestAlgorithm::Sha1 => need.sha1 = true,
-                DigestAlgorithm::Sha256 => need.sha256 = true,
-            }
+            needed_too(&mut need, partition.key.algorithm);
         }
     }
     need
+}
+
+const fn needed_too(need: &mut DigestNeed, algorithm: DigestAlgorithm) {
+    match algorithm {
+        DigestAlgorithm::Md5 => need.md5 = true,
+        DigestAlgorithm::Sha1 => need.sha1 = true,
+        DigestAlgorithm::Sha256 => need.sha256 = true,
+    }
 }
 
 fn digest_for(digests: &ObjectDigests, algorithm: DigestAlgorithm) -> Option<&[u8]> {

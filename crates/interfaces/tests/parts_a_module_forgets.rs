@@ -48,6 +48,9 @@ mod lha_archive;
 #[path = "../../../acceptance/src/lzx_compression.rs"]
 #[allow(dead_code)]
 mod lzx_compression;
+#[path = "../../../acceptance/src/nullsoft_installers.rs"]
+#[allow(dead_code)]
+mod nullsoft_installers;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
@@ -125,9 +128,10 @@ use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, AfterTheEntry, BINHEX_FILES,
     CABINET_ARCHIVES, CPIO_ARCHIVES, ContainerEntry, EGG_ARCHIVES, FormatModule,
     HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, HeaderCheck, INSTALL_SHIELD_PACKAGES, LHA_ARCHIVES,
-    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES, SZDD_FILES, Stage, TAR_ARCHIVES,
-    TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    ModuleContext, ModuleError, ModuleOutput, NULLSOFT_INSTALLERS, OLE2_DOCUMENTS,
+    ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SYMBIAN_PACKAGES,
+    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, WORD_XML_DOCUMENTS, XAR_ARCHIVES,
+    XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -140,6 +144,7 @@ use install_shield::{EncodedFile, encoded_package};
 use install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use lha_archive::{Entry as LhaEntry, lha_archive};
 use lzx_compression::LzxBlocks;
+use nullsoft_installers::{Method as InstallerMethod, installer, solid_installer};
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
@@ -460,6 +465,41 @@ fn a_member_of_a_xar_archive_that_a_module_forgets_is_named_whichever_it_is() {
         .collect();
     let archive = Members::holding(&members).unwrap().archive().unwrap();
     each_part_forgotten_is_named(&XAR_ARCHIVES, &archive, methods.len() + 1);
+}
+
+#[test]
+fn a_file_of_an_nsis_installer_that_a_module_forgets_is_named_whichever_it_is() {
+    let texts: Vec<Vec<u8>> = (0u32..)
+        .zip([900, 70, 6_000, 513, 90_000])
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let files: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+    for method in [
+        InstallerMethod::Deflate,
+        InstallerMethod::Bzip2,
+        InstallerMethod::USUAL_LZMA,
+    ] {
+        for file in [
+            installer(&files, method).unwrap(),
+            solid_installer(&files, method).unwrap(),
+        ] {
+            each_part_forgotten_is_named(&NULLSOFT_INSTALLERS, &file, files.len() + 1);
+        }
+    }
+    let filtered = InstallerMethod::LzmaBehindAFilterByte { is_filtered: true };
+    let read_in_two_ways = [
+        (
+            installer(&files, filtered).unwrap(),
+            files.len().saturating_mul(2),
+        ),
+        (
+            solid_installer(&files, filtered).unwrap(),
+            files.len().saturating_add(1),
+        ),
+    ];
+    for (file, parts) in read_in_two_ways {
+        each_part_forgotten_is_named(&NULLSOFT_INSTALLERS, &file, parts);
+    }
 }
 
 #[test]

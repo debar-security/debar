@@ -654,9 +654,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
             {
                 report.extend(
                     publication
-                        .switched_off
+                        .indicators_not_read
                         .iter()
-                        .map(|switched| format!("debar: {switched}")),
+                        .chain(&publication.switched_off)
+                        .map(|said| format!("debar: {said}")),
                 );
             }
             report.extend(

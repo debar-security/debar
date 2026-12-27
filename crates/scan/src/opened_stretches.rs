@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{Object, ObjectWindow};
 use debar_image::ObjectKind;
@@ -35,6 +35,7 @@ pub(crate) struct OpenedStretches {
     ends_by_start: BTreeMap<u64, u64>,
     first_finds: Vec<FirstFind>,
     named_from: Option<u64>,
+    past_the_count: BTreeSet<ObjectKind>,
 }
 
 impl OpenedStretches {
@@ -78,6 +79,14 @@ impl OpenedStretches {
 
     pub(crate) fn everything_is_named_from(&mut self, offset: u64) {
         self.named_from.get_or_insert(offset);
+    }
+
+    pub(crate) fn one_is_past_the_count(&mut self, kind: ObjectKind) {
+        self.past_the_count.insert(kind);
+    }
+
+    pub(crate) fn kinds_past_the_count(&self) -> BTreeSet<ObjectKind> {
+        self.past_the_count.clone()
     }
 
     pub(crate) fn left_unopened(

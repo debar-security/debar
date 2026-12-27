@@ -185,6 +185,11 @@ fn hostile_messages() -> Vec<Hostile> {
     }
     vec![
         hostile(
+            "attached files whose first line reads as a field",
+            "Content-Type: multipart/mixed; boundary=b\n\n",
+            "--b\nContent-Type: message/rfc822\n\nX-A: 1\n\nx\n",
+        ),
+        hostile(
             "attached messages with a stray line",
             "",
             "Content-Type: message/rfc822\n\nstray\nFrom: a\n",
