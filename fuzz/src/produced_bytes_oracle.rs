@@ -17,6 +17,7 @@ use crate::scan_time_stop::{
     AlertKind, DerivedEnding, DerivedReport, DerivedVerdict, Noted, ScanTimeStop,
     reads_cut_short_by_the_stop, the_report_sightings_leave,
 };
+use crate::settings_for_few_objects::SettingsForFewObjects;
 
 const NONE_HELD: u64 = 0;
 const SCAN_TIME: &str = "ScanTime";
@@ -31,7 +32,7 @@ fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
 static ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN: Mutex<()> = Mutex::new(());
 
 pub fn seen_alike_however_many_produced_bytes_are_held(
-    settings: &ScanSettings<'_>,
+    settings: &SettingsForFewObjects<'_>,
     scanning: impl Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
 ) {
     let _spill_taken = ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN
@@ -47,7 +48,7 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                 ..settings.limits
             },
             spill: SpillOfTheProcess(spill_of_the_process()),
-            ..*settings
+            ..**settings
         };
     let scanned_holding = |most_produced_bytes_held: Option<u64>| {
         let settings = holding(most_produced_bytes_held, settings.limits.longest_scan);
@@ -2778,11 +2779,11 @@ mod a_container_trusted_by_its_signature {
     use debar_image::Image;
     use debar_scan::{FormatModules, ScanSettings, scan_with_modules};
 
-    use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, add_body,
         signed_test_container_image_builder,
     };
+    use crate::{SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held};
 
     const MODULES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
 
@@ -2801,7 +2802,7 @@ mod a_container_trusted_by_its_signature {
             .finish();
 
         seen_alike_however_many_produced_bytes_are_held(
-            &ScanSettings::default(),
+            &SettingsForFewObjects::of(ScanSettings::default()),
             |settings, observer| {
                 scan_with_modules(
                     &image,
@@ -2825,11 +2826,11 @@ mod a_text_too_long_to_finish_within_four_times_the_scan_time {
         scan_with_modules,
     };
 
-    use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
         test_container_image_builder,
     };
+    use crate::{SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held};
 
     const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
     const CONTAINER_BODY: [u8; 15] = [
@@ -2854,7 +2855,7 @@ mod a_text_too_long_to_finish_within_four_times_the_scan_time {
         let mut container = MAGIC.to_vec();
         container.extend_from_slice(&[0; 4]);
         container.extend_from_slice(&CONTAINER_BODY);
-        let settings = ScanSettings {
+        let settings = SettingsForFewObjects::of(ScanSettings {
             matching: Matching::EveryMatch,
             alert_on_limits: true,
             facts: Facts::Gathered,
@@ -2867,7 +2868,7 @@ mod a_text_too_long_to_finish_within_four_times_the_scan_time {
                 ..Limits::default()
             },
             ..ScanSettings::default()
-        };
+        });
 
         seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
             scan_with_modules(
@@ -2891,11 +2892,11 @@ mod a_text_whose_wider_scans_end_on_a_kind_the_image_does_not_describe {
         scan_with_modules,
     };
 
-    use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
         test_container_image_builder,
     };
+    use crate::{SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held};
 
     const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
     const CONTAINER_BODY: [u8; 24] = [
@@ -2921,7 +2922,7 @@ mod a_text_whose_wider_scans_end_on_a_kind_the_image_does_not_describe {
         let mut container = MAGIC.to_vec();
         container.extend_from_slice(&[0; 4]);
         container.extend_from_slice(&CONTAINER_BODY);
-        let settings = ScanSettings {
+        let settings = SettingsForFewObjects::of(ScanSettings {
             matching: Matching::FirstMatch,
             alert_on_limits: true,
             facts: Facts::Gathered,
@@ -2934,7 +2935,7 @@ mod a_text_whose_wider_scans_end_on_a_kind_the_image_does_not_describe {
                 ..Limits::default()
             },
             ..ScanSettings::default()
-        };
+        });
 
         seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
             scan_with_modules(
@@ -3138,11 +3139,11 @@ mod a_bounded_run_stopping_sooner {
     };
 
     use super::NONE_HELD;
-    use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
         test_container_image_builder,
     };
+    use crate::{SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held};
 
     const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
     const A_TEXT_NO_WIDER_SCAN_TIME_FINISHES: [u8; 30] = [
@@ -3193,7 +3194,7 @@ mod a_bounded_run_stopping_sooner {
         let image = builder.finish()?;
         let image = Image::open(&image)?;
         let container = [MAGIC, &[0; 4], container_body].concat();
-        let settings = ScanSettings {
+        let settings = SettingsForFewObjects::of(ScanSettings {
             matching: Matching::EveryMatch,
             alert_on_limits: true,
             limits: Limits {
@@ -3205,7 +3206,7 @@ mod a_bounded_run_stopping_sooner {
                 ..Limits::default()
             },
             ..ScanSettings::default()
-        };
+        });
         let scan = |settings: &ScanSettings<'_>, observer: &mut dyn ObjectObserver| {
             scan_with_modules(
                 &image,

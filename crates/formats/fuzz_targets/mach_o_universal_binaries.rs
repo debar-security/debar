@@ -5,16 +5,18 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
-use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
+use debar_fuzz::{
+    ObjectsWithinTheLimits, SettingsForFewObjects, seen_alike_however_many_produced_bytes_are_held,
+};
 use debar_image::{
     ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Completion, DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules,
-    LARGEST_OBJECT_LEFT_UNSCANNED, Limits, Matching, ObjectObserver, ScanFailure, ScanReport,
-    ScanSettings, ScanTime, scan_with_modules,
+    Completion, DeepestLevel, Facts, FinishedObject, FormatModules, LARGEST_OBJECT_LEFT_UNSCANNED,
+    Limits, Matching, ObjectObserver, ScanFailure, ScanReport, ScanSettings, ScanTime,
+    scan_with_modules,
 };
 
 #[global_allocator]
@@ -209,14 +211,10 @@ fn fuzzed(input: &[u8]) {
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
-        extra_content: ExtraContentLimits {
-            most_files,
-            ..ExtraContentLimits::default()
-        },
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         ..Limits::default()
     };
-    let settings = ScanSettings {
+    let settings = SettingsForFewObjects::of(ScanSettings {
         matching: if flags & 2 == 2 {
             Matching::EveryMatch
         } else {
@@ -226,9 +224,9 @@ fn fuzzed(input: &[u8]) {
         facts: Facts::Gathered,
         limits,
         ..ScanSettings::default()
-    };
+    });
     let image = opened_image();
-    let mut bounds = ObjectsWithinTheLimits::of(&limits);
+    let mut bounds = ObjectsWithinTheLimits::of(&settings.limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,

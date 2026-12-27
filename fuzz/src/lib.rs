@@ -27,6 +27,7 @@ mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
 #[path = "../../acceptance/src/scan_time_stop.rs"]
 mod scan_time_stop;
+mod settings_for_few_objects;
 mod spilled_chunk_length;
 #[path = "../../crates/scan/tests/modules/test_container.rs"]
 pub mod test_container;
@@ -41,4 +42,5 @@ pub use objects_within_the_limits::ObjectsWithinTheLimits;
 pub use ole2_workbook_from_fuzz_input::ole2_workbook_from;
 pub use produced_bytes_oracle::seen_alike_however_many_produced_bytes_are_held;
 pub use rar5_archive_from_fuzz_input::{RAR5_SETTINGS_BYTES, rar5_archive_from};
+pub use settings_for_few_objects::SettingsForFewObjects;
 pub use spilled_chunk_length::spilled_chunk_length;
