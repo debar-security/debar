@@ -4,8 +4,8 @@ use std::ops::{ControlFlow, Range};
 use debar_platform::input::InputError;
 
 use debar_image::{
-    AnchorBytes, AnchorCase, ContextView, MaskedRun, ProgramHeader, ProgramMalformed, ProgramView,
-    StepView, set_in_sequence_contains,
+    AnchorBytes, AnchorCase, ByteBeside, ContextView, MaskedRun, ProgramHeader, ProgramMalformed,
+    ProgramView, Side, StepView, set_in_sequence_contains,
 };
 
 use crate::work_meter::{CandidateWork, WorkMeter};
@@ -27,6 +27,7 @@ pub struct ExaminedBytes {
 pub struct Kept {
     pub parts_chained: u64,
     pub part_ends_weighed: u64,
+    pub ranges_of_part_ends: u64,
     pub places_moved: u64,
     pub waits: u64,
 }
@@ -35,6 +36,7 @@ pub struct Kept {
 struct UnpaidKept {
     parts_chained: Cell<u64>,
     part_ends_weighed: Cell<u64>,
+    ranges_of_part_ends: Cell<u64>,
     places_moved: Cell<u64>,
     waits: Cell<u64>,
 }
@@ -44,6 +46,7 @@ impl UnpaidKept {
         Kept {
             parts_chained: self.parts_chained.take(),
             part_ends_weighed: self.part_ends_weighed.take(),
+            ranges_of_part_ends: self.ranges_of_part_ends.take(),
             places_moved: self.places_moved.take(),
             waits: self.waits.take(),
         }
@@ -107,6 +110,11 @@ impl ExaminedBytes {
     #[inline]
     pub fn part_ends_weighed(&self, ends: usize) {
         add(&self.unpaid_kept.part_ends_weighed, as_count(ends));
+    }
+
+    #[inline]
+    pub fn ranges_of_part_ends(&self, ranges: usize) {
+        add(&self.unpaid_kept.ranges_of_part_ends, as_count(ranges));
     }
 
     #[inline]
@@ -194,6 +202,17 @@ pub struct PositionSet {
 }
 
 impl PositionSet {
+    pub(crate) fn holding_any(position: Option<u64>) -> Self {
+        position.map_or_else(Self::default, Self::holding)
+    }
+
+    pub(crate) const fn holding(position: u64) -> Self {
+        Self {
+            first: Some(position..position.saturating_add(1)),
+            later: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn between(first: u64, last: u64) -> Self {
         let mut set = Self::default();
@@ -242,11 +261,23 @@ impl PositionSet {
         self.ranges().flat_map(Clone::clone)
     }
 
-    fn ranges(&self) -> impl Iterator<Item = &Range<u64>> {
+    fn is_one_position(&self) -> bool {
+        self.later.is_empty()
+            && self
+                .first
+                .as_ref()
+                .is_some_and(|range| range.end.saturating_sub(range.start) == 1)
+    }
+
+    pub(crate) fn contains(&self, position: u64) -> bool {
+        self.ranges().any(|range| range.contains(&position))
+    }
+
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = &Range<u64>> {
         self.first.iter().chain(&self.later)
     }
 
-    fn add(&mut self, range: Range<u64>) {
+    pub(crate) fn add(&mut self, range: Range<u64>) {
         if range.is_empty() {
             return;
         }
@@ -265,7 +296,7 @@ impl PositionSet {
         }
     }
 
-    fn of_unordered(mut ranges: Vec<Range<u64>>) -> Self {
+    pub(crate) fn of_unordered(mut ranges: Vec<Range<u64>>) -> Self {
         ranges.sort_by_key(|range| range.start);
         let mut merged = Self::default();
         for range in ranges {
@@ -320,6 +351,7 @@ impl From<ProgramMalformed> for Unverified {
     }
 }
 
+#[inline]
 pub fn earliest_end(
     program: &ProgramView<'_>,
     bytes: &RetainedBytes<'_>,
@@ -333,6 +365,24 @@ pub fn earliest_end(
         return Err(Unverified::WorkSpent);
     }
     Ok(earliest)
+}
+
+#[inline]
+pub fn every_end(
+    program: &ProgramView<'_>,
+    bytes: &RetainedBytes<'_>,
+    starts: &PositionSet,
+) -> Result<PositionSet, Unverified> {
+    let ends = match program.only_run() {
+        Some(run) if starts.is_one_position() => {
+            PositionSet::holding_any(earliest_run_end(run, bytes, starts)?)
+        }
+        _ => match_ends(program, bytes, starts)?,
+    };
+    if bytes.examined.refused() {
+        return Err(Unverified::WorkSpent);
+    }
+    Ok(ends)
 }
 
 pub enum StartsFound {
@@ -601,6 +651,7 @@ fn each_possible_start(
 
 const BYTES_A_COMPARISON_STARTS_FOR: usize = 5;
 const BYTES_A_STEP_STARTS_FOR: usize = 18;
+const BYTES_AN_ALTERNATIVE_STARTS_FOR: usize = 9;
 const BYTES_PER_WORD: usize = 8;
 const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
@@ -751,8 +802,14 @@ fn apply_step(
         }
         StepView::Choice(alternatives) => {
             let mut next = Vec::new();
+            let more_ranges = positions.ranges().skip(1).count();
             for alternative in alternatives.iter() {
-                if !bytes.examined.verified() {
+                if !bytes.examined.verified()
+                    || more_ranges > 0
+                        && !bytes
+                            .examined
+                            .compared(more_ranges.saturating_mul(BYTES_AN_ALTERNATIVE_STARTS_FOR))
+                {
                     break;
                 }
                 next.extend(run_ends(alternative?, bytes, positions)?.ranges().cloned());
@@ -781,13 +838,47 @@ fn apply_step(
             }
             Ok(next)
         }
+        StepView::ByteBeside(beside) => {
+            let mut held = PositionSet::default();
+            for position in positions.positions() {
+                let Some(stands_beside) = holds_beside(beside, bytes, position) else {
+                    break;
+                };
+                if stands_beside {
+                    held.add_position(position);
+                }
+            }
+            Ok(held)
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Side {
-    Before,
-    After,
+fn holds_beside(beside: ByteBeside, bytes: &RetainedBytes<'_>, position: u64) -> Option<bool> {
+    let nearest = u64::from(beside.nearest);
+    let after_the_farthest = u64::from(beside.farthest).saturating_add(1);
+    let searched = match beside.side {
+        Side::Before => {
+            position.saturating_sub(after_the_farthest)..position.saturating_sub(nearest)
+        }
+        Side::After => {
+            position.saturating_add(nearest)
+                ..position
+                    .saturating_add(after_the_farthest)
+                    .min(bytes.object_length)
+        }
+    };
+    let length = usize::try_from(searched.end.saturating_sub(searched.start)).ok()?;
+    if !bytes
+        .examined
+        .compared(length.saturating_add(BYTES_A_COMPARISON_STARTS_FOR))
+    {
+        return None;
+    }
+    Some(
+        bytes
+            .slice(searched.start, length)
+            .is_some_and(|window| window.iter().any(|byte| beside.byte.accepts(*byte))),
+    )
 }
 
 fn context_holds(

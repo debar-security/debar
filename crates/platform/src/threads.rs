@@ -102,6 +102,20 @@ pub fn start_thread<R: Send + 'static>(
         .map_err(ThreadsError::CannotStart)
 }
 
+pub fn done_on_a_stack_of<R: Send>(
+    bytes: usize,
+    work: impl FnOnce() -> R + Send,
+) -> Result<R, ThreadsError> {
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(bytes)
+            .spawn_scoped(scope, work)
+            .map_err(ThreadsError::CannotStart)?
+            .join()
+            .map_err(|_| ThreadsError::WorkerPanicked)
+    })
+}
+
 #[must_use]
 pub fn cores_available() -> ThreadCount {
     static COUNTED: OnceLock<ThreadCount> = OnceLock::new();
