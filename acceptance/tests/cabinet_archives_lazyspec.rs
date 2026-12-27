@@ -380,7 +380,10 @@ Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
 fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_reads() {
     const REQUIREMENT: &str =
         "A CAB Archive After Other Bytes Is Scanned From Its Header When Every Entry Reads";
-    let (directory, compiled) = databases("cab-after-other-bytes", "");
+    let (directory, compiled) = databases(
+        "cab-after-other-bytes",
+        "Test.Inside:CL_TYPE_MSCAB:*:^a\\.txt$:0:*:0:0:*:\n",
+    );
     let inside = text_holding(b"MEMBERBODY", "a file of a cabinet after a stub", 30);
     let archive = cabinet(&[Folder::of(
         Compression::Mszip,
@@ -394,6 +397,47 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
     let embedded = members(&found);
     assert_eq!(hashes(&embedded), [sha256(&archive)], "{REQUIREMENT}");
     assert_eq!(embedded[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    let files = children_of(&found, embedded[0]);
+    assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
+    assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
+
+    for length_without_room_for_the_header in [1, 35] {
+        let mut left_out = archive.clone();
+        put_u32(
+            &mut left_out,
+            CABINET_LENGTH_AT,
+            length_without_room_for_the_header,
+        );
+        let host = [stub(4096), left_out, stub(3000)].concat();
+
+        let found = objects(&directory, &compiled.image, &host, &[]);
+
+        assert_eq!(
+            members(&found).len(),
+            0,
+            "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
+        );
+    }
+
+    let mut states_no_length = archive;
+    put_u32(&mut states_no_length, CABINET_LENGTH_AT, 0);
+    let to_the_end = [states_no_length, stub(3000)].concat();
+    let host = [stub(4096), to_the_end.clone()].concat();
+
+    let found = objects(&directory, &compiled.image, &host, &[]);
+
+    let embedded = members(&found);
+    assert_eq!(
+        hashes(&embedded),
+        [sha256(&to_the_end)],
+        "{REQUIREMENT}: one that declares a length of 0"
+    );
+    assert_eq!(embedded[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    assert_eq!(
+        distinct(embedded[0]),
+        ["Test.Inside.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
     let files = children_of(&found, embedded[0]);
     assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
     assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
