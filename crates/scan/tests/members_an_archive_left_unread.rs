@@ -148,7 +148,8 @@ fn the_members_an_archive_left_unread_wait_within_the_container_reading_memory()
         (MEMBERS, Vec::new())
     );
 
-    let room_for_eight_members = 8 * 48;
+    let of_one_member = size_of::<ListedMember>().saturating_add(size_of::<u64>());
+    let room_for_eight_members = u64::try_from(of_one_member).unwrap().saturating_mul(8);
     let (opened, limits) = members_opened(settled, Some(room_for_eight_members), EXTRA_FILES);
 
     assert_eq!(opened, 8, "the members that found room are still scanned");

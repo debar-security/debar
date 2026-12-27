@@ -140,13 +140,7 @@ fn compiled_image() -> &'static [u8] {
     })
 }
 
-fn one_coded_member(
-    data: &[u8],
-    method: u16,
-    flags: u16,
-    real_size: u32,
-    version: u16,
-) -> Vec<u8> {
+fn one_coded_member(data: &[u8], method: u16, flags: u16, real_size: u32, version: u16) -> Vec<u8> {
     let compressed = u32::try_from(data.len()).unwrap_or(u32::MAX);
     let name = b"m";
     let mut archive = Vec::new();
