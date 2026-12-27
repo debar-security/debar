@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt::Write as _;
 
-use debar_formats::{ExecutableIcons, executable_icons};
+use debar_formats::{BoundedMemory, ExecutableIcons, executable_icons};
 use debar_matching::{MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
 
@@ -308,10 +308,19 @@ fn printed(icon: &MeasuredIcon) -> Outcome<String> {
 }
 
 fn measured(program: &[u8], most_entries: u64) -> Outcome<ExecutableIcons> {
+    measured_within(program, most_entries, None)
+}
+
+fn measured_within(
+    program: &[u8],
+    most_entries: u64,
+    most_held: Option<u64>,
+) -> Outcome<ExecutableIcons> {
     Ok(executable_icons(
         &program,
         &WorkMeter::unlimited(),
         most_entries,
+        &BoundedMemory::bounded_by(most_held),
     )?)
 }
 
@@ -434,6 +443,125 @@ fn the_first_icon_group_name_is_kept_even_when_its_group_cannot_be_read() -> Out
     Ok(())
 }
 
+fn red_square_with_groups_named(names: &[(u32, u32)]) -> Outcome<Vec<u8>> {
+    let tree = Directory::of(vec![
+        Entry::Directory(
+            ICON_GROUP_TYPE,
+            Directory::of(
+                names
+                    .iter()
+                    .map(|&(name, directory)| Entry::Raw(name, SUBDIRECTORY | directory))
+                    .collect(),
+            ),
+        ),
+        Entry::Directory(
+            ICON_TYPE,
+            Directory::of(vec![
+                Entry::Directory(1, Directory::of(vec![Entry::Data(ENGLISH, red_square())])),
+                Entry::Directory(2, Directory::of(vec![Entry::Data(ENGLISH, group(&[1]))])),
+                Entry::Directory(
+                    3,
+                    Directory::of(vec![Entry::Data(ENGLISH, vec![0, 0, 1, 0])]),
+                ),
+                Entry::Directory(4, Directory::of(vec![Entry::Raw(ENGLISH, SUBDIRECTORY)])),
+            ]),
+        ),
+    ]);
+    program(&tree, 0)
+}
+
+fn languages_of_each_icon(names_of_groups: usize) -> Outcome<[u32; 4]> {
+    let program = red_square_with_groups_named(&vec![(1, 0); names_of_groups])?;
+    let icons_at = 32usize
+        .saturating_add(16)
+        .saturating_add(names_of_groups.saturating_mul(8));
+    let mut directories = [0u32; 4];
+    for (index, directory) in directories.iter_mut().enumerate() {
+        let at = RESOURCES_AT
+            .saturating_add(icons_at)
+            .saturating_add(16 + 4)
+            .saturating_add(index.saturating_mul(8));
+        let offset = program
+            .get(at..at.saturating_add(4))
+            .ok_or("the entry lies in the program")?;
+        *directory = u32::from_le_bytes(offset.try_into()?) & !SUBDIRECTORY;
+    }
+    Ok(directories)
+}
+
+#[test]
+fn a_group_under_another_name_ends_the_walk_also_where_the_first_name_listed_it_already() -> Outcome
+{
+    let [_, holding_a_group, holding_a_damaged_group, holding_no_data] = languages_of_each_icon(3)?;
+    for (second_name, second, measured) in [
+        (2, holding_a_damaged_group, 0),
+        (1, holding_a_damaged_group, 1),
+        (2, holding_no_data, 1),
+    ] {
+        let program = red_square_with_groups_named(&[
+            (1, holding_a_damaged_group),
+            (second_name, second),
+            (1, holding_a_group),
+        ])?;
+        assert_eq!(
+            printed_icons(&program)?,
+            vec![RED_SQUARE_SIGNATURE; measured],
+            "a second name {second_name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_name_whose_languages_cannot_be_read_ends_the_walk() -> Outcome {
+    const PAST_THE_END: u32 = 0x10_0000;
+    let [_, holding_a_group, ..] = languages_of_each_icon(2)?;
+    for (first, measured) in [(PAST_THE_END, 0), (holding_a_group, 1)] {
+        let program = red_square_with_groups_named(&[(1, first), (1, holding_a_group)])?;
+        assert_eq!(
+            printed_icons(&program)?,
+            vec![RED_SQUARE_SIGNATURE; measured]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_group_listed_again_counts_its_entries_again() -> Outcome {
+    let [_, holding_a_group, ..] = languages_of_each_icon(2)?;
+    let program = red_square_with_groups_named(&[(1, holding_a_group), (1, holding_a_group)])?;
+    for (most_entries, limit_reached) in [(1, true), (2, false)] {
+        let measured = measured(&program, most_entries)?;
+        assert_eq!(measured.icons.len(), 1);
+        assert_eq!(measured.icon_entry_limit_reached, limit_reached);
+    }
+    Ok(())
+}
+
+#[test]
+fn icons_past_the_room_to_remember_them_are_told_to_be_left_out() -> Outcome {
+    let program = icons_program(
+        vec![(1, vec![1, 2])],
+        vec![(1, red_square()), (2, black_ring())],
+    )?;
+    let of_the_records = 768 + 576 + 48;
+    let of_an_icon = 512;
+    for (most_held, icons, some_left_out) in [
+        (of_an_icon - 1, 0, true),
+        (of_an_icon, 1, true),
+        (2 * of_an_icon + of_the_records - 1, 1, true),
+        (2 * of_an_icon + 2 * of_the_records, 2, false),
+    ] {
+        let measured = measured_within(&program, DEFAULT_ICON_GROUP_ENTRIES, Some(most_held))?;
+        assert_eq!(measured.icons.len(), icons, "{most_held} bytes");
+        assert_eq!(
+            measured.some_resources_left_out, some_left_out,
+            "{most_held} bytes"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn icons_are_measured_up_to_the_icon_group_entry_limit() -> Outcome {
     let program = icons_program(
@@ -458,17 +586,79 @@ fn running_out_of_work_while_reading_icons_is_reported_and_no_icon_is_kept() -> 
         vec![(1, red_square()), (2, black_ring()), (3, red_square())],
     )?;
     let whole = WorkMeter::unlimited();
-    executable_icons(&program.as_slice(), &whole, DEFAULT_ICON_GROUP_ENTRIES)?;
+    executable_icons(
+        &program.as_slice(),
+        &whole,
+        DEFAULT_ICON_GROUP_ENTRIES,
+        &BoundedMemory::default(),
+    )?;
 
     for allowed in [0, whole.spent() / 2, whole.spent().saturating_sub(1)] {
         let work = WorkMeter::allowing(allowed);
-        let measured = executable_icons(&program.as_slice(), &work, DEFAULT_ICON_GROUP_ENTRIES);
+        let measured = executable_icons(
+            &program.as_slice(),
+            &work,
+            DEFAULT_ICON_GROUP_ENTRIES,
+            &BoundedMemory::default(),
+        );
         assert!(
             matches!(measured, Err(InputError::WorkSpent)),
             "{allowed} of {} units: {measured:?}",
             whole.spent()
         );
         assert!(work.ran_out(), "{allowed} units");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_icon_is_charged_for_its_pixels_its_windows_and_its_colours() -> Outcome {
+    const INSTRUCTIONS_A_UNIT: u64 = 35;
+    let units_for = |side: u32, colours: u32| -> Outcome<u64> {
+        let rows = (0..side)
+            .map(|y| {
+                (0..side)
+                    .flat_map(|x| {
+                        let pixel = y.saturating_mul(side).saturating_add(x);
+                        let [_, _, _, shade] =
+                            pixel.checked_rem(colours).unwrap_or(0).to_be_bytes();
+                        [shade, 0, 0xFF]
+                    })
+                    .collect()
+            })
+            .collect();
+        let bitmap = Bitmap {
+            width: side,
+            height: side,
+            depth: 24,
+            palette: Vec::new(),
+            rows,
+        }
+        .bytes();
+        let program = icons_program(vec![(1, vec![1])], vec![(1, bitmap)])?;
+        let work = WorkMeter::unlimited();
+        let measured = executable_icons(
+            &program.as_slice(),
+            &work,
+            DEFAULT_ICON_GROUP_ENTRIES,
+            &BoundedMemory::default(),
+        )?;
+        assert!(!measured.icons.is_empty(), "{side} pixels a side");
+        Ok(work.spent())
+    };
+    for (side, colours, instructions) in [
+        (16, 1, 700_000),
+        (24, 1, 2_000_000),
+        (32, 1, 4_800_000),
+        (256, 1, 10_000_000),
+        (16, 256, 32_000_000),
+    ] {
+        let units = units_for(side, colours)?;
+        let per_unit: u64 = instructions / units;
+        assert!(
+            (INSTRUCTIONS_A_UNIT / 2..=INSTRUCTIONS_A_UNIT * 2).contains(&per_unit),
+            "{units} units for {colours} colours at {side} pixels a side"
+        );
     }
     Ok(())
 }

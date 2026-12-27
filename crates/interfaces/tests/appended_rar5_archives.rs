@@ -31,6 +31,7 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const RAR5_MARK: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const RAR_MAGIC: &[u8] = b"Rar!\x1a\x07";
+const PDF_MAGIC: &[u8] = b"%PDF-";
 const BODY: &[u8] = b"INNERBODYTEXT";
 const DETECTED: &str = "Test.Inner";
 
@@ -86,8 +87,14 @@ fn image_finding_rar5_archives_in_zips() -> Vec<u8> {
     });
     builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     builder.add_type_magic(MagicTable::Files, 0, RAR_MAGIC, ObjectKind::Rar);
+    builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
     builder.describe_object_kind(ObjectKind::Zip, matched(false));
-    for kind in [ObjectKind::Rar, ObjectKind::Text, ObjectKind::BinaryData] {
+    for kind in [
+        ObjectKind::Rar,
+        ObjectKind::Pdf,
+        ObjectKind::Text,
+        ObjectKind::BinaryData,
+    ] {
         builder.describe_object_kind(kind, matched(true));
     }
     builder.describe_object_kind(
@@ -266,4 +273,30 @@ fn a_member_rar5_archive_never_takes_the_place_an_archive_ending_its_zip_needs()
             "{two_extra_objects:?}"
         );
     }
+}
+
+#[test]
+fn a_rar5_archive_a_part_carries_is_not_opened_again_from_the_bytes_around_the_part() {
+    let mut inside = b"a file inside an archive ".to_vec();
+    inside.extend_from_slice(BODY);
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", &inside)]);
+    let document = [
+        format!("%PDF-1.4\n1 0 obj\n<< /Length {} >>\nstream\n", rar5.len()).as_bytes(),
+        &rar5,
+        b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    ]
+    .concat();
+    let image = image_finding_rar5_archives_in_zips();
+    let image = Image::open(&image).unwrap();
+
+    let archive = scanned(&image, &rar5, UnprovedExtraContent::Scanned, "10");
+    let carried = scanned(&image, &document, UnprovedExtraContent::Scanned, "10");
+
+    assert_ne!(objects_detected_in(&archive), 0, "{archive:?}");
+    let in_the_document_s_own_bytes = 1;
+    assert_eq!(
+        objects_detected_in(&carried),
+        objects_detected_in(&archive) + in_the_document_s_own_bytes,
+        "{carried:?}"
+    );
 }

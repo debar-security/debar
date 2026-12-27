@@ -8,7 +8,8 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, HTML_PAGES, Limit, ModuleContext, ModuleOutput, Object, Part,
-    PartOutcome, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    PartOutcome, PartRole, ProducedBytesHeld, Production, Reached, Room, RoomAsked, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -118,7 +119,10 @@ fn context(
         &BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&CountingOnly)
-    .holding_a_script_within(most_held)
+    .holding_a_script_within(RoomAsked {
+        most: most_held,
+        most_beside_every_decoder: Some(0),
+    })
 }
 
 fn a_script_is_left_out(

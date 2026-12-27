@@ -18,6 +18,14 @@ impl PartEnds {
         }
     }
 
+    pub fn earliest_held(&self) -> Option<u64> {
+        match self {
+            Self::Earliest(earliest) => Some(*earliest),
+            Self::InReach(ends) => ends.earliest_held(),
+            Self::FirstAndLatest(ends) => ends.iter().min(),
+        }
+    }
+
     pub fn starts_after(&self, gap: PartGap, first: u64, last: u64) -> StartsAfter {
         let after_one_end = |end: u64| {
             (

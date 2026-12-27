@@ -18,7 +18,7 @@ use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault}
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
-use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
+use super::{CHUNK_LENGTH, KeptBytes, KeptBytesMeteredBy, KeptBytesSettings, WhenMemoryIsFull};
 
 fn counting(length: usize) -> Vec<u8> {
     (0..length)
@@ -271,6 +271,45 @@ fn a_page_read_back_while_another_meter_is_charged_spends_that_meter_and_not_the
         the_scans.spent() - scans_after_trusts_read,
         UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
     );
+}
+
+#[test]
+fn a_unit_produced_for_another_meter_lies_in_the_one_store_and_is_charged_to_that_meter() {
+    let the_scans = WorkMeter::allowing(u64::MAX);
+    let matched_alone = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(a_spill()),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: None,
+            most_buffer_bytes: None,
+            largest_buffer: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
+        },
+        &ProducedBytesHeld::default(),
+        the_scans.clone(),
+    );
+    let apart = KeptBytesMeteredBy {
+        kept: &kept,
+        work: matched_alone.clone(),
+    };
+    let mut production = apart.produce().unwrap();
+    production.write(&counting(8 * 128 * 1024)).unwrap();
+    let unit = production.finished();
+    let charged_for_it = matched_alone.spent();
+    assert!(charged_for_it > 0);
+    assert_eq!(the_scans.spent(), 0);
+    assert_eq!(kept.most_bytes_kept(), 8 * CHUNK_LENGTH);
+    drop(unit);
+
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(8 * 128 * 1024)).unwrap();
+    production.finished();
+    assert_eq!(matched_alone.spent(), charged_for_it);
+    assert!(the_scans.spent() > 0);
+    assert_eq!(kept.most_bytes_kept(), 8 * CHUNK_LENGTH);
 }
 
 #[test]

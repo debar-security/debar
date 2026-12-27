@@ -25,10 +25,16 @@ use acceptance::produced_bytes::{
 use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
-    Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
-    dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
-    dir_stream_naming_streams_at, dir_stream_naming_streams_in, minimal_vba_project_stream,
+    CacheNumbers, CacheOfModules, Module, NameInACodepage, RunOfReferences, US_ASCII, WINDOWS_1252,
+    compressed, dir_stream, dir_stream_in_codepage, dir_stream_naming_a_module_in,
+    dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, dir_stream_naming_streams_in,
+    minimal_vba_project_stream, vba_project_stream_caching,
 };
+use acceptance::word_6_document::{
+    WordBasicMacro, WordVersion, macro_entry, macro_table, word_document_stream,
+    word_document_with_macros, word_document_without_macros,
+};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     run, scratch_directory, write_file,
@@ -39,6 +45,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2\n";
+const ARCHIVE_TYPE: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
 const MEMBER_BODY: &[u8] = b"MEMBERBODY";
 const INNER_BODY: &[u8] = b"INNERBODYTEXT";
 const BODIES: &str = "\
@@ -3586,8 +3593,38 @@ fn directory_streams_and_modules(directories: &[Vec<u8>], modules: usize) -> Vec
     ole2_document(&[Node::storage("VBA", held)])
 }
 
-fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 7] {
+fn caches_and_modules(caches: &[Vec<u8>], modules: usize) -> Vec<u8> {
+    let held = caches
+        .iter()
+        .map(|cache| Node::stream("_VBA_PROJECT", cache))
+        .chain((0..modules).map(|number| {
+            let source = format!("Attribute VB_Name = \"Module1\"\r\nx = {number}\r\n");
+            Node::stream("Module1", &compressed(source.as_bytes()))
+        }))
+        .collect();
+    ole2_document(&[Node::storage("VBA", held)])
+}
+
+fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 9] {
     [
+        (
+            "performance caches beside as many streams of one name",
+            |streams| {
+                let cache =
+                    vba_project_stream_caching(CacheNumbers::LittleEndian, &[("Module1", 0)]);
+                caches_and_modules(&vec![cache; streams], streams)
+            },
+        ),
+        (
+            "performance caches naming places past the end of as many streams",
+            |streams| {
+                let cache = |number: usize| {
+                    let offset = 100_000 + u32::try_from(number).unwrap();
+                    vba_project_stream_caching(CacheNumbers::LittleEndian, &[("Module1", offset)])
+                };
+                caches_and_modules(&(0..streams).map(cache).collect::<Vec<_>>(), streams)
+            },
+        ),
         ("modules beside as many streams of their name", |streams| {
             let directory = dir_stream_naming_one_stream_at("Module1", &vec![0; streams]);
             directory_streams_and_modules(&[directory], streams)
@@ -3659,12 +3696,277 @@ fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 7] {
     ]
 }
 
+fn entries_named(document: &[u8], layout: Layout, entries: usize, name: &str) -> Vec<usize> {
+    let written: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    (1..entries)
+        .filter(|&index| {
+            let at = directory_entry_offset(layout, index);
+            let length = entry_field(document, layout, index, DIRECTORY_NAME_LENGTH_FIELD) & 0xffff;
+            document[at..].starts_with(&written)
+                && usize::try_from(length).unwrap() == written.len() + 2
+        })
+        .collect()
+}
+
+fn sharing_the_first_stream_named(
+    name: &str,
+    nodes: &[Node],
+    entries: usize,
+    size_of: fn(u32, usize) -> u32,
+) -> Vec<u8> {
+    let (mut document, layout) = ole2_document_with_layout(nodes);
+    let named = entries_named(&document, layout, entries, name);
+    let whole = |field| {
+        named
+            .iter()
+            .map(|index| {
+                (
+                    entry_field(&document, layout, *index, DIRECTORY_SIZE_FIELD),
+                    *index,
+                )
+            })
+            .max()
+            .map(|(_, index)| entry_field(&document, layout, index, field))
+            .unwrap()
+    };
+    let (start, size) = (whole(DIRECTORY_START_FIELD), whole(DIRECTORY_SIZE_FIELD));
+    for (number, index) in named.into_iter().enumerate() {
+        set_entry_field(&mut document, layout, index, DIRECTORY_START_FIELD, start);
+        let shared = size_of(size, number);
+        set_entry_field(&mut document, layout, index, DIRECTORY_SIZE_FIELD, shared);
+    }
+    document
+}
+
+const THE_SAME_SIZE: fn(u32, usize) -> u32 = |size, _| size;
+const A_BYTE_LESS_EACH: fn(u32, usize) -> u32 =
+    |size, number| size - u32::try_from(number).unwrap();
+
+fn word_document_of_macros(macros: usize, bytes_after_them: usize) -> Vec<u8> {
+    let entries: Vec<[u8; 24]> = (0..macros)
+        .map(|at| macro_entry(9, 40, 0x300 + at % 64))
+        .collect();
+    let commands = [&[0xff], macro_table(macros, &entries.concat()).as_slice()].concat();
+    word_document_stream(WordVersion::Six, &commands, &vec![0; bytes_after_them])
+}
+
+fn without_its_macros(mut word_document: Vec<u8>) -> Vec<u8> {
+    const COMMANDS_LENGTH_AT: usize = 0x11c;
+    word_document[COMMANDS_LENGTH_AT..COMMANDS_LENGTH_AT + 4].fill(0);
+    word_document
+}
+
+fn documents_beside_each_other(contents: &[u8], size_of: fn(u32, usize) -> u32) -> Vec<u8> {
+    let streams = contents.len() / 24;
+    let mut nodes = vec![Node::stream("WordDocument", contents)];
+    nodes.extend(std::iter::repeat_n(
+        Node::stream("WordDocument", &[]),
+        streams - 1,
+    ));
+    sharing_the_first_stream_named("WordDocument", &nodes, streams + 1, size_of)
+}
+
+fn in_folders_sharing(shared: &str, folders: usize, held: &[(&str, &[u8])]) -> Vec<u8> {
+    let nodes: Vec<Node> = (0..folders)
+        .map(|number| {
+            let streams = held
+                .iter()
+                .map(|(name, contents)| {
+                    let is_empty = number > 0 && *name == shared;
+                    Node::stream(name, if is_empty { &[] } else { contents })
+                })
+                .collect();
+            Node::storage(&format!("S{number}"), streams)
+        })
+        .collect();
+    let entries = folders * (held.len() + 1) + 1;
+    sharing_the_first_stream_named(shared, &nodes, entries, THE_SAME_SIZE)
+}
+
+struct WithAndWithoutMacros {
+    with: Vec<u8>,
+    without: Vec<u8>,
+}
+
+type WithAndWithoutMacrosOf = fn(usize) -> WithAndWithoutMacros;
+
+fn one_module_named_at(places: usize, module: &[u8]) -> WithAndWithoutMacros {
+    one_module_named_from(0, places, module)
+}
+
+fn one_module_named_from(first: usize, places: usize, module: &[u8]) -> WithAndWithoutMacros {
+    let caches: Vec<Vec<u8>> = (first..first + places)
+        .map(|place| ("One", u32::try_from(place).unwrap()))
+        .collect::<Vec<_>>()
+        .chunks(1000)
+        .map(|modules| vba_project_stream_caching(CacheNumbers::LittleEndian, modules))
+        .collect();
+    let of = |caches: Vec<Vec<u8>>| {
+        let mut nodes: Vec<Node> = caches
+            .iter()
+            .map(|cache| Node::stream("_VBA_PROJECT", cache))
+            .collect();
+        nodes.push(Node::stream("One", module));
+        ole2_document(&[Node::storage("VBA", nodes)])
+    };
+    WithAndWithoutMacros {
+        without: of(caches.iter().map(|cache| vec![0; cache.len()]).collect()),
+        with: of(caches),
+    }
+}
+
+fn macros_over_one_another(macros: usize) -> WithAndWithoutMacros {
+    let bytes = 24 * macros;
+    let place = 0x400 + 4 + bytes;
+    let entries: Vec<[u8; 24]> = (0..macros)
+        .map(|at| macro_entry(9, bytes - at, place + at))
+        .collect();
+    let commands = [&[0xff], macro_table(macros, &entries.concat()).as_slice()].concat();
+    let stream = word_document_stream(WordVersion::Six, &commands, &vec![b'a'; bytes]);
+    WithAndWithoutMacros {
+        without: ole2_document(&[Node::stream(
+            "WordDocument",
+            &without_its_macros(stream.clone()),
+        )]),
+        with: ole2_document(&[Node::stream("WordDocument", &stream)]),
+    }
+}
+
+fn modules_beside_streams_of_one_name(streams: usize) -> WithAndWithoutMacros {
+    let at: Vec<(&str, u32)> = (0..u32::try_from(streams).unwrap())
+        .map(|at| ("One", at))
+        .collect();
+    let caches: Vec<Vec<u8>> = at
+        .chunks(100)
+        .map(|modules| vba_project_stream_caching(CacheNumbers::LittleEndian, modules))
+        .collect();
+    let of = |contents: &dyn Fn(&[u8]) -> Vec<u8>| {
+        let mut nodes: Vec<Node> = caches
+            .iter()
+            .map(|cache| Node::stream("_VBA_PROJECT", &contents(cache)))
+            .collect();
+        nodes.extend(vec![Node::stream("One", &[1; 64]); streams]);
+        ole2_document(&[Node::storage("VBA", nodes)])
+    };
+    WithAndWithoutMacros {
+        without: of(&|cache| vec![0; cache.len()]),
+        with: of(&<[u8]>::to_vec),
+    }
+}
+
+fn folders_sharing_a_cache_of_many_modules(folders: usize) -> WithAndWithoutMacros {
+    let names: Vec<String> = (0..folders / 2).map(|at| format!("Gone{at}")).collect();
+    let modules: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &modules);
+    let of_no_module = [&[0], &cache[1..]].concat();
+    projects_in_folders("_VBA_PROJECT", folders, [&cache, &of_no_module], &[])
+}
+
+fn documents_whose_macros_are_shared() -> [(&'static str, WithAndWithoutMacrosOf); 12] {
+    [
+        ("macros that lie over one another", macros_over_one_another),
+        ("many places in a module of plain bytes", |places| {
+            let chunk = [&[1, 0xff, 0xbf], [b'a'; 4096].as_slice()].concat();
+            one_module_named_at(places, &chunk.repeat(places / 100))
+        }),
+        ("many places in a module of copies", |places| {
+            let run = compressed(&vec![b'a'; 4096]);
+            one_module_named_at(places, &run.repeat(40 * places / run.len()))
+        }),
+        (
+            "many places in a module that never decompresses",
+            |places| one_module_named_at(places, &vec![1; 40 * places]),
+        ),
+        ("many places at the end of a module", |places| {
+            one_module_named_from(399 * places, places, &vec![0; 400 * places])
+        }),
+        (
+            "modules each beside every stream of one name",
+            modules_beside_streams_of_one_name,
+        ),
+        (
+            "projects in folders sharing one cache of many modules",
+            folders_sharing_a_cache_of_many_modules,
+        ),
+        ("Word documents sharing one stream of macros", |streams| {
+            let stream = word_document_of_macros(streams, 0);
+            WithAndWithoutMacros {
+                with: documents_beside_each_other(&stream, THE_SAME_SIZE),
+                without: documents_beside_each_other(&without_its_macros(stream), THE_SAME_SIZE),
+            }
+        }),
+        (
+            "Word documents sharing one stream of macros, each saying it is a byte shorter",
+            |streams| {
+                let stream = word_document_of_macros(streams, 2 * streams);
+                let shorter = A_BYTE_LESS_EACH;
+                WithAndWithoutMacros {
+                    with: documents_beside_each_other(&stream, shorter),
+                    without: documents_beside_each_other(&without_its_macros(stream), shorter),
+                }
+            },
+        ),
+        (
+            "folders of Word documents sharing one stream of macros",
+            |folders| {
+                let stream = word_document_of_macros(folders, 0);
+                let of = |contents: &[u8]| {
+                    in_folders_sharing("WordDocument", folders, &[("WordDocument", contents)])
+                };
+                WithAndWithoutMacros {
+                    with: of(&stream),
+                    without: of(&without_its_macros(stream.clone())),
+                }
+            },
+        ),
+        ("projects in folders sharing one module", |folders| {
+            let source: Vec<u8> = (0..40 * folders)
+                .map(|at| b'a' + u8::try_from((at * at + at / 7) % 26).unwrap())
+                .collect();
+            let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("Module1", 0)]);
+            let mut of_no_module = vba_project_stream_caching(CacheNumbers::LittleEndian, &[]);
+            of_no_module.resize(cache.len(), 0);
+            projects_in_folders(
+                "Module1",
+                folders,
+                [&cache, &of_no_module],
+                &compressed(&source),
+            )
+        }),
+        ("projects in folders sharing one cache", |folders| {
+            let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[]);
+            let reference = &cache[34..36 + usize::from(cache[34])];
+            let long = [&cache[..34], &reference.repeat(folders)].concat();
+            let of_no_module = [&[0], &long[1..]].concat();
+            projects_in_folders("_VBA_PROJECT", folders, [&long, &of_no_module], &[])
+        }),
+    ]
+}
+
+fn projects_in_folders(
+    shared: &str,
+    folders: usize,
+    [cache, cache_of_no_module]: [&[u8]; 2],
+    module: &[u8],
+) -> WithAndWithoutMacros {
+    let of = |cache: &[u8]| {
+        let held = [("_VBA_PROJECT", cache), ("Module1", module)];
+        in_folders_sharing(shared, folders, &held)
+    };
+    WithAndWithoutMacros {
+        with: of(cache),
+        without: of(cache_of_no_module),
+    }
+}
+
 #[test]
 fn work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says() {
     const REQUIREMENT: &str =
         "Work On An OLE2 Directory Grows With The File, Whatever The Directory Says";
     const FEWER: usize = 400;
     const MOST_GROWTH_WHEN_DOUBLED: f64 = 2.5;
+    const MACROS: usize = 1000;
+    const MOST_GROWTH_OF_THE_WORK_ON_MACROS: f64 = 2.2;
     let (directory, compiled) = databases("ole2-hostile-directory");
     for (case, document) in documents_whose_streams_multiply_work() {
         let work = |streams| work_on(&directory, &compiled.image, &document(streams));
@@ -3672,6 +3974,20 @@ fn work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says() {
         assert!(
             growth <= MOST_GROWTH_WHEN_DOUBLED,
             "{REQUIREMENT}: {case}: twice the file took {growth} times the work"
+        );
+    }
+    for (case, documents) in documents_whose_macros_are_shared() {
+        let work = |streams| {
+            let WithAndWithoutMacros { with, without } = documents(streams);
+            let a = work_on(&directory, &compiled.image, &with);
+            let b = work_on(&directory, &compiled.image, &without);
+            println!("{case} {streams} {a} {b}");
+            a - b
+        };
+        let growth = work(2 * MACROS) / work(MACROS);
+        assert!(
+            growth <= MOST_GROWTH_OF_THE_WORK_ON_MACROS,
+            "{REQUIREMENT}: {case}: twice the file took {growth} times the work on its macros"
         );
     }
     for (case, damage) in directories_that_multiply_work() {
@@ -4739,6 +5055,1392 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
     );
 }
 
+const MACRO_PATTERNS: &str = "\
+Test.AnyKind:0:*:5368656c6c202022434d442e455845
+Test.InDocuments:2:*:5368656c6c202022434d442e455845
+Test.Second:2:*:5365636f6e64204d6f64756c65
+Test.InScripts:7:*:5368656c6c202022434d442e455845
+";
+const LOGICAL_MACRO_PATTERNS: &str =
+    "Test.Logical;Engine:81-255,Target:2;0&1;5368656c6c202022434d44;456e6420537562\n";
+const FIRST_AS_WRITTEN: &[u8] =
+    b"Attribute VB_Name = \"One\"\r\nSub AutoOpen()\r\n    Shell  \"CMD.EXE\"\r\nEnd Sub\r\n";
+const SECOND_AS_WRITTEN: &[u8] =
+    b"Attribute VB_Name = \"Two\"\r\n' Second Module\r\nSub Other()\r\nEnd Sub\r\n";
+const FOUND_IN_THE_FIRST: [&str; 3] = [
+    "Test.AnyKind.UNOFFICIAL",
+    "Test.InDocuments.UNOFFICIAL",
+    "Test.Logical.UNOFFICIAL",
+];
+const FOUND_IN_THE_SECOND: &str = "Test.Second.UNOFFICIAL";
+
+struct MacroScans {
+    directory: acceptance::ScratchDirectory,
+    compiled: CompiledImage,
+}
+
+impl MacroScans {
+    fn of(test: &str) -> Self {
+        Self::with_hashes(test, &md5_line(b"in no document", "Test.Absent"))
+    }
+
+    fn with_hashes(test: &str, hashes: &str) -> Self {
+        let (directory, compiled) = databases_with(
+            test,
+            &[
+                ("macros.ndb", MACRO_PATTERNS),
+                ("macros.ldb", LOGICAL_MACRO_PATTERNS),
+                ("macros.hdb", hashes),
+                ("archives.ftm", ARCHIVE_TYPE),
+            ],
+        );
+        Self {
+            directory,
+            compiled,
+        }
+    }
+
+    fn detected(&self, document: &[u8]) -> Vec<String> {
+        let mut names =
+            detections(&objects(&self.directory, &self.compiled.image, document, &[])[0]);
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn verdict_and_limits(&self, document: &[u8], settings: &[&str]) -> (String, Vec<String>) {
+        let input = self.directory.join("scanned");
+        write_file(&input, document).unwrap();
+        let record = native_scan(&self.compiled.image, &input, settings);
+        let mut limits: Vec<String> = limits_named(&record["findings"])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        limits.dedup();
+        (record["verdict"].as_str().unwrap().to_owned(), limits)
+    }
+}
+
+fn whole() -> (String, Vec<String>) {
+    ("clean".to_owned(), Vec::new())
+}
+
+fn incomplete_for(limit: &str) -> (String, Vec<String>) {
+    ("incomplete".to_owned(), vec![limit.to_owned()])
+}
+
+fn project_compiled_as(cache: &[u8], streams: Vec<Node>) -> Vec<u8> {
+    let held = [vec![Node::stream("_VBA_PROJECT", cache)], streams].concat();
+    ole2_document(&[Node::storage("VBA", held)])
+}
+
+fn found_in(first: bool, second: bool) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if first {
+        names.extend(FOUND_IN_THE_FIRST);
+    }
+    if second {
+        names.push(FOUND_IN_THE_SECOND);
+    }
+    names
+}
+
+#[test]
+fn the_modules_a_vba_projects_performance_cache_names_are_matched_as_they_are_written() {
+    const REQUIREMENT: &str =
+        "The Modules A VBA Project's Performance Cache Names Are Matched As They Are Written";
+    const COMPILED_CODE: [u8; 37] = [0x16; 37];
+    let hashes = md5_line(FIRST_AS_WRITTEN, "Test.WholeModule");
+    let scans = MacroScans::with_hashes("ole2-performance-cache", &hashes);
+    let behind_code = |source: &[u8]| [&COMPILED_CODE, compressed(source).as_slice()].concat();
+    let first = Node::stream("One", &behind_code(FIRST_AS_WRITTEN));
+    let second = Node::stream("Two", &behind_code(SECOND_AS_WRITTEN));
+    let both = vec![first.clone(), second.clone()];
+
+    for numbers in [CacheNumbers::LittleEndian, CacheNumbers::BigEndian] {
+        let cache = vba_project_stream_caching(numbers, &[("One", 37), ("TWO", 37)]);
+        assert_eq!(
+            scans.detected(&project_compiled_as(&cache, both.clone())),
+            found_in(true, true),
+            "{REQUIREMENT}: {numbers:?}"
+        );
+    }
+    let cache =
+        |modules: &[(&str, u32)]| vba_project_stream_caching(CacheNumbers::LittleEndian, modules);
+    let harmless = Node::stream("One", &compressed(b"Sub Harmless()\r\nEnd Sub\r\n"));
+    for streams in [
+        vec![first.clone(), harmless.clone()],
+        vec![harmless, first.clone()],
+    ] {
+        assert_eq!(
+            scans.detected(&project_compiled_as(&cache(&[("One", 37)]), streams)),
+            found_in(true, false),
+            "{REQUIREMENT}: each stream of a module's name"
+        );
+    }
+    assert_eq!(
+        scans.detected(&project_compiled_as(
+            &cache(&[("One", 36), ("Two", 37)]),
+            both.clone()
+        )),
+        found_in(false, true),
+        "{REQUIREMENT}: beside a module that does not decompress"
+    );
+    assert_eq!(
+        scans.detected(&project_compiled_as(
+            &cache(&[("One", 37), ("Three", 37)]),
+            both.clone()
+        )),
+        found_in(true, false),
+        "{REQUIREMENT}: a cache that names a stream the document does not hold"
+    );
+    let mut cut = cache(&[("One", 37), ("Two", 37)]);
+    cut.truncate(cut.len() - 10);
+    assert_eq!(
+        scans.detected(&project_compiled_as(&cut, both.clone())),
+        found_in(true, false),
+        "{REQUIREMENT}: a cache cut short"
+    );
+    for (count, expected) in [(1000, found_in(true, false)), (1001, Vec::new())] {
+        assert_eq!(
+            scans.detected(&project_compiled_as(
+                &cache(&vec![("One", 37); count]),
+                both.clone()
+            )),
+            expected,
+            "{REQUIREMENT}: a cache of {count} modules"
+        );
+    }
+
+    let in_the_directory = Node::stream(
+        "dir",
+        &compressed(&dir_stream_naming_streams_at(&[("One", 37)])),
+    );
+    let (directory, compiled) = databases_with(
+        "ole2-performance-cache-and-text",
+        &[
+            ("macros.ndb", MACRO_PATTERNS),
+            ("text.ndb", PATTERN_OF_THE_NORMALISED_SOURCE),
+        ],
+    );
+    let document = project_compiled_as(&cache(&[("One", 37)]), vec![in_the_directory, first]);
+    let mut names = detections(&objects(&directory, &compiled.image, &document, &[])[0]);
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names,
+        [
+            "Test.AnyKind.UNOFFICIAL",
+            "Test.InDocuments.UNOFFICIAL",
+            "Test.Normalised.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}: the project's text beside its modules"
+    );
+}
+
+const PATTERN_OF_THE_NORMALISED_SOURCE: &str = "Test.Normalised:0:*:7368656c6c2022434d442e455845\n";
+
+#[test]
+fn a_module_the_performance_cache_names_that_is_not_read_is_named() {
+    const REQUIREMENT: &str = "A Module The Performance Cache Names That Is Not Read Is Named";
+    let scans = MacroScans::of("ole2-performance-cache-named");
+    let harmless = compressed(HARMLESS_SOURCE);
+    let named =
+        |modules: &[(&str, u32)]| vba_project_stream_caching(CacheNumbers::LittleEndian, modules);
+    let directory = Node::stream(
+        "dir",
+        &compressed(&dir_stream_naming_streams_at(&[("One", 0)])),
+    );
+    let one = Node::stream("One", &harmless);
+    let cut = Node::stream("Cut", &harmless[..harmless.len() - 2]);
+    let limits = |cache: &[u8], streams: &[&Node]| {
+        let streams = streams.iter().copied().cloned().collect();
+        scans.verdict_and_limits(&project_compiled_as(cache, streams), &[])
+    };
+
+    assert_eq!(
+        limits(&named(&[("One", 0)]), &[&directory, &one]),
+        whole(),
+        "{REQUIREMENT}: a whole project"
+    );
+    assert_eq!(
+        limits(&minimal_vba_project_stream(), &[&directory, &one]),
+        whole(),
+        "{REQUIREMENT}: a cache other programs than Office leave empty"
+    );
+    assert_eq!(
+        limits(&[], &[]),
+        whole(),
+        "{REQUIREMENT}: a project of nothing but an empty cache"
+    );
+    assert_eq!(
+        limits(&named(&[("One", 0)]), &[]),
+        whole(),
+        "{REQUIREMENT}: a cache that still names a module taken out of the document"
+    );
+    assert_eq!(
+        limits(&named(&[("One", 0), ("Two", 0)]), &[&directory, &one]),
+        whole(),
+        "{REQUIREMENT}: a cache naming a stream the document does not hold, beside a directory of its own"
+    );
+    for (what, cache, streams) in [
+        (
+            "a module that does not decompress",
+            named(&[("One", 0), ("One", 10_000)]),
+            [&directory, &one].as_slice(),
+        ),
+        (
+            "a module of nothing",
+            named(&[("Nothing", 0)]),
+            &[&directory, &one, &Node::stream("Nothing", &[1, 0, 0xb0, 0])],
+        ),
+        (
+            "a module that copies from before its start",
+            named(&[("Early", 0)]),
+            &[
+                &directory,
+                &one,
+                &Node::stream("Early", &[1, 2, 0xb0, 1, 0, 0]),
+            ],
+        ),
+        (
+            "a module whose last chunk is longer than what its stream holds of it",
+            named(&[("Cut", 0)]),
+            &[&directory, &one, &cut],
+        ),
+        (
+            "a cache naming a stream the document does not hold",
+            named(&[("One", 0), ("Two", 0)]),
+            &[&one],
+        ),
+        (
+            "a cache that names no module, beside no directory",
+            minimal_vba_project_stream().to_vec(),
+            &[&one],
+        ),
+    ] {
+        assert_eq!(
+            limits(&cache, streams),
+            incomplete_for("damaged-structure"),
+            "{REQUIREMENT}: {what}"
+        );
+    }
+}
+
+fn plain(text: &[u8]) -> WordBasicMacro {
+    WordBasicMacro {
+        text: text.to_vec(),
+        key: 0,
+    }
+}
+
+fn enciphered(text: &[u8], key: u8) -> WordBasicMacro {
+    WordBasicMacro {
+        text: text.to_vec(),
+        key,
+    }
+}
+
+fn word_file(stream: &[u8]) -> Vec<u8> {
+    ole2_document(&[Node::stream("WordDocument", stream)])
+}
+
+#[test]
+fn the_macros_of_a_word_6_or_95_document_are_matched_deciphered() {
+    const REQUIREMENT: &str = "The Macros Of A Word 6 Or 95 Document Are Matched Deciphered";
+    const COMMANDS_BEFORE_THE_TABLE: &[&[u8]] = &[
+        &[],
+        &[0x03, 1, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0],
+        &[0x03, 0, 1, 8, 8, 8, 8, 8],
+        &[0x03, 0, 0, 2, 1, 8, 8, 8, 8, 8],
+        &[0x05, 1, 0, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6],
+        &[0x10, 5, 0, 2, b'a', b'b', 0, 0],
+        &[0x10, 0xff, 0xff, 5, 0, 1, b'a', 0, 0, 0, 0],
+        &[0x10, 0, 0],
+        &[0x10, 0, 0x80],
+        &[0x11, 2, 0, 0, 0, 1, b'a', 0, 1, 0, 1, b'b', 0],
+    ];
+    let hashes = md5_line(FIRST_AS_WRITTEN, "Test.WholeMacro");
+    let scans = MacroScans::with_hashes("ole2-word-6-macros", &hashes);
+
+    for before_the_table in COMMANDS_BEFORE_THE_TABLE {
+        let stream = word_document_with_macros(
+            WordVersion::Six,
+            before_the_table,
+            &[
+                enciphered(FIRST_AS_WRITTEN, 0x5a),
+                enciphered(SECOND_AS_WRITTEN, 0xc3),
+            ],
+        );
+        assert_eq!(
+            scans.detected(&word_file(&stream)),
+            found_in(true, true),
+            "{REQUIREMENT}: behind {before_the_table:02x?}"
+        );
+    }
+    let stream = word_document_with_macros(
+        WordVersion::NinetySeven,
+        &[],
+        &[enciphered(FIRST_AS_WRITTEN, 9)],
+    );
+    assert_eq!(
+        scans.detected(&word_file(&stream)),
+        found_in(true, false),
+        "{REQUIREMENT}: whatever version the document says it is of"
+    );
+    let stream = word_document_with_macros(WordVersion::Six, &[], &[plain(FIRST_AS_WRITTEN)]);
+    let twice = scans.detected(&word_file(&stream));
+    assert_eq!(twice, found_in(true, false), "{REQUIREMENT}: without a key");
+    let stream = word_document_with_macros(
+        WordVersion::Six,
+        &[],
+        &[
+            enciphered(FIRST_AS_WRITTEN, 7),
+            enciphered(SECOND_AS_WRITTEN, 7),
+        ],
+    );
+    let folders = [
+        Node::stream("WordDocument", &stream),
+        Node::stream("WordDocument", &[]),
+    ]
+    .map(|document| Node::storage("S", vec![document]));
+    let size_of: [fn(u32, usize) -> u32; 2] =
+        [
+            A_BYTE_LESS_EACH,
+            |size, number| if number == 0 { size - 1 } else { size },
+        ];
+    for size_of in size_of {
+        let document = sharing_the_first_stream_named("WordDocument", &folders, 5, size_of);
+        assert_eq!(
+            scans.detected(&document),
+            found_in(true, true),
+            "{REQUIREMENT}: listed twice, once cut short"
+        );
+    }
+}
+
+#[test]
+fn a_command_table_whose_place_passes_the_largest_number_starts_from_the_first_byte() {
+    const REQUIREMENT: &str =
+        "A Command Table Whose Place Passes The Largest Number Starts From The First Byte";
+    const COMMANDS_PLACE_AT: usize = 0x118;
+    let scans = MacroScans::of("ole2-word-6-wrapped-place");
+    for version in [0x65_u8, 0xc1] {
+        let table = macro_table(1, &macro_entry(9, FIRST_AS_WRITTEN.len(), 0x500));
+        let key_assignments = [0x03, 0, version, 0];
+        let table_at = 4 + usize::from(version) * 4;
+        let mut stream = vec![0; 0x500];
+        stream[..4].copy_from_slice(&key_assignments);
+        stream[table_at..table_at + table.len()].copy_from_slice(&table);
+        stream[COMMANDS_PLACE_AT..COMMANDS_PLACE_AT + 8]
+            .copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0, 8, 0, 0]);
+        stream.extend(FIRST_AS_WRITTEN.iter().map(|byte| byte ^ 9));
+        assert_eq!(
+            scans.detected(&word_file(&stream)),
+            found_in(true, false),
+            "{REQUIREMENT}: version {version:#x}"
+        );
+    }
+}
+
+const TOOLBARS: [u8; 13] = [0x12, 3, 0, 6, 0x12, 0, 0x0e, 0, 1, 0, 1, 0, 0x40];
+
+fn commands_of_a_word_6_document_are_judged_by_what_they_hold(
+    requirement: &str,
+    scans: &MacroScans,
+) {
+    let limits = |stream: &[u8]| scans.verdict_and_limits(&word_file(stream), &[]);
+    let mut ending_before_their_place = word_document_stream(WordVersion::Six, &[0xff, 0x40], &[]);
+    ending_before_their_place[0x11c..0x120].fill(0xff);
+    assert_eq!(
+        limits(&ending_before_their_place),
+        incomplete_for("damaged-structure"),
+        "{requirement}: commands that end before their place"
+    );
+    for (what, table) in [
+        ("an empty macro", macro_table(1, &macro_entry(0, 0, 0x300))),
+        (
+            "what looks like a table longer than the commands",
+            macro_table(9, &macro_entry(7, 8, 0x300)),
+        ),
+    ] {
+        let commands = [&[0xff], TOOLBARS.as_slice(), &table].concat();
+        assert_eq!(
+            limits(&word_document_stream(
+                WordVersion::Six,
+                &commands,
+                &[0; 512]
+            )),
+            whole(),
+            "{requirement}: toolbars before {what}"
+        );
+    }
+}
+
+#[test]
+fn a_macro_of_a_word_6_or_95_document_that_is_not_read_is_named() {
+    const REQUIREMENT: &str = "A Macro Of A Word 6 Or 95 Document That Is Not Read Is Named";
+    let scans = MacroScans::of("ole2-word-6-named");
+    let limits = |stream: &[u8]| scans.verdict_and_limits(&word_file(stream), &[]);
+    let harmless = b"Sub MAIN\r\nEnd Sub\r\n";
+    let past_the_end = macro_table(1, &macro_entry(7, 1 << 20, 0x500));
+    let table_cut_short = macro_table(3, &macro_entry(7, 8, 0x500));
+    let unknown_commands = [0x77, 1, 2, 3];
+    let there = macro_entry(7, 8, 0x300);
+    let behind_toolbars = [
+        macro_table(1, &there),
+        macro_table(2, &[macro_entry(0, 0, 0), there].concat()),
+        macro_table(2, &[macro_entry(0, 5, 1 << 20), there].concat()),
+        macro_table(1, &macro_entry(7, 8, 0x20)),
+    ]
+    .map(|table| [&TOOLBARS, table.as_slice()].concat());
+
+    for version in [WordVersion::Six, WordVersion::NinetySeven] {
+        assert_eq!(
+            limits(&word_document_without_macros(version)),
+            whole(),
+            "{REQUIREMENT}: {version:?} without macros"
+        );
+        assert_eq!(
+            limits(&word_document_stream(
+                version,
+                &[&[0xff], TOOLBARS.as_slice()].concat(),
+                &[0; 512]
+            )),
+            whole(),
+            "{REQUIREMENT}: {version:?} with toolbars of its own"
+        );
+        let with_one = word_document_with_macros(version, &[], &[enciphered(harmless, 7)]);
+        assert_eq!(
+            limits(&with_one),
+            whole(),
+            "{REQUIREMENT}: {version:?} with one macro"
+        );
+        let expected = match version {
+            WordVersion::Six => incomplete_for("damaged-structure"),
+            WordVersion::NinetySeven => whole(),
+        };
+        for (what, commands) in [
+            ("a macro past the document's end", past_the_end.as_slice()),
+            ("a table cut short", &table_cut_short),
+            ("commands of no known kind", &unknown_commands),
+            ("a macro listed behind the toolbars", &behind_toolbars[0]),
+            (
+                "a macro listed behind the toolbars and an empty one",
+                &behind_toolbars[1],
+            ),
+            (
+                "a macro listed behind the toolbars and one past the end",
+                &behind_toolbars[2],
+            ),
+            (
+                "a macro behind the toolbars that lies among the first numbers",
+                &behind_toolbars[3],
+            ),
+        ] {
+            let commands = [&[0xff], commands].concat();
+            assert_eq!(
+                limits(&word_document_stream(version, &commands, &[])),
+                expected,
+                "{REQUIREMENT}: {version:?}, {what}"
+            );
+        }
+    }
+
+    let commands = [&[0xff], past_the_end.as_slice()].concat();
+    let mut of_the_first_word_97 = word_document_stream(WordVersion::NinetySeven, &commands, &[]);
+    of_the_first_word_97[2..4].copy_from_slice(&0xc0_u16.to_le_bytes());
+    assert_eq!(
+        limits(&of_the_first_word_97),
+        whole(),
+        "{REQUIREMENT}: the first version of Word 97"
+    );
+    commands_of_a_word_6_document_are_judged_by_what_they_hold(REQUIREMENT, &scans);
+    let past_the_commands = word_document_stream(WordVersion::Six, &[0xff, 5, 0, 0], &past_the_end);
+    assert_eq!(
+        limits(&past_the_commands),
+        whole(),
+        "{REQUIREMENT}: a table past the end of the commands"
+    );
+
+    let readable_beside_it = [
+        macro_entry(0, 1 << 20, 0x500).as_slice(),
+        &macro_entry(0, FIRST_AS_WRITTEN.len(), 0x400 + 4 + 48),
+    ]
+    .concat();
+    let commands = [&[0xff], macro_table(2, &readable_beside_it).as_slice()].concat();
+    let stream = word_document_stream(WordVersion::Six, &commands, FIRST_AS_WRITTEN);
+    assert_eq!(
+        scans.detected(&word_file(&stream)),
+        found_in(true, false),
+        "{REQUIREMENT}: the macro beside it is matched"
+    );
+}
+
+#[test]
+fn a_module_or_macro_past_a_limit_names_that_limit() {
+    const REQUIREMENT: &str = "A Module Or Macro Past A Limit Names That Limit";
+    const LARGEST_FILE: &str = "--limits.file-size=100KiB";
+    let scans = MacroScans::of("ole2-macros-past-a-limit");
+    let spaces = vec![b' '; 256 * 1024 + 9];
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+    let project = project_compiled_as(&cache, vec![Node::stream("One", &compressed(&spaces))]);
+    let found_first = [FIRST_AS_WRITTEN, &spaces].concat();
+    let found_last = [&spaces, FIRST_AS_WRITTEN].concat();
+    for (source, verdict) in [(&found_first, "detected"), (&found_last, "incomplete")] {
+        let module = Node::stream("One", &compressed(source));
+        let project = project_compiled_as(&cache, vec![module]);
+        let (found, limits) = scans.verdict_and_limits(&project, &[LARGEST_FILE]);
+        assert_eq!(found, verdict, "{REQUIREMENT}: what fits is matched");
+        assert_eq!(limits, ["file-size"], "{REQUIREMENT}: the rest is named");
+    }
+    let mut on_a_window = FIRST_AS_WRITTEN.to_vec();
+    on_a_window.extend((on_a_window.len()..3 * WINDOW).map(|at| b"ab cd"[at * at % 97 % 5]));
+    let past_the_largest_module = objects(
+        &scans.directory,
+        &scans.compiled.image,
+        &project_compiled_as(&cache, vec![Node::stream("One", &compressed(&on_a_window))]),
+        &["--max-vba-module-size", "4097"],
+    );
+    assert_eq!(
+        past_the_largest_module[0]["limits"],
+        serde_json::json!(["vba-module-size"]),
+        "{REQUIREMENT}: the largest module decompressed"
+    );
+    assert!(
+        !detections(&past_the_largest_module[0]).is_empty(),
+        "{REQUIREMENT}: what fits of the largest module is matched"
+    );
+    assert!(project.len() < 100 * 1024);
+    assert_eq!(
+        scans.verdict_and_limits(&project, &[]),
+        whole(),
+        "{REQUIREMENT}: a module within them"
+    );
+    assert_eq!(
+        scans.verdict_and_limits(&project, &[LARGEST_FILE]),
+        incomplete_for("file-size"),
+        "{REQUIREMENT}: a module"
+    );
+    let stream = word_document_with_macros(WordVersion::Six, &[], &[enciphered(&spaces, 7)]);
+    let (verdict, limits) = scans.verdict_and_limits(&word_file(&stream), &[LARGEST_FILE]);
+    assert_eq!(verdict, "incomplete", "{REQUIREMENT}: a macro");
+    assert!(
+        limits.contains(&"file-size".to_owned()),
+        "{REQUIREMENT}: a macro: {limits:?}"
+    );
+    a_module_refused_its_memory_names_it(REQUIREMENT, &scans);
+}
+
+fn a_module_refused_its_memory_names_it(requirement: &str, scans: &MacroScans) {
+    let document = modules_at_many_places();
+    let within = |memory: &str| {
+        scans.verdict_and_limits(
+            &document,
+            &[
+                &format!("--memory.container-reading={memory}"),
+                "--limits.scan-work=600000ms",
+            ],
+        )
+    };
+    assert_eq!(within("8MiB"), whole(), "{requirement}: enough memory");
+    assert_eq!(
+        within("95KiB"),
+        incomplete_for("container-reading"),
+        "{requirement}: too little to open every module again"
+    );
+}
+
+fn modules_at_many_places() -> Vec<u8> {
+    const STREAMS: usize = 100;
+    const PLACES: usize = 9;
+    let a_window_ending_in_the_next_ones_mark = {
+        let copied = u16::try_from(WINDOW - 2 - 3).unwrap().to_le_bytes();
+        [1, 4, 0xb0, 2, b'a', copied[0], copied[1]]
+    };
+    let modules = [
+        a_window_ending_in_the_next_ones_mark
+            .repeat(PLACES)
+            .as_slice(),
+        &compressed(b"abc"),
+    ]
+    .concat();
+    let names: Vec<String> = (0..STREAMS).map(|number| format!("M{number}")).collect();
+    let caches = (0..PLACES).map(|place| {
+        let place = u32::try_from(place * a_window_ending_in_the_next_ones_mark.len()).unwrap();
+        let listed: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), place)).collect();
+        Node::stream(
+            "_VBA_PROJECT",
+            &vba_project_stream_caching(CacheNumbers::LittleEndian, &listed),
+        )
+    });
+    let held = caches
+        .chain(names.iter().map(|name| Node::stream(name, &modules)))
+        .collect();
+    ole2_document(&[Node::storage("VBA", held)])
+}
+
+#[test]
+fn every_form_a_performance_cache_is_written_in_leads_to_its_modules() {
+    const REQUIREMENT: &str = "Every Form A Performance Cache Is Written In Leads To Its Modules";
+    const BETWEEN_RUNS: [[u8; 20]; 2] = [
+        [
+            0x00, 0x01, 0x0d, 0x45, 0x2e, 0xe1, 0xe0, 0x8f, 0x10, 0x1a, 0x85, 0x2e, 0x02, 0x60,
+            0x8c, 0x4d, 0x0b, 0xb4, 0x00, 0x00,
+        ],
+        [
+            0x00, 0x00, 0xe1, 0x2e, 0x45, 0x0d, 0x8f, 0xe0, 0x1a, 0x10, 0x85, 0x2e, 0x02, 0x60,
+            0x8c, 0x4d, 0x0b, 0xb4, 0x00, 0x00,
+        ],
+    ];
+    const ENDED_BY_NO_LENGTH: [u8; 12] = [0xff; 12];
+    let scans = MacroScans::of("ole2-forms-of-a-cache");
+    let first = Node::stream("One", &compressed(FIRST_AS_WRITTEN));
+    let second = Node::stream("Two", &compressed(SECOND_AS_WRITTEN));
+    let both = || vec![first.clone(), second.clone()];
+    let assert_both = |cache: &CacheOfModules, form: &str| {
+        assert_eq!(
+            scans.detected(&project_compiled_as(&cache.stream(), both())),
+            found_in(true, true),
+            "{REQUIREMENT}: {:?}, {form}",
+            cache.numbers
+        );
+    };
+    for numbers in [CacheNumbers::LittleEndian, CacheNumbers::BigEndian] {
+        let cache = || CacheOfModules::naming(numbers, &[("One", 0), ("Two", 0)]);
+        for reference in ["*\\G{0}", "*\\h{0}", "*\\C{0}", "*\\d{0}"] {
+            let mut of_one_reference = cache();
+            of_one_reference.runs = vec![RunOfReferences::to(&[reference, reference], numbers)];
+            assert_both(&of_one_reference, reference);
+        }
+        let holding_the_mark = || {
+            let mut run = RunOfReferences::to(&["*\\G{0}"], numbers);
+            run.references[0].extend_from_slice(&[0xff; 4]);
+            run
+        };
+        for between in [&[], BETWEEN_RUNS[0].as_slice(), &BETWEEN_RUNS[1]] {
+            for ends_with in [[0; 12], ENDED_BY_NO_LENGTH] {
+                let mut of_two_runs = cache();
+                of_two_runs.runs[0].ends_with = ends_with;
+                of_two_runs.runs[0].before_the_next = between.to_vec();
+                of_two_runs.runs.push(holding_the_mark());
+                assert_both(&of_two_runs, "two runs of references");
+            }
+        }
+        let mut at_an_odd_place = cache();
+        at_an_odd_place.zeros_before_the_mark += 1;
+        assert_both(&at_an_odd_place, "a mark at an odd place");
+        let mut with_lengths = cache();
+        with_lengths.before_the_count = [Some(vec![3; 5]), Some(vec![4; 6])];
+        assert_both(&with_lengths, "lengths before the count");
+        let mut with_longer_modules = cache();
+        with_longer_modules.modules[0].name_again = vec![b'x'; 9];
+        with_longer_modules.modules[0].in_the_longer_form = true;
+        with_longer_modules.modules[0].eights_before_the_offset = 3;
+        assert_both(&with_longer_modules, "a module of the longer form");
+    }
+}
+
+#[test]
+fn a_modules_stream_is_found_by_the_name_its_cache_writes() {
+    const REQUIREMENT: &str = "A Module's Stream Is Found By The Name Its Cache Writes";
+    let scans = MacroScans::of("ole2-names-in-a-cache");
+    let detected = |numbers, names: &[&[u8]], streams: &[(&str, &[u8])]| {
+        let mut cache = CacheOfModules::naming(numbers, &vec![("", 0); names.len()]);
+        for (module, name) in cache.modules.iter_mut().zip(names) {
+            module.name = name.to_vec();
+        }
+        let streams = streams
+            .iter()
+            .map(|(name, source)| Node::stream(name, &compressed(source)))
+            .collect();
+        scans.detected(&project_compiled_as(&cache.stream(), streams))
+    };
+    let little = |name: &str| CacheNumbers::LittleEndian.text(name);
+    for (numbers, name, stream) in [
+        (CacheNumbers::LittleEndian, little("oNE"), "One"),
+        (CacheNumbers::LittleEndian, little("\u{5}One"), "\u{5}One"),
+        (CacheNumbers::LittleEndian, little("\u{e9}"), "_aaaaa_"),
+        (
+            CacheNumbers::LittleEndian,
+            little("\u{e9}t\u{e9}"),
+            "_aaaaa_t_aaaaa_",
+        ),
+        (CacheNumbers::LittleEndian, little("\u{41f}"), "_eapaa_"),
+        (
+            CacheNumbers::LittleEndian,
+            [little("One"), vec![b'x']].concat(),
+            "One",
+        ),
+        (CacheNumbers::BigEndian, b"\x1c\x04".to_vec(), "_eamaa__4_"),
+        (CacheNumbers::BigEndian, b"\x1c\xe9".to_vec(), "_jopaa_"),
+        (CacheNumbers::BigEndian, b"On\xe9".to_vec(), "On"),
+    ] {
+        assert_eq!(
+            detected(numbers, &[&name], &[(stream, FIRST_AS_WRITTEN)]),
+            found_in(true, false),
+            "{REQUIREMENT}: {name:02x?} as {stream:?}"
+        );
+    }
+    for unusable in [&[0, 0, b'O', 0][..], &[], b"x"] {
+        assert_eq!(
+            detected(
+                CacheNumbers::LittleEndian,
+                &[unusable, &little("Gone"), &little("Two")],
+                &[("_0_o", FIRST_AS_WRITTEN), ("Two", SECOND_AS_WRITTEN)]
+            ),
+            found_in(false, true),
+            "{REQUIREMENT}: a name that leads nowhere takes no other module with it: {unusable:02x?}"
+        );
+    }
+}
+
+#[test]
+fn a_module_or_macro_is_judged_as_an_object_inside_its_document() {
+    const REQUIREMENT: &str = "A Module Or Macro Is Judged As An Object Inside Its Document";
+    let marker = lowercase_hex(b"CMD.EXE");
+    let length = FIRST_AS_WRITTEN.len();
+    let from_the_end = length
+        - FIRST_AS_WRITTEN
+            .windows(7)
+            .position(|bytes| bytes == b"CMD.EXE")
+            .unwrap();
+    let from_the_start = length - from_the_end;
+    let logical: String = [
+        ("InOle2", "Container:CL_TYPE_MSOLE2,"),
+        ("InZip", "Container:CL_TYPE_ZIP,"),
+        ("BelowOle2", "Intermediates:CL_TYPE_MSOLE2,"),
+        (
+            "BelowOle2InZip",
+            "Intermediates:CL_TYPE_ZIP>CL_TYPE_MSOLE2,",
+        ),
+        ("OfItsLength", &format!("FileSize:{length}-{length},")),
+    ]
+    .iter()
+    .map(|(name, wanted)| format!("Test.{name};Engine:81-255,{wanted}Target:2;0;{marker}\n"))
+    .chain([format!(
+        "Test.EndLogical;Engine:81-255,Target:2;0;EOF-{from_the_end}:{marker}\n"
+    )])
+    .collect();
+    let patterns = format!(
+        "Test.FromTheStart:2:{from_the_start}:{marker}\nTest.FromTheEnd:2:EOF-{from_the_end}:{marker}\nTest.FromTheEndOfAnyKind:0:EOF-{from_the_end},9:{marker}\n"
+    );
+    let (directory, compiled) = databases_with(
+        "ole2-macros-inside-their-document",
+        &[
+            ("places.ndb", &patterns),
+            ("containers.ldb", &logical),
+            ("zip.ftm", "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+        ],
+    );
+    let detected = |document: &[u8]| {
+        let mut names = detections(&objects(&directory, &compiled.image, document, &[])[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+    let project = project_compiled_as(
+        &cache,
+        vec![Node::stream("One", &compressed(FIRST_AS_WRITTEN))],
+    );
+    let word = word_file(&word_document_with_macros(
+        WordVersion::Six,
+        &[],
+        &[enciphered(FIRST_AS_WRITTEN, 7)],
+    ));
+    for (what, document) in [("a module", &project), ("a macro", &word)] {
+        assert_eq!(
+            detected(document),
+            [
+                "Test.BelowOle2.UNOFFICIAL",
+                "Test.FromTheStart.UNOFFICIAL",
+                "Test.InOle2.UNOFFICIAL",
+                "Test.OfItsLength.UNOFFICIAL"
+            ],
+            "{REQUIREMENT}: {what}"
+        );
+        let mut in_an_archive: Vec<String> = objects(
+            &directory,
+            &compiled.image,
+            &zip_archive(&[Member::stored("held", document)]),
+            &[],
+        )
+        .iter()
+        .flat_map(detections)
+        .collect();
+        in_an_archive.sort();
+        in_an_archive.dedup();
+        assert_eq!(
+            in_an_archive,
+            [
+                "Test.BelowOle2.UNOFFICIAL",
+                "Test.BelowOle2InZip.UNOFFICIAL",
+                "Test.FromTheStart.UNOFFICIAL",
+                "Test.InOle2.UNOFFICIAL",
+                "Test.OfItsLength.UNOFFICIAL"
+            ],
+            "{REQUIREMENT}: {what} in an archive"
+        );
+    }
+}
+
+#[test]
+fn a_stream_whose_modules_no_text_and_no_cache_gives_is_named() {
+    const REQUIREMENT: &str = "A Stream Whose Modules No Text And No Cache Gives Is Named";
+    let scans = MacroScans::of("ole2-modules-nobody-gives");
+    let one = Node::stream("One", &compressed(HARMLESS_SOURCE));
+    let limits = |document: &[u8]| scans.verdict_and_limits(document, &[]);
+    let naming = |modules: &[(&str, u32)]| {
+        Node::stream("dir", &compressed(&dir_stream_naming_streams_at(modules)))
+    };
+    let of_no_module = minimal_vba_project_stream();
+    let counting_none = vba_project_stream_caching(CacheNumbers::LittleEndian, &[]);
+    for (what, directory) in [
+        ("no container", Node::stream("dir", b"nothing here")),
+        ("empty", Node::stream("dir", &[])),
+        ("naming no module", naming(&[])),
+        ("naming another module", naming(&[("Two", 0)])),
+    ] {
+        let two = Node::stream("Two", &compressed(HARMLESS_SOURCE));
+        for cache in [of_no_module.as_slice(), &counting_none, &[]] {
+            let streams = vec![one.clone(), two.clone(), directory.clone()];
+            assert_eq!(
+                limits(&project_compiled_as(cache, streams)),
+                incomplete_for("damaged-structure"),
+                "{REQUIREMENT}: beside a `dir` stream {what}"
+            );
+        }
+    }
+    let of_two = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0), ("Gone", 0)]);
+    let its_code = Node::stream("__SRP_0", &[7; 90]);
+    assert_eq!(
+        limits(&project_compiled_as(
+            &of_two,
+            vec![one.clone(), its_code, naming(&[("One", 0)])]
+        )),
+        whole(),
+        "{REQUIREMENT}: a project whose text gives every stream"
+    );
+    let two = Node::stream("Two", &compressed(HARMLESS_SOURCE));
+    for (what, cache, streams) in [
+        (
+            "one stream that the text gives and one that the cache gives",
+            of_two.as_slice(),
+            vec![one.clone(), two, naming(&[("Two", 0)])],
+        ),
+        ("no stream but its own", &of_no_module, vec![naming(&[])]),
+        (
+            "an empty stream",
+            &of_no_module,
+            vec![Node::stream("One", &[])],
+        ),
+    ] {
+        assert_eq!(
+            limits(&project_compiled_as(cache, streams)),
+            whole(),
+            "{REQUIREMENT}: a project of {what}"
+        );
+    }
+    assert_eq!(
+        limits(&ole2_document(&[
+            Node::storage(
+                "VBA",
+                vec![
+                    Node::stream("_VBA_PROJECT", &of_no_module),
+                    one.clone(),
+                    naming(&[("One", 0)])
+                ]
+            ),
+            Node::storage(
+                "Other",
+                vec![Node::stream("_VBA_PROJECT", &of_no_module), one.clone()]
+            ),
+        ])),
+        incomplete_for("damaged-structure"),
+        "{REQUIREMENT}: a project beside one whose text gives its modules"
+    );
+}
+
+fn with_an_entry_nothing_leads_to(nodes: &[Node], name: &str) -> Vec<u8> {
+    const LINKS: [usize; 3] = [68, DIRECTORY_RIGHT_FIELD, DIRECTORY_CHILD_FIELD];
+    let (mut document, layout) = ole2_document_with_layout(nodes);
+    let taken_out = index_of_the_entry(&document, layout, name);
+    let after_it = entry_field(&document, layout, taken_out, DIRECTORY_RIGHT_FIELD);
+    for index in 0..8 {
+        for field in LINKS {
+            if entry_field(&document, layout, index, field) == u32::try_from(taken_out).unwrap() {
+                set_entry_field(&mut document, layout, index, field, after_it);
+            }
+        }
+    }
+    document
+}
+
+type NothingLeadsTo = (&'static str, Vec<Node>, &'static str, bool);
+
+fn projects_with_an_entry_nothing_leads_to() -> Vec<NothingLeadsTo> {
+    let cache = Node::stream(
+        "_VBA_PROJECT",
+        &vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]),
+    );
+    let empty_cache = Node::stream("_VBA_PROJECT", &minimal_vba_project_stream());
+    let one = Node::stream("One", &compressed(HARMLESS_SOURCE));
+    let directory = Node::stream(
+        "dir",
+        &compressed(&dir_stream_naming_streams_at(&[("One", 0)])),
+    );
+    let two = Node::stream("Two", &compressed(HARMLESS_SOURCE));
+    let both = [("One", 0), ("Two", 0)];
+    let cache_of_two = Node::stream(
+        "_VBA_PROJECT",
+        &vba_project_stream_caching(CacheNumbers::LittleEndian, &both),
+    );
+    let directory_of_two = Node::stream("dir", &compressed(&dir_stream_naming_streams_at(&both)));
+    let empty = Node::stream("Two", &[]);
+    let counting_none = Node::stream(
+        "_VBA_PROJECT",
+        &vba_project_stream_caching(CacheNumbers::LittleEndian, &[]),
+    );
+    let project = |held: &[&Node]| {
+        let held = held.iter().copied().cloned().collect();
+        vec![Node::stream("Plain", b"hello"), Node::storage("VBA", held)]
+    };
+    vec![
+        ("a project", project(&[&cache, &one]), "VBA", true),
+        (
+            "a project whose text gives its modules",
+            project(&[&cache, &one, &directory]),
+            "VBA",
+            false,
+        ),
+        (
+            "a project whose text gives one of two modules",
+            project(&[&cache, &one, &two, &directory]),
+            "VBA",
+            true,
+        ),
+        (
+            "a project whose text gives its modules, beside an empty stream",
+            project(&[&cache, &one, &empty, &directory]),
+            "VBA",
+            false,
+        ),
+        (
+            "a module that its cache names",
+            project(&[&cache, &one]),
+            "One",
+            true,
+        ),
+        (
+            "a module that its cache and its text name",
+            project(&[&cache, &one, &directory]),
+            "One",
+            true,
+        ),
+        (
+            "one of the two modules that its cache and its text name",
+            project(&[&cache_of_two, &one, &two, &directory_of_two]),
+            "Two",
+            true,
+        ),
+        (
+            "a stream beside a project that was read whole",
+            project(&[&cache, &one, &two, &directory]),
+            "Two",
+            false,
+        ),
+        ("a cache", project(&[&one, &cache]), "_VBA_PROJECT", true),
+        (
+            "a cache that counts no module, beside a stream",
+            project(&[&one, &counting_none]),
+            "_VBA_PROJECT",
+            false,
+        ),
+        (
+            "a cache that names no module",
+            project(&[&one, &empty_cache, &directory]),
+            "_VBA_PROJECT",
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn a_project_or_word_document_no_storage_leads_to_is_named() {
+    const REQUIREMENT: &str = "A Project Or Word Document No Storage Leads To Is Named";
+    let scans = MacroScans::of("ole2-macros-nothing-leads-to");
+    let limits = |document: &[u8]| scans.verdict_and_limits(document, &[]);
+    let plain_stream = Node::stream("Plain", b"hello");
+    let word = |stream: &[u8]| vec![plain_stream.clone(), Node::stream("WordDocument", stream)];
+    let with_a_macro =
+        word_document_with_macros(WordVersion::Six, &[], &[enciphered(HARMLESS_SOURCE, 7)]);
+    let of_word_documents = [
+        (
+            "a Word document with a macro",
+            word(&with_a_macro),
+            "WordDocument",
+            true,
+        ),
+        (
+            "a Word document without one",
+            word(&word_document_without_macros(WordVersion::Six)),
+            "WordDocument",
+            false,
+        ),
+    ];
+    for (what, nodes, name, is_named) in projects_with_an_entry_nothing_leads_to()
+        .into_iter()
+        .chain(of_word_documents)
+    {
+        let expected = if is_named {
+            incomplete_for("damaged-structure")
+        } else {
+            whole()
+        };
+        assert_eq!(
+            limits(&with_an_entry_nothing_leads_to(&nodes, name)),
+            expected,
+            "{REQUIREMENT}: {what}"
+        );
+    }
+}
+
+fn a_stream_in_the_open() -> Node {
+    Node::stream("Open", &[MEMBER_BODY, b" stands in the open"].concat())
+}
+
+fn word_document_of_overlapping_macros(lists: usize, bytes: usize) -> Vec<u8> {
+    let place = 0x400 + 4 + lists * 24;
+    let entries: Vec<[u8; 24]> = (0..lists)
+        .map(|at| macro_entry(9, bytes - at, place + at))
+        .collect();
+    let commands = [&[0xff], macro_table(lists, &entries.concat()).as_slice()].concat();
+    word_document_stream(WordVersion::Six, &commands, &vec![b'a'; bytes])
+}
+
+fn overlapping_macros(lists: usize, bytes: usize) -> Vec<u8> {
+    let document = word_document_of_overlapping_macros(lists, bytes);
+    ole2_document(&[
+        a_stream_in_the_open(),
+        Node::stream("WordDocument", &document),
+    ])
+}
+
+fn overlapping_modules(places: u32, bytes: usize) -> Vec<u8> {
+    let at: Vec<(&str, u32)> = (0..places).map(|at| ("One", at)).collect();
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &at);
+    ole2_document(&[
+        a_stream_in_the_open(),
+        Node::storage(
+            "VBA",
+            vec![
+                Node::stream("_VBA_PROJECT", &cache),
+                Node::stream("One", &vec![0; bytes]),
+            ],
+        ),
+    ])
+}
+
+fn streams_each_a_byte_shorter(name: &str, contents: &[u8]) -> Vec<u8> {
+    const STORAGES: usize = 100;
+    let mut nodes = vec![a_stream_in_the_open()];
+    nodes.extend((0..STORAGES).map(|number| {
+        let contents = if number == 0 { contents } else { &[] };
+        Node::storage(&format!("S{number}"), vec![Node::stream(name, contents)])
+    }));
+    let entries = 2 * STORAGES + 2;
+    sharing_the_first_stream_named(name, &nodes, entries, A_BYTE_LESS_EACH)
+}
+
+fn a_word_document_in_the_sectors_of_another() -> Vec<u8> {
+    let mut inside_another = overlapping_macros(8, 60_000);
+    let (_, layout) = ole2_document_with_layout(&[a_stream_in_the_open(), a_stream_in_the_open()]);
+    let entries = entries_named(&inside_another, layout, 3, "WordDocument");
+    assert_eq!(entries.len(), 1);
+    let open = entries_named(&inside_another, layout, 3, "Open")[0];
+    let of_the_first = directory_entry_offset(layout, entries[0]);
+    let entry = inside_another[of_the_first..of_the_first + 128].to_vec();
+    let start = entry_field(&inside_another, layout, entries[0], DIRECTORY_START_FIELD);
+    let size = entry_field(&inside_another, layout, entries[0], DIRECTORY_SIZE_FIELD);
+    let of_the_open = directory_entry_offset(layout, open);
+    inside_another[of_the_open..of_the_open + 66].copy_from_slice(&entry[..66]);
+    set_entry_field(
+        &mut inside_another,
+        layout,
+        open,
+        DIRECTORY_START_FIELD,
+        start + 1,
+    );
+    set_entry_field(
+        &mut inside_another,
+        layout,
+        open,
+        DIRECTORY_SIZE_FIELD,
+        size - 512,
+    );
+    inside_another
+}
+
+fn modules_each_starting_a_sector_later(storages: u32) -> Vec<u8> {
+    const SECTOR: usize = 512;
+    const SECTORS: usize = 128;
+    let chunk_header: u16 = 0xb000 | u16::try_from(SECTOR - 3).unwrap();
+    let copied = WINDOW - 451;
+    let tokens = [
+        &[2, b'a'][..],
+        &u16::try_from(copied - 3).unwrap().to_le_bytes(),
+        &[b'a'; 6],
+        &[&[0][..], &[b'a'; 8]].concat().repeat(SECTOR / 9),
+    ]
+    .concat();
+    let sector = [&[1][..], &chunk_header.to_le_bytes(), &tokens[..SECTOR - 3]].concat();
+    let module = [sector.repeat(SECTORS).as_slice(), &compressed(b"abc")].concat();
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+    let nodes: Vec<Node> = (0..storages)
+        .map(|number| {
+            let module: &[u8] = if number == 0 { &module } else { &[] };
+            let held = vec![
+                Node::stream("_VBA_PROJECT", &cache),
+                Node::stream("One", module),
+            ];
+            Node::storage(&format!("S{number}"), held)
+        })
+        .collect();
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
+    let entries = usize::try_from(3 * storages + 1).unwrap();
+    let modules = entries_named(&document, layout, entries, "One");
+    let (start, size) = modules
+        .iter()
+        .map(|entry| {
+            (
+                entry_field(&document, layout, *entry, DIRECTORY_START_FIELD),
+                entry_field(&document, layout, *entry, DIRECTORY_SIZE_FIELD),
+            )
+        })
+        .max_by_key(|(_, size)| *size)
+        .unwrap();
+    for (later, entry) in (0..).zip(modules) {
+        let shorter = size - later * u32::try_from(SECTOR).unwrap();
+        set_entry_field(
+            &mut document,
+            layout,
+            entry,
+            DIRECTORY_START_FIELD,
+            start + later,
+        );
+        set_entry_field(&mut document, layout, entry, DIRECTORY_SIZE_FIELD, shorter);
+    }
+    document
+}
+
+fn what_lies_beside_macros_is_scanned_when_their_work_ends(requirement: &str, scans: &MacroScans) {
+    let input = scans.directory.join("scanned");
+    let held = word_file(&word_document_of_overlapping_macros(20_000, 200_000));
+    for (what, document, names) in [
+        (
+            "in a compound document",
+            ole2_document(&[
+                Node::stream("A", FIRST_AS_WRITTEN),
+                Node::stream("Held", &held),
+                Node::stream("Z", SECOND_AS_WRITTEN),
+            ]),
+            ["Test.Before.UNOFFICIAL", "Test.Behind.UNOFFICIAL"].as_slice(),
+        ),
+        (
+            "in an archive",
+            zip_archive(&[
+                Member::deflated("held", &held),
+                Member::deflated("z", SECOND_AS_WRITTEN),
+            ]),
+            &["Test.Behind.UNOFFICIAL"],
+        ),
+    ] {
+        write_file(&input, &document).unwrap();
+        let record = native_scan(
+            &scans.compiled.image,
+            &input,
+            &["--limits.scan-work=1000ms", "--matching.every-match=true"],
+        );
+        for name in names {
+            assert!(
+                sorted_native_detections(&record).contains(&(*name).to_owned()),
+                "{requirement}: what lies beside it {what} is scanned: {record}"
+            );
+        }
+        assert!(
+            limits_named(&record["findings"]).contains(&"scan-work"),
+            "{requirement}: the end of their own work {what} is named: {record}"
+        );
+    }
+}
+
+fn macros_read_once() -> [(&'static str, Vec<u8>); 5] {
+    let the_same_macro = macro_entry(9, 9_000, 0x400 + 4 + 200 * 24);
+    let commands = [
+        &[0xff],
+        macro_table(200, &the_same_macro.repeat(200)).as_slice(),
+    ]
+    .concat();
+    let one_macro = word_document_stream(WordVersion::Six, &commands, &vec![b'a'; 9_000]);
+    let shared = |name: &str, held: &[(&str, &[u8])]| in_folders_sharing(name, 60, held);
+    let harmless = compressed(HARMLESS_SOURCE);
+    let of_one = |count: usize| {
+        vba_project_stream_caching(CacheNumbers::LittleEndian, &vec![("One", 0); count])
+    };
+    [
+        ("one macro listed two hundred times", word_file(&one_macro)),
+        (
+            "one Word document in sixty storages",
+            shared("WordDocument", &[("WordDocument", &one_macro)]),
+        ),
+        (
+            "one module named a thousand times",
+            project_compiled_as(&of_one(1000), vec![Node::stream("One", &harmless)]),
+        ),
+        (
+            "one module in sixty storages",
+            shared("One", &[("_VBA_PROJECT", &of_one(1)), ("One", &harmless)]),
+        ),
+        (
+            "one cache in sixty storages",
+            shared(
+                "_VBA_PROJECT",
+                &[("_VBA_PROJECT", &of_one(1)), ("One", &harmless)],
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn streams_are_read_again_for_their_macros_in_proportion_to_their_length() {
+    const REQUIREMENT: &str =
+        "Streams Are Read Again For Their Macros In Proportion To Their Length";
+    let scans = MacroScans::with_hashes(
+        "ole2-macros-read-again",
+        &[
+            md5_line(FIRST_AS_WRITTEN, "Test.Before"),
+            md5_line(SECOND_AS_WRITTEN, "Test.Behind"),
+        ]
+        .concat(),
+    );
+    let names = |document: &[u8]| {
+        let (verdict, limits) =
+            scans.verdict_and_limits(document, &["--matching.every-match=true"]);
+        assert_eq!(
+            verdict, "detected",
+            "{REQUIREMENT}: what stands in the open"
+        );
+        limits
+    };
+    let nothing: Vec<u8> = (0..1000).flat_map(|at| macro_entry(0, 0, at)).collect();
+    let a_table_of_nothing = word_document_stream(
+        WordVersion::Six,
+        &[&[0xff], macro_table(1000, &nothing).as_slice()].concat(),
+        &[0; 200],
+    );
+    let many_references = {
+        let mut cache = CacheOfModules::naming(CacheNumbers::LittleEndian, &[]);
+        let reference = cache.runs[0].references[0].clone();
+        cache.runs[0].references = vec![reference; 200];
+        cache.stream()
+    };
+    for document in [
+        overlapping_macros(12, 9000),
+        overlapping_modules(12, 90_000),
+    ] {
+        assert_eq!(names(&document), Vec::<String>::new(), "{REQUIREMENT}");
+    }
+    for document in [
+        overlapping_macros(2_000, 9_000),
+        overlapping_macros(20_000, 200_000),
+        overlapping_modules(1000, 90_000),
+        overlapping_modules(100, 90_000),
+        streams_each_a_byte_shorter("WordDocument", &a_table_of_nothing),
+        streams_each_a_byte_shorter("_VBA_PROJECT", &many_references),
+    ] {
+        assert_eq!(
+            names(&document),
+            ["damaged-structure"],
+            "{REQUIREMENT}: far more than its length"
+        );
+    }
+
+    assert_eq!(
+        names(&a_word_document_in_the_sectors_of_another()),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a Word document in the sectors of another"
+    );
+
+    for (storages, expected) in [(2, whole()), (100, incomplete_for("damaged-structure"))] {
+        assert_eq!(
+            scans.verdict_and_limits(&modules_each_starting_a_sector_later(storages), &[]),
+            expected,
+            "{REQUIREMENT}: sectors that {storages} modules share count for each"
+        );
+    }
+
+    what_lies_beside_macros_is_scanned_when_their_work_ends(REQUIREMENT, &scans);
+
+    for (what, document) in macros_read_once() {
+        assert_eq!(
+            scans.verdict_and_limits(&document, &[]),
+            whole(),
+            "{REQUIREMENT}: {what} is read once"
+        );
+    }
+}
+
+#[test]
+fn a_module_or_macro_of_the_same_bytes_is_matched_once() {
+    const REQUIREMENT: &str = "A Module Or Macro Of The Same Bytes Is Matched Once";
+    let scans = MacroScans::of("ole2-macros-of-the-same-bytes");
+    let source = |last: u8| {
+        let mut source: Vec<u8> = (0..60_000_usize)
+            .map(|at| b'a' + u8::try_from((at * at + at / 7) % 26).unwrap())
+            .collect();
+        source.push(last);
+        source
+    };
+    let holding = |sources: &[Vec<u8>]| {
+        let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+        let nodes: Vec<Node> = (0..)
+            .zip(sources)
+            .map(|(number, source)| {
+                let held = vec![
+                    Node::stream("_VBA_PROJECT", &cache),
+                    Node::stream("One", &compressed(source)),
+                ];
+                Node::storage(&format!("S{number}"), held)
+            })
+            .collect();
+        ole2_document(&nodes)
+    };
+    let work =
+        |sources: &[Vec<u8>]| work_on(&scans.directory, &scans.compiled.image, &holding(sources));
+    let once = work(&[source(b'0')]);
+    let for_others = work(&[source(b'0'), source(b'1'), source(b'2'), source(b'3')]) - once;
+    let for_copies = work(&vec![source(b'0'); 4]) - once;
+    assert!(
+        for_copies < for_others * 0.7,
+        "{REQUIREMENT}: copies cost {for_copies}, others {for_others}"
+    );
+
+    let copies = holding(&vec![FIRST_AS_WRITTEN.to_vec(); 3]);
+    let input = scans.directory.join("copies");
+    write_file(&input, &copies).unwrap();
+    let every = native_scan(
+        &scans.compiled.image,
+        &input,
+        &["--matching.every-match=true"],
+    );
+    assert_eq!(
+        sorted_native_detections(&every),
+        FOUND_IN_THE_FIRST,
+        "{REQUIREMENT}: copies of a module something is found in"
+    );
+}
+
 #[test]
 fn an_office_document_protected_with_the_default_password_is_scanned_decrypted() {
     const REQUIREMENT: &str =
@@ -4765,6 +6467,13 @@ fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decry
     const REQUIREMENT: &str =
         "Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted";
     default_password::assert_nothing_is_lost_beside_the_package(REQUIREMENT);
+}
+
+#[test]
+fn macros_beside_or_inside_a_decrypted_package_are_read_as_in_any_document() {
+    const REQUIREMENT: &str =
+        "Macros Beside Or Inside A Decrypted Package Are Read As In Any Document";
+    default_password::assert_macros_are_read_as_in_any_document(REQUIREMENT);
 }
 
 #[test]

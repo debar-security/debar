@@ -655,6 +655,9 @@ pub fn describe_object_kinds(
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: enabled
+                .contains(&EngineFeature::PhishingEntityConversion)
+                .then_some(ObjectKind::Html),
         }),
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
     });

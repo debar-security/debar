@@ -68,6 +68,8 @@ pub mod tar_archive;
 pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
+pub mod windows_executable_hostile;
+pub mod word_6_document;
 pub mod xar_archive;
 pub mod xml_document;
 pub mod xz_files;

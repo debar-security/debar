@@ -1191,6 +1191,7 @@ fn decoding_stops_at_the_first_scheduled_release_past_the_declared_size() {
 const SMALLEST_WINDOW: usize = 0x4_0000;
 const FAR_BACK: u64 = 0x1_0001;
 const DOUBLE_THE_SMALLEST_WINDOW: u64 = 2;
+const FOUR_TIMES_THE_SMALLEST_WINDOW: u64 = 3;
 
 struct Stream {
     window: usize,
@@ -1435,6 +1436,46 @@ fn an_exemption_ends_at_a_release_whose_span_from_its_first_released_offset_hold
 }
 
 #[test]
+fn a_filter_aimed_exactly_a_window_past_the_first_unreleased_byte_leaves_that_byte_plain() {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.literals_to(200);
+    stream.filter(n - 200, 16);
+    stream.filled_to(n - 4100);
+    stream.filled_to(n + 200);
+    let packed = stream.entry_packed();
+    let walked = walked(one_file(
+        Entry::file("aimed.bin", &stream.bytes).packed_as(packed),
+    ));
+    assert_eq!(walked.parts, [applied(&stream, &[(n, n + 16)])]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_filter_passed_over_is_considered_again_after_a_release_an_earlier_filter_held() {
+    let n = SMALLEST_WINDOW;
+    let held = 100..n - 1900;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.literals_to(held.start);
+    stream.filter(0, u32::try_from(held.len()).unwrap());
+    stream.filter(n - 50, 16);
+    stream.filled_to(n - 4100);
+    stream.filled_to(n + 200);
+    let packed = stream.entry_packed();
+    let walked = walked(one_file(
+        Entry::file("held.bin", &stream.bytes).packed_as(packed),
+    ));
+    assert_eq!(
+        walked.parts,
+        [applied(
+            &stream,
+            &[(held.start, held.end), (n + 50, n + 66)]
+        )]
+    );
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
 fn a_grown_solid_window_schedules_its_next_release_a_whole_larger_window_on() {
     let n = SMALLEST_WINDOW;
     let mut stream = Stream::in_a_window_of(2 * n);
@@ -1543,6 +1584,40 @@ fn bytes_held_across_a_multiple_of_the_smaller_window_open_a_grown_window_with_z
         parts[1].1.contains(&Limit::DamagedStructure),
         "{:?}",
         parts[1].1
+    );
+}
+
+#[test]
+fn a_window_grown_twice_places_its_held_bytes_by_all_the_stream_has_decoded() {
+    let n = SMALLEST_WINDOW;
+    let twice = 2 * n;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.filled_to(n);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    stream.window = twice;
+    stream.filter(twice - 100 - stream.bytes.len(), 1000);
+    stream.filled_to(twice + 50);
+    let grown = Entry::file("grown.bin", &stream.bytes[n..])
+        .packed_as(stream.entry_packed())
+        .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+        .solid();
+    let mut grown_again = vec![0; 150];
+    grown_again.extend_from_slice(&stream.bytes[50..]);
+    stream.literal_text(b"WXYZ");
+    grown_again.extend_from_slice(b"WXYZ");
+    let last = Entry::file("grown-again.bin", &grown_again)
+        .packed_as(stream.entry_packed())
+        .with_a_dictionary_of(FOUR_TIMES_THE_SMALLEST_WINDOW)
+        .solid();
+    let walked = walked(Archive::new(Format::Rar5, &[first, grown, last]).bytes());
+    assert_eq!(walked.parts.len(), 3);
+    assert!(
+        walked.parts[1] == stream.bytes[n..twice - 100],
+        "the bytes before the held block differ"
+    );
+    assert!(
+        walked.parts[2] == grown_again,
+        "the first release of the window grown again differs"
     );
 }
 
@@ -1746,6 +1821,21 @@ fn a_symbol_running_past_its_blocks_declared_end_is_decoded_and_named() {
     ));
     assert_eq!(walked.parts, [contents]);
     assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn tables_running_past_their_blocks_declared_end_are_used_and_named() {
+    let contents = b"decoded by the tables of the block before".to_vec();
+    let mut packed =
+        with_one_valid_bit_fewer(compressed_blocks(&[Block::of(Vec::new()).not_last()]));
+    packed.extend(compressed_blocks(&[
+        Block::of(literals(&contents)).reusing_the_tables()
+    ]));
+    let walked = walked(one_file(
+        Entry::file("short-tables.txt", &contents).packed_as(packed),
+    ));
+    assert_eq!(walked.parts, [contents]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
 }
 
 #[test]

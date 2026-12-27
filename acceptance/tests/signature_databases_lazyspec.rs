@@ -9,10 +9,13 @@
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "builders/signature_program_text.rs"]
+mod signature_program_text;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
+use acceptance::database_container::unsigned_container;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
@@ -23,6 +26,12 @@ use flate2::Crc;
 use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use signature_program_text::{
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
+    for_a_later_functionality_level, that_stops_what_runs_it,
+    triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
+    using_a_call_not_built_yet,
+};
 
 const HASH_LINE_OUTCOMES: [&str; 5] = [
     "compiled",
@@ -722,6 +731,218 @@ fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() 
         record.get("signatures_left_out").is_none(),
         "{REQUIREMENT}: {record}"
     );
+}
+
+const PROGRAM_TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
+const TRIGGER_WITH_A_CONDITIONAL: &str =
+    "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;0/(?(?=a)b|c)/";
+
+#[test]
+fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("unsupported-own-programs").unwrap();
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let call = A_CALL_NOT_BUILT_YET.needs;
+    let mut cases = vec![
+        (
+            "call".to_owned(),
+            using_a_call_not_built_yet(PROGRAM_TRIGGER),
+            vec![call],
+        ),
+        (
+            "unknown-call".to_owned(),
+            using_a_call_no_debar_knows(PROGRAM_TRIGGER),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ),
+        (
+            "trigger".to_owned(),
+            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_CONDITIONAL, None),
+            vec!["a trigger of this form"],
+        ),
+    ];
+    for place in &PLACES_NOT_BUILT_YET {
+        let kind = place.number;
+        cases.extend([
+            (
+                format!("place-{kind}"),
+                that_stops_what_runs_it(kind, "", None),
+                vec![place.needs],
+            ),
+            (
+                format!("place-{kind}-and-call"),
+                that_stops_what_runs_it(kind, "", Some(&A_CALL_NOT_BUILT_YET)),
+                vec![place.needs, call],
+            ),
+        ]);
+    }
+    for (case, program, needs) in cases {
+        let contained = unsigned_container("own", 1, &[("own.cbc", program.as_bytes())], 0);
+        for (form, file, contents, named) in [
+            ("file", "own.cbc", program.as_bytes(), "own.cbc"),
+            ("container", "own.cud", &contained, "own.cbc in own.cud"),
+        ] {
+            let case = format!("{case}-{form}");
+            let databases = folder_of(&directory, &case, &[good, (file, contents)]);
+
+            let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+            let expected = format!(
+                "{named} (signature programs, 8 lines, not built yet: {})",
+                needs.join(", ")
+            );
+            assert!(
+                refused.contains(&expected),
+                "{REQUIREMENT}: {case}: {refused}"
+            );
+            assert!(
+                !directory.join(format!("{case}.image")).exists(),
+                "{REQUIREMENT}: {case}"
+            );
+
+            let accepted = compiled_skipping_the_unsupported(&databases, &directory, &case);
+            assert!(
+                accepted.status.success()
+                    && String::from_utf8_lossy(&accepted.stderr).contains(&expected),
+                "{REQUIREMENT}: {case}: {accepted:?}"
+            );
+            let account: Value = serde_json::from_slice(
+                &std::fs::read(directory.join(format!("{case}.account.json"))).unwrap(),
+            )
+            .unwrap();
+            let left_out = account["signatures_left_out"].as_array().unwrap();
+            assert_eq!(left_out.len(), 1, "{REQUIREMENT}: {case}: {left_out:?}");
+            assert_eq!(left_out[0]["file"], file, "{REQUIREMENT}: {case}");
+            assert_eq!(
+                left_out[0]["needs"],
+                serde_json::json!(needs),
+                "{REQUIREMENT}: {case}"
+            );
+            let programs = &account["signature_programs"];
+            assert_eq!(programs["not_yet_runnable"], 1, "{REQUIREMENT}: {case}");
+            let listed = &programs["programs"][0];
+            assert_eq!(listed["container"], file, "{REQUIREMENT}: {case}");
+            assert_eq!(listed["identifier"], "own.cbc", "{REQUIREMENT}: {case}");
+            assert_eq!(
+                listed["awaits"].as_array().unwrap().len(),
+                needs.len(),
+                "{REQUIREMENT}: {case}: {listed}"
+            );
+        }
+
+        let alone = folder_of(
+            &directory,
+            &format!("{case}-alone"),
+            &[("own.cbc", program.as_bytes())],
+        );
+        let refused = compiled_skipping_the_unsupported(&alone, &directory, &case);
+        assert!(!refused.status.success(), "{REQUIREMENT}: {case}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("holds no signature"),
+            "{REQUIREMENT}: {case}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_left_out_is_said_by_every_result_and_named_where_its_trigger_matches() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("own-program-left-out").unwrap();
+    let program = using_a_call_not_built_yet(PROGRAM_TRIGGER);
+    let databases = folder_of(
+        &directory,
+        "databases",
+        &[
+            ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.cbc", program.as_bytes()),
+        ],
+    );
+    let accepted = compiled_skipping_the_unsupported(&databases, &directory, "left-out");
+    assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    let image = directory.join("left-out.image");
+    for (contents, unsigned, verdict, named) in [
+        (OWN_TEXT, true, "detected", None),
+        (b"nothing any signature looks for\n", true, "clean", None),
+        (
+            b"a PROGRAM is asked for\n",
+            true,
+            "incomplete",
+            Some("not-built"),
+        ),
+        (
+            b"a PROGRAM is asked for\n",
+            false,
+            "incomplete",
+            Some("setting"),
+        ),
+    ] {
+        let file = directory.join("scanned.txt");
+        write_file(&file, contents).unwrap();
+        let output = std::process::Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&image)
+            .arg(format!("--matching.unsigned-programs={unsigned}"))
+            .arg(&file)
+            .output()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["signatures_left_out"]["first"],
+            serde_json::json!([{
+                "file": "own.cbc",
+                "holds": "signature programs",
+                "lines": 8,
+                "cause": "not-supported"
+            }]),
+            "{REQUIREMENT}: {record}"
+        );
+        let causes: Vec<&str> = record["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding["program"] == "own.cbc")
+            .map(|finding| finding["cause"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            causes,
+            named.into_iter().collect::<Vec<&str>>(),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_program_debar_runs_or_that_does_nothing_does_not_fail_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("own-programs-kept").unwrap();
+    let runnable = that_stops_what_runs_it(TRIGGERED, PROGRAM_TRIGGER, None);
+    let inert = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
+    let past_the_level = for_a_later_functionality_level(PROGRAM_TRIGGER);
+    for (case, program) in [
+        ("runnable", runnable),
+        ("inert", inert),
+        ("past-the-functionality-level", past_the_level),
+    ] {
+        let databases = folder_of(
+            &directory,
+            case,
+            &[
+                ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+                ("own.cbc", program.as_bytes()),
+            ],
+        );
+        let compiled = compile(&databases, &directory, case).unwrap();
+        assert_eq!(
+            compiled.account["signatures_left_out"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {case}"
+        );
+    }
 }
 
 fn compiled_skipping_the_unsupported(
@@ -2325,8 +2546,13 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 79, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 80, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 0, "{REQUIREMENT}");
+    assert_eq!(
+        compiled.account["signatures_left_out"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -2351,29 +2577,9 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
             program["identifier"]
         );
-        if program["state"] != "not yet runnable" {
-            continue;
-        }
-        assert!(
-            !program["awaits"].as_array().unwrap().is_empty(),
-            "{REQUIREMENT}: {}",
-            program["identifier"]
-        );
     }
-    let awaits = |identifier: &str| -> Vec<String> {
-        state_of(identifier)["awaits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|need| need.as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(
-        awaits("3986188.cbc"),
-        ["host call: matchicon"],
-        "{REQUIREMENT}"
-    );
     for runnable in [
+        "3986188.cbc",
         "3986249.cbc",
         "3986321.cbc",
         "4306157.cbc",
@@ -2395,111 +2601,72 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: {runnable}"
         );
     }
-}
-
-fn program_number(value: u64) -> String {
-    let mut nibbles = String::new();
-    let mut rest = value;
-    while rest > 0 {
-        nibbles.push(char::from(b'`' | u8::try_from(rest & 0xf).unwrap()));
-        rest = rest.wrapping_shr(4);
-    }
-    format!(
-        "{}{nibbles}",
-        char::from(b'`' | u8::try_from(nibbles.len()).unwrap())
-    )
-}
-
-fn program_fixed(value: u64, width: u32) -> String {
-    (0..width)
-        .map(|index| {
-            char::from(
-                b'`' | u8::try_from(value.wrapping_shr(index.wrapping_mul(4)) & 0xf).unwrap(),
-            )
-        })
-        .collect()
-}
-
-fn program_constant(value: u64, bytes: u64) -> String {
-    let number = program_number(value);
-    let mut marked = number.into_bytes();
-    marked[0] &= !0x20;
-    format!(
-        "{}{}",
-        String::from_utf8(marked).unwrap(),
-        program_fixed(bytes, 1)
-    )
-}
-
-const PDF_HOOK_KIND: u64 = 258;
-const COPY: u64 = 34;
-const JUMP: u64 = 18;
-const RETURN: u64 = 19;
-const I32: u64 = 32;
-
-fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
-    let empty_string = format!("|{}", program_number(0));
-    let header = [
-        "ClamBC".to_owned(),
-        program_number(7),
-        program_number(0),
-        empty_string.clone(),
-        program_number(0),
-        program_number(PDF_HOOK_KIND),
-        program_number(51),
-        program_number(0),
-        program_number(0),
-        empty_string,
-        program_number(5),
-        program_number(1),
-        program_number(0x53e5_493e_9f3d_1c30),
-        program_fixed(42, 2),
-        ":4096".to_owned(),
-    ]
-    .concat();
-    let locals: String = (0..blocks)
-        .map(|_| [program_number(I32), program_fixed(0, 1)].concat())
-        .collect();
-    let function = format!(
-        "A{}{}L{}{locals}F{}{}",
-        program_fixed(0, 1),
-        program_number(I32),
-        program_number(blocks),
-        program_number(blocks.wrapping_mul(2).wrapping_add(1)),
-        program_number(blocks.wrapping_add(1))
+    let directory = scratch_directory("a-program-that-waits").unwrap();
+    let waiting = CompiledWithAHookProgram::of(&directory, "waiting", 400, &[]).unwrap();
+    let report = &waiting.account["signature_programs"];
+    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    let program = &report["programs"][0];
+    assert_eq!(program["state"], "not yet runnable", "{REQUIREMENT}");
+    assert_eq!(program["code_in_image"], false, "{REQUIREMENT}");
+    assert_eq!(
+        program["awaits"],
+        serde_json::json!([{ "kind": "place", "name": "pdf" }]),
+        "{REQUIREMENT}"
     );
-    let mut lines = vec![header, String::new()];
-    lines.push(format!("T{}", program_fixed(69, 2)));
-    lines.push(format!("E{}{}", program_number(0), program_number(0)));
-    lines.push(format!("G{}{}", program_number(0), program_number(0)));
-    lines.push(function);
-    for block in 0..blocks {
-        lines.push(format!(
-            "B{}{}{}{}{}T{}{}",
-            program_number(I32),
-            program_number(0),
-            program_fixed(COPY, 2),
-            program_constant(block.wrapping_add(1), 4),
-            program_number(block),
-            program_fixed(JUMP, 2),
-            program_number(block.wrapping_add(1))
-        ));
+}
+
+struct CompiledWithAHookProgram {
+    image: std::path::PathBuf,
+    account: Value,
+}
+
+impl CompiledWithAHookProgram {
+    const PROGRAM: &str = "local.cbc";
+
+    fn of(
+        directory: &std::path::Path,
+        case: &str,
+        blocks: u64,
+        options: &[&str],
+    ) -> std::io::Result<Self> {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases)?;
+        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes())?;
+        write_file(
+            &databases.join("local.ftm"),
+            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
+        )?;
+        write_file(
+            &databases.join(Self::PROGRAM),
+            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+        )?;
+        let image = directory.join(format!("{case}.image"));
+        let account = directory.join(format!("{case}.account.json"));
+        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .arg("--skip-unsupported-signatures")
+            .args(options)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let account = serde_json::from_slice(&std::fs::read(&account)?)?;
+        Ok(Self { image, account })
     }
-    lines.push(format!(
-        "BT{}{}{}E",
-        program_fixed(RETURN, 2),
-        program_number(I32),
-        program_constant(0, 4)
-    ));
-    lines.push("S source".to_owned());
-    lines.join("\n") + "\n"
 }
 
 #[test]
 fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert() {
     const REQUIREMENT: &str =
         "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert";
-    const HOOK: &str = "local.cbc";
+    const HOOK: &str = CompiledWithAHookProgram::PROGRAM;
     let settings = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .arg("settings")
@@ -2523,37 +2690,8 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
             false,
         ),
     ] {
-        let databases = directory.join(case);
-        std::fs::create_dir(&databases).unwrap();
-        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes()).unwrap();
-        write_file(
-            &databases.join("local.ftm"),
-            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
-        )
-        .unwrap();
-        write_file(
-            &databases.join(HOOK),
-            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
-        )
-        .unwrap();
-        let image = directory.join(format!("{case}.image"));
-        let account = directory.join(format!("{case}.account.json"));
-        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
-            .arg("--databases")
-            .arg(&databases)
-            .arg("--image")
-            .arg(&image)
-            .arg("--account")
-            .arg(&account)
-            .args(options)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{REQUIREMENT}: {case}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let account: Value = serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        let compiled = CompiledWithAHookProgram::of(&directory, case, blocks, options).unwrap();
+        let (image, account) = (compiled.image, compiled.account);
         let programs = account["signature_programs"]["programs"]
             .as_array()
             .unwrap();

@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
+    InPlaceAutomaton, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
     ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily, texts_of,
 };
 use debar_platform::input::InputError;
@@ -14,14 +14,14 @@ use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
 use crate::compiled_text_search::CompiledTextSearch;
-use crate::executable_layout::{LayoutState, placed_starts};
+use crate::executable_layout::{LayoutState, placed_range};
 use crate::expression_search::{
     ExpressionSearchFailure, FirstMatchEnd, HeldSubject, SearchedBytes, SharedSearch,
     first_end_in_place, first_match_ends_sharing_one_read, matches_in_place,
     start_of_the_match_ending_at, starts_where_it_is_searched_from,
 };
 use crate::logical_state::ObjectContext;
-use crate::logical_state::{CountedMatches, LogicalState};
+use crate::logical_state::{CountedMatches, LogicalState, MatchedObject};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, units_searching};
 use crate::text_present::{TextPresent, first_piece_of_one_of};
@@ -110,11 +110,10 @@ fn match_each_plug_in<'m>(
     if let Some(hash) = request.image_fuzzy_hash {
         for (signature, subsignature) in plug_ins.image_hash_subsignatures(hash) {
             for _ in 0..windows.count() {
-                let counted = state.count(
+                let counted = state.count_after_the_walk(
                     signature,
                     subsignature,
                     &CountedMatches::Once,
-                    MatchingPass::Main,
                     work,
                 )?;
                 if counted.saturated {
@@ -198,11 +197,10 @@ fn search_expressions<'m>(
             searched.bound_reached(bound);
         }
         if !starts.is_empty() && !work.ran_out() {
-            state.count(
+            state.count_after_the_walk(
                 record.signature,
                 record.subsignature,
                 &CountedMatches::EachStart(starts),
-                MatchingPass::Main,
                 work,
             )?;
         }
@@ -356,9 +354,11 @@ fn expression_to_search<'m>(
         trigger.signature,
         request.image,
         &request.settings,
-        &request.context,
-        object_length,
-        request.layout,
+        MatchedObject {
+            context: &request.context,
+            length: object_length,
+            layout: request.layout,
+        },
     )? {
         return Ok(None);
     }
@@ -537,11 +537,10 @@ fn compare_bytes(
             comparison.exact,
             &comparison.comparisons,
         ) {
-            let counted = state.count(
+            let counted = state.count_after_the_walk(
                 record.signature,
                 record.subsignature,
                 &CountedMatches::Once,
-                MatchingPass::Main,
                 work,
             )?;
             if counted.saturated {
@@ -582,14 +581,11 @@ fn subject_of(
             LayoutState::Missing | LayoutState::NotExecutable => return None,
         },
         Placement::InExecutable { .. } => {
-            let mut ranges = Vec::new();
-            placed_starts(
+            let (first, last) = placed_range(
                 record.placement,
                 u64::try_from(object_length).unwrap_or(u64::MAX),
                 request.layout,
-                &mut ranges,
-            );
-            let (first, last) = ranges.first().copied()?;
+            )?;
             let first = u32::try_from(first).ok()?;
             let shift = u32::try_from(last.saturating_sub(u64::from(first))).ok()?;
             (first, shift, false)

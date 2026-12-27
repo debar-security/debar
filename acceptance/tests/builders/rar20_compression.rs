@@ -9,17 +9,8 @@ const FIRST_SHORT_MATCH_SYMBOL: usize = 261;
 const TABLE_HEADER_SYMBOL: usize = 269;
 const FIRST_MATCH_SYMBOL: usize = 270;
 const AUDIO_TABLE_HEADER_SYMBOL: usize = 256;
-const LENGTH_BASES: [u64; 28] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128,
-    160, 192, 224,
-];
-const LENGTH_EXTRA_BITS: [u32; 28] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
-];
-const SHORT_DISTANCE_BASES: [u64; 8] = [0, 4, 8, 16, 32, 64, 128, 192];
-const SHORT_DISTANCE_EXTRA_BITS: [u32; 8] = [2, 2, 3, 4, 5, 6, 6, 6];
-const DISTANCE_SLOTS_OF_EACH_WIDTH: [usize; 17] =
-    [4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14];
+const SHORT_DISTANCE_WIDTHS: [u32; 8] = [2, 2, 3, 4, 5, 6, 6, 6];
+const BYTES_BETWEEN_WEIGHT_CHANGES: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
@@ -91,14 +82,75 @@ impl Code {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 struct AudioChannel {
+    byte: u8,
+    changes: Vec<i32>,
     weights: [i32; 5],
-    deltas: [i32; 4],
-    last_delta: i32,
-    last: i32,
-    error_sums: [u32; 11],
-    bytes: u32,
+    coded: Vec<([i32; 5], i32)>,
+}
+
+impl AudioChannel {
+    fn signals(&self, change_of_the_byte_before: i32) -> [i32; 5] {
+        let mut latest_first = self.changes.iter().rev().copied().chain([0; 4]);
+        let [first, second, third, fourth] = std::array::from_fn(|_| latest_first.next().unwrap());
+        [
+            first,
+            first - second,
+            second - third,
+            third - fourth,
+            change_of_the_byte_before,
+        ]
+    }
+
+    fn symbol_for(&mut self, wanted: u8, change_of_the_byte_before: i32) -> u8 {
+        let signals = self.signals(change_of_the_byte_before);
+        let sum: i32 = (0..5).map(|at| self.weights[at] * signals[at]).sum();
+        let predicted = i32::from(self.byte) + sum.div_euclid(8);
+        let symbol = low_byte(predicted - i32::from(wanted));
+        self.changes
+            .push(signed(low_byte(i32::from(wanted) - i32::from(self.byte))));
+        self.byte = wanted;
+        self.coded.push((signals, signed(symbol)));
+        if self.coded.len() == BYTES_BETWEEN_WEIGHT_CHANGES {
+            self.change_a_weight();
+        }
+        symbol
+    }
+
+    fn change_a_weight(&mut self) {
+        let away_from = |candidate: &dyn Fn(&[i32; 5]) -> i32| -> i32 {
+            self.coded
+                .iter()
+                .map(|(signals, symbol)| (8 * symbol - candidate(signals)).abs())
+                .sum()
+        };
+        let mut nearest = away_from(&|_| 0);
+        let mut weights = self.weights;
+        for at in 0..5 {
+            for (sign, weight) in [
+                (1, (self.weights[at] - 1).max(-17)),
+                (-1, (self.weights[at] + 1).min(16)),
+            ] {
+                let away = away_from(&|signals| sign * signals[at]);
+                if away < nearest {
+                    nearest = away;
+                    weights = self.weights;
+                    weights[at] = weight;
+                }
+            }
+        }
+        self.weights = weights;
+        self.coded.clear();
+    }
+}
+
+fn low_byte(value: i32) -> u8 {
+    u8::try_from(value.rem_euclid(256)).unwrap()
+}
+
+fn signed(byte: u8) -> i32 {
+    i32::from(byte.cast_signed())
 }
 
 enum Codes {
@@ -120,7 +172,7 @@ pub struct Stream {
     last_distance: u64,
     channel: usize,
     channels: usize,
-    channel_delta: i32,
+    change_of_the_byte_before: i32,
     voices: [AudioChannel; 4],
 }
 
@@ -266,15 +318,9 @@ impl Stream {
             }
             Token::ShortMatch { distance: wanted } => {
                 let value = wanted - 1;
-                let slot = SHORT_DISTANCE_BASES
-                    .iter()
-                    .rposition(|base| *base <= value)
-                    .unwrap();
-                main.write(bits, FIRST_SHORT_MATCH_SYMBOL + slot);
-                bits.put(
-                    value - SHORT_DISTANCE_BASES[slot],
-                    SHORT_DISTANCE_EXTRA_BITS[slot],
-                );
+                let place = place_in_slots(SHORT_DISTANCE_WIDTHS, value);
+                main.write(bits, FIRST_SHORT_MATCH_SYMBOL + place.slot);
+                place.write_extra(bits);
                 (2, *wanted)
             }
             Token::Match {
@@ -287,17 +333,12 @@ impl Stream {
                     .count();
                 let bonus = u64::try_from(bonus).unwrap();
                 let encoded = wanted - 3 - bonus;
-                let slot = LENGTH_BASES
-                    .iter()
-                    .rposition(|base| *base <= encoded)
-                    .unwrap();
-                main.write(bits, FIRST_MATCH_SYMBOL + slot);
-                bits.put(encoded - LENGTH_BASES[slot], LENGTH_EXTRA_BITS[slot]);
-                let value = wanted_distance - 1;
-                let slots = distance_slots();
-                let slot = slots.iter().rposition(|(base, _)| *base <= value).unwrap();
-                distance.write(bits, slot);
-                bits.put(value - slots[slot].0, slots[slot].1);
+                let place = place_in_slots(length_widths(), encoded);
+                main.write(bits, FIRST_MATCH_SYMBOL + place.slot);
+                place.write_extra(bits);
+                let place = place_in_slots(distance_widths(), wanted_distance - 1);
+                distance.write(bits, place.slot);
+                place.write_extra(bits);
                 (*wanted, *wanted_distance)
             }
         };
@@ -311,81 +352,54 @@ impl Stream {
         let Some(Codes::Audio(codes)) = &self.codes else {
             panic!("audio bytes need audio tables");
         };
-        let channel_delta = self.channel_delta;
         let voice = &mut self.voices[self.channel];
-        let [d1, d2, d3, _] = voice.deltas;
-        voice.deltas = [voice.last_delta, voice.last_delta - d1, d2, d3];
-        let [k1, k2, k3, k4, k5] = voice.weights;
-        let [e1, e2, e3, e4] = voice.deltas;
-        let prediction =
-            ((8 * voice.last + k1 * e1 + k2 * e2 + k3 * e3 + k4 * e4 + k5 * channel_delta) >> 3)
-                & 0xff;
-        let delta = u8::try_from((prediction - i32::from(wanted)).rem_euclid(256)).unwrap();
-        codes[self.channel].write(&mut self.bits, usize::from(delta));
-        let value = prediction - i32::from(delta);
-        let scaled = i32::from(i8::from_ne_bytes([delta])) * 8;
-        let against = [
-            0,
-            e1,
-            -e1,
-            e2,
-            -e2,
-            e3,
-            -e3,
-            e4,
-            -e4,
-            channel_delta,
-            -channel_delta,
-        ];
-        for (sum, compared) in voice.error_sums.iter_mut().zip(against) {
-            *sum += (scaled - compared).unsigned_abs();
-        }
-        let new_delta = i32::from(i8::from_ne_bytes([u8::try_from(
-            (value - voice.last).rem_euclid(256),
-        )
-        .unwrap()]));
-        voice.last_delta = new_delta;
-        voice.last = value;
-        voice.bytes += 1;
-        if voice.bytes.is_multiple_of(32) {
-            let smallest = (0..11)
-                .min_by_key(|index| (voice.error_sums[*index], *index))
-                .unwrap();
-            voice.error_sums = [0; 11];
-            if smallest > 0 {
-                let weight = &mut voice.weights[(smallest - 1) / 2];
-                if smallest % 2 == 1 {
-                    if *weight >= -16 {
-                        *weight -= 1;
-                    }
-                } else if *weight < 16 {
-                    *weight += 1;
-                }
-            }
-        }
-        self.channel_delta = new_delta;
+        let symbol = voice.symbol_for(wanted, self.change_of_the_byte_before);
+        self.change_of_the_byte_before = *voice.changes.last().unwrap();
+        codes[self.channel].write(&mut self.bits, usize::from(symbol));
         self.channel = (self.channel + 1) % self.channels;
     }
 }
 
-fn write_length(bits: &mut Bits, code: &Code, encoded: u64) {
-    let slot = LENGTH_BASES
-        .iter()
-        .rposition(|base| *base <= encoded)
-        .unwrap();
-    code.write(bits, slot);
-    bits.put(encoded - LENGTH_BASES[slot], LENGTH_EXTRA_BITS[slot]);
+struct PlaceInSlots {
+    slot: usize,
+    extra: u64,
+    width: u32,
 }
 
-fn distance_slots() -> Vec<(u64, u32)> {
-    let mut slots = Vec::new();
-    let mut base = 0u64;
-    for (width, count) in DISTANCE_SLOTS_OF_EACH_WIDTH.iter().enumerate() {
-        let width = u32::try_from(width).unwrap();
-        for _ in 0..*count {
-            slots.push((base, width));
-            base += 1 << width;
-        }
+impl PlaceInSlots {
+    fn write_extra(&self, bits: &mut Bits) {
+        bits.put(self.extra, self.width);
     }
-    slots
+}
+
+fn place_in_slots(widths: impl IntoIterator<Item = u32>, value: u64) -> PlaceInSlots {
+    let mut left = value;
+    for (slot, width) in widths.into_iter().enumerate() {
+        if left < 1 << width {
+            return PlaceInSlots {
+                slot,
+                extra: left,
+                width,
+            };
+        }
+        left -= 1 << width;
+    }
+    panic!("no slot covers {value}")
+}
+
+fn length_widths() -> impl Iterator<Item = u32> {
+    [0; 8].into_iter().chain((8..28).map(|slot| slot / 4 - 1))
+}
+
+fn distance_widths() -> impl Iterator<Item = u32> {
+    [0; 4]
+        .into_iter()
+        .chain((4..34).map(|slot| slot / 2 - 1))
+        .chain([16; 14])
+}
+
+fn write_length(bits: &mut Bits, code: &Code, encoded: u64) {
+    let place = place_in_slots(length_widths(), encoded);
+    code.write(bits, place.slot);
+    place.write_extra(bits);
 }
