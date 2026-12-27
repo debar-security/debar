@@ -55,6 +55,7 @@ const NEVER_MATCHED: u64 = 0xffff_fffe;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const LARGEST_FRAME: u32 = 65_535;
 const LARGEST_BUFFER: u32 = 134_217_725;
+const LENGTH_NO_TEXT_HAS: u32 = 0x0180_0000;
 const EXECUTABLE_FACTS_BYTES: u32 = 648;
 const SECTION_RECORD_BYTES: u32 = 36;
 const HOOK_POINTS_REACHED: [ProgramKind; 5] = [
@@ -242,6 +243,7 @@ pub fn program_rules() -> ProgramRules {
                     recognised: 0x1234_5678,
                     otherwise: 0x55,
                 },
+                length_no_text_has: LENGTH_NO_TEXT_HAS,
             },
             content_kinds: kinds_a_program_may_give_its_content(),
             name_classes: name_classes_at_a_hook_point(),
@@ -430,7 +432,7 @@ const HOST_CALLS: [(&str, CallMapping); 49] = [
     ),
     (
         "engine_scan_options_ex",
-        CallMapping::Host(HostCall::CheckText),
+        CallMapping::Host(HostCall::CheckTextOfALengthTextsHave),
     ),
     (
         "get_file_reliability",
@@ -1693,8 +1695,9 @@ mod tests {
     use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        ContentScannedAs, HostCall, Indicator, ObjectKind, Operand, ProgramBody,
-        ProgramInstruction as Lowered, ProgramKind, SettingInForce, SettingsAnswer, Width,
+        ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
+        OriginAnswers, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
+        SettingsAnswer, Width,
     };
 
     const I8: u16 = 8;
@@ -1710,6 +1713,45 @@ mod tests {
         assert_eq!(hooks.hand_back_answers.scanned, 0);
         assert_eq!(hooks.hand_back_answers.too_deep, 23);
         assert_eq!(hooks.hand_back_answers.passed_over, 12);
+    }
+
+    #[test]
+    fn a_program_is_told_the_numbers_the_signature_format_has_for_origins_and_for_its_two_tests() {
+        let answers = program_rules().hooks.host_answers;
+        assert_eq!(
+            answers.origins,
+            OriginAnswers {
+                as_given: 0,
+                found_inside_another: 1,
+                unpacked: 2,
+            }
+        );
+        assert_eq!(
+            answers.number,
+            NumbersRecognised {
+                numbers: vec![0xf00d],
+                recognised: 0xd00f,
+                otherwise: 0x5555,
+            },
+            "test2"
+        );
+        assert_eq!(
+            answers.number_pair,
+            NumbersRecognised {
+                numbers: vec![0xf00d_beef, 0xbeef_f00d],
+                recognised: 0x1234_5678,
+                otherwise: 0x55,
+            },
+            "test1"
+        );
+    }
+
+    #[test]
+    fn an_option_name_in_a_variable_may_be_any_length_short_of_24_mebibytes() {
+        assert_eq!(
+            program_rules().hooks.host_answers.length_no_text_has,
+            0x0180_0000
+        );
     }
 
     #[test]
@@ -2157,7 +2199,10 @@ mod tests {
         for (name, answers) in [
             ("engine_scan_options", HostCall::DescribeScanSettings),
             ("engine_db_options", HostCall::DescribeDatabaseSettings),
-            ("engine_scan_options_ex", HostCall::CheckText),
+            (
+                "engine_scan_options_ex",
+                HostCall::CheckTextOfALengthTextsHave,
+            ),
             ("get_file_reliability", HostCall::DescribeOrigin),
             ("test1", HostCall::RecogniseNumberPair),
             ("test2", HostCall::RecogniseNumber),

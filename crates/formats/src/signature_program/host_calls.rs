@@ -76,6 +76,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
             Ok(0)
         }
+        HostCall::CheckTextOfALengthTextsHave => check_text_of_a_length_texts_have(run, arguments),
         HostCall::CheckTextNotEmpty => {
             let length = checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
             Ok(if length == 0 { FAILED } else { 0 })
@@ -191,6 +192,18 @@ fn checked_text(
     let length = integer(run, arguments, 1)?;
     checked_pointer(run, arguments, 0, length, check)?;
     Ok(length)
+}
+
+fn check_text_of_a_length_texts_have(
+    run: &Run<'_>,
+    arguments: Arguments<'_>,
+) -> Result<u32, RunStop> {
+    let length = checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
+    let is_a_frame_variable = matches!(operand(arguments, 0)?, Operand::FrameAddress(_));
+    if is_a_frame_variable && length >= run.rules.hooks.host_answers.length_no_text_has {
+        return Err(RunStop::Fault(ProgramFault::OutsideRegion));
+    }
+    Ok(0)
 }
 
 fn checked_pointer(

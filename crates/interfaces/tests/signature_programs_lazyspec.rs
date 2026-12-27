@@ -25,6 +25,7 @@ mod x86_instruction_form;
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
+use debar::for_the_debar_program::run_measuring_tool;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{
     ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
@@ -44,6 +45,7 @@ use debar_image::{
     TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
 };
 use debar_matching::{UnwantedCategories, WorkMeter};
+use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
@@ -1324,6 +1326,66 @@ fn a_signature_program_run_that_fails_leaves_the_file_incomplete_naming_the_prog
 }
 
 #[test]
+fn a_run_checking_a_text_of_a_length_no_text_has_leaves_the_file_incomplete_naming_the_program() {
+    const LENGTH_NO_TEXT_HAS: u32 = 0x5000;
+    let requirement =
+        "A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program";
+    for (length, findings) in [
+        (LENGTH_NO_TEXT_HAS - 1, json!([])),
+        (
+            LENGTH_NO_TEXT_HAS,
+            json!([{
+                "kind": "not-scanned",
+                "what": "signature-program",
+                "program": "checks.cbc",
+                "cause": "program-fault",
+            }]),
+        ),
+    ] {
+        let mut builder = builder_with_kinds();
+        let mut rules = rules();
+        rules.hooks.host_answers.length_no_text_has = LENGTH_NO_TEXT_HAS;
+        builder.set_program_rules(rules);
+        let checks = body(
+            globals_holding_a_name(FAILING_NAME),
+            vec![u64::from(length)],
+            vec![
+                I::Host {
+                    call: HostCall::CheckTextOfALengthTextsHave,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                I::ReturnNothing,
+            ],
+            vec![
+                passing(Operand::FrameAddress(8), Width::Double),
+                passing(frame_constant(0), Width::Word),
+            ],
+        );
+        let id = builder
+            .add_signature_program(hook_program("checks.cbc", ProgramKind::Logical, checks))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), FAILING_MARK);
+        builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+        let image = builder.finish().unwrap();
+        let image = Image::open(&image).unwrap();
+        let scanned = Scanned::of(&image, &file_holding(&[FAILING_MARK]));
+        let line = scanned.native_line();
+        assert_eq!(
+            line["findings"], findings,
+            "{requirement}: {length}: {line}"
+        );
+        let verdict = if findings == json!([]) {
+            "clean"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(line["verdict"], verdict, "{requirement}: {length}: {line}");
+    }
+}
+
+#[test]
 fn limits_program_work_bounds_the_program_work_of_one_run() {
     let requirement = "limits.program-work Bounds The Program Work Of One Run";
     let image = running_image();
@@ -1983,6 +2045,31 @@ fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_un
     );
 }
 
+#[test]
+fn a_comparison_report_runs_an_unsigned_program_only_when_asked_to() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let [image, file, report] = ["image", "file", "report"]
+        .map(|name| folder.join(format!("unsigned-programs-of-a-comparison-report.{name}")));
+    publish_read_only_file(&image, &running_image()).unwrap();
+    write_file_atomically(&file, &file_holding(&[UNSIGNED_MARK])).unwrap();
+    for (options, is_named) in [([].as_slice(), false), (&["--unsigned-programs"], true)] {
+        let mut arguments: Vec<std::ffi::OsString> = vec![
+            "comparison-report".into(),
+            "--image".into(),
+            (&image).into(),
+        ];
+        arguments.extend(options.iter().map(Into::into));
+        arguments.extend([(&file).into(), (&report).into()]);
+        let _ended = run_measuring_tool(&arguments);
+        let written = String::from_utf8(read_file(&report).unwrap()).unwrap();
+        assert_eq!(
+            written.contains(UNSIGNED_NAME),
+            is_named,
+            "{options:?}: {written}"
+        );
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Reach {
     TheObject,
@@ -2005,6 +2092,7 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::DecodeInstruction
         | HostCall::DocumentObjectBytes => Reach::TheObject,
         HostCall::CheckText
+        | HostCall::CheckTextOfALengthTextsHave
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse
         | HostCall::RecogniseNumber
@@ -2051,6 +2139,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::ReadNumber,
         HostCall::ReportDetection,
         HostCall::CheckText,
+        HostCall::CheckTextOfALengthTextsHave,
         HostCall::CheckTextNotEmpty,
         HostCall::AllocateBuffer,
         HostCall::FindInMemory,
@@ -2187,6 +2276,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::FindInObjectWithin
         | HostCall::ReportDetection
         | HostCall::CheckText
+        | HostCall::CheckTextOfALengthTextsHave
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse => (0, 3),
     };
@@ -4462,7 +4552,7 @@ fn image_asking_how_an_object_came_to_be() -> Vec<u8> {
         entries_beyond_the_reference: 0,
         recognition_beyond_the_reference: None,
     });
-    builder.set_engine_features(&[EngineFeature::UnpackFsg]);
+    builder.set_engine_features(&[EngineFeature::UnpackFsg, EngineFeature::ArchiveZip]);
     describe_found_inside(
         &mut builder,
         ObjectKind::WindowsExecutable,
@@ -4475,6 +4565,8 @@ fn image_asking_how_an_object_came_to_be() -> Vec<u8> {
         FoundBy::DebarAlone,
         Hosts::Any,
     );
+    builder.add_type_magic(MagicTable::Files, 0, b"PK\x03\x04", ObjectKind::Zip);
+    builder.describe_object_kind(ObjectKind::Zip, matched_by_its_bytes("Zip", false));
     for (mark, found) in [
         (WINDOWS_EXECUTABLE_MAGIC, ObjectKind::WindowsExecutable),
         (
@@ -4564,6 +4656,28 @@ fn after(host: Vec<u8>, inside: &[u8]) -> Vec<u8> {
     file
 }
 
+fn zip_file_holding_nothing() -> Vec<u8> {
+    let name = b"nothing";
+    let name_length = u16::try_from(name.len()).unwrap().to_le_bytes();
+    let member = [&[20, 0][..], &[0; 20], &name_length, &[0; 2]].concat();
+    let entry = [b"PK\x03\x04", member.as_slice(), name].concat();
+    let listed = [
+        b"PK\x01\x02\x14\x00",
+        member.as_slice(),
+        &[0; 14],
+        name.as_slice(),
+    ]
+    .concat();
+    let end = [
+        b"PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00".as_slice(),
+        &u32::try_from(listed.len()).unwrap().to_le_bytes(),
+        &u32::try_from(entry.len()).unwrap().to_le_bytes(),
+        &[0; 2],
+    ]
+    .concat();
+    [entry, listed, end].concat()
+}
+
 fn packed(content: &[u8]) -> Vec<u8> {
     let mut packed = Fsg20::of(fsg_packed::stream(content));
     packed.first_memory = 0x8000;
@@ -4598,6 +4712,16 @@ fn a_signature_program_is_told_whether_its_object_was_given_found_inside_another
             "content only Debar finds, in a file",
             holds_more.clone(),
             vec![AS_GIVEN],
+        ),
+        (
+            "an executable only Debar finds, behind the end of a ZIP file",
+            after(zip_file_holding_nothing(), &asking),
+            vec![AS_GIVEN],
+        ),
+        (
+            "what is unpacked from an executable behind the end of a ZIP file",
+            after(zip_file_holding_nothing(), &packed(ASKING_MARK)),
+            vec![UNPACKED],
         ),
         (
             "content only Debar finds, which waits, in an unpacked executable",
@@ -4761,6 +4885,14 @@ fn a_signature_program_is_told_the_settings_of_the_scan_it_runs_in() {
             ScanSettings {
                 potentially_unwanted: false,
                 ..unwanted(UnwantedCategories::Containing("Tool"))
+            },
+            OPENED_BIT,
+        ),
+        (
+            "categories left out without potentially unwanted software",
+            ScanSettings {
+                potentially_unwanted: false,
+                ..unwanted(UnwantedCategories::NotContaining("Tool"))
             },
             OPENED_BIT,
         ),

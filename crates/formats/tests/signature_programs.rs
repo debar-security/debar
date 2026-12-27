@@ -72,6 +72,7 @@ const TOLD_OF_UNSIGNED_PROGRAMS: u32 = 2;
 const RECOGNISED: u32 = 0x1111;
 const NOT_RECOGNISED: u32 = 0x2222;
 const NUMBER_SOUGHT: u32 = 0xf00d;
+const LENGTH_NO_TEXT_HAS: u32 = 0x5000;
 const PAIR_SOUGHT: [u32; 2] = [0xf00d_beef, 7];
 
 fn host_answers() -> HostAnswers {
@@ -103,6 +104,7 @@ fn host_answers() -> HostAnswers {
         document_phases: DocumentPhaseAnswers::default(),
         number: recognised(vec![NUMBER_SOUGHT]),
         number_pair: recognised(PAIR_SOUGHT.to_vec()),
+        length_no_text_has: LENGTH_NO_TEXT_HAS,
     }
 }
 
@@ -2177,6 +2179,56 @@ fn a_program_is_told_the_settings_in_force_by_the_rules_bits() {
     ] {
         assert_eq!(told(call, settings), answer, "{call:?} {settings:?}");
     }
+}
+
+#[test]
+fn telling_a_program_the_settings_is_charged_one_unit_for_every_setting_the_rules_tell_of() {
+    let work =
+        |call| answer_hosted_by(&asking_with(call, &[], &[]), ObjectOrigin::AsGiven, &[]).work;
+    let told_of_no_setting = work(HostCall::DescribeOrigin);
+    for call in [
+        HostCall::DescribeScanSettings,
+        HostCall::DescribeDatabaseSettings,
+    ] {
+        assert_eq!(work(call), told_of_no_setting + 1, "{call:?}");
+    }
+}
+
+#[test]
+fn a_text_in_a_frame_variable_ends_the_run_from_the_length_no_text_has() {
+    let checked = |text, length: u32| {
+        Program {
+            globals: starting_with(vec![b'x'; usize::try_from(LENGTH_NO_TEXT_HAS + 1).unwrap()]),
+            constants: vec![u64::from(length), pointer_to_global(0)],
+            ..host_then_return(
+                HostCall::CheckTextOfALengthTextsHave,
+                vec![
+                    argument(text, Width::Double),
+                    argument(Program::constant(0), Width::Word),
+                ],
+                Vec::new(),
+            )
+        }
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    let in_the_frame = Operand::FrameAddress(0);
+    for length in [0, 1, 0x1000, LENGTH_NO_TEXT_HAS - 1] {
+        assert_eq!(returning(checked(in_the_frame, length)), 0, "{length:#x}");
+    }
+    let outside = RunEnd::Fault(ProgramFault::OutsideRegion);
+    for length in [
+        LENGTH_NO_TEXT_HAS,
+        LENGTH_NO_TEXT_HAS + 1,
+        0x7fff_ffff,
+        0x8000_0000,
+        u32::MAX,
+    ] {
+        assert_eq!(checked(in_the_frame, length), outside, "{length:#x}");
+    }
+    let in_the_globals = Program::constant(1);
+    let held = LENGTH_NO_TEXT_HAS + 1;
+    assert_eq!(returning(checked(in_the_globals, held)), 0);
+    assert_eq!(checked(in_the_globals, held + 1), outside);
 }
 
 #[test]
