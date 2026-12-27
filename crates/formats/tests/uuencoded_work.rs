@@ -22,6 +22,7 @@ const FEWEST_BYTES: usize = 1 << 16;
 const DOUBLINGS: u32 = 6;
 const MOST_UNITS_FOR_A_BYTE: u64 = 64;
 const HELD_WHILE_DECODING: usize = 256 * 1024;
+const MEMORY_GIVEN_FOR_THE_READING: usize = 256 * 1024;
 const BASE64_BYTES_OF_A_LINE: usize = 76;
 
 struct Counted;
@@ -95,6 +96,7 @@ fn opened(
         .first()
         .copied()
         .unwrap_or(ObjectKind::Untyped);
+    let memory_given = u64::try_from(MEMORY_GIVEN_FOR_THE_READING).unwrap_or(u64::MAX);
     let mut context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -127,7 +129,7 @@ fn opened(
     )
     .keeping_produced_bytes_in(&Counted)
     .keeping_bytes_beyond_the_reference_in(&Counted)
-    .reading_beyond_the_reference_within(BoundedMemory::default())
+    .reading_beyond_the_reference_within(BoundedMemory::bounded_by(Some(memory_given)))
     .metering_work_beyond_the_reference_by(beyond);
     let mut parts = module.open(Object::held(file, work.clone()), &mut context)?;
     let mut handed_on = 0usize;
@@ -201,7 +203,12 @@ fn decoding_every_block_costs_work_in_step_with_the_text_and_memory_that_does_no
         for (case, module, file) in texts.chain([("cryptff", cryptff, encrypted)]) {
             let work = WorkMeter::unlimited();
             let beyond = BeyondTheReference(WorkMeter::unlimited());
-            limit_the_allocator(ALLOCATOR.allocated().saturating_add(HELD_WHILE_DECODING))?;
+            limit_the_allocator(
+                ALLOCATOR
+                    .allocated()
+                    .saturating_add(HELD_WHILE_DECODING)
+                    .saturating_add(MEMORY_GIVEN_FOR_THE_READING),
+            )?;
             let handed_on = opened(module, file, &work, &beyond);
             limit_the_allocator(usize::MAX)?;
 
