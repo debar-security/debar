@@ -91,7 +91,7 @@ impl OpenedInOrder {
                 opened.get(..up_to_there)?.last()
             })
             .filter(|longest| longest.offset == starts_at)
-            .map(|longest| longest.end())
+            .map(ObjectWindow::end)
             .max()
     }
 

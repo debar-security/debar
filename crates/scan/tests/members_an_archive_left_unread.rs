@@ -180,7 +180,9 @@ fn members_opened_in_a_file_of(parts: usize, part: &[u8], most_files: u64) -> (u
         .end()
         .finish();
     let settled = Settled::EveryListedMemberIsAccountedFor;
-    let room_for_the_members = u64::try_from(MEMBERS).unwrap() * NOTED_FOR_EACH_BYTES;
+    let room_for_the_members = u64::try_from(MEMBERS)
+        .unwrap()
+        .saturating_mul(NOTED_FOR_EACH_BYTES);
     members_opened_in(&file, settled, Some(room_for_the_members), most_files)
 }
 

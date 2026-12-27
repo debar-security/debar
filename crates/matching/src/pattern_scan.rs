@@ -1809,8 +1809,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
     room_for_finds: RoomForFinds,
-    unlisted: DetectionsLeftUnlisted,
-    first_strong_left_unlisted: Option<ReportOrder>,
+    unlisted: LeftUnlisted,
     matched_before: Vec<(usize, LogicalFindings)>,
     types_found: TypesFound,
     types_found_at_every_offset: bool,
@@ -1848,6 +1847,30 @@ struct ReportOrder {
     rank: u8,
     position: u64,
     signature: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct LeftUnlisted {
+    kinds: DetectionsLeftUnlisted,
+    first_strong: Option<ReportOrder>,
+}
+
+impl LeftUnlisted {
+    fn note(&mut self, indicator: Indicator, order: ReportOrder) {
+        self.kinds.note(indicator);
+        if indicator == Indicator::Strong {
+            let first = self
+                .first_strong
+                .map_or(order, |earlier| earlier.min(order));
+            self.first_strong = Some(first);
+        }
+    }
+
+    fn only_before_the_first_match(&mut self, first_match: ReportOrder) {
+        self.kinds.strong = self
+            .first_strong
+            .is_some_and(|unlisted| unlisted < first_match);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1991,8 +2014,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter,
             found,
             room_for_finds,
-            unlisted: DetectionsLeftUnlisted::default(),
-            first_strong_left_unlisted: None,
+            unlisted: LeftUnlisted::default(),
             matched_before: logical_before,
             types_found: TypesFound::for_settings(request.selection.kind(), &request.settings),
             types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
@@ -2289,9 +2311,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         for found in &self.found {
             detections.push(found.detection);
             if found.detection.indicator == Indicator::Strong && !self.settings.every_match {
-                self.unlisted.strong = self
-                    .first_strong_left_unlisted
-                    .is_some_and(|unlisted| unlisted < found.order);
+                self.unlisted.only_before_the_first_match(found.order);
                 break;
             }
         }
@@ -2303,7 +2323,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if self.stopped || self.stop_once_past.is_some() {
             return Ok(PatternOutcomes {
                 detections,
-                unlisted: self.unlisted,
+                unlisted: self.unlisted.kinds,
                 types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
@@ -2319,7 +2339,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let matched_groups = self.matched_groups(each_group_logical);
         Ok(PatternOutcomes {
             detections,
-            unlisted: self.unlisted,
+            unlisted: self.unlisted.kinds,
             types_found,
             logical,
             matched_groups,
@@ -2380,7 +2400,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn matched_groups(&self, each_group_logical: Vec<LogicalFindings>) -> MatchedGroups {
         let whole =
-            !self.unlisted.any() && each_group_logical.iter().all(LogicalFindings::is_whole);
+            !self.unlisted.kinds.any() && each_group_logical.iter().all(LogicalFindings::is_whole);
         if self.layout_need != LayoutNeed::NotExecutable || !whole {
             return MatchedGroups::default();
         }
@@ -4086,13 +4106,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .room_for_finds
                     .takes_a_detection(HELD_PER_SIGNATURE_FOUND)
                 {
-                    self.unlisted.note(indicator);
-                    if indicator == Indicator::Strong {
-                        self.first_strong_left_unlisted = Some(
-                            self.first_strong_left_unlisted
-                                .map_or(order, |earlier| earlier.min(order)),
-                        );
-                    }
+                    self.unlisted.note(indicator, order);
                     return Ok(());
                 }
                 self.found.push(Found {
