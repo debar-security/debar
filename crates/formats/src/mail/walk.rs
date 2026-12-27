@@ -1,19 +1,22 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::LinksInMail;
+use crate::context::{LinksInMail, NamesOfMailParts};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::line_decoding::Decoding;
-use crate::mail::lines::{Reading, without_line_ends};
-use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
+use crate::mail::lines::{Reading, charge_work_on, without_line_ends};
+use crate::mail::marker_lines::{
+    is_a_binhex_notice, name_in_a_yenc_line, names_an_encoding, starts_yenc_data,
+};
 use crate::mail::message::{
     MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
     read_inner_message,
 };
+use crate::mail::named_parts::{NamesHeld, PartName};
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::stored::{
@@ -23,6 +26,7 @@ use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
+const NAME_OF_A_BOUNCE: PartName = PartName::Fixed(b"bounce");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -89,11 +93,12 @@ enum ExportRule {
     ByWhatTheExportLeaves,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default)]
 struct FoundMarkers {
     encoding_line: Option<Mark>,
     binhex_line: Option<u64>,
     yenc_data: Option<YencStart>,
+    yenc_name: Option<Vec<u8>>,
 }
 
 impl FoundMarkers {
@@ -114,6 +119,7 @@ struct Section<'t> {
 
 pub struct Plan {
     pub at_once: ChargedItems<Output>,
+    pub names: Option<ChargedItems<PartName>>,
     pub folder: ChargedItems<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
@@ -148,6 +154,7 @@ pub struct Walker<'r, 'o> {
     links: LinksInMail,
     files: u64,
     at_once: ChargedList<Output>,
+    names: NamesHeld,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
     texts_with_links: ChargedList<Output>,
@@ -162,6 +169,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         most_files: Option<u64>,
         deepest_level: u32,
         links: LinksInMail,
+        names: NamesOfMailParts,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -172,6 +180,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             links,
             files: 0,
             at_once: ChargedList::within(memory),
+            names: NamesHeld::within(memory, names),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
             texts_with_links: ChargedList::within(memory),
@@ -192,6 +201,9 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn held_text(&mut self, segments: Vec<TextSegment>) -> Option<HeldText> {
+        if !HeldText::fits(&self.memory, &segments) {
+            self.names_give_way();
+        }
         let held = HeldText::within(&self.memory, segments);
         if held.is_none() {
             self.reached(Limit::RegeneratedReadingMemory);
@@ -199,13 +211,29 @@ impl<'r, 'o> Walker<'r, 'o> {
         held
     }
 
-    fn planned_at_once(&mut self, output: Output) {
-        if !self.at_once.pushed(output) {
+    fn names_give_way(&mut self) -> bool {
+        let gave_way = self.names.give_way();
+        if gave_way {
             self.reached(Limit::RegeneratedReadingMemory);
         }
+        gave_way
+    }
+
+    fn planned_at_once(&mut self, output: Output) -> bool {
+        if !self.at_once.room_for_one_more() {
+            self.names_give_way();
+        }
+        let planned = self.at_once.pushed(output);
+        if !planned {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        planned
     }
 
     fn planned_in_the_folder(&mut self, planned: Planned) {
+        if !self.folder.room_for_one_more() {
+            self.names_give_way();
+        }
         if !self.folder.pushed(planned) {
             self.reached(Limit::RegeneratedReadingMemory);
         }
@@ -305,6 +333,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             .retain(|reached| Some(*reached) != limit);
         Plan {
             at_once: self.at_once.into_items(),
+            names: self.names.in_order(),
             folder: self.folder.into_items(),
             folder_scanned,
             limit,
@@ -415,7 +444,11 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
-        let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        let mut found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        if found.cut && self.names_give_way() {
+            drop(found);
+            found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        }
         if found.cut {
             self.reached(Limit::RegeneratedReadingMemory);
         }
@@ -427,12 +460,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         for bounce in bounces {
-            self.planned_at_once(Output::TypedBounce {
+            let planned = self.planned_at_once(Output::TypedBounce {
                 text: held.clone(),
                 from: bounce.from,
                 until: bounce.until,
                 lines: bounce.lines,
             });
+            if planned && !self.names.held(NAME_OF_A_BOUNCE) {
+                self.reached(Limit::RegeneratedReadingMemory);
+            }
             self.files = self.files.saturating_add(1);
         }
         Ok(())
@@ -907,6 +943,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                 },
                 decoding: *decoding,
             };
+            if !self.texts_with_links.room_for_one_more() {
+                self.names_give_way();
+            }
             if !self.texts_with_links.pushed(text) {
                 self.reached(Limit::RegeneratedReadingMemory);
             }
@@ -947,10 +986,19 @@ impl<'r, 'o> Walker<'r, 'o> {
                             && encoding != TransferEncoding::AsWritten
                     }
                 };
-            if at_once {
-                self.planned_at_once(output);
-            } else {
+            if !at_once {
                 self.planned_in_the_folder(output.into());
+            } else if self.planned_at_once(output) && self.names.are_wanted() {
+                let named_by_its_yenc_line = from.is_some() && !exports.named_by_the_headers_alone;
+                let stated = if named_by_its_yenc_line {
+                    markers.yenc_name.as_deref()
+                } else {
+                    part.message.headers.filename()
+                };
+                charge_work_on(self.object, stated.map_or(0, <[u8]>::len))?;
+                if !self.names.held_as_stated(stated) {
+                    self.reached(Limit::RegeneratedReadingMemory);
+                }
             }
         }
         Ok(exports.completed)
@@ -1002,6 +1050,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 found.binhex_line = Some(line.mark.position);
             } else if found.yenc_data.is_none() && starts_yenc_data(text) {
                 found.yenc_data = Some(YencStart::AfterTheLastLine);
+                found.yenc_name = name_in_a_yenc_line(text).map(<[u8]>::to_vec);
                 awaiting_yenc_data = true;
             }
             if !awaiting_yenc_data {
@@ -1019,10 +1068,12 @@ struct Exports {
     outputs: Vec<(TransferEncoding, Decoding, Option<Mark>)>,
     through_the_loop: bool,
     completed: bool,
+    named_by_the_headers_alone: bool,
 }
 
 fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> Exports {
-    if headers.encodings.is_empty() {
+    let named_by_the_headers_alone = headers.encodings.is_empty();
+    if named_by_the_headers_alone {
         if headers.filename().is_none() {
             headers.add_parameter(b"name=attachment");
         } else if !headers.has_filename() {
@@ -1033,6 +1084,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
                 outputs: vec![(TransferEncoding::AsWritten, Decoding::AsWritten, None)],
                 through_the_loop: false,
                 completed: true,
+                named_by_the_headers_alone,
             };
         }
     }
@@ -1047,6 +1099,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
                     outputs,
                     through_the_loop: true,
                     completed: false,
+                    named_by_the_headers_alone,
                 };
             };
             outputs.push((TransferEncoding::Yencode, Decoding::YEnc, Some(from)));
@@ -1072,6 +1125,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
         outputs,
         through_the_loop: true,
         completed: true,
+        named_by_the_headers_alone,
     }
 }
 
@@ -1162,6 +1216,7 @@ mod tests {
             None,
             64,
             LinksInMail::NotChecked,
+            NamesOfMailParts::NotTested,
             &BoundedMemory::bounded_by(None),
         );
         walker

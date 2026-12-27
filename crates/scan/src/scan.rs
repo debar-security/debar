@@ -7,16 +7,16 @@ use debar_formats::{
     ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
     LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
     MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
-    NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
-    PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
-    ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable,
-    RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
-    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
-    TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    NamesOfMailParts, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
+    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
+    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
     fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
     links_in, office_document_in_xml, program_executable_facts, recognised_picture,
     released_unfinished, run_program_charged, stands_unopened, unopened_format,
@@ -358,6 +358,7 @@ fn scan_stopped_by(
         state_held_by_waiting_programs: 0,
         last_popped: LastPopped::NotScanned,
         container_signature_tests: ContainerSignatureTests::of(image),
+        names_of_mail_parts: None,
     };
     let ended = scan.scan_top_level();
     scan.give_the_names_never_answered();
@@ -723,6 +724,7 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
+const MAIL_MESSAGE_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -957,6 +959,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     state_held_by_waiting_programs: u64,
     last_popped: LastPopped,
     container_signature_tests: ContainerSignatureTests<'i, 'm>,
+    names_of_mail_parts: Option<NamesOfMailParts>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -2476,10 +2479,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .allow_for_an_object_of(object.length());
         let trust_work = trust.as_ref().map(|trust| trust.work.clone());
         self.start_an_account_of_the_current(module);
-        if self.current().within.nearest().is_some()
-            && matches!(self.current_kind(), ObjectKind::Mail | ObjectKind::Mhtml)
-        {
-            self.text_of_the_current();
+        if MAIL_MESSAGE_KINDS.contains(&self.current_kind()) {
+            self.find_whether_names_of_mail_parts_are_tested()?;
+            if self.current().within.nearest().is_some() {
+                self.text_of_the_current();
+            }
         }
         let context = self.module_context(None, trust.as_ref(), &room)?;
         let opened = self.module_opened(module, object, context);
@@ -3161,6 +3165,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.signature_trust()
     }
 
+    fn find_whether_names_of_mail_parts_are_tested(&mut self) -> Result<(), ScanFailure> {
+        if self.names_of_mail_parts.is_some() {
+            return Ok(());
+        }
+        let work = self.ledger.shared_work();
+        let tested = self.observer.records_sightings()
+            || self
+                .container_signature_tests
+                .test_a_name_in(&MAIL_MESSAGE_KINDS, &work)?;
+        self.names_of_mail_parts = Some(if tested {
+            NamesOfMailParts::Tested
+        } else {
+            NamesOfMailParts::NotTested
+        });
+        Ok(())
+    }
+
     fn module_context<'c>(
         &self,
         last_part: Option<PartOutcome>,
@@ -3220,6 +3241,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.regenerated_reading,
         )
         .checking_links(links_in_mail)
+        .testing_the_names_of_mail_parts(
+            self.names_of_mail_parts
+                .unwrap_or(NamesOfMailParts::NotTested),
+        )
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
             context

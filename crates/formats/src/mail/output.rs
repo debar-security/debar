@@ -60,6 +60,10 @@ struct KeptText {
 }
 
 impl HeldText {
+    pub fn fits(memory: &BoundedMemory, segments: &[TextSegment]) -> bool {
+        memory.room_for(bytes_held_by(segments)).is_some()
+    }
+
     pub fn within(memory: &BoundedMemory, mut segments: Vec<TextSegment>) -> Option<Self> {
         segments.shrink_to_fit();
         let bytes = bytes_held_by(&segments);

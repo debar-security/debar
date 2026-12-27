@@ -517,9 +517,11 @@ fn without_leading_spaces(text: &[u8]) -> &[u8] {
 
 fn without_its_quotes(value: &[u8]) -> &[u8] {
     match value.split_first() {
-        Some((b'"', rest)) if rest.contains(&b'"') => {
-            rest.split_last().map_or(rest, |(_, unquoted)| unquoted)
-        }
+        Some((b'"', rest)) => rest
+            .iter()
+            .position(|byte| *byte == b'"')
+            .and_then(|closing| rest.get(..closing))
+            .unwrap_or(value),
         _ => value,
     }
 }
@@ -579,6 +581,29 @@ mod tests {
         assert_eq!(read.subtype, b"mixed");
         assert_eq!(read.boundary().unwrap(), b"b 1");
         assert_eq!(read.filename(), None);
+    }
+
+    #[test]
+    fn a_quoted_value_whose_reading_leaves_a_nul_keeps_its_opening_quote() {
+        let mut read = PartHeaders::default();
+        read.add_parameter("boundary=\"\u{440}b\"".as_bytes());
+        read.add_parameter("name=\"\u{440}.exe\"".as_bytes());
+        assert_eq!(read.boundary().unwrap(), b"\"Q");
+        assert_eq!(read.filename().unwrap(), b"\"Q");
+
+        let mut without_a_value = PartHeaders::default();
+        without_a_value.add_parameter(b"name\x80=a.exe");
+        assert_eq!(without_a_value.filename(), None);
+        assert_eq!(without_a_value.media_type, MediaType::Unstated);
+    }
+
+    #[test]
+    fn a_quoted_value_ends_at_its_next_quote_whatever_follows() {
+        let mut read = PartHeaders::default();
+        read.add_parameter(b"boundary=\"in\"; x=\"y\"");
+        read.add_parameter(b"filename=\"a b.exe\"; size=7");
+        assert_eq!(read.boundary().unwrap(), b"in");
+        assert_eq!(read.filename().unwrap(), b"a b.exe");
     }
 
     #[test]

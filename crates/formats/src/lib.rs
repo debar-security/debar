@@ -164,8 +164,8 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
-    LzwStreams, ModuleContext, NormalisedText, OpenedAs, PageScripts, PartOutcome,
-    PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
+    LzwStreams, ModuleContext, NamesOfMailParts, NormalisedText, OpenedAs, PageScripts,
+    PartOutcome, PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
     TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
     WorkBeyondTheReference,
 };
