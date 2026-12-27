@@ -335,6 +335,15 @@ impl<'o> Bzip2<'o> {
         true
     }
 
+    pub fn bytes_held(&self) -> u64 {
+        let entries = match &self.state {
+            State::Emitting(block) => block.vector.capacity(),
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => 0,
+        };
+        let sorted = entries.saturating_mul(std::mem::size_of::<u32>());
+        as_count(sorted).saturating_add(self.bits.bytes_held())
+    }
+
     pub fn bytes_taken(&self) -> u64 {
         self.bits.bytes_taken()
     }

@@ -1,3 +1,5 @@
+use crate::held_bytes::bytes_held_by;
+
 pub const HISTORY_BYTES: usize = 1 << 15;
 const MOST_BYTES_A_UNIT_COPIES: usize = 258;
 const WINDOW_BYTES: usize = 2 * HISTORY_BYTES + MOST_BYTES_A_UNIT_COPIES;
@@ -6,6 +8,13 @@ pub const WINDOW_BYTES_BEFORE_A_SLIDE: usize = WINDOW_BYTES - MOST_BYTES_A_UNIT_
 #[derive(Clone, Default)]
 pub struct WindowLeft {
     bytes: Vec<u8>,
+}
+
+impl WindowLeft {
+    #[must_use]
+    pub fn bytes_held(&self) -> u64 {
+        bytes_held_by(&self.bytes)
+    }
 }
 
 pub struct History {

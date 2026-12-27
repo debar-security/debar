@@ -10,6 +10,7 @@ use crate::beyond_the_reference::{
 use crate::byte_store::StoreError;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 use crate::deflate_decoder::{StoredLengths, WindowLeft};
+use crate::held_bytes::ChargedRoom;
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
@@ -53,6 +54,21 @@ struct TheReferencesWalk {
     coding: Coding,
     left: u32,
     window: WindowLeft,
+    held_by_the_window: Option<ChargedRoom>,
+}
+
+impl TheReferencesWalk {
+    fn goes_on_behind(&mut self, window: Option<WindowLeft>, context: &mut ModuleContext) {
+        let Some(window) = window else {
+            return;
+        };
+        self.held_by_the_window = context.regenerated_reading().room_for(window.bytes_held());
+        if self.held_by_the_window.is_some() {
+            self.window = window;
+        } else {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -123,6 +139,7 @@ impl BlockByBlock {
                 coding,
                 left: header.length_the_reference_counts_down(),
                 window: WindowLeft::default(),
+                held_by_the_window: None,
             }),
             own: None,
             left_of_the_block: None,
@@ -604,6 +621,7 @@ impl BlockByBlock {
         }
         let owed = context.content_owed();
         let window_left = std::mem::take(&mut walk.window);
+        walk.held_by_the_window = None;
         let made = match decode(
             installer,
             block.window,
@@ -622,7 +640,7 @@ impl BlockByBlock {
         match made.ended {
             BlockEnd::Refused(limit) => {
                 context.left_out_under(limit).settles(owed);
-                walk.window = made.window_left().unwrap_or_default();
+                walk.goes_on_behind(made.window_left(), context);
                 return Ok(None);
             }
             BlockEnd::PastTheMostWritten => {
@@ -635,7 +653,7 @@ impl BlockByBlock {
                 if room >= LEAST_ROOM_THAT_ENDS_THE_REFERENCES_WALK {
                     self.the_references = None;
                 } else {
-                    walk.window = made.window_left().unwrap_or_default();
+                    walk.goes_on_behind(made.window_left(), context);
                 }
                 let reading = Reading::sound(coding).alone();
                 return Ok((limit == Limit::LargestFile).then_some(reading));
@@ -651,7 +669,7 @@ impl BlockByBlock {
         let longer =
             block.hand_on_as_the_reference_does(&made, is_as_written, owed, context, ready)?;
         if let Some(walk) = &mut self.the_references {
-            walk.window = made.window_left().unwrap_or_default();
+            walk.goes_on_behind(made.window_left(), context);
         }
         Ok(Some(ReadByTheReference { reading, longer }))
     }

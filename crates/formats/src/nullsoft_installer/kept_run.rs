@@ -6,6 +6,7 @@ use debar_platform::input::ObjectBytes;
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::folder_kept::{FolderKept, FolderSoFar};
+use crate::held_bytes::GrowingRoom;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::nullsoft_installer::block_stream::{BlockStream, OUTPUT_AT_ONCE};
@@ -25,6 +26,7 @@ pub struct KeptRun<'o> {
     work: WorkMeter,
     is: RunIs,
     stream: BlockStream<'o>,
+    held_to_decode_it: GrowingRoom,
     kept: FolderKept,
     unit: u64,
     within_the_solid_blocks: Option<SolidBlockKept>,
@@ -36,17 +38,41 @@ impl<'o> KeptRun<'o> {
         stream: BlockStream<'o>,
         is: RunIs,
         work: WorkMeter,
+        held_to_decode_it: GrowingRoom,
         context: &ModuleContext,
     ) -> Self {
-        Self {
+        let mut run = Self {
             work,
             is,
             stream,
+            held_to_decode_it,
             kept: FolderKept::within(context.regenerated_reading()),
             unit: FIRST_UNIT_BYTES,
             within_the_solid_blocks: (is == RunIs::Required).then(|| context.keep_a_solid_block()),
             refused: None,
+        };
+        run.charge_what_decodes_it();
+        run
+    }
+
+    fn charge_what_decodes_it(&mut self) {
+        if self.stream.ended().is_some() {
+            self.let_go_of_what_decodes_it();
+            return;
         }
+        let held = self.stream.bytes_held();
+        let more = held.saturating_sub(self.held_to_decode_it.charged());
+        if self.held_to_decode_it.grown_by(more) {
+            self.held_to_decode_it.shrunk_to(held);
+            return;
+        }
+        self.let_go_of_what_decodes_it();
+        self.refused.get_or_insert(Limit::RegeneratedReadingMemory);
+    }
+
+    fn let_go_of_what_decodes_it(&mut self) {
+        self.stream.let_its_decoder_go();
+        self.held_to_decode_it.shrunk_to(0);
     }
 
     pub const fn stream(&self) -> &BlockStream<'o> {
@@ -110,6 +136,7 @@ impl<'o> KeptRun<'o> {
             if written.is_err() {
                 break;
             }
+            self.charge_what_decodes_it();
         }
         if let Err(limit) = self.kept.extended_by(production.finished()) {
             self.refused = Some(limit);
@@ -163,7 +190,10 @@ impl<'o> KeptRun<'o> {
     fn name(&self, limit: Limit, context: &mut ModuleContext) {
         match self.is {
             RunIs::Required => context.reached_silently(limit),
-            RunIs::Extra => context.reached_beyond_the_reference(limit.of_extra_content()),
+            RunIs::Extra => context.reached_beyond_the_reference(match limit {
+                Limit::RegeneratedReadingMemory => Limit::ExtraSize,
+                limit => limit.of_extra_content(),
+            }),
         }
     }
 }

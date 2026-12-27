@@ -9,11 +9,9 @@ use crate::held_bytes::BoundedMemory;
 use crate::made_again::{MadeAgain, MadeFromPlaces, Making, Start};
 use crate::module::{ModuleError, ObjectWindow};
 use crate::nullsoft_installer::block_stream::{
-    BlockStream, OUTPUT_AT_ONCE, UNITS_TO_SET_A_DECODER_UP,
+    BlockStream, MOST_BYTES_AN_INFLATING_DECODER_HOLDS, OUTPUT_AT_ONCE, UNITS_TO_SET_A_DECODER_UP,
 };
 use crate::object::Object;
-
-const MOST_BYTES_AN_INFLATING_DECODER_HOLDS: u64 = 128 * 1024;
 
 pub struct InflatedInPlace<'o> {
     installer: Object<'o>,

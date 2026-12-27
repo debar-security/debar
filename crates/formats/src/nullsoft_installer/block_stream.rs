@@ -23,6 +23,7 @@ pub const OUTPUT_AT_ONCE: usize = 16 * 1024;
 const BYTES_LEFT_WHEN_EACH_SYMBOL_IS_A_PASS: u64 = 20;
 const SMALLEST_DICTIONARY: u64 = 4096;
 const DICTIONARY_BEHIND_A_BYTE: u64 = 1;
+pub const MOST_BYTES_AN_INFLATING_DECODER_HOLDS: u64 = 128 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamEnd {
@@ -47,7 +48,14 @@ enum Decoder<'o> {
     Deflate(Box<DeflateDecoder>),
     Bzip2(Box<Bzip2<'o>>),
     Lzma(Box<LzmaBlock>),
+    LetGo(WhatItRead),
     None,
+}
+
+#[derive(Clone, Copy)]
+struct WhatItRead {
+    bytes: u64,
+    first_complement_at: Option<u64>,
 }
 
 fn inflating<'o>(
@@ -144,7 +152,9 @@ impl<'o> BlockStream<'o> {
                     TheReferencesEnd::LosesWhatItsWindowHolds { at, after_a_block }
                 }
             }),
-            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => self.the_references_end,
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::LetGo(_) | Decoder::None => {
+                self.the_references_end
+            }
         }
     }
 
@@ -190,7 +200,7 @@ impl<'o> BlockStream<'o> {
         again.pull_exactly(boundary, kept)?;
         let began = match &again.decoder {
             Decoder::Lzma(block) => boundary.saturating_add(block.bytes_left_of_a_copy()),
-            Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::None => boundary,
+            Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::LetGo(_) | Decoder::None => boundary,
         };
         again.pull_exactly(at, kept)?;
         let is_before_the_last_passes = again.produced >= at
@@ -198,7 +208,9 @@ impl<'o> BlockStream<'o> {
                 Decoder::Lzma(block) => {
                     block.taken_up_to_its_last_symbol(&again.packed) < before_the_last_passes
                 }
-                Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::None => false,
+                Decoder::Deflate(_) | Decoder::Bzip2(_) | Decoder::LetGo(_) | Decoder::None => {
+                    false
+                }
             };
         Ok(if is_before_the_last_passes { began } else { at })
     }
@@ -215,6 +227,7 @@ impl<'o> BlockStream<'o> {
     pub fn read(&self) -> ObjectWindow {
         let taken = match &self.decoder {
             Decoder::Bzip2(blocks) => blocks.bytes_taken(),
+            Decoder::LetGo(read) => read.bytes,
             Decoder::Deflate(_) | Decoder::Lzma(_) | Decoder::None => self.packed.taken(),
         };
         ObjectWindow {
@@ -226,6 +239,7 @@ impl<'o> BlockStream<'o> {
     pub fn first_complement_at(&self) -> Option<u64> {
         match &self.decoder {
             Decoder::Deflate(decoder) => decoder.first_complement_at(),
+            Decoder::LetGo(read) => read.first_complement_at,
             Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => None,
         }
     }
@@ -233,8 +247,26 @@ impl<'o> BlockStream<'o> {
     pub fn window_left(self) -> Option<WindowLeft> {
         match self.decoder {
             Decoder::Deflate(decoder) => Some(decoder.window_left()),
-            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::None => None,
+            Decoder::Bzip2(_) | Decoder::Lzma(_) | Decoder::LetGo(_) | Decoder::None => None,
         }
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        match &self.decoder {
+            Decoder::Deflate(_) => MOST_BYTES_AN_INFLATING_DECODER_HOLDS,
+            Decoder::Bzip2(blocks) => blocks.bytes_held(),
+            Decoder::Lzma(block) => block.bytes_held().saturating_add(self.packed.bytes_held()),
+            Decoder::LetGo(_) | Decoder::None => 0,
+        }
+    }
+
+    pub fn let_its_decoder_go(&mut self) {
+        self.the_references_end = self.the_references_end();
+        self.decoder = Decoder::LetGo(WhatItRead {
+            bytes: self.read().length,
+            first_complement_at: self.first_complement_at(),
+        });
+        self.packed.let_what_it_read_go();
     }
 
     pub fn pull(
@@ -249,7 +281,7 @@ impl<'o> BlockStream<'o> {
                 Decoder::Deflate(_) => self.inflated(fresh, room)?,
                 Decoder::Bzip2(_) => self.unsorted(fresh, room)?,
                 Decoder::Lzma(_) => self.lzma_decoded(fresh, room, kept)?,
-                Decoder::None => Some(StreamEnd::Damaged),
+                Decoder::LetGo(_) | Decoder::None => Some(StreamEnd::Damaged),
             };
             let made = fresh.as_slice().length();
             self.work

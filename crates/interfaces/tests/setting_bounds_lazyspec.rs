@@ -25,6 +25,9 @@ mod iso_9660_image;
 mod lzfse_stream;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/nullsoft_installers.rs"]
+#[allow(dead_code)]
+mod nullsoft_installers;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;

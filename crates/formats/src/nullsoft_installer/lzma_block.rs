@@ -17,6 +17,7 @@ use crate::nullsoft_installer::packed::{MoreInput, Packed};
 
 pub const LARGEST_DICTIONARY: u32 = 1 << 30;
 const PROPERTIES_BYTES: usize = 5;
+const MOST_BYTES_A_FILTER_HOLDS: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterByte {
@@ -30,6 +31,7 @@ pub struct LzmaBlock {
     undone: FilterUndone,
     needed_the_last_bytes_at: Option<u64>,
     is_refused: bool,
+    history: DecoderMemory,
     _tables: HistoryCharged,
 }
 
@@ -77,11 +79,12 @@ impl LzmaBlock {
         packed.take(wanted);
         let tables = context.decoder_memory_charged(properties.probability_bytes());
         let tables = tables.map_err(refused)?;
+        let history = DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES);
         let decoder = LzmaDecoder::new(
             properties,
             LzmaBounds {
                 most_output: RECENT_OUTPUT_BYTES,
-                history: DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES),
+                history: history.clone(),
             },
             work.clone(),
         )
@@ -105,12 +108,23 @@ impl LzmaBlock {
             undone,
             needed_the_last_bytes_at,
             is_refused: false,
+            history,
             _tables: tables,
         })))
     }
 
     pub const fn needed_the_last_bytes_at(&self) -> Option<u64> {
         self.needed_the_last_bytes_at
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        let filter = match &self.undone {
+            FilterUndone::SequentialBranches(checkpoints) => {
+                MOST_BYTES_A_FILTER_HOLDS.saturating_add(checkpoints.bytes_held())
+            }
+            FilterUndone::NoFilter | FilterUndone::Delta(_) | FilterUndone::Branches(_) => 0,
+        };
+        self.history.held().saturating_add(filter)
     }
 
     pub const fn is_refused(&self) -> bool {

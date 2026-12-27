@@ -99,10 +99,12 @@ impl<'o> OneStream<'o> {
         read_by: ReadBy,
         context: &mut ModuleContext,
     ) -> Result<Option<KeptRun<'o>>, ModuleError> {
+        let held_to_decode_it = context.regenerated_reading().growing_room();
         let opened = |installer: Object<'o>, is, context: &ModuleContext| {
             let window_left = WindowLeft::default();
             let stream = BlockStream::starting(&installer, window, coding, &window_left, context)?;
-            Ok(KeptRun::of(stream, is, installer.work(), context))
+            let work = installer.work();
+            Ok(KeptRun::of(stream, is, work, held_to_decode_it, context))
         };
         if read_by != ReadBy::DebarAlone {
             return opened(installer.clone(), RunIs::Required, context).map(Some);

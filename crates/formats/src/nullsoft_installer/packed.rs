@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
+use crate::held_bytes::bytes_held_by;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -46,6 +47,15 @@ impl<'o> Packed<'o> {
 
     pub const fn take(&mut self, count: usize) {
         self.used = self.used.saturating_add(count);
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        bytes_held_by(&self.piece)
+    }
+
+    pub fn let_what_it_read_go(&mut self) {
+        self.piece = Vec::new();
+        self.used = 0;
     }
 
     pub fn taken(&self) -> u64 {
