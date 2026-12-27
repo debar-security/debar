@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T09:25:24Z",
+ "generatedAt": "2026-12-27T09:56:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -398,8 +398,8 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 8,
-    "closed14d": 15,
+    "open": 6,
+    "closed14d": 17,
     "active": 5,
     "waiting": 0
    },
@@ -425,26 +425,6 @@
        "harness": "pending"
       }
      }
-    },
-    {
-     "number": 898,
-     "title": "Scan the files on an HFS+ volume, compressed ones included",
-     "url": "https://github.com/debar-security/debar/issues/898",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 899,
-     "title": "Scan the partitions of a disk image with an MBR, GPT or Apple partition map",
-     "url": "https://github.com/debar-security/debar/issues/899",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
     },
     {
      "number": 991,
@@ -636,6 +616,26 @@
      "url": "https://github.com/debar-security/debar/issues/897",
      "state": "closed",
      "closedAt": "2026-12-25T04:13:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 898,
+     "title": "Scan the files on an HFS+ volume, compressed ones included",
+     "url": "https://github.com/debar-security/debar/issues/898",
+     "state": "closed",
+     "closedAt": "2026-12-27T09:55:44Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 899,
+     "title": "Scan the partitions of a disk image with an MBR, GPT or Apple partition map",
+     "url": "https://github.com/debar-security/debar/issues/899",
+     "state": "closed",
+     "closedAt": "2026-12-27T09:55:46Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -899,7 +899,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 15,
+    "open": 16,
     "closed14d": 13,
     "active": 9,
     "waiting": 1
@@ -919,9 +919,9 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1034,6 +1034,16 @@
      "number": 1151,
      "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
      "url": "https://github.com/debar-security/debar/issues/1151",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1184,
+     "title": "Container rules for mail do not fire on attachments the reference reports",
+     "url": "https://github.com/debar-security/debar/issues/1184",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1263,9 +1273,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 8,
     "closed14d": 40,
-    "active": 7,
+    "active": 6,
     "waiting": 1
    },
    "measurement": null,
@@ -1308,27 +1318,6 @@
       "gates": {
        "ci": "fail",
        "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1137,
-     "title": "Scan .conda packages whole, and name no archive in a program that only holds an archive's mark",
-     "url": "https://github.com/debar-security/debar/issues/1137",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": null,
-     "pr": {
-      "number": 1138,
-      "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
-      "url": "https://github.com/debar-security/debar/pull/1138",
-      "draft": true,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "none",
        "harness": "pending"
       }
      }
@@ -1907,7 +1896,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -2733,7 +2722,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "none"
      }
     }
@@ -2810,7 +2799,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "stale",
        "harness": "none"
       }
      }
@@ -3184,9 +3173,9 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 202,
+    "open": 204,
     "closed14d": 0,
-    "active": 13,
+    "active": 14,
     "waiting": 0
    },
    "measurement": null,
@@ -5122,6 +5111,27 @@
      "pr": null
     },
     {
+     "number": 1137,
+     "title": "Scan .conda packages whole, and name no archive in a program that only holds an archive's mark",
+     "url": "https://github.com/debar-security/debar/issues/1137",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1138,
+      "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
+      "url": "https://github.com/debar-security/debar/pull/1138",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
+    },
+    {
      "number": 1139,
      "title": "Some GIF pictures cost more work than their decoding is charged",
      "url": "https://github.com/debar-security/debar/issues/1139",
@@ -5275,6 +5285,16 @@
      "number": 1183,
      "title": "Smaller findings of the second security session before the first release",
      "url": "https://github.com/debar-security/debar/issues/1183",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1185,
+     "title": "Reading a file inside an NSIS installer in place starts from its beginning each time",
+     "url": "https://github.com/debar-security/debar/issues/1185",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
