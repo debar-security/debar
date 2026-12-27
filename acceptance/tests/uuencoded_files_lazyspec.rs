@@ -427,6 +427,7 @@ fn encoded_data_that_no_block_holds_is_named() {
     }
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
     let packed = gzipped(&words(40));
+    let words_between = b"and other words\n".repeat(600);
     for (case, behind) in [
         ("a gzip file", packed.as_slice()),
         ("a page", b"<html><body>words</body></html>\n"),
@@ -436,13 +437,15 @@ fn encoded_data_that_no_block_holds_is_named() {
             &[&b"w ".repeat(3_000), &packed[..]].concat(),
         ),
     ] {
-        let file = [whole.as_bytes(), b"and other words\n", behind].concat();
-        let record = scanned(&made, &file, &[]);
-        assert_eq!(
-            named_in(&record),
-            ["uuencoded-file"],
-            "{REQUIREMENT}: {case} behind words behind a block: {record}"
-        );
+        for ahead in ["", "words ahead of the block\n"] {
+            let file = [ahead.as_bytes(), whole.as_bytes(), &words_between, behind].concat();
+            let record = scanned(&made, &file, &[]);
+            assert_eq!(
+                named_in(&record),
+                ["uuencoded-file"],
+                "{REQUIREMENT}: {ahead:?}, a block, words and {case}: {record}"
+            );
+        }
     }
     for behind in [
         "and other words\n",
