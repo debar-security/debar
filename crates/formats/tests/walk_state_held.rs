@@ -1543,27 +1543,7 @@ fn names_give_way_to_the_text_of_a_message() -> Outcome {
     let start = b"From: a@b.c\nContent-Type: multipart/mixed";
     let mut of_related_parts = b"From: a@b.c\nContent-Type: multipart/related".to_vec();
     of_related_parts.extend_from_slice(file.get(start.len()..).ok_or("the message has a body")?);
-    let within = |memory: Option<u64>, names_of_mail_parts| {
-        walked(
-            &MAIL_MESSAGES,
-            of_related_parts.clone(),
-            &Settings {
-                regenerated_reading: BoundedMemory::bounded_by(memory),
-                names_of_mail_parts,
-                ..Settings::unbounded(ObjectKind::Mail)
-            },
-        )
-    };
-    let whole = within(None, NamesOfMailParts::Tested)?;
-    let names_in_the_way = within(Some(56 * 1024), NamesOfMailParts::Tested)?;
-    assert_eq!(
-        (names_in_the_way.parts, names_in_the_way.names),
-        (whole.parts, 0)
-    );
-    assert!(names_in_the_way.named(Limit::RegeneratedReadingMemory));
-    let without_names = within(Some(56 * 1024), NamesOfMailParts::NotTested)?;
-    assert_eq!(without_names.parts, whole.parts);
-    Ok(())
+    names_give_way_whatever_the_room(&of_related_parts, || Settings::unbounded(ObjectKind::Mail))
 }
 
 #[test]
@@ -1575,41 +1555,26 @@ fn names_give_way_to_the_texts_checked_for_links() -> Outcome {
     })
 }
 
+fn mailbox_of_named_parts_and_bounces(named: usize, bounces: usize) -> Vec<u8> {
+    let mut file = b"From a@b.c Thu Jan  1 00:00:00 1970\n".to_vec();
+    file.extend(message_of_parts_named(&vec![1500; named]));
+    file.extend_from_slice(b"\nFrom a@b.c Thu Jan  1 00:00:00 1970\nFrom: a@b.c\nSubject: g\n\n");
+    file.extend(b"To: someone\nContent-Type: application/x\n\nbody\n".repeat(bounces));
+    file
+}
+
 #[test]
 fn names_give_way_to_the_bounces_found_in_the_text_of_a_message() -> Outcome {
-    const NAMED: usize = 40;
-    const BOUNCES: usize = 300;
     let line_typing = mail_line_typing()?;
-    let mut file = b"From a@b.c Thu Jan  1 00:00:00 1970\n".to_vec();
-    file.extend_from_slice(&message_of_parts_named(&[1500; NAMED]));
-    file.extend_from_slice(b"\nFrom a@b.c Thu Jan  1 00:00:00 1970\nFrom: a@b.c\nSubject: g\n\n");
-    file.extend_from_slice(&b"To: someone\nContent-Type: application/x\n\nbody\n".repeat(BOUNCES));
-    let within = |memory: Option<u64>, names_of_mail_parts| {
-        walked(
-            &MAIL_MESSAGES,
-            file.clone(),
-            &Settings {
-                regenerated_reading: BoundedMemory::bounded_by(memory),
+    for (named, bounces) in [(10, 60), (20, 100), (10, 1)] {
+        names_give_way_whatever_the_room(
+            &mailbox_of_named_parts_and_bounces(named, bounces),
+            || Settings {
                 type_magic: Some(line_typing),
-                names_of_mail_parts,
                 ..Settings::unbounded(ObjectKind::Mail)
             },
-        )
-    };
-    let whole = within(None, NamesOfMailParts::Tested)?;
-    assert!(whole.names >= NAMED + BOUNCES);
-
-    let names_in_the_way = within(Some(115 * 1024), NamesOfMailParts::Tested)?;
-    assert_eq!(
-        (names_in_the_way.parts, names_in_the_way.names),
-        (whole.parts, 0)
-    );
-    assert!(names_in_the_way.named(Limit::RegeneratedReadingMemory));
-
-    let no_place_for_the_last_names = within(Some(180 * 1024), NamesOfMailParts::Tested)?;
-    assert_eq!(no_place_for_the_last_names.parts, whole.parts);
-    assert!((NAMED..whole.names).contains(&no_place_for_the_last_names.names));
-    assert!(no_place_for_the_last_names.named(Limit::RegeneratedReadingMemory));
+        )?;
+    }
     Ok(())
 }
 

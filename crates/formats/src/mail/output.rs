@@ -61,8 +61,7 @@ struct KeptText {
 
 impl HeldText {
     pub fn fits(memory: &BoundedMemory, segments: &[TextSegment]) -> bool {
-        let bytes = u64::try_from(size_of_val(segments)).unwrap_or(u64::MAX);
-        memory.room_for(bytes).is_some()
+        memory.room_for(bytes_held_by(segments)).is_some()
     }
 
     pub fn within(memory: &BoundedMemory, mut segments: Vec<TextSegment>) -> Option<Self> {
