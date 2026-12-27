@@ -55,7 +55,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 27] = [
+const HOST_CALLS: [HostCall; 28] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -75,6 +75,7 @@ const HOST_CALLS: [HostCall; 27] = [
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
     HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::RecogniseNumber,
     HostCall::RecogniseNumberPair,
     HostCall::DescribeScanSettings,
@@ -347,6 +348,7 @@ fn host_answers() -> HostAnswers {
             recognised: 1,
             otherwise: 2,
         },
+        length_no_text_has: 0x100,
         host_words: [0, 4, 6]
             .into_iter()
             .map(|offset| HostWord {

@@ -3,7 +3,8 @@ use debar_image::{Arguments, Computation};
 use crate::exact_mathematics::{cosine, exponential, natural_logarithm, power, sine, whole_part};
 
 use super::super::memory::Pointer;
-use super::super::{ByteWork, ProgramFault, Run, RunStop, malformed};
+use super::super::work_of_a_run::ByteWork;
+use super::super::{ProgramFault, Run, RunStop, malformed};
 use super::{FAILED, PointerCheck, checked_pointer, integer, read_object};
 
 const NO_NUMBER: u32 = 0x7fff_ffff;
@@ -67,6 +68,8 @@ fn refill_buffer(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Run
     if kept > 0 {
         run.charge_bytes(ByteWork::Copy, u64::from(kept))?;
         let from = buffer.moved_within_region(used.cast_signed());
+        run.charge_reaching_a_buffer(buffer, kept)?;
+        run.charge_reaching_a_buffer(from, kept)?;
         run.memory.copy_bytes(buffer, from, kept)?;
     }
     let read = read_object(run, buffer.moved_within_region(kept.cast_signed()), room)?;
@@ -284,12 +287,13 @@ fn bytes_counted_by_value(
     let mut walked = 0u32;
     while walked < length {
         let taken = length.saturating_sub(walked).min(COUNTED_PIECE);
+        let from = start.moved_within_region(walked.cast_signed());
         run.charge_bytes(ByteWork::CountByValue, u64::from(taken))?;
+        run.charge_reaching_a_buffer(from, taken)?;
         let held = piece
             .get_mut(..usize::try_from(taken).map_err(|_| malformed())?)
             .ok_or_else(malformed)?;
-        run.memory
-            .read(start.moved_within_region(walked.cast_signed()), held)?;
+        run.memory.read(from, held)?;
         for byte in held {
             if let Some(count) = counts.get_mut(usize::from(*byte)) {
                 *count = count.saturating_add(1);
@@ -466,6 +470,7 @@ impl TextWalked {
             .saturating_sub(from.offset());
         let length = left.min(TEXT_PIECE);
         run.charge_bytes(ByteWork::TextWalk, u64::from(length))?;
+        run.charge_reaching_a_buffer(from, length)?;
         let piece = self
             .piece
             .get_mut(..usize::try_from(length).map_err(|_| malformed())?)

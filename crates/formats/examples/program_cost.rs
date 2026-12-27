@@ -108,6 +108,10 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
 }
 
 fn program_repeating(kind: &str) -> Result<SignatureProgram, String> {
+    let (kind, memory) = match kind.strip_suffix("-in-a-buffer") {
+        Some(kind) => (kind, Memory::Buffer),
+        None => (kind, Memory::Globals),
+    };
     Ok(match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
@@ -140,34 +144,45 @@ fn program_repeating(kind: &str) -> Result<SignatureProgram, String> {
             &[0x7fff_ffff, 1, 0x7fff_ffff],
         ),
         "entropy-of-one-byte" => over_text(
+            memory,
             HostCall::Compute(Computation::EntropyOfBytes),
             b"a".to_vec(),
         ),
         "entropy-of-one-value" => over_text(
+            memory,
             HostCall::Compute(Computation::EntropyOfBytes),
             vec![b'a'; 60_000],
         ),
         "entropy-of-every-value" => over_text(
+            memory,
             HostCall::Compute(Computation::EntropyOfBytes),
             (0..=u8::MAX).collect(),
         ),
         "entropy-of-every-count" => over_text(
+            memory,
             HostCall::Compute(Computation::EntropyOfBytes),
             every_value_its_own_times(),
         ),
         "version-parts" => over_text(
+            memory,
             HostCall::Compute(Computation::CompareVersions),
             vec![b'.'; 60_000],
         ),
         "version-numbers" => over_text(
+            memory,
             HostCall::Compute(Computation::CompareVersions),
             vec![b'7'; 60_000],
         ),
         "number-text" => over_text(
+            memory,
             HostCall::Compute(Computation::NumberATextStartsWith),
             vec![b' '; 60_000],
         ),
-        "buffer-refill" => over_text(HostCall::Compute(Computation::RefillBuffer), vec![b'a'; 16]),
+        "buffer-refill" => over_text(
+            memory,
+            HostCall::Compute(Computation::RefillBuffer),
+            vec![b'a'; 16],
+        ),
         "host-check" => computing(
             HostCall::Compute(Computation::HostIsDescribedBy),
             &[u64::from(u32::MAX); 3],
@@ -614,24 +629,26 @@ fn computing(call: HostCall, numbers: &[u64]) -> SignatureProgram {
     host_call_loop(Vec::new(), call, numbers, &vec![Width::Word; numbers.len()])
 }
 
-fn over_text(call: HostCall, text: Vec<u8>) -> SignatureProgram {
+fn over_text(memory: Memory, call: HostCall, text: Vec<u8>) -> SignatureProgram {
     let length = u64::try_from(text.len()).unwrap_or(0);
     let start = u64::from(GLOBALS.cast_unsigned()) << 32;
     let (pointer, word) = (Width::Double, Width::Word);
     match call {
-        HostCall::Compute(Computation::CompareVersions) => host_call_loop(
+        HostCall::Compute(Computation::CompareVersions) => host_call_loop_over(
+            memory,
             text,
             call,
             &[start, length, start, length],
             &[pointer, word, pointer, word],
         ),
-        HostCall::Compute(Computation::RefillBuffer) => host_call_loop(
+        HostCall::Compute(Computation::RefillBuffer) => host_call_loop_over(
+            memory,
             text,
             call,
             &[start, length, length, length.saturating_sub(1), 0],
             &[pointer, word, word, word, word],
         ),
-        _ => host_call_loop(text, call, &[start, length], &[pointer, word]),
+        _ => host_call_loop_over(memory, text, call, &[start, length], &[pointer, word]),
     }
 }
 
@@ -641,15 +658,39 @@ fn host_call_loop(
     given: &[u64],
     widths: &[Width],
 ) -> SignatureProgram {
-    let arguments: Vec<Argument> = (0u32..)
+    host_call_loop_over(Memory::Globals, text, call, given, widths)
+}
+
+#[derive(Clone, Copy)]
+enum Memory {
+    Globals,
+    Buffer,
+}
+
+fn host_call_loop_over(
+    memory: Memory,
+    text: Vec<u8>,
+    call: HostCall,
+    given: &[u64],
+    widths: &[Width],
+) -> SignatureProgram {
+    let count = u32::try_from(widths.len()).unwrap_or(0);
+    let constant = |index: u32| Operand::Frame(index.saturating_mul(8).saturating_add(8));
+    let (text_length, buffer_at) = (constant(count), count.saturating_mul(8).saturating_add(16));
+    let mut constants = given.to_vec();
+    constants.push(u64::try_from(text.len()).unwrap_or(0));
+    let mut arguments: Vec<Argument> = (0u32..)
         .zip(widths)
         .map(|(index, width)| Argument {
-            value: Operand::Frame(index.saturating_mul(8).saturating_add(8)),
+            value: match (memory, width) {
+                (Memory::Buffer, Width::Double) => Operand::Frame(buffer_at),
+                _ => constant(index),
+            },
             width: *width,
             to: 0,
         })
         .collect();
-    let count = u32::try_from(arguments.len()).unwrap_or(0);
+    arguments.push(word_argument(text_length, 0));
     let globals = ProgramGlobals {
         length: u32::try_from(text.len()).unwrap_or(0),
         spans: vec![GlobalSpan {
@@ -657,7 +698,27 @@ fn host_call_loop(
             bytes: text,
         }],
     };
-    let mut instructions = Vec::new();
+    let mut instructions = match memory {
+        Memory::Globals => Vec::new(),
+        Memory::Buffer => vec![
+            Instruction::Host {
+                call: HostCall::AllocateBuffer,
+                width: Width::Double,
+                destination: buffer_at,
+                arguments: ArgumentRange {
+                    first: count,
+                    count: 1,
+                },
+            },
+            Instruction::CopyMemory {
+                to: Operand::Frame(buffer_at),
+                from: constant(0),
+                length: text_length,
+                length_width: Width::Word,
+            },
+        ],
+    };
+    let to = u32::try_from(instructions.len()).unwrap_or(0);
     if call == HostCall::Compute(Computation::RefillBuffer) {
         instructions.push(Instruction::Host {
             call: HostCall::SeekObject,
@@ -673,14 +734,14 @@ fn host_call_loop(
             destination: 0,
             arguments: ArgumentRange { first: 0, count },
         },
-        Instruction::Jump { to: 0 },
+        Instruction::Jump { to },
     ]);
     program(
         globals,
         vec![ProgramFunction {
-            frame_bytes: count.saturating_mul(8).saturating_add(8),
+            frame_bytes: buffer_at.saturating_add(8),
             constants_at: 8,
-            constants: given.to_vec(),
+            constants,
             instructions,
             arguments,
         }],
