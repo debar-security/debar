@@ -2,12 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use acceptance::hostile_nullsoft_installers::{HostileInstaller, hostile_installers};
-use acceptance::{
-    instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
-};
+use acceptance::{instruction_counter, release_example, run, scratch_directory, write_file};
 
 const COUNTED_FUNCTION_WITHOUT_ITS_CLOSURES: &str = "installer_reading_cost::read_alone";
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
@@ -23,22 +20,7 @@ struct Cost {
 }
 
 fn reader_alone() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "installer_reading_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("installer_reading_cost")
+    release_example("installer_reading_cost").unwrap()
 }
 
 fn cost_of_reading(reader: &Path, installer: &HostileInstaller, into: &Path) -> Cost {
