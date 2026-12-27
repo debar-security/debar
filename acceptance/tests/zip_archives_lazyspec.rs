@@ -2290,6 +2290,7 @@ fn incomplete(name: &str) -> Told {
     ("incomplete".to_owned(), vec![name.to_owned()])
 }
 
+#[allow(clippy::too_many_lines)]
 fn names_only_what_is_told_at_a_mark(
     requirement: &str,
     named: &dyn Fn(&[u8]) -> Told,
