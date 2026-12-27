@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
 use acceptance::database_container::unsigned_container;
+use acceptance::result_schema::result_lines;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
@@ -360,14 +361,16 @@ fn folder_of(root: &std::path::Path, name: &str, files: &[(&str, &[u8])]) -> std
 }
 
 fn native_scan(image: &std::path::Path, file: &std::path::Path) -> std::process::Output {
-    std::process::Command::new(&release_binaries().unwrap().debar)
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .arg("scan")
         .arg("--image")
         .arg(image)
         .arg(file)
         .output()
-        .unwrap()
+        .unwrap();
+    result_lines(&output.stdout).unwrap();
+    output
 }
 
 #[test]

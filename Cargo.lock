@@ -16,6 +16,7 @@ dependencies = [
  "num-bigint",
  "ppmd-rust",
  "rc4",
+ "regex-automata",
  "ring",
  "rustls",
  "serde_json",
