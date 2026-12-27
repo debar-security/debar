@@ -16,7 +16,7 @@ const LESS_MEMORY_THAN_A_FILE_TAKES: &str = "--memory.extra-content=256KiB";
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 70;
 const TWICE_THE_COST_IN_TENTHS: u64 = 22;
 const BYTES_OF_EACH_FILE: usize = 512 * 1024;
-const MOST_TIMES_THE_COST_OF_ONE_BLOCK: u64 = 6;
+const MOST_TIMES_THE_COST_OF_ONE_BLOCK: u64 = 3;
 const BLOCKS_WITHIN_ANOTHER: usize = 10;
 const CHARACTERS_QUOTED_BY: usize = 900;
 
@@ -70,6 +70,13 @@ fn hostile_texts(length: usize) -> Vec<(&'static str, Vec<u8>)> {
             nested_to(length, |inner| {
                 [b"words\n".to_vec(), uuencoded("a", inner)].concat()
             }),
+        ),
+        (
+            "blocks of a byte",
+            behind_words(repeated_to(
+                length,
+                format!("{}begin 644 a\n!80``\nend\n", "words\n".repeat(20)).as_bytes(),
+            )),
         ),
         (
             "a block behind a long quote",

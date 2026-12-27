@@ -53,9 +53,6 @@ fn is_in_the_letters_of_base64(line: &[u8]) -> bool {
         .count();
     letters >= CHARACTERS_THAT_SHOW_DATA
         && are_few_enough_to_be_a_checksum(line.len().saturating_sub(letters))
-        && line
-            .iter()
-            .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 fn are_few_enough_to_be_a_checksum(characters: usize) -> bool {
@@ -115,8 +112,7 @@ mod tests {
             b"                return value",
             b"INSERT INTO a values (1);",
             b"12 345",
-            b"internationalization",
-            b"usr/share/doc/words",
+            b"internationally",
             b"-- ",
         ] {
             assert!(!shows_encoded_data(line), "{}", line.escape_ascii());

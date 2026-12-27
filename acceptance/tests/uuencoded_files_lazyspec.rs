@@ -215,18 +215,39 @@ fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
         vec![sha256(&first)],
         vec![sha256(&first), sha256(&second)],
     );
+    let short = [words(5), b"MEMBERBODY\n".to_vec()].concat();
     let behind_returns = (
         "a block whose lines end in returns, within the first line",
         [
-            returned(&uuencoded("b", &second)),
+            returned(&uuencoded("b", &short)),
             b"\n".to_vec(),
             uuencoded("a", &first)["begin 644 a\n".len()..].to_vec(),
         ]
         .concat(),
         vec![sha256(&first)],
-        vec![sha256(&first), sha256(&second)],
+        vec![sha256(&first), sha256(&short)],
     );
-    for (case, text, proved, every) in holding_one.chain([holding_two, behind_returns]) {
+    let ending_in_a_low_byte = [
+        b"MEMBERBODY\n and more of its words and more",
+        &[4, 0, 0][..],
+    ]
+    .concat();
+    let trimmed = (
+        "a first block whose lines lost the blanks at their ends",
+        uuencoded("a", &ending_in_a_low_byte)
+            .split(|byte| *byte == b'\n')
+            .flat_map(|line| {
+                let blank = String::from_utf8_lossy(line).replace('`', " ");
+                format!("{}\n", blank.trim_end()).into_bytes()
+            })
+            .collect(),
+        vec![sha256(&[&ending_in_a_low_byte[..42], &[0; 3]].concat())],
+        vec![
+            sha256(&[&ending_in_a_low_byte[..42], &[0; 3]].concat()),
+            sha256(&ending_in_a_low_byte),
+        ],
+    );
+    for (case, text, proved, every) in holding_one.chain([holding_two, behind_returns, trimmed]) {
         assert_eq!(
             blocks_reported(&made, &text, &[]),
             proved,
@@ -256,6 +277,11 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
     let made = databases("uuencoded-damaged");
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
     let no_end = String::from_utf8(lines_without_an_end("a", &words(40))).unwrap();
+    assert_eq!(
+        blocks_reported(&made, no_end.as_bytes(), &[UNPROVED]),
+        [sha256(&words(40))],
+        "{REQUIREMENT}: the lines that decode are scanned once"
+    );
     for ahead in ["", "a line of words\n"] {
         for (case, text, named) in [
             ("whole", whole.clone(), vec![]),
@@ -271,6 +297,16 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
                 "a line longer than its count",
                 whole.replacen("\n`", "\n%=V]R9', and words\n`", 1),
                 vec!["uuencoded-file"],
+            ),
+            (
+                "a zero byte within a line",
+                whole.replacen("\nM", "\nM\0", 1),
+                vec!["damaged-structure"],
+            ),
+            (
+                "a block behind a zero byte in the line that ends another",
+                format!("{whole}{whole}").replacen("end\nbegin", "end\0begin", 1),
+                vec!["damaged-structure"],
             ),
             (
                 "another alphabet",
@@ -329,8 +365,12 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
             ),
         ),
         (
-            "a block behind a zero byte in the line that ends another",
-            format!("{small}{hidden}").replacen("end\nbegin", "end\0begin", 1),
+            "lines behind a zero byte, which makes the text one of UTF-16",
+            format!("words\n{small}end\0\n{lines}"),
+        ),
+        (
+            "a block within a text that turns out to be a web page",
+            format!("words\n{hidden}\n<html><head><title>x</title></head><body>\n"),
         ),
         (
             "base64 with a line that breaks its groups of four",
@@ -375,7 +415,7 @@ fn encoded_data_that_no_block_holds_is_named() {
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
     for behind in [
         "and other words\n",
-        "REGARDS, A. READER\n-- \n",
+        "Regards, A. READER\n-- \n",
         "------------------------------\n    return the_value\nend\n",
         "\nbegin with this\nand end\n",
     ] {
@@ -414,6 +454,16 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
     }
     let record = scanned(&made, &message, &[]);
     assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+
+    let of_no_mode = String::from_utf8(message)
+        .unwrap()
+        .replacen("begin 644 a", "begin a.exe", 1);
+    let record = scanned(&made, of_no_mode.as_bytes(), &[]);
+    assert_eq!(
+        named_in(&record),
+        ["uuencoded-file"],
+        "{REQUIREMENT}: {record}"
+    );
 }
 
 #[test]
@@ -463,6 +513,8 @@ fn text_that_only_starts_like_uuencoding_names_nothing() {
         "begin transaction;\ninsert into a values (1);\nend;\n",
         "begin 999 records\nfrom the table of names\nend\n",
         "begin 999 records\nx\nend\n",
+        "begin 999 records\nTHE FIRST OF ALL OF THEM\nwords\n",
+        "begin 999 records\n#0V%T\nwords and words\n",
         "begin\n  require 'x'\nrescue LoadError\n  puts 'no'\nend\n",
         "a list of files\nbegin 644 cat.txt\n#0V%T\n`\nend\nas an example\n",
     ] {
