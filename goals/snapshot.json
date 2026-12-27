@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T16:33:20Z",
+ "generatedAt": "2026-12-27T16:52:25Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -202,8 +202,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -223,8 +223,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -350,7 +350,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -455,9 +455,9 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -476,7 +476,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -499,8 +499,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -520,8 +520,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -974,7 +974,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 11,
     "closed14d": 17,
     "active": 4,
     "waiting": 1
@@ -996,8 +996,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1089,10 +1089,20 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1215,
+     "title": "A boundary inside a body is missed where a line ending falls on a 128 KiB edge",
+     "url": "https://github.com/debar-security/debar/issues/1215",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
@@ -1837,8 +1847,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1858,8 +1868,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2457,8 +2467,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2478,8 +2488,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2499,8 +2509,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2619,8 +2629,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2640,8 +2650,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2812,8 +2822,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -3190,7 +3200,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "none",
+      "review": "pass",
       "harness": "none"
      }
     }
@@ -4195,8 +4205,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -5293,8 +5303,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
