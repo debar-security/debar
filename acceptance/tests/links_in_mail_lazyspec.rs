@@ -496,6 +496,27 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
 }
 
 #[test]
+fn a_link_is_checked_beside_a_style_that_holds_images_or_is_not_wholly_read() {
+    const REQUIREMENT: &str =
+        "The Links Of A Message's Text Are Checked In Each Part The Signature Format Checks";
+    const IMAGE: &str = "url(data:;base64,UElYRUxPTkU=)";
+    let lists = Lists::of("links-beside-images", &[("own.pdb", "H:bank.test.com\n")]);
+    let spoofed = link(ELSEWHERE, "www.bank.test.com");
+    for style in [
+        String::new(),
+        IMAGE.to_owned(),
+        format!("{IMAGE}{IMAGE}"),
+        format!("url(data:;base64,QR==){IMAGE}"),
+    ] {
+        assert_eq!(
+            lists.found_in_a_page(&format!("<style>{style}</style>{spoofed}")),
+            [SPOOFED],
+            "{REQUIREMENT}: {style}"
+        );
+    }
+}
+
+#[test]
 fn checking_the_links_of_a_message_counts_against_the_scan_work_limit() {
     const REQUIREMENT: &str = "Checking The Links Of A Message Counts Against The Scan Work Limit";
     let many = link(ELSEWHERE, "www.unlisted.com").repeat(1_500);

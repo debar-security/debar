@@ -24,12 +24,14 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - The base64 data of each `url(data:…;base64,…)` in the `<style>` elements of a text whose links the signature format checks is scanned as an object the message itself holds, beside what the text's own part gives: whatever kind of text it says it is, whether or not it is read as a web page, and also where a database lists the hash of that text as a false positive.
 - It is found with no monitored address in the databases.
+- It is scanned where the text stands among the message's parts, so that the images of a text take no room in the scan's limits from a part before it.
 - A text larger than the signature format's scanner checks, and an attached one, give their images only where they are web pages themselves.
 - Where the databases switch the check of links off, or list the message's own hash, none is reported so.
 
 ## A Message Whose Text Has An Image In Its Style Left Unread Is Not Wholly Scanned
 
 - Where the style of a message's text that is no web page holds a `data:` after data that is not decoded, the message is not wholly scanned, naming `web-page-style-after-undecodable-data`.
+- So is one that holds a text whose reading stops at a `</style>` as a web page's can, naming `web-page-cut-short-at-a-style-end`.
 - Where `memory.container-reading` has no room to read such a text again, it is not wholly scanned, naming that limit.
 
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own

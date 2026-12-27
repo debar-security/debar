@@ -126,6 +126,7 @@ pub struct StyleOfATextRead {
 pub enum StyleOfAText {
     Images(Box<StyleImages<'static>>),
     HoldsNoData,
+    CutShortAtAStyleEnd,
     HadNoRoom,
 }
 

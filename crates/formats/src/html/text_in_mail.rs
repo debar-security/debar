@@ -10,6 +10,7 @@ pub struct TextInMail(State);
 enum State {
     Unread(Vec<u8>),
     StyleImagesNext(Box<StyleImages<'static>>, LinksInAText),
+    CutShortAtAStyleEnd(LinksInAText),
     LinksNext(LinksInAText),
     Finished,
 }
@@ -38,6 +39,7 @@ impl State {
         Ok(match style {
             StyleOfAText::Images(images) => Self::StyleImagesNext(images, links),
             StyleOfAText::HoldsNoData => Self::LinksNext(links),
+            StyleOfAText::CutShortAtAStyleEnd => Self::CutShortAtAStyleEnd(links),
             StyleOfAText::HadNoRoom => {
                 context.reached_silently(Limit::RegeneratedReadingMemory);
                 Self::LinksNext(links)
@@ -61,15 +63,23 @@ impl<'o> PartSource<'o> for TextInMail {
                     }
                     StyleSearch::StoppedWithDataLeft => {
                         self.0 = State::LinksNext(links);
-                        return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                        return Ok(Some(left_unread(
                             Unsupported::WebPageStyleAfterUndecodableData,
-                        ))));
+                        )));
                     }
                     StyleSearch::NoDataLeft => self.0 = State::LinksNext(links),
                 },
+                State::CutShortAtAStyleEnd(links) => {
+                    self.0 = State::LinksNext(links);
+                    return Ok(Some(left_unread(Unsupported::WebPageCutShortAtAStyleEnd)));
+                }
                 State::LinksNext(links) => return Ok(Some(ModuleOutput::Links(links))),
                 State::Finished => return Ok(None),
             }
         }
     }
+}
+
+const fn left_unread<'o>(what: Unsupported) -> ModuleOutput<'o> {
+    ModuleOutput::Fact(Fact::Unsupported(what))
 }

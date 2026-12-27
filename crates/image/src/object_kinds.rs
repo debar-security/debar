@@ -772,8 +772,8 @@ mod tests {
 
     use super::{
         FOUND_BY_DEBAR_ALONE, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindsHeader,
-        KindsMalformed, KindsNotBuilt, OWN_BYTES_MATCHED, ObjectKind, ObjectKinds, OwnBytes,
-        RecognitionRank, build,
+        KindsMalformed, KindsNotBuilt, NormalisedTextTrusted, OWN_BYTES_MATCHED, ObjectKind,
+        ObjectKinds, OwnBytes, RecognitionRank, TextNormalisation, build,
     };
 
     const FLAGS_IN_AN_ENTRY_AT: usize = 6;
@@ -830,6 +830,28 @@ mod tests {
 
         assert!(matches!(
             kinds.describe(ObjectKind::AppleDiskImage),
+            Err(KindsMalformed::Layout)
+        ));
+    }
+
+    #[test]
+    fn an_image_that_states_no_known_trust_of_a_normalised_text_is_refused_when_read() {
+        const NONE_KNOWN: u8 = 9;
+        let text = TextNormalisation {
+            normalised_in_pieces_of: 4096,
+            of_texts_found_to_be_pages: true,
+            trusted: NormalisedTextTrusted::ByItsOwnHashToo,
+        };
+        let mut bytes = build(&BTreeMap::new(), None, Some(text), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            ObjectKinds::read(&bytes).unwrap().text_normalisation(),
+            Some(text)
+        );
+
+        bytes[std::mem::offset_of!(KindsHeader, normalised_text_trusted)] = NONE_KNOWN;
+
+        assert!(matches!(
+            ObjectKinds::read(&bytes),
             Err(KindsMalformed::Layout)
         ));
     }

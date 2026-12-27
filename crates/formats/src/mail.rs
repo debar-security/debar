@@ -175,13 +175,6 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     finding,
                     limit,
                 } => {
-                    if let Some(text) = outputs.texts_read_as_pages.next() {
-                        let most = LARGEST_TEXT_READ_AS_A_PAGE;
-                        match produced_whole(&self.object, text, most)? {
-                            Some(text) => return Ok(Some(ModuleOutput::TextReadAsAPage(text))),
-                            None => continue,
-                        }
-                    }
                     let Some(planned) = outputs.next() else {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
@@ -191,6 +184,13 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     };
                     let output = match planned {
                         Planned::Output(output) => output,
+                        Planned::TextReadAsAPage(text) => {
+                            let most = LARGEST_TEXT_READ_AS_A_PAGE;
+                            match produced_whole(&self.object, text, most)? {
+                                Some(text) => return Ok(Some(ModuleOutput::TextReadAsAPage(text))),
+                                None => continue,
+                            }
+                        }
                         Planned::UuencodedBlocks(blocks) => {
                             let Some(from) = next_uuencoded_block(
                                 &self.object,
@@ -262,7 +262,6 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
     let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
         outputs: Box::new(PlannedOutputs {
-            texts_read_as_pages: plan.texts_read_as_pages,
             resumed: None,
             at_once: plan.at_once,
             folder,
@@ -273,9 +272,8 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
 }
 
 struct PlannedOutputs {
-    texts_read_as_pages: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
-    at_once: ChargedItems<Output>,
+    at_once: ChargedItems<Planned>,
     folder: Option<ChargedItems<Planned>>,
 }
 
@@ -284,10 +282,7 @@ impl PlannedOutputs {
         if let Some(blocks) = self.resumed.take() {
             return Some(Planned::UuencodedBlocks(blocks));
         }
-        if let Some(output) = self.at_once.next() {
-            return Some(Planned::Output(output));
-        }
-        self.folder.as_mut()?.next()
+        self.at_once.next().or_else(|| self.folder.as_mut()?.next())
     }
 
     const fn resume(&mut self, blocks: UuencodedBlocks) {

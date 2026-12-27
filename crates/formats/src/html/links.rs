@@ -126,7 +126,7 @@ pub fn text_read_as_a_page(
     }
     if chunks.stopped_at_a_style_end() {
         return Ok(TextRead {
-            style: StyleOfAText::HoldsNoData,
+            style: StyleOfAText::CutShortAtAStyleEnd,
             links: LinkCollector::within(memory).finished(),
         });
     }

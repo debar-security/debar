@@ -2306,6 +2306,7 @@ fn an_image_in_the_style_of_a_messages_text_is_scanned_as_a_part_of_the_message(
 fn a_message_whose_text_has_an_image_in_its_style_left_unread_is_not_wholly_scanned() {
     const REQUIREMENT: &str =
         "A Message Whose Text Has An Image In Its Style Left Unread Is Not Wholly Scanned";
+    const START_OF_A_PIECE: usize = 8_190;
     const UNDECODABLE: &str = "words <style>a{b:url(data:;base64,QR==)}</style>";
     let image = text_with_an_image_in_its_style(" more ", b"image bytes  ", " words\n");
     let whole = message_of("text/plain", &image);
@@ -2315,6 +2316,26 @@ fn a_message_whose_text_has_an_image_in_its_style_left_unread_is_not_wholly_scan
         mail_with_a_style_scanned(message, b"nothing here", &[], settings)
     };
     let little: &[&str] = &["--memory.container-reading=1KiB"];
+    let ending = "</style> words\n";
+    let styled = text_with_an_image_in_its_style("words ", b"image bytes  ", " words\n");
+    let style = &styled[..styled.len() - ending.len()];
+    let up_to_a_piece = "x".repeat(START_OF_A_PIECE - style.len());
+    let cut_short = message_of(
+        "text/plain",
+        &[style, up_to_a_piece.as_bytes(), ending.as_bytes()].concat(),
+    );
+
+    let stopped_at_its_end = scanned(&cut_short, &[]);
+    assert_eq!(
+        stopped_at_its_end["verdict"], "incomplete",
+        "{REQUIREMENT}: {stopped_at_its_end}"
+    );
+    assert!(
+        stopped_at_its_end["findings"]
+            .to_string()
+            .contains("web-page-cut-short-at-a-style-end"),
+        "{REQUIREMENT}: {stopped_at_its_end}"
+    );
 
     let stopped = scanned(&cut, &[]);
     assert_eq!(stopped["verdict"], "incomplete", "{REQUIREMENT}");
@@ -2337,4 +2358,35 @@ fn a_message_whose_text_has_an_image_in_its_style_left_unread_is_not_wholly_scan
         "{REQUIREMENT}: {without_room}"
     );
     assert_eq!(scanned(&whole, &[])["verdict"], "detected", "{REQUIREMENT}");
+}
+
+#[test]
+fn the_images_of_a_text_take_no_room_from_a_part_before_it() {
+    const REQUIREMENT: &str =
+        "An Image In The Style Of A Message's Text Is Scanned As A Part Of The Message";
+    const MARKED: &str = "--b\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\nTUFSS0VEIHBhcnQ=\n";
+    let images: Vec<u8> = (b'a'..=b'h')
+        .flat_map(|name| text_with_an_image_in_its_style("words ", &[name; 9], "\n"))
+        .collect();
+    let text = format!(
+        "--b\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{}\n",
+        Base64::encode_string(&images)
+    );
+    let holding = |parts: &[&str]| {
+        format!(
+            "From: a\nContent-Type: multipart/mixed; boundary=b\n\n{}--b--\n",
+            parts.concat()
+        )
+        .into_bytes()
+    };
+    let marked: &[(&str, &str)] = &[("own.ndb", "Test.Marked:0:*:4d41524b4544207061\n")];
+    let few: &[&str] = &["--limits.objects=6"];
+
+    for (parts, verdict) in [
+        ([MARKED, &text], "detected"),
+        ([&text, MARKED], "incomplete"),
+    ] {
+        let scanned = mail_with_a_style_scanned(&holding(&parts), b"nothing here", marked, few);
+        assert_eq!(scanned["verdict"], verdict, "{REQUIREMENT}: {scanned}");
+    }
 }

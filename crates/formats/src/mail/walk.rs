@@ -113,12 +113,11 @@ struct Section<'t> {
 }
 
 pub struct Plan {
-    pub at_once: ChargedItems<Output>,
+    pub at_once: ChargedItems<Planned>,
     pub folder: ChargedItems<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
     pub limits_reached_silently: Vec<Limit>,
-    pub texts_read_as_pages: ChargedItems<Output>,
 }
 
 #[derive(Clone)]
@@ -147,10 +146,9 @@ pub struct Walker<'r, 'o> {
     deepest_level: u32,
     texts_in_mail: TextsInMail,
     files: u64,
-    at_once: ChargedList<Output>,
+    at_once: ChargedList<Planned>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
-    texts_read_as_pages: ChargedList<Output>,
     memory: BoundedMemory,
     notable: NotableLines,
 }
@@ -174,7 +172,6 @@ impl<'r, 'o> Walker<'r, 'o> {
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
-            texts_read_as_pages: ChargedList::within(memory),
             memory: memory.clone(),
             notable: NotableLines::none_read_yet(),
         }
@@ -199,8 +196,8 @@ impl<'r, 'o> Walker<'r, 'o> {
         held
     }
 
-    fn planned_at_once(&mut self, output: Output) {
-        if !self.at_once.pushed(output) {
+    fn planned_at_once(&mut self, planned: impl Into<Planned>) {
+        if !self.at_once.pushed(planned.into()) {
             self.reached(Limit::RegeneratedReadingMemory);
         }
     }
@@ -309,7 +306,6 @@ impl<'r, 'o> Walker<'r, 'o> {
             folder_scanned,
             limit,
             limits_reached_silently: self.limits_reached,
-            texts_read_as_pages: self.texts_read_as_pages.into_items(),
         }
     }
 
@@ -907,9 +903,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 },
                 decoding: *decoding,
             };
-            if !self.texts_read_as_pages.pushed(text) {
-                self.reached(Limit::RegeneratedReadingMemory);
-            }
+            self.planned_at_once(Planned::TextReadAsAPage(text));
         }
         Ok(())
     }
@@ -1173,10 +1167,11 @@ mod tests {
             .unwrap();
         let plan = walker.walk(message, None).unwrap();
         plan.at_once
-            .chain(plan.folder.filter_map(|planned| match planned {
+            .chain(plan.folder)
+            .filter_map(|planned| match planned {
                 Planned::Output(output) => Some(output),
-                Planned::UuencodedBlocks(_) => None,
-            }))
+                Planned::TextReadAsAPage(_) | Planned::UuencodedBlocks(_) => None,
+            })
             .map(|output| {
                 let mut production = ProducedInMemory::default();
                 produce(&object, &output, &mut production, u64::MAX).unwrap();
