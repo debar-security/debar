@@ -5,6 +5,7 @@ use crate::encoded_lines::lines::{
     LineReader, RawLine, Reading, up_to_the_first_nul, without_line_ends,
 };
 use crate::encoded_lines::uuencoded_block::{is_uuencode_begin, skip_uuencoded_block};
+use crate::held_bytes::BoundedMemory;
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::object::Object;
 use crate::text_search::field;
@@ -214,6 +215,13 @@ impl<'o> StoredLines<'o> {
             stretches_looked_at: 0,
             decoding: Decoding::AsWritten,
             given: LinesGiven::none_yet_from(span.from.position),
+        }
+    }
+
+    pub fn reading_ahead_within(self, memory: &BoundedMemory) -> Self {
+        Self {
+            reader: self.reader.reading_ahead_within(memory),
+            ..self
         }
     }
 

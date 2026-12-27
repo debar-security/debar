@@ -12,10 +12,11 @@ mod test_container;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
-    Fact, FeatureSwitch, FormatModule, Holds, Limit, ModuleContext, ModuleError, ModuleOutput,
-    Object, ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadFrom, Stage, StatesBytesInUse,
-    StoreFault, TrustJudged, TrustJudgement, Unsupported, WhereItLies, nothing_left_unopened,
+    Accounts, AccountsForItself, AfterTheWindow, BoundedMemory, BytesInUse, ContentOwed,
+    DecodedRun, DecodingEnd, Fact, FeatureSwitch, FormatModule, Holds, Limit, ModuleContext,
+    ModuleError, ModuleOutput, Object, ObjectWindow, ObjectWindows, Part, PartBytes, PartRole,
+    PartSource, ReadFrom, Stage, StatesBytesInUse, StoreFault, TrustJudged, TrustJudgement,
+    Unsupported, WhereItLies, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
@@ -304,9 +305,11 @@ impl<'o> Outputs<'o> {
             Shape::StoredMembers { forgotten } => self.members(forgotten),
             Shape::CopiedPieces => vec![ModuleOutput::Part(child(PartBytes::KeptCopy {
                 kept: Rc::new(&b"the pieces of one member, joined"[..]),
-                of: (0..PIECES)
-                    .map(|piece| piece_of(&self.object, piece))
-                    .collect(),
+                of: ObjectWindows::held_within(
+                    &BoundedMemory::default(),
+                    (0..PIECES).map(|piece| piece_of(&self.object, piece)),
+                )
+                .unwrap(),
             }))],
             Shape::SolidRun { forgotten } => {
                 self.solid_run(forgotten, DecodingEnd::WhereTheFormatEndsIt, context)

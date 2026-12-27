@@ -19,38 +19,63 @@ use crate::pdf::syntax::{
 #[derive(Clone, Copy)]
 struct Remembered {
     index: usize,
-    read: ReadByTheReference,
+    read: Option<ReadByTheReference>,
 }
 
 pub struct RememberedReadings {
-    readings: ChargedList<Remembered>,
+    first_readings: ChargedList<Remembered>,
+    later_readings: Option<ChargedList<Remembered>>,
 }
 
 impl RememberedReadings {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
-            readings: ChargedList::within(memory),
+            first_readings: ChargedList::within(memory),
+            later_readings: None,
         }
     }
 
     #[must_use]
     pub fn remembered(&mut self, index: usize, read: ReadByTheReference) -> bool {
-        self.readings.pushed(Remembered { index, read })
+        self.first_readings.pushed(Remembered {
+            index,
+            read: Some(read),
+        })
+    }
+
+    #[must_use]
+    pub fn remembered_later(
+        &mut self,
+        index: usize,
+        read: Option<ReadByTheReference>,
+        memory: &BoundedMemory,
+    ) -> bool {
+        self.later_readings
+            .get_or_insert_with(|| ChargedList::within(memory))
+            .pushed(Remembered { index, read })
+    }
+
+    fn each_list(&self) -> impl Iterator<Item = &[Remembered]> {
+        [self.later_readings.as_ref(), Some(&self.first_readings)]
+            .into_iter()
+            .flatten()
+            .map(ChargedList::as_slice)
     }
 
     pub fn of(&self, index: usize) -> Option<ReadByTheReference> {
-        let readings = self.readings.as_slice();
-        readings
-            .get(readings.partition_point(|remembered| remembered.index < index))
-            .filter(|remembered| remembered.index == index)
-            .map(|remembered| remembered.read)
+        self.each_list()
+            .find_map(|readings| {
+                readings
+                    .get(readings.partition_point(|remembered| remembered.index < index))
+                    .filter(|remembered| remembered.index == index)
+            })
+            .and_then(|latest| latest.read)
     }
 
     pub fn one_from_was_damaged(&self, index: usize) -> bool {
-        self.readings
-            .as_slice()
-            .iter()
-            .any(|remembered| remembered.index >= index && remembered.read.damaged)
+        self.each_list().flatten().any(|remembered| {
+            remembered.index >= index && remembered.read.is_some_and(|read| read.damaged)
+        })
     }
 }
 
@@ -126,6 +151,10 @@ impl<'o> ObjectsByTheFormat<'o> {
 
     pub fn failure_to_read_members(&mut self) -> Result<(), ModuleError> {
         self.members.failure_taken()
+    }
+
+    pub fn let_go_of_the_pages_of_members_read(&self) {
+        self.members.let_go_of_the_pages_read();
     }
 
     pub const fn ration_is_spent(&self) -> bool {

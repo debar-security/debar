@@ -20,6 +20,8 @@ use crate::hfs_plus::catalog_record::{
 };
 use crate::hfs_plus::fork_in_place::ForkInPlace;
 use crate::hfs_plus::volume::Volume;
+use crate::limits::Limit;
+use crate::memory_held::MemoryHeld;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
 
@@ -37,6 +39,7 @@ pub struct ReferenceWalk<'o> {
     leaf: Option<Leaf>,
     file: Option<File>,
     a_file_was_decompressed: bool,
+    held: MemoryHeld,
 }
 
 struct Leaf {
@@ -61,7 +64,7 @@ impl<'o> ReferenceWalk<'o> {
     pub fn of(
         object: &Object<'o>,
         volume: &Volume,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
         if volume.block_size > LARGEST_BLOCK
             || Tree::of(object, volume, TreeFile::Extents)?.is_none()
@@ -75,13 +78,16 @@ impl<'o> ReferenceWalk<'o> {
         if !catalog.is_a_catalog_of(volume) {
             return Ok(None);
         }
+        let memory = context.regenerated_reading();
+        let attributes = FirstLeafOfTheAttributes::of(object, volume, attributes, memory)?;
+        let mut held = MemoryHeld::within(memory);
+        if !held.is_now(attributes.bytes_held()) {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+            return Ok(None);
+        }
         Ok(Some(Self {
-            attributes: FirstLeafOfTheAttributes::of(
-                object,
-                volume,
-                attributes,
-                context.regenerated_reading(),
-            )?,
+            attributes,
+            held,
             object: object.clone(),
             volume: *volume,
             leaves_left: catalog.nodes.min(MOST_LEAVES).saturating_add(1),
@@ -119,7 +125,7 @@ impl<'o> ReferenceWalk<'o> {
             } else if let Some(leaf) = self.leaf.take() {
                 self.next_record(leaf)?
             } else {
-                self.leaf_opened()?
+                self.leaf_opened(context)?
             };
             match step {
                 Step::Goes => {}
@@ -128,7 +134,7 @@ impl<'o> ReferenceWalk<'o> {
         }
     }
 
-    fn leaf_opened(&mut self) -> Result<Step, ModuleError> {
+    fn leaf_opened(&mut self, context: &mut ModuleContext) -> Result<Step, ModuleError> {
         if self.next_leaf == 0 || self.leaves_left == 0 {
             return Ok(Step::Ends);
         }
@@ -140,6 +146,11 @@ impl<'o> ReferenceWalk<'o> {
         let Some(records) = RecordsOfALeaf::of(&node) else {
             return Ok(Step::Ends);
         };
+        let held = self.attributes.bytes_held().saturating_add(node.capacity());
+        if !self.held.is_now(held) {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+            return Ok(Step::Ends);
+        }
         self.leaf = Some(Leaf {
             number,
             node,

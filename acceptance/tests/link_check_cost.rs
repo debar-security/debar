@@ -31,6 +31,41 @@ fn message_filled_with(before: &str, piece: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn rules_no_automaton_holds(count: u8) -> String {
+    (b'a'..)
+        .take(usize::from(count))
+        .map(char::from)
+        .map(|last| {
+            let address = format!(".*[ab]{}bank{last}\\.com", ".".repeat(16));
+            format!("R:{address}:{address}\n")
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn links_each_to_an_address_of_its_own(count: u32) -> String {
+    let mut state = count;
+    let mut letters = |length: usize| -> String {
+        (0..length)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(b"abcdefgh"[usize::try_from(state >> 29).unwrap()])
+            })
+            .collect()
+    };
+    (0..count)
+        .map(|_| {
+            format!(
+                "<a href=http://{}.co>{}.{}.com</a>\n",
+                letters(300),
+                letters(200),
+                letters(60)
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
 fn image_of(directory: &Path, name: &str, lists: &[(&str, &[u8])]) -> PathBuf {
     let databases = directory.join(name);
     std::fs::create_dir_all(&databases).unwrap();
@@ -124,6 +159,42 @@ fn checking_links_is_charged_what_it_costs() {
     ] {
         let message = directory.join("message");
         write_file(&message, &message_filled_with(&before, &piece)).unwrap();
+        let (instructions, units) = measured(&checking, &message, &directory);
+        let (without, units_without) = measured(&not_checking, &message, &directory);
+        let per_unit =
+            instructions.saturating_sub(without) / units.saturating_sub(units_without).max(1);
+        println!("{what}: {per_unit} instructions a unit of work");
+        if !calibrated.contains(&per_unit) {
+            mischarged.push(format!("{what}: {per_unit}"));
+        }
+    }
+    assert!(
+        mischarged.is_empty(),
+        "instructions a unit of work outside {calibrated:?}: {mischarged:?}"
+    );
+}
+
+#[test]
+fn checking_links_against_rules_that_no_automaton_holds_is_charged_what_it_costs() {
+    let directory = scratch_directory("link-check-cost-without-automata").unwrap();
+    let not_checking = image_of(&directory, "not-checking", &[]);
+    let calibrated = LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let mut mischarged = Vec::new();
+    for (what, rules, links) in [
+        ("one link and twenty rules", 20, 1),
+        ("forty links and one rule", 1, 40),
+        ("forty links and twenty rules", 20, 40),
+    ] {
+        let name = what.replace(' ', "-");
+        let checking = image_of(
+            &directory,
+            &name,
+            &[("own.pdb", rules_no_automaton_holds(rules).as_bytes())],
+        );
+        let message = directory.join("message");
+        let links = links_each_to_an_address_of_its_own(links);
+        let filled = format!("{links}{}", "<b>x</b>\n".repeat(TEXT_IN_A_PART / 9));
+        write_file(&message, &message_filled_with("", &filled)).unwrap();
         let (instructions, units) = measured(&checking, &message, &directory);
         let (without, units_without) = measured(&not_checking, &message, &directory);
         let per_unit =

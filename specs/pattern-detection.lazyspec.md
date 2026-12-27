@@ -26,10 +26,16 @@ What a scan reports for a file holding the bytes an extended signature describes
 - An extended signature for one kind of object, such as executables or web pages, is detected in a file of that kind.
 - The same bytes in a file of another kind are not detected under it.
 
-## A Body Whose Parts Are A Bounded Distance Apart Is Missed Where The Reference Scanner Misses It
+## A Body Whose Parts Are A Bounded Distance Apart Is Detected From Every Occurrence Of A Part In Reach
 
-- A body of two parts at most a bounded distance apart is detected when its first part occurs once before the second.
-- It is not detected when eight or more occurrences of its first part, too close to the second, follow the one at the right distance.
+- A body of two parts a bounded distance apart is detected when any occurrence of its first part stands at that distance before the second, however many occurrences too close to the second follow it.
+- An occurrence counts with each length its alternatives let it have, and, when the body's offset is a range, at each place in that range.
+- The body is not detected when no occurrence of its first part stands at that distance.
+
+## A Lone Byte At A Distance Beside A Part Is Outside The Part
+
+- A byte joined to the start or the end of a part by a distance `[n-m]` is found when `n` to `m` bytes lie between it and the rest of the part.
+- The distance to the part before or after, and the offset of the body, are measured from the rest of the part, not from that byte.
 
 ## Every Body In A File Is Detected However Many Signatures Share Its Anchor
 

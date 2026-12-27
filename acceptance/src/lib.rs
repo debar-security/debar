@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod active_mime_file;
 pub mod apple_disk_image;
 pub mod authenticode_signing;
 pub mod binhex;
@@ -22,6 +23,7 @@ pub mod cabinet;
 pub mod coded_streams;
 pub mod cryptff_file;
 pub mod database_container;
+pub mod excel_workbook;
 pub mod hangul3_document;
 pub mod hangul_document;
 mod held_bytes_losses;

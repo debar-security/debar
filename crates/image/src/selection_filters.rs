@@ -176,15 +176,13 @@ pub fn find<'m>(
     let count = usize::try_from(header.entry_count.get()).map_err(|_| FiltersMalformed)?;
     let (entries, data) =
         <[FilterEntry]>::ref_from_prefix_with_elems(rest, count).map_err(|_| FiltersMalformed)?;
-    let wanted: Vec<u32> = groups.iter().map(|group| group.0).collect();
     for entry in entries {
-        let listed: Vec<u32> = entry
+        let listed = entry
             .groups
             .iter()
             .map(|group| group.get())
-            .filter(|group| *group != NO_GROUP)
-            .collect();
-        if listed != wanted {
+            .filter(|group| *group != NO_GROUP);
+        if !listed.eq(groups.iter().map(|group| group.0)) {
             continue;
         }
         let long_bits = entry.long_bits.get();
@@ -216,4 +214,59 @@ pub fn find<'m>(
         }));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_is_given_the_filter_of_its_own_groups_in_their_order_and_no_other() {
+        const FIRST: SignatureGroup = SignatureGroup(1);
+        const SECOND: SignatureGroup = SignatureGroup(2);
+        const THIRD: SignatureGroup = SignatureGroup(3);
+        let anchored_by = |anchor: [u8; LONG_ANCHOR_LENGTH]| GroupAnchors {
+            exact: vec![anchor],
+            ..GroupAnchors::default()
+        };
+        let anchors = [b"MARK", b"SIGN", b"NAME"].map(|anchor| anchored_by(*anchor));
+        let listed = [
+            vec![FIRST, SECOND],
+            vec![FIRST],
+            vec![THIRD, FIRST, SECOND],
+            vec![SECOND],
+        ];
+        let bytes = build(&listed, &|group| {
+            anchors.get(usize::try_from(group.0).unwrap() - 1)
+        })
+        .unwrap();
+        let anchors_found_in = |filter: SelectionFilter<'_>| {
+            [b"MARK", b"SIGN", b"NAME"]
+                .map(|anchor| filter.may_hold_long(u32::from_le_bytes(*anchor)))
+        };
+
+        let found = listed
+            .each_ref()
+            .map(|groups| find(&bytes, groups).unwrap().map(anchors_found_in));
+        let not_listed: [&[SignatureGroup]; 5] = [
+            &[],
+            &[THIRD],
+            &[SECOND, FIRST],
+            &[FIRST, SECOND, THIRD],
+            &[THIRD, FIRST],
+        ];
+
+        assert_eq!(
+            found,
+            [
+                Some([true, true, false]),
+                Some([true, false, false]),
+                Some([true, true, true]),
+                Some([false, true, false]),
+            ]
+        );
+        for groups in not_listed {
+            assert!(find(&bytes, groups).unwrap().is_none(), "{groups:?}");
+        }
+    }
 }

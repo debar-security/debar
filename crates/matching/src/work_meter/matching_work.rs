@@ -15,6 +15,7 @@ const INSTRUCTIONS_FOR_A_SIGNATURE_JUDGED_UNMATCHED: u64 = 900;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARISON: u64 = 800;
 const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
+const INSTRUCTIONS_FOR_A_RANGE_OF_PART_ENDS_HELD: u64 = 200;
 const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
 const INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER: u64 = 80;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
@@ -34,6 +35,7 @@ const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
 const INSTRUCTIONS_FOR_A_BYTE_OF_AN_EXPRESSION_PARSED: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 2_000;
+const INSTRUCTIONS_FOR_ROOM_FOR_A_STATE: u64 = 10;
 const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
@@ -94,12 +96,16 @@ impl Kept {
         let Self {
             parts_chained,
             part_ends_weighed,
+            ranges_of_part_ends,
             places_moved,
             waits,
         } = self;
         parts_chained
             .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
             .saturating_add(part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED))
+            .saturating_add(
+                ranges_of_part_ends.saturating_mul(INSTRUCTIONS_FOR_A_RANGE_OF_PART_ENDS_HELD),
+            )
             .saturating_add(places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER))
             .saturating_add(waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING))
     }
@@ -198,6 +204,9 @@ pub(crate) enum ExpressionWork {
         states: u32,
     },
     SearchStarted,
+    RoomMadeForStates {
+        states: u32,
+    },
     LazySearchStarted,
     TurnsBegun,
     BacktrackingProgramOpened,
@@ -278,6 +287,9 @@ impl ExpressionWork {
             }
             Self::TextCompiled { states } => {
                 u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)
+            }
+            Self::RoomMadeForStates { states } => {
+                u64::from(states).saturating_mul(INSTRUCTIONS_FOR_ROOM_FOR_A_STATE)
             }
             Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
             Self::LazySearchStarted => INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED,

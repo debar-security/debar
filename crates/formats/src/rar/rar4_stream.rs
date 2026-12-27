@@ -39,7 +39,6 @@ impl Rar4Stream {
             self.last_distance = 0;
             self.last_length = 0;
         }
-        self.releases.start_an_entry();
     }
 
     pub fn grow_the_window(

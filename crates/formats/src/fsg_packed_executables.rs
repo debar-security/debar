@@ -1,4 +1,5 @@
 mod forms;
+mod list_entries;
 mod section_addresses;
 
 use debar_platform::input::InputError;

@@ -2,8 +2,10 @@ use memchr::memchr;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
 use crate::encoded_lines::line_decoding::hex_digit;
 use crate::encoded_lines::lines::{LineReader, Reading};
+use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
 
 const PIECE: usize = 2 * 1024;
@@ -40,26 +42,35 @@ struct Counted {
     before: BytesBefore,
 }
 
-#[derive(Debug, Default)]
 pub struct PlacesOnceDecoded {
     last: Counted,
-    kept: Vec<Counted>,
+    kept: ChargedList<Counted>,
     widened: u32,
 }
 
 const PLACES_KEPT: usize = 512;
 
 impl PlacesOnceDecoded {
+    #[must_use]
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            last: Counted::default(),
+            kept: ChargedList::within(memory),
+            widened: 0,
+        }
+    }
+
     pub fn bytes_before(
         &mut self,
         place: u64,
         object: &Object<'_>,
     ) -> Result<BytesBefore, InputError> {
         if place < self.last.up_to {
-            let not_after = self.kept.partition_point(|kept| kept.up_to <= place);
+            let kept = self.kept.as_slice();
+            let not_after = kept.partition_point(|kept| kept.up_to <= place);
             self.last = not_after
                 .checked_sub(1)
-                .and_then(|nearest| self.kept.get(nearest))
+                .and_then(|nearest| kept.get(nearest))
                 .copied()
                 .unwrap_or_default();
         }
@@ -78,19 +89,19 @@ impl PlacesOnceDecoded {
             .unwrap_or(u64::MAX)
             .checked_shl(self.widened)
             .unwrap_or(u64::MAX);
-        let kept_up_to = self.kept.last().map_or(0, |kept| kept.up_to);
+        let kept_up_to = self.kept.as_slice().last().map_or(0, |kept| kept.up_to);
         if self.last.up_to < kept_up_to.saturating_add(apart) {
             return;
         }
-        if self.kept.len() == PLACES_KEPT {
-            let mut is_kept = false;
-            self.kept.retain(|_| {
-                is_kept = !is_kept;
-                !is_kept
-            });
-            self.widened = self.widened.saturating_add(1);
+        if self.kept.len() < PLACES_KEPT && self.kept.pushed(self.last) {
+            return;
         }
-        self.kept.push(self.last);
+        let mut is_kept = false;
+        self.kept.retain(|_| {
+            is_kept = !is_kept;
+            !is_kept
+        });
+        self.widened = self.widened.saturating_add(1);
     }
 }
 
@@ -262,7 +273,7 @@ mod tests {
     fn a_place_is_counted_in_the_bytes_that_are_no_blanks_before_it() {
         const TEXT: &str = "ab =3D c=\r\nd=20\r\n=C3=A9 z=Zq";
         let text = object(TEXT);
-        let mut places = PlacesOnceDecoded::default();
+        let mut places = PlacesOnceDecoded::within(&BoundedMemory::bounded_by(None));
         for (place, as_it_is, once_decoded) in [
             (0, 0, 0),
             (3, 2, 2),
@@ -280,6 +291,32 @@ mod tests {
                 },
                 "{place}"
             );
+        }
+    }
+
+    #[test]
+    fn places_are_told_alike_in_any_room_and_are_thinned_out_where_they_do_not_fit() {
+        const PLACES_ASKED: u64 = 64;
+        let object = Object::held(b"a b=43=\r\n c=4".repeat(200_000), WorkMeter::unlimited());
+        let length = object.length();
+        let asked = |index: u64| length / PLACES_ASKED * (index % 2 * 32 + index / 2 % 32);
+        let told_within = |most: Option<u64>| {
+            let memory = BoundedMemory::bounded_by(most);
+            let mut places = PlacesOnceDecoded::within(&memory);
+            let told: Vec<_> = (0..PLACES_ASKED)
+                .map(|index| places.bytes_before(asked(index), &object).unwrap())
+                .collect();
+            (told, memory.held(), places.kept.as_slice().to_vec())
+        };
+
+        let (told, held, _) = told_within(None);
+        assert_eq!(held, 16 * 1024);
+        for most in [0, 64, 1024, 8 * 1024, held - 1] {
+            let (told_there, held_there, kept) = told_within(Some(most));
+            assert_eq!(told_there, told, "{most}");
+            assert!(held_there <= most, "{most}");
+            let last = kept.last().map_or(0, |kept| kept.up_to);
+            assert!(most < 256 || last > length / 2, "{most}: {last}");
         }
     }
 
