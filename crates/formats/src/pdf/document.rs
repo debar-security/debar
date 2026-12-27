@@ -161,6 +161,13 @@ impl<'o> DocumentBytes<'o> {
         Self::keeping(Rc::clone(&self.pages), self.kept_inflater.clone(), document)
     }
 
+    pub fn read_from_the_start_watching_for_an_encrypt_key(&self, document: Object<'o>) -> Self {
+        self.let_go_of_its_pages();
+        let mut watching = self.read_beside(document);
+        watching.watch_for_an_encrypt_key();
+        watching
+    }
+
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
         self.encrypt_key_watch = None;
     }

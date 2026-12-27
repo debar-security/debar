@@ -13,31 +13,65 @@ pub fn declared_length<T: Searchable + ?Sized>(
     dictionary_start: u64,
     dictionary_length: u64,
 ) -> u64 {
-    let Some((value_at, length)) =
-        read_length(document, table, index, dictionary_start, dictionary_length)
-    else {
-        return 0;
-    };
-    let size = document.length();
-    if value_at
-        .wrapping_add(length)
-        .wrapping_add(KEPT_BEFORE_THE_END)
-        > size
-    {
-        return size
-            .wrapping_sub(value_at)
-            .wrapping_sub(KEPT_BEFORE_THE_END);
-    }
-    length
+    stated_length(document, dictionary_start, dictionary_length)
+        .map_or(0, |stated| stated.among(table.len(), table, index))
 }
 
-fn read_length<T: Searchable + ?Sized>(
+#[derive(Debug, Clone, Copy)]
+enum LengthValue {
+    Itself(u64),
+    HeldByTheObject(u32),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StatedLength {
+    value_at: u64,
+    value: LengthValue,
+    size_of_the_document: u64,
+}
+
+impl StatedLength {
+    pub const fn is_held_by_an_object(self) -> bool {
+        matches!(self.value, LengthValue::HeldByTheObject(_))
+    }
+
+    pub fn among(self, first_objects: usize, table: &ObjectTable, index: usize) -> u64 {
+        let length = match self.value {
+            LengthValue::Itself(length) => Some(length),
+            LengthValue::HeldByTheObject(id) => table
+                .find_from_among(first_objects, index, id)
+                .and_then(|target| table.get(target)?.value_as_a_length),
+        };
+        let Some(length) = length else {
+            return 0;
+        };
+        let size = self.size_of_the_document;
+        if self
+            .value_at
+            .wrapping_add(length)
+            .wrapping_add(KEPT_BEFORE_THE_END)
+            > size
+        {
+            return size
+                .wrapping_sub(self.value_at)
+                .wrapping_sub(KEPT_BEFORE_THE_END);
+        }
+        length
+    }
+}
+
+pub fn stated_length<T: Searchable + ?Sized>(
     document: &T,
-    table: &ObjectTable,
-    index: usize,
     dictionary_start: u64,
     dictionary_length: u64,
-) -> Option<(u64, u64)> {
+) -> Option<StatedLength> {
+    let stated = |value_at: u64, value: LengthValue| {
+        Some(StatedLength {
+            value_at,
+            value,
+            size_of_the_document: document.length(),
+        })
+    };
     if dictionary_length < SHORTEST_DICTIONARY_WITH_LENGTH {
         return None;
     }
@@ -55,13 +89,13 @@ fn read_length<T: Searchable + ?Sized>(
     let value_at = next_object(document, at, left)?;
     left = left.checked_sub(value_at.checked_sub(at)?)?;
     at = value_at;
-    let mut length = read_count(document, at, left)?;
+    let length = read_count(document, at, left)?;
     while left > 0 && is_digit(document.byte_or_nul(at)) {
         at = at.checked_add(1)?;
         left = left.checked_sub(1)?;
     }
     if left == 0 || document.byte(at) != Some(b' ') {
-        return Some((value_at, length));
+        return stated(value_at, LengthValue::Itself(length));
     }
     at = at.checked_add(1)?;
     left = left.checked_sub(1)?;
@@ -74,10 +108,10 @@ fn read_length<T: Searchable + ?Sized>(
         return None;
     }
     if document.byte(at) == Some(b' ') && document.byte(at.checked_add(1)?) == Some(b'R') {
-        let target = table.find_from(index, object_id(length, generation))?;
-        length = table.get(target)?.value_as_a_length?;
+        let holder = object_id(length, generation);
+        return stated(value_at, LengthValue::HeldByTheObject(holder));
     }
-    Some((value_at, length))
+    stated(value_at, LengthValue::Itself(length))
 }
 
 fn contained(whole: u64, start: u64, size: u64) -> bool {

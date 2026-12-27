@@ -4223,6 +4223,10 @@ fn stored(held: &ObjectStream) -> Vec<u8> {
 }
 
 fn encrypted_with_a_script_behind(between: usize) -> Vec<u8> {
+    encrypted_around(between, &[], &[Part::Script(SCRIPT_BODY)])
+}
+
+fn encrypted_around(between: usize, first: &[Part<'_>], last: &[Part<'_>]) -> Vec<u8> {
     let handler = Handler::AesOfRevision4;
     let of_the_handler_alone = encrypted_pdf(handler, b"", &[]);
     let of_the_handler_alone = String::from_utf8(of_the_handler_alone).unwrap();
@@ -4231,12 +4235,13 @@ fn encrypted_with_a_script_behind(between: usize) -> Vec<u8> {
         .and_then(|(_, rest)| rest.split_once("\nendobj"))
         .unwrap()
         .0;
-    let number_of_the_handler = between + 3;
+    let number_of_the_handler = first.len() + between + last.len() + 2;
     let catalogue_then_handler =
         format!("<< /Type /Catalog >>\nendobj\n{number_of_the_handler} 0 obj\n{dictionary}");
     let mut parts = vec![Part::Plain(catalogue_then_handler.as_bytes())];
+    parts.extend(first.iter().copied());
     parts.extend((0..between).map(|_| Part::Plain(b"<< /Quiet 1 >>")));
-    parts.push(Part::Script(SCRIPT_BODY));
+    parts.extend(last.iter().copied());
     encrypted_pdf(handler, b"", &parts)
 }
 
@@ -4415,7 +4420,13 @@ fn everything_in_a_pdf_is_read_however_many_objects_it_has() {
         &compiled.image,
     );
     the_first_object_past_the_count_is_read(REQUIREMENT, &directory, &compiled.image);
+    what_is_handed_on_does_not_depend_on_where_the_count_falls(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
     a_quiet_pdf_is_clean_and_names_nothing(REQUIREMENT, &directory, &compiled.image);
+    an_encryption_stated_past_the_count_is_named(REQUIREMENT, &directory, &compiled.image);
 }
 
 fn what_does_not_fit_the_memory_for_reading_again_is_named(
@@ -4502,4 +4513,174 @@ fn a_quiet_pdf_is_clean_and_names_nothing(requirement: &str, directory: &Path, i
     let quiet = acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
     assert_eq!(quiet.verdict, "clean", "{requirement}: {quiet:?}");
     assert!(quiet.named.is_empty(), "{requirement}: {quiet:?}");
+}
+
+fn stream_whose_length_is_object(number: u32, dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let mut object = format!("<< {dictionary} /Length {number} 0 R >>\nstream\n").into_bytes();
+    object.extend_from_slice(data);
+    object.extend_from_slice(b"\nendstream");
+    object
+}
+
+type DocumentAcross = Box<dyn Fn(usize) -> Vec<u8>>;
+
+fn documents_whose_marks_cross_the_count() -> Vec<(&'static str, DocumentAcross)> {
+    const NAMES_A_CONTENT_AND_A_SCRIPT: &[u8] =
+        b"<< /Told (once) /Contents 999 0 R /JavaScript 5 0 R >>";
+    let across_a_member = |member: &'static str| -> DocumentAcross {
+        let held = flated(&object_stream_ending_with(20, 0, &[member]));
+        Box::new(move |between| {
+            laid(
+                &[(4, NAMES_A_CONTENT_AND_A_SCRIPT), (6, &held)],
+                between,
+                &[(5, HEX_SCRIPT.as_bytes())],
+            )
+        })
+    };
+    let unfiltered = STREAM_BODY.len().to_string().into_bytes();
+    vec![
+        (
+            "an object a member of an object stream names a script",
+            across_a_member("<< /JavaScript 4 0 R >>"),
+        ),
+        (
+            "an object a member of an object stream names an address",
+            across_a_member("<< /URI 4 0 R >>"),
+        ),
+        (
+            "an enciphered stream a later object names an address",
+            Box::new(|between| {
+                let enciphered = Part::Stream {
+                    dictionary: "",
+                    data: STREAM_BODY,
+                };
+                let names_it = Part::Plain(b"<< /URI 2 0 R >>");
+                encrypted_around(between, &[enciphered], &[names_it])
+            }),
+        ),
+        (
+            "an unfiltered stream whose length and whose name as an address stand later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(
+                    &[(4, &measured)],
+                    between,
+                    &[(5, &unfiltered), (6, b"<< /URI 4 0 R >>")],
+                )
+            }),
+        ),
+        (
+            "an unfiltered stream whose length stands nowhere and whose name as an address stands later",
+            Box::new(|between| {
+                let measured = stream_whose_length_is_object(999, "", STREAM_BODY);
+                laid(&[(4, &measured)], between, &[(6, b"<< /URI 4 0 R >>")])
+            }),
+        ),
+    ]
+}
+
+fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcross)> {
+    let unfiltered = STREAM_BODY.len().to_string().into_bytes();
+    let coded = zlib(STREAM_BODY);
+    let coded_length = coded.len().to_string().into_bytes();
+    let coded_twice = lowercase_hex(&coded) + ">";
+    let coded_twice_length = coded_twice.len().to_string().into_bytes();
+    let members = object_stream_ending_with(20, 2, &[HEX_SCRIPT]);
+    let members_length = members.text.len().to_string().into_bytes();
+    let layout = format!(
+        "/Type/ObjStm /N {} /First {}",
+        members.members, members.first
+    );
+    let length_in_a_member = object_stream_ending_with(5, 0, &[&STREAM_BODY.len().to_string()]);
+    let holding_the_length = flated(&length_in_a_member);
+    vec![
+        (
+            "an unfiltered stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(&[(4, &measured)], between, &[(5, &unfiltered)])
+            }),
+        ),
+        (
+            "an unfiltered stream whose length stands in an object stream before it",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "", STREAM_BODY);
+                laid(&[(6, &holding_the_length), (4, &measured)], between, &[])
+            }),
+        ),
+        (
+            "a Flate stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, "/Filter /FlateDecode", &coded);
+                laid(&[(4, &measured)], between, &[(5, &coded_length)])
+            }),
+        ),
+        (
+            "a Flate stream in hexadecimal whose length stands later",
+            Box::new(move |between| {
+                let filters = "/Filter [/ASCIIHexDecode /FlateDecode]";
+                let measured = stream_whose_length_is_object(5, filters, coded_twice.as_bytes());
+                laid(&[(4, &measured)], between, &[(5, &coded_twice_length)])
+            }),
+        ),
+        (
+            "an object stream whose length stands later",
+            Box::new(move |between| {
+                let measured = stream_whose_length_is_object(5, &layout, &members.text);
+                laid(&[(4, &measured)], between, &[(5, &members_length)])
+            }),
+        ),
+    ]
+}
+
+fn what_is_handed_on_does_not_depend_on_where_the_count_falls(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const A_FEW: usize = 10;
+    let handed_on = |contents: &[u8]| -> Vec<String> {
+        objects(directory, image, contents, &["--unproved-extra-content"])
+            .iter()
+            .filter(|object| object["depth"] != 0)
+            .map(|object| object["sha256"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (case, document) in documents_whose_marks_cross_the_count()
+        .into_iter()
+        .chain(documents_whose_lengths_cross_the_count())
+    {
+        let behind_few = handed_on(&document(A_FEW));
+        let behind_many = handed_on(&document(FAR));
+        assert!(!behind_few.is_empty(), "{requirement}: {case}");
+        for object in &behind_few {
+            assert!(
+                behind_many.contains(object),
+                "{requirement}: {case}: {behind_few:?} behind few objects, {behind_many:?} behind many"
+            );
+        }
+        if case.contains("Flate") {
+            assert_eq!(behind_many, behind_few, "{requirement}: {case}");
+        }
+    }
+}
+
+fn an_encryption_stated_past_the_count_is_named(requirement: &str, directory: &Path, image: &Path) {
+    const PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER: usize = 40_000;
+    let filler = " ".repeat(PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER);
+    for between in [10, FAR + PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER] {
+        let enciphered = b"<< /S /JavaScript /JS <8f1c2a77e0> >>";
+        let mut document = laid(&[CATALOGUE], between, &[(5, enciphered)]);
+        document.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 7 0 R >>\n%");
+        document.extend_from_slice(filler.as_bytes());
+        document.extend_from_slice(b"\nstartxref\n0\n%%EOF\n");
+        let scanned =
+            acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+        assert_eq!(scanned.verdict, "incomplete", "{requirement}: {scanned:?}");
+        assert_eq!(
+            scanned.named,
+            ["encrypted-document"],
+            "{requirement}: {between}"
+        );
+    }
 }

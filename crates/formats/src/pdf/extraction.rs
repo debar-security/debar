@@ -24,7 +24,7 @@ use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, is_read_by_the_format_too,
 };
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::declared_length;
+use crate::pdf::stream_length::{declared_length, stated_length};
 use crate::pulled::{Pull, PullFactory, Reading, WindowSource, pull_into};
 
 const CROSS_REFERENCE_STREAM_NAME: &[u8] = b"/XRef";
@@ -59,22 +59,13 @@ pub enum Extracted<'o> {
 pub enum Wanted {
     EveryPart,
     ThePageTextAlone,
+    EveryPartAtAnotherLength { is_a_content_since: bool },
 }
 
-impl Wanted {
-    pub fn once_marked_since(before: Marks, object: &PdfObject) -> Option<Self> {
-        let now = object.marks;
-        let form = ExtractedAs::with_marks(now, object);
-        if form == ExtractedAs::Nothing {
-            None
-        } else if form != ExtractedAs::with_marks(before, object) {
-            Some(Self::EveryPart)
-        } else if now.has(Mark::Contents) && !before.has(Mark::Contents) {
-            Some(Self::ThePageTextAlone)
-        } else {
-            None
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractedBefore {
+    pub marks: Marks,
+    pub among: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +119,45 @@ impl<'o> Extraction<'_, 'o> {
         }
     }
 
+    pub fn wanted_again(&self, index: usize, before: ExtractedBefore) -> Option<Wanted> {
+        let object = self.table.get(index)?;
+        let form = ExtractedAs::with_marks(object.marks, object);
+        if form == ExtractedAs::Nothing {
+            return None;
+        }
+        if form != ExtractedAs::with_marks(before.marks, object) {
+            return Some(Wanted::EveryPart);
+        }
+        let is_a_content_since =
+            object.marks.has(Mark::Contents) && !before.marks.has(Mark::Contents);
+        if let ExtractedAs::AStream(stream) = form
+            && self.is_of_another_length(index, object, stream, before.among)
+        {
+            return Some(Wanted::EveryPartAtAnotherLength { is_a_content_since });
+        }
+        is_a_content_since.then_some(Wanted::ThePageTextAlone)
+    }
+
+    fn is_of_another_length(
+        &self,
+        index: usize,
+        object: &PdfObject,
+        stream: StreamBounds,
+        among: usize,
+    ) -> bool {
+        let dictionary_length = stream.start.saturating_sub(object.start);
+        let Some(stated) = stated_length(self.document, object.start, dictionary_length)
+            .filter(|stated| stated.is_held_by_an_object())
+        else {
+            return false;
+        };
+        let declared = stated.among(self.table.len(), self.table, index);
+        let declared_before = stated.among(among, self.table, index);
+        declared != declared_before
+            && self.stream_length(object, stream, declared)
+                != self.stream_length(object, stream, declared_before)
+    }
+
     fn stream(
         &mut self,
         index: usize,
@@ -149,12 +179,9 @@ impl<'o> Extraction<'_, 'o> {
             *self.read_by_the_reference = Some(ReadByTheReference::as_empty(stream.start));
             return Ok(Extracted::Nothing);
         }
-        let layout = match wanted {
-            Wanted::EveryPart => {
-                object_stream_layout(self.document, object.start, dictionary_length)
-            }
-            Wanted::ThePageTextAlone => None,
-        };
+        let layout = (wanted != Wanted::ThePageTextAlone)
+            .then(|| object_stream_layout(self.document, object.start, dictionary_length))
+            .flatten();
         let window = StreamWindow::new(self.document.object().clone(), stream.start, length)
             .inflated_with(self.document.kept_inflater());
         let filters = object.filters.in_order();
@@ -194,7 +221,7 @@ impl<'o> Extraction<'_, 'o> {
             }
             Content::Raw => {
                 if let Some(layout) = layout {
-                    self.raw_object_stream(&window, layout, context)?;
+                    self.raw_object_stream(index, &window, layout, context)?;
                 }
                 if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
@@ -225,6 +252,7 @@ impl<'o> Extraction<'_, 'o> {
                     return Ok(kept_part(kept, wants_page_text, context));
                 };
                 let decoded = DecodedObjectStream {
+                    holder: index,
                     window: &window,
                     through_filters,
                     length,
@@ -240,11 +268,13 @@ impl<'o> Extraction<'_, 'o> {
 
     fn raw_object_stream(
         &mut self,
+        holder: usize,
         window: &StreamWindow<'o>,
         layout: ObjectStreamLayout,
         context: &ModuleContext,
     ) -> Result<(), ModuleError> {
         let mut found = FoundObjects {
+            holder,
             table: self.table,
             signs: self.signs,
             work: context.work(),
@@ -281,6 +311,7 @@ impl<'o> Extraction<'_, 'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<Kept>, ModuleError> {
         let mut found = FoundObjects {
+            holder: decoded.holder,
             table: self.table,
             signs: self.signs,
             work: context.work(),
@@ -624,6 +655,7 @@ pub fn page_text_bytes<'o>(
 }
 
 struct DecodedObjectStream<'w, 'o> {
+    holder: usize,
     window: &'w StreamWindow<'o>,
     through_filters: &'w [Filter],
     length: u64,

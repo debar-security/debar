@@ -76,7 +76,7 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 ## Everything In A PDF Is Read, However Many Objects It Has
 
 - The reference scanner reads the first 65,536 objects it finds in a PDF, the objects in object streams counted with the others. In native mode Debar reads those, then every object past them in the same way, as extra content (`specs/extra-content.lazyspec.md`): streams, scripts, page text, the objects in object streams, and what the document says it does. So it does in an encrypted PDF it opens.
-- The encryption dictionary is sought among the first 65,536 objects only. A PDF that states it later is not opened: `encrypted-document` is named and the scan is not wholly scanned.
-- An object may name one on the other side of that count, such as a page its content or an action its script. What it names is then scanned as if both stood before the count.
+- The encryption dictionary is sought among the first 65,536 objects only. A PDF that states it later, or names it only past them and away from the end of the file, is not opened: `encrypted-document` is named and the scan is not wholly scanned.
+- An object may name one on the other side of that count, such as a page its content or an action its script. What it names is then scanned as if both stood before the count. So it is with a stream whose `/Length` is an object on the other side: it is read again to that length, and handed on a second time only where that may give other bytes.
 - Objects past the count are held within `memory.container-reading`. Those that do not fit are not read, `container-reading` is named and the scan is not wholly scanned.
 - `debar comparison-report` reads no object past the count, unless it is given `--unproved-extra-content`.
