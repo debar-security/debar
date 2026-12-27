@@ -209,6 +209,22 @@ fn one_resource_listed(times: usize) -> Window {
     window
 }
 
+fn strings_that_begin_at_every_byte() -> Shape {
+    Shape::new("strings that begin at every byte", 1, |count| {
+        program(
+            &windows(count, || {
+                nested_resources(
+                    RESOURCES_OVER_STRINGS_AT_EVERY_BYTE,
+                    &strings_beginning_at_every_byte(),
+                    |_| 0,
+                    |resource| resource,
+                )
+            }),
+            1,
+        )
+    })
+}
+
 fn costly_shapes() -> [Shape; 9] {
     [
         Shape::new("resources nested over the same strings", 2, |count| {
@@ -280,19 +296,7 @@ fn costly_shapes() -> [Shape; 9] {
                 1,
             )
         }),
-        Shape::new("strings that begin at every byte", 1, |count| {
-            program(
-                &windows(count, || {
-                    nested_resources(
-                        RESOURCES_OVER_STRINGS_AT_EVERY_BYTE,
-                        &strings_beginning_at_every_byte(),
-                        |_| 0,
-                        |resource| resource,
-                    )
-                }),
-                1,
-            )
-        }),
+        strings_that_begin_at_every_byte(),
         Shape::new("resources nested over the same empty tables", 1, |count| {
             program(
                 &windows(count, || {
