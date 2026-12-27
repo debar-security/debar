@@ -19,7 +19,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives; signatures to leave out, [below](#ignore-lists) |
-| `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
+| `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against, [below](#lists-of-addresses) |
 | `.cfg`, `.ftm` | switches, below; file types |
 | `.ioc` | OpenIOC documents: the hashes of files in them, below |
 
@@ -52,6 +52,13 @@ An entry of an `.ign` or `.ign2` file names a signature that is not to detect, i
 - **An entry whose name is followed by anything but an MD5 is refused**, naming the file and the line: a SHA-256, a digest cut short, nothing. So is an entry without an MD5 after one with an MD5 in the same file: put those without first, or in a file of their own.
 - **A name may be written as Debar reports it.** `Name.UNOFFICIAL` and `Name.{1}` leave out the signature `Name`, and `Name` leaves out one written `Name.{1}`. The scanner the format was written for leaves out nothing for an entry `Name.UNOFFICIAL`, `Name.{1}` or `Name.{}`: it looks only for the name without them. If you use one list with both, write the bare name.
 
+## Lists of addresses
+
+The scanner the format was written for can judge two kinds of line in a `.wdb` or `.pdb` file otherwise than Debar:
+
+- **An `X` or `Y` line whose expression ends in alternatives, without the closing part for a path.** Debar always obeys such a line, so the link it allows is not reported. The other scanner can disregard it when another line of the lists, the publisher's included, ends in a longer address, and then reports the link. An example is `X:.+:www\.one\.example|.+:www\.two\.example`. For both to agree, put the alternatives in parentheses and close with the part for a path, `X:(.+\.)?partner\.example([/?].*)?:(.+\.)?(one\.example|two\.example)([/?].*)?`, or write a line for each address.
+- **An `R` and an `H` line that both hold for one shown address.** Debar asks the `H` lines first. The other scanner asks the line with the longer ending first, and of two alike the one it read first, so an `R` line can win there. It matters where the shown text holds spaces: with `H:bank.example` and `R:.*bank\.example`, a link to the bank shown as `Log in to bank.example` is not reported by Debar and can be by the other. For both to agree, name a host in an `H` line alone, and write no `R` line that also holds for it.
+
 ## Not supported
 
 | Files or signatures | What they hold |
@@ -61,7 +68,7 @@ An entry of an `.ign` or `.ign2` file names a signature that is not to detect, i
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
-| a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
+| a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80`, which reports `Heuristics.Trojan.Swizzor.Gen` in Windows executables between 64 KiB and 4 MiB whose English menus, dialogs, strings or messages read as random letters, or `OTHER` bit `0x40`, which reports `Heuristics.Worm.Mydoom.M.log`, a potentially unwanted file, in plain data or UTF-16 text that decodes as a log of that worm |
 | in a `.cbc` file | not yet: a program that uses a call Debar does not answer yet or an operation it does not support yet; one attached to anything but a trigger or a Windows executable: a PDF, an ELF or Mach-O executable, every file before its kind is known, or the loading of the databases. A program of a format, or that declares calls or engine values, beyond those this Debar knows. Also one whose trigger holds what this table lists for a `.ldb` file. A program proven to do nothing is accepted anywhere |
 
 A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and for a signature program the calls and places not built yet that it needs, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
