@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T04:05:53Z",
+ "generatedAt": "2026-12-27T04:08:48Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -901,9 +901,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 12,
     "closed14d": 13,
-    "active": 7,
+    "active": 8,
     "waiting": 0
    },
    "measurement": null,
@@ -1010,6 +1010,27 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1149,
+     "title": "A hash listed more than once as unwanted can go undetected",
+     "url": "https://github.com/debar-security/debar/issues/1149",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1150,
+      "title": "Detect a hash that unwanted signature files list more than once",
+      "url": "https://github.com/debar-security/debar/pull/1150",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 18,
@@ -1243,7 +1264,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
