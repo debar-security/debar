@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T07:40:08Z",
+ "generatedAt": "2026-12-27T07:45:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2091,7 +2091,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 12,
     "closed14d": 21,
     "active": 4,
     "waiting": 1
@@ -2199,6 +2199,16 @@
      "number": 1133,
      "title": "Reading mail inside OLE2 files, and RTF, costs more work than it is charged",
      "url": "https://github.com/debar-security/debar/issues/1133",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1171,
+     "title": "walk.one-filesystem does not keep a scan out of a mount that no longer answers",
+     "url": "https://github.com/debar-security/debar/issues/1171",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
