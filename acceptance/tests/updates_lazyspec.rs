@@ -3887,6 +3887,30 @@ fn a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_repor
     );
     assert_eq!(mirror.requests().len(), asked, "{REQUIREMENT}");
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+
+    let kept = deployment.directory.join("retry-later");
+    let ten_years_ahead = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 10 * 365 * 24 * 60 * 60;
+    fs::write(&kept, format!("{ten_years_ahead} {}\n", mirror.address)).unwrap();
+    let after_the_clock_was_set_back = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        after_the_clock_was_set_back.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {after_the_clock_was_set_back:?}"
+    );
+    let asked_again = mirror.requests().len();
+    assert!(asked_again > asked, "{REQUIREMENT}");
+
+    let within_the_new_wait = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        within_the_new_wait.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {within_the_new_wait:?}"
+    );
+    assert_eq!(mirror.requests().len(), asked_again, "{REQUIREMENT}");
 }
 
 #[test]

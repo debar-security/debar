@@ -311,6 +311,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - The update exits 3, takes nothing, names the mirror and the time it named, says how long ago the current databases were signed, and leaves `image.path` as it was.
 - The next update makes no request to that mirror before that time.
+- A kept time more than a day ahead, which only a clock that ran ahead can have written, is no wait: the next update asks that mirror again.
 
 ## A Source That Refuses Debar Or Is Not Configured Is Named With What The Operator Provides
 
