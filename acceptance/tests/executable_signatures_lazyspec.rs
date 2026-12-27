@@ -1307,12 +1307,14 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     issued_while_the_issuer_was_valid(REQUIREMENT, &directory, &compiled.image, &chain);
-    issued_by_a_rule_only_for_an_issuer_not_embedded(
+    issued_by_a_rule_only_as_its_embedded_certificate_may(
         REQUIREMENT,
         &directory,
         &compiled.image,
         &chain,
     );
+    issued_by_a_rule_beside_an_embedded_certificate_of_its_subject(REQUIREMENT, &chain);
+    issued_by_a_rule_for_a_signer_that_signed_its_own_certificate(REQUIREMENT);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     fifty_seconds_of_trust_work_by_default(REQUIREMENT);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
@@ -1607,7 +1609,7 @@ fn issued_while_the_issuer_was_valid(
     }
 }
 
-fn issued_by_a_rule_only_for_an_issuer_not_embedded(
+fn issued_by_a_rule_only_as_its_embedded_certificate_may(
     requirement: &str,
     directory: &Path,
     image: &Path,
@@ -1671,6 +1673,127 @@ fn issued_by_a_rule_only_for_an_issuer_not_embedded(
         ),
         "{requirement}: an embedded root valid before a rule's start, whose intermediate starts before it too, issues nothing"
     );
+}
+
+fn issued_by_a_rule_beside_an_embedded_certificate_of_its_subject(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let renewed = Certificate {
+        serial: vec![0x7E],
+        not_before: (UTC_TIME, "250101000000Z"),
+        ..chain.root.clone()
+    };
+    let of_another_key = signed_certificate(
+        "Debar Test Root CA",
+        "Debar Test Root CA",
+        STAMPING_KEY,
+        STAMPING_KEY,
+        chain.root.extensions.clone().unwrap(),
+    );
+    let naming_no_authority = Certificate {
+        extensions: Some(Vec::new()),
+        ..chain.root.clone()
+    };
+    let ended_before_the_intermediate_started = Certificate {
+        not_before: (UTC_TIME, "100101000000Z"),
+        not_after: (UTC_TIME, "191231000000Z"),
+        ..chain.root.clone()
+    };
+    for (uses, root, trusts, case) in [
+        (
+            "1;0;1",
+            &chain.root,
+            true,
+            "for no time stamps, beside its own certificate that states no purposes",
+        ),
+        (
+            "1;1;1",
+            &renewed,
+            true,
+            "beside its authority's certificate renewed under another serial after the intermediate started",
+        ),
+        (
+            "1;0;1",
+            &of_another_key,
+            true,
+            "beside a certificate of its subject under another key",
+        ),
+        (
+            "0;1;1",
+            &chain.root,
+            false,
+            "for time stamps only, beside its own certificate",
+        ),
+        (
+            "1;1;0",
+            &chain.root,
+            false,
+            "that may sign no certificates, beside its own certificate",
+        ),
+        (
+            "1;0;1",
+            &naming_no_authority,
+            false,
+            "beside its own certificate that names itself no authority",
+        ),
+        (
+            "1;0;1",
+            &ended_before_the_intermediate_started,
+            false,
+            "beside its own certificate that ended before the intermediate started",
+        ),
+    ] {
+        let (directory, compiled) = trust_databases(
+            "executable-signatures-trust-rule-beside-its-subject",
+            &trusting_line("Test.Trust.Root", &chain.root, uses),
+            Some(BUILT_WHILE_VALID),
+        );
+        for (embedded, order) in [
+            ([&chain.leaf, &chain.intermediate, root], "last"),
+            ([root, &chain.leaf, &chain.intermediate], "first"),
+        ] {
+            assert_eq!(
+                trusted(
+                    &directory,
+                    &compiled.image,
+                    &signed_with(&embedded, &by_the_leaf(chain))
+                ),
+                trusts,
+                "{requirement}: a chain issued by a rule {case}, embedded {order}"
+            );
+        }
+    }
+}
+
+fn issued_by_a_rule_for_a_signer_that_signed_its_own_certificate(requirement: &str) {
+    let its_own_signer = signed_certificate(
+        "Debar Test Own Signer",
+        "Debar Test Own Signer",
+        LEAF_KEY,
+        LEAF_KEY,
+        vec![extended_key_usage(&[CODE_SIGNING])],
+    );
+    let renewed_signer = Certificate {
+        serial: vec![0x7E],
+        ..its_own_signer.clone()
+    };
+    for (uses, trusts) in [("1;1;1", true), ("0;1;1", false)] {
+        let (directory, compiled) = trust_databases(
+            "executable-signatures-trust-rule-for-its-own-signer",
+            &trusting_line("Test.Trust.Signer", &its_own_signer, uses),
+            Some(BUILT_WHILE_VALID),
+        );
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&[&renewed_signer], &Signing::by(&renewed_signer, LEAF_KEY))
+            ),
+            trusts,
+            "{requirement}: a signer that signed its own certificate, renewed under another serial, beside a rule for {uses}"
+        );
+    }
 }
 
 fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {

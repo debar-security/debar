@@ -114,6 +114,31 @@ impl HeldCertificate {
         self.same_certificate_within(earlier, earlier.uses)
     }
 
+    fn is_what_the_rule_stands_for(
+        &self,
+        rule: &TrustingRule,
+        key: [u8; KEY_DIGEST_LENGTH],
+    ) -> bool {
+        self.carries_the_rules_subject_and_key(rule, key)
+            && rule.serial.is_none_or(|serial| serial == self.serial)
+    }
+
+    fn carries_the_rules_subject_and_key(
+        &self,
+        rule: &TrustingRule,
+        key: [u8; KEY_DIGEST_LENGTH],
+    ) -> bool {
+        self.subject == rule.subject && self.key == key
+    }
+
+    fn may_issue(&self, issued: &Self) -> bool {
+        self.may_issue_certificates
+            && issued_while_its_issuer_was_valid(
+                self.validity_readings(),
+                issued.validity_readings(),
+            )
+    }
+
     fn same_certificate_within(&self, held: &Self, uses: CertificateUses) -> bool {
         self.digest_algorithm == held.digest_algorithm
             && self.issuer == held.issuer
@@ -249,7 +274,10 @@ impl WithoutItsIssuer {
 
 #[derive(Debug, Clone)]
 enum Entry<'r> {
-    Rule(&'r TrustingRule),
+    Rule {
+        rule: &'r TrustingRule,
+        key_where_its_subject_is_embedded: Option<[u8; KEY_DIGEST_LENGTH]>,
+    },
     Held {
         index: usize,
         uses: CertificateUses,
@@ -260,7 +288,7 @@ enum Entry<'r> {
 impl Entry<'_> {
     const fn uses(&self) -> CertificateUses {
         match self {
-            Self::Rule(rule) => rule.uses,
+            Self::Rule { rule, .. } => rule.uses,
             Self::Held { uses, .. } => *uses,
         }
     }
@@ -302,17 +330,17 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             memory,
         };
         store.charge_comparisons(rules.len().saturating_mul(held.len()))?;
-        let standing_for_no_embedded_certificate = |rule: &&TrustingRule| {
-            !held
+        for rule in rules.newest_first() {
+            let key_where_its_subject_is_embedded = held
                 .iter()
                 .any(|certificate| certificate.subject == rule.subject)
-        };
-        store.back_to_front.extend(
-            rules
-                .newest_first()
-                .filter(standing_for_no_embedded_certificate)
-                .map(Entry::Rule),
-        );
+                .then(|| key_digest(&rule.modulus, &rule.exponent.to_be_bytes(), encoded.work()))
+                .transpose()?;
+            store.back_to_front.push(Entry::Rule {
+                rule,
+                key_where_its_subject_is_embedded,
+            });
+        }
         let newest_first = (0..held.len()).rev();
         let mut remaining = Vec::with_capacity(held.len());
         for index in newest_first {
@@ -374,7 +402,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
     fn holds(&self, certificate: HeldCertificate, uses: CertificateUses) -> Reading<bool> {
         self.charge_comparisons(self.back_to_front.len())?;
         Ok(self.front_to_back().any(|entry| match entry {
-            Entry::Rule(_) => false,
+            Entry::Rule { .. } => false,
             Entry::Held {
                 index,
                 uses: held_uses,
@@ -404,8 +432,8 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         for entry in self.front_to_back().take(not_yet_asked) {
             let parent = entry.uses();
             if !parent.certificate_signing
-                || !self.may_issue(entry, certificate)
                 || self.subject_of(entry) != Some(certificate.issuer)
+                || !self.may_issue(entry, certificate)?
             {
                 continue;
             }
@@ -485,25 +513,49 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         self.back_to_front.iter().rev()
     }
 
-    fn may_issue(&self, entry: &Entry<'_>, certificate: HeldCertificate) -> bool {
-        match entry {
-            Entry::Rule(rule) => {
+    fn may_issue(&self, entry: &Entry<'_>, certificate: HeldCertificate) -> Reading<bool> {
+        Ok(match entry {
+            Entry::Rule {
+                rule,
+                key_where_its_subject_is_embedded,
+            } => {
                 rule.uses.certificate_signing
                     && within_the_rules_validity(rule, certificate.validity_readings())
+                    && match *key_where_its_subject_is_embedded {
+                        Some(key) => {
+                            self.vouches_beside_its_embedded_certificates(rule, key, certificate)?
+                        }
+                        None => true,
+                    }
             }
-            Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
-                held.may_issue_certificates
-                    && issued_while_its_issuer_was_valid(
-                        held.validity_readings(),
-                        certificate.validity_readings(),
-                    )
-            }),
+            Entry::Held { index, .. } => self
+                .held
+                .get(*index)
+                .is_some_and(|held| held.may_issue(&certificate)),
+        })
+    }
+
+    fn vouches_beside_its_embedded_certificates(
+        &self,
+        rule: &TrustingRule,
+        key: [u8; KEY_DIGEST_LENGTH],
+        certificate: HeldCertificate,
+    ) -> Reading<bool> {
+        if certificate.carries_the_rules_subject_and_key(rule, key) {
+            return Ok(true);
         }
+        self.charge_comparisons(self.held.len())?;
+        let mut stood_for = self
+            .held
+            .iter()
+            .filter(|held| held.is_what_the_rule_stands_for(rule, key))
+            .peekable();
+        Ok(stood_for.peek().is_none() || stood_for.any(|held| held.may_issue(&certificate)))
     }
 
     fn subject_of(&self, entry: &Entry<'_>) -> Option<[u8; SHA1_LENGTH]> {
         match entry {
-            Entry::Rule(rule) => Some(rule.subject),
+            Entry::Rule { rule, .. } => Some(rule.subject),
             Entry::Held { index, .. } => self.held.get(*index).map(|held| held.subject),
         }
     }
@@ -517,7 +569,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
     ) -> Reading<bool> {
         let work = self.encoded.work();
         match entry {
-            Entry::Rule(rule) => AuthorisedKey::OfItsRule(rule).verifies(
+            Entry::Rule { rule, .. } => AuthorisedKey::OfItsRule(rule).verifies(
                 signature,
                 algorithm,
                 digest,
