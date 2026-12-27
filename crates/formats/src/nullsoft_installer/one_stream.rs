@@ -122,7 +122,7 @@ impl<'o> OneStream<'o> {
         header: &FirstHeader,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
-        if self.starts_with_the_header(installer, header, context)? {
+        if self.starts_with_the_header_or_names_what_refused_it(installer, header, context)? {
             return Ok(true);
         }
         let first_complement_at = self.run.stream().first_complement_at();
@@ -134,9 +134,24 @@ impl<'o> OneStream<'o> {
         let with = Coding::Deflate(StoredLengths::WithTheirComplements);
         let again = Self::starting(installer, header, with, ReadBy::DebarAlone, context)?;
         match again {
-            Some(mut again) => again.starts_with_the_header(installer, header, context),
+            Some(mut again) => {
+                again.starts_with_the_header_or_names_what_refused_it(installer, header, context)
+            }
             None => Ok(false),
         }
+    }
+
+    fn starts_with_the_header_or_names_what_refused_it(
+        &mut self,
+        installer: &Object<'o>,
+        header: &FirstHeader,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        let starts_with_it = self.starts_with_the_header(installer, header, context)?;
+        if !starts_with_it {
+            self.run.name_what_refused_it(context);
+        }
+        Ok(starts_with_it)
     }
 
     fn starts_with_the_header(
