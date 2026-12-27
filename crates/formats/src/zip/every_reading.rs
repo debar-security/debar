@@ -1098,7 +1098,7 @@ pub struct ReadAsTold {
 }
 
 impl ReadAsTold {
-    const fn is_encrypted(self) -> bool {
+    pub const fn is_encrypted(self) -> bool {
         self.flags & ENCRYPTED != 0
     }
 

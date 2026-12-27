@@ -1448,6 +1448,15 @@ fn a_listed_member_is_read_again_as_its_record_tells_where_its_header_tells_othe
 }
 
 #[test]
+fn an_encrypted_member_told_to_hold_nothing_is_read_as_its_record_tells() {
+    let file = listed_soundly(&fields(DEFLATED, 14, 0).flagged(ENCRYPTED), &DATA[..14], 1);
+    assert_eq!(
+        read_from(file).readings,
+        [reading(0, 14, 0, DEFLATED).flagged(ENCRYPTED)]
+    );
+}
+
+#[test]
 fn a_long_extra_field_is_charged_for_each_record_that_leads_to_it_and_read_no_more_than_allowed() {
     const LONGEST_EXTRA: usize = 65_532;
     const BYTES_FOR_A_UNIT: usize = 256;

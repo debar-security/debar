@@ -466,12 +466,7 @@ impl Settling<'_, '_> {
                 packed: sizes.compressed,
                 real: sizes.real,
             };
-            self.made.note(data_at, read, || {
-                Ok(EveryStatement::in_its_header_and_its_listing(
-                    &local, data, content,
-                ))
-            })?;
-            (self.not_read)(ListedMember {
+            let member = ListedMember {
                 starts_at,
                 length,
                 told: ToldByItsListing {
@@ -481,7 +476,16 @@ impl Settling<'_, '_> {
                     content,
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
-            });
+            };
+            let is_left_unjudged = read.is_encrypted() && member.holds_nothing();
+            if !is_left_unjudged {
+                self.made.note(data_at, read, || {
+                    Ok(EveryStatement::in_its_header_and_its_listing(
+                        &local, data, content,
+                    ))
+                })?;
+            }
+            (self.not_read)(member);
         }
         Ok(())
     }
