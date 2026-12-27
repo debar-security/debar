@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 cap = { version = "=0.1.2", default-features = false }
+debar-certificates = { path = "../crates/certificates" }
 debar-clamav-signatures = { path = "../crates/clamav-signatures" }
 debar-clamav-update-rules = { path = "../crates/clamav-update-rules" }
 debar-formats = { path = "../crates/formats" }
@@ -117,6 +118,13 @@ bench = false
 [[bin]]
 name = "extended_signatures"
 path = "../crates/clamav-signatures/fuzz_targets/extended_signatures.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_catalogues"
+path = "../crates/certificates/fuzz_targets/security_catalogues.rs"
 test = false
 doc = false
 bench = false
