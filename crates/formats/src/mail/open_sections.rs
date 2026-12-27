@@ -340,7 +340,8 @@ impl OpenSections {
 
     fn close_down_to(&mut self, kept: usize) -> Vec<Closed> {
         let kept = kept.min(self.sections.len());
-        self.sections
+        let closed = self
+            .sections
             .drain(kept..)
             .map(|section| {
                 if matches!(
@@ -352,7 +353,11 @@ impl OpenSections {
                     Closed::WithEveryPartRead
                 }
             })
-            .collect()
+            .collect();
+        if kept <= self.sections.capacity() / 4 {
+            self.sections.shrink_to(kept.saturating_mul(2));
+        }
+        closed
     }
 }
 

@@ -252,3 +252,27 @@ fn a_part_a_message_leaves_out_for_want_of_memory_is_named_however_it_is_opened(
         }
     }
 }
+
+#[test]
+fn sections_open_in_each_other_are_charged_however_deep_they_are() {
+    let _alone = measured_alone();
+    for depth in [8usize, 17, 40, 400] {
+        let opened: String = (0..depth)
+            .map(|level| {
+                format!("Content-Type: multipart/mixed; boundary=l{level}\n\n--l{level}\n")
+            })
+            .collect();
+        let closed: String = (0..depth)
+            .rev()
+            .map(|level| {
+                format!("--l{level}\nContent-Type: text/plain\n\nw {level}\n--l{level}--\n")
+            })
+            .collect();
+        let message = format!("From: a\n{opened}Content-Type: text/plain\n\nwords\n{closed}");
+        for (opened, walked_within) in WAYS_TO_OPEN_IT {
+            let walked = walked_within(MAIL, message.clone().into_bytes(), None);
+
+            walked.holds_only_what_it_charges(&format!("{depth} sections opened {opened}"));
+        }
+    }
+}

@@ -3,7 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::mail::open_sections::OpenSection;
 
+const BYTES_HELD_FOR_THE_FIRST_BOUNDARY: usize = 32 * size_of::<Vec<u8>>();
+const BYTES_HELD_FOR_A_SECTION: usize =
+    2 * size_of::<OpenSection>() + BYTES_HELD_FOR_THE_FIRST_BOUNDARY;
 const BYTES_HELD_BESIDE_A_BOUNDARY: usize = 12 * size_of::<Vec<u8>>();
 const BYTES_HELD_FOR_A_NUMBER_OF_DASHES: u64 = 64;
 const COPIES_HELD_OF_A_BOUNDARY: usize = 3;
@@ -99,10 +103,16 @@ impl Boundaries {
         {
             return;
         }
+        let for_the_section = if self.stated.is_empty() {
+            BYTES_HELD_FOR_A_SECTION
+        } else {
+            0
+        };
         let bytes = boundary
             .capacity()
             .saturating_mul(COPIES_HELD_OF_A_BOUNDARY)
-            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY);
+            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY)
+            .saturating_add(for_the_section);
         if !self.room.grown_by(u64::try_from(bytes).unwrap_or(u64::MAX)) {
             self.any_did_not_fit = true;
             return;
