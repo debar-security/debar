@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::ops::Range;
 
 use crate::module::ModuleError;
@@ -14,10 +13,17 @@ struct Block {
     kind: FilteredBlock,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Considered,
+    Deferred,
+    Applied,
+}
+
 struct WaitingFilter {
     aimed_at: u64,
     block: Option<Block>,
-    deferred: bool,
+    standing: Standing,
 }
 
 impl WaitingFilter {
@@ -33,6 +39,24 @@ impl WaitingFilter {
 
     fn first_place_from(&self, offset: u64, window: &RarWindow) -> u64 {
         offset.saturating_add(self.aimed_at.wrapping_sub(offset) & window.mask())
+    }
+
+    fn reach_of_a_release(&self, unreleased: &Range<u64>, window: &RarWindow) -> Reach {
+        let from = self.first_place_from(unreleased.start, window);
+        if from >= unreleased.end {
+            return Reach::NotYet;
+        }
+        let Some(Block { length, kind }) = self.block else {
+            return Reach::AtAnIdleFilter { at: from };
+        };
+        let end = from.saturating_add(length);
+        if end > unreleased.end {
+            return Reach::InsideItsBlock { from };
+        }
+        Reach::PastItsBlock {
+            block: from..end,
+            kind,
+        }
     }
 }
 
@@ -55,7 +79,7 @@ pub struct Releases {
     limit: u64,
     none_due_before: u64,
     left_behind_by_growth: u64,
-    waiting: VecDeque<WaitingFilter>,
+    waiting: Vec<WaitingFilter>,
     decoded_bytes_lost: bool,
     next_release_misplaced_by_growth: bool,
 }
@@ -67,7 +91,7 @@ impl Releases {
             limit: 0,
             none_due_before: 0,
             left_behind_by_growth: 0,
-            waiting: VecDeque::new(),
+            waiting: Vec::new(),
             decoded_bytes_lost: false,
             next_release_misplaced_by_growth: false,
         }
@@ -159,13 +183,17 @@ impl Releases {
         }
         let start = u64::from(record.start);
         let unreleased = self.unreleased(reached) & window.mask();
-        self.waiting.push_back(WaitingFilter {
+        self.waiting.push(WaitingFilter {
             aimed_at: reached.saturating_add(start),
             block: (record.length > 0 && !record.is_too_long_to_apply()).then(|| Block {
                 length: u64::from(record.length),
                 kind: record.block,
             }),
-            deferred: unreleased > 0 && start.saturating_add(unreleased) >= window.size(),
+            standing: if unreleased > 0 && start.saturating_add(unreleased) >= window.size() {
+                Standing::Deferred
+            } else {
+                Standing::Considered
+            },
         });
         self.any_release_may_be_due();
         Ok(())
@@ -213,53 +241,46 @@ impl Releases {
         output: &mut EntryOutput<'_>,
     ) -> Result<Option<usize>, ModuleError> {
         let release_from = self.released;
-        let mut still_waiting = 0usize;
+        let mut applied = 0usize;
         let mut holder = None;
-        for _ in 0..self.waiting.len() {
-            let Some(mut filter) = self.waiting.pop_front() else {
+        for turn in 0..self.waiting.len() {
+            let Some(filter) = self.waiting.get_mut(turn) else {
                 break;
             };
-            if holder.is_some() {
-                filter.deferred = false;
-            } else if filter.deferred {
-                filter.deferred = filter.first_place_from(release_from, window) > reached;
-            } else {
-                match self.reach_of(&filter, window, reached) {
-                    Reach::NotYet => {}
-                    Reach::AtAnIdleFilter { at } => self.release_plain_up_to(at, window, output)?,
-                    Reach::InsideItsBlock { from } => {
-                        self.release_plain_up_to(from, window, output)?;
-                        holder = Some(still_waiting);
-                    }
-                    Reach::PastItsBlock { block, kind } => {
-                        self.release_plain_up_to(block.start, window, output)?;
-                        output.filtered(window, &block, kind)?;
-                        self.released = block.end;
-                        continue;
-                    }
+            if filter.standing == Standing::Deferred {
+                if filter.first_place_from(release_from, window) <= reached {
+                    filter.standing = Standing::Considered;
+                }
+                continue;
+            }
+            match filter.reach_of_a_release(&(self.released..reached), window) {
+                Reach::NotYet => {}
+                Reach::AtAnIdleFilter { at } => self.release_plain_up_to(at, window, output)?,
+                Reach::InsideItsBlock { from } => {
+                    self.release_plain_up_to(from, window, output)?;
+                    self.consider_from_now_on_all_after(turn);
+                    holder = Some(turn.saturating_sub(applied));
+                    break;
+                }
+                Reach::PastItsBlock { block, kind } => {
+                    filter.standing = Standing::Applied;
+                    applied = applied.saturating_add(1);
+                    self.release_plain_up_to(block.start, window, output)?;
+                    output.filtered(window, &block, kind)?;
+                    self.released = block.end;
                 }
             }
-            self.waiting.push_back(filter);
-            still_waiting = still_waiting.saturating_add(1);
+        }
+        if applied > 0 {
+            self.waiting
+                .retain(|filter| filter.standing != Standing::Applied);
         }
         Ok(holder)
     }
 
-    fn reach_of(&self, filter: &WaitingFilter, window: &RarWindow, reached: u64) -> Reach {
-        let from = filter.first_place_from(self.released, window);
-        if from >= reached {
-            return Reach::NotYet;
-        }
-        let Some(Block { length, kind }) = filter.block else {
-            return Reach::AtAnIdleFilter { at: from };
-        };
-        let end = from.saturating_add(length);
-        if end > reached {
-            return Reach::InsideItsBlock { from };
-        }
-        Reach::PastItsBlock {
-            block: from..end,
-            kind,
+    fn consider_from_now_on_all_after(&mut self, holder: usize) {
+        for filter in self.waiting.iter_mut().skip(holder.saturating_add(1)) {
+            filter.standing = Standing::Considered;
         }
     }
 
@@ -290,7 +311,7 @@ impl Releases {
 
     fn first_change_by(&self, window: &RarWindow, filter: &WaitingFilter) -> Option<u64> {
         let place = filter.first_place_from(self.released, window);
-        if filter.deferred {
+        if filter.standing == Standing::Deferred {
             return Some(place);
         }
         if filter.block.is_none() && place == self.released {
