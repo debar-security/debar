@@ -64,6 +64,7 @@ pub struct History {
     held_before_next: usize,
     handed_from: usize,
     last_written: u8,
+    smallest_growth: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,7 @@ impl History {
             held_before_next: 0,
             handed_from: 0,
             last_written: 0,
+            smallest_growth: SMALLEST_GROWTH,
         }
     }
 
@@ -99,7 +101,12 @@ impl History {
             held_before_next: 0,
             handed_from: 0,
             last_written: 0,
+            smallest_growth: SMALLEST_GROWTH,
         })
+    }
+
+    pub const fn grow_by_no_less_than(&mut self, bytes: usize) {
+        self.smallest_growth = bytes;
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
@@ -329,7 +336,7 @@ impl History {
     }
 
     fn length_grown_to(&self, end: usize) -> usize {
-        end.max(self.bytes.len().saturating_add(SMALLEST_GROWTH))
+        end.max(self.bytes.len().saturating_add(self.smallest_growth))
             .min(self.size)
     }
 

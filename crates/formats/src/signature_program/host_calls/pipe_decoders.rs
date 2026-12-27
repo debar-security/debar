@@ -3,6 +3,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use super::super::done_buffers::RoomTaken;
+use super::super::work_of_a_run::ByteWork;
 use super::super::{ProgramLimit, Run, RunStop, malformed};
 use super::pipes::PipeNumber;
 use super::{FAILED, MOVED_PIECE, integer, piece_of, word_result};
@@ -355,6 +356,7 @@ fn fed_by_pieces<D: FedByPieces>(
         let more = stream.decoder.bytes_to_grow_by();
         if more > 0 {
             take_room(run, &mut stream.rooms, more)?;
+            run.charge_bytes(ByteWork::Fill, more)?;
             stream.decoder.grow().map_err(|why| stopped(run, why))?;
         }
         output.clear();

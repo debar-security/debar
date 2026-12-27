@@ -84,9 +84,11 @@ impl LzmaInPasses {
             most_output: u64::MAX,
             history,
         };
+        let mut decoder = LzmaDecoder::new(properties, bounds, work.clone())
+            .map_err(|_| NotDecoded::OutOfMemory)?;
+        decoder.history.grow_by_no_less_than(ROOM_MADE_AHEAD);
         Ok(Self {
-            decoder: LzmaDecoder::new(properties, bounds, work.clone())
-                .map_err(|_| NotDecoded::OutOfMemory)?,
+            decoder,
             unread: Vec::new(),
             dropped: 0,
             read_to: 0,
