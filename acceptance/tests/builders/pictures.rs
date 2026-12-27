@@ -177,8 +177,12 @@ pub fn lzw(indices: &[u32], min_code_size: u32) -> Vec<u8> {
         codes.push(*value);
     }
     codes.push(clear + 1);
+    packed_from_the_lowest_bit(codes.into_iter().map(|code| (code, width)))
+}
+
+fn packed_from_the_lowest_bit(codes: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
     let (mut out, mut gathered, mut bits) = (Vec::new(), 0_u64, 0_u32);
-    for code in codes {
+    for (code, width) in codes {
         gathered |= u64::from(code) << bits;
         bits += width;
         while bits >= 8 {
@@ -264,6 +268,51 @@ pub fn gif(
         out.extend_from_slice(&[0x21, 0xf9, 0x04, 1, 0, 0, index, 0]);
     }
     gif_frame(&mut out, frame, size_bits.max(2));
+    out
+}
+
+fn lzw_with_the_longest_codes(indices: &[u32], min_code_size: u32) -> Vec<u8> {
+    let clear = 1 << min_code_size;
+    let mut known: Vec<Vec<u32>> = (0..clear + 2).map(|index| vec![index]).collect();
+    let mut width = min_code_size + 1;
+    let mut codes = vec![(clear, width)];
+    let mut rest = indices;
+    while !rest.is_empty() {
+        let code = (0..known.len())
+            .filter(|code| ![clear as usize, clear as usize + 1].contains(code))
+            .filter(|code| rest.starts_with(&known[*code]))
+            .max_by_key(|code| known[*code].len())
+            .unwrap();
+        let length = known[code].len();
+        codes.push((code as u32, width));
+        if known.len() == 1 << width {
+            width += 1;
+        }
+        known.push(rest[..(length + 1).min(rest.len())].to_vec());
+        rest = &rest[length..];
+    }
+    codes.push((clear + 1, width));
+    packed_from_the_lowest_bit(codes)
+}
+
+pub fn gif_of_two_colour_bands(width: u16, height: u16, interlaced: bool) -> Vec<u8> {
+    let (mut out, _) = gif_header(
+        b"GIF89a",
+        (width, height),
+        &[[0, 0, 0], [200, 100, 50], [30, 220, 90], [255, 255, 255]],
+    );
+    out.push(0x2c);
+    for value in [0, 0, width, height] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.push(if interlaced { 0x40 } else { 0 });
+    let pixels = u32::from(width) * u32::from(height);
+    let indices: Vec<u32> = (0..pixels)
+        .map(|at| if at * 3 < pixels * 2 { 1 } else { 2 })
+        .collect();
+    out.push(2);
+    out.extend(sub_blocks(&lzw_with_the_longest_codes(&indices, 2)));
+    out.push(0x3b);
     out
 }
 
@@ -519,6 +568,14 @@ pub fn study_fixtures() -> BTreeMap<&'static str, Vec<u8>> {
         "gif-second-frame-alone-96x64.gif",
         gif((96, 64), &gif_palette, &second_whole, b"GIF89a", None),
     );
+    for (name, width, height, interlaced) in [
+        ("gif-codes-over-rows-13x13.gif", 13, 13, false),
+        ("gif-codes-over-rows-39x37.gif", 39, 37, false),
+        ("gif-codes-over-rows-interlaced-39x37.gif", 39, 37, true),
+        ("gif-codes-over-rows-interlaced-50x40.gif", 50, 40, true),
+    ] {
+        files.insert(name, gif_of_two_colour_bands(width, height, interlaced));
+    }
     files.insert("gif-appended-96x64.gif", with_bytes_appended(&whole_gif));
     files.insert(
         "png-appended-96x64.png",
@@ -531,7 +588,7 @@ pub fn with_bytes_appended(picture: &[u8]) -> Vec<u8> {
     [picture, &b"trailing bytes after the picture".repeat(8)].concat()
 }
 
-pub const REFERENCE: [(&str, &str, Option<u64>); 31] = [
+pub const REFERENCE: [(&str, &str, Option<u64>); 35] = [
     (
         "gif-animated-96x64.gif",
         "b80b92fcc5f17eda4a0269220d9cce30a9795a464731c1471e8d57b3b40b4502",
@@ -541,6 +598,26 @@ pub const REFERENCE: [(&str, &str, Option<u64>); 31] = [
         "gif-appended-96x64.gif",
         "89f024f2e5a3e71e3d8a1cd8859e80aa5ad59967e4de4552a094fc4bb28edbd8",
         Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-codes-over-rows-13x13.gif",
+        "9f49b0708bc428f54cabd68311d117079754da13159a9a943919bcf5cc7ca690",
+        Some(0xa45b_db24_5bdb_244a),
+    ),
+    (
+        "gif-codes-over-rows-39x37.gif",
+        "04b118810ddad22e2d2316f2c01719d9fcceaaf2bccf22474f20f4796da611d3",
+        Some(0xb649_c936_49db_3649),
+    ),
+    (
+        "gif-codes-over-rows-interlaced-39x37.gif",
+        "59bd923a8a45f5b91934c597f97fe2647bc37a5f1737b645cbb28f3bea9e4b3a",
+        None,
+    ),
+    (
+        "gif-codes-over-rows-interlaced-50x40.gif",
+        "ead854dd84e69c63da501237b6d216696f1ffbf776df4f0981aa9a81784b3252",
+        Some(0xa424_5bdb_dbb6_a424),
     ),
     (
         "gif-second-frame-alone-96x64.gif",
