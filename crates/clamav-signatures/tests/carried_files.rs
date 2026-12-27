@@ -825,6 +825,12 @@ fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
             ),
         ]);
     }
+    for (kind, trigger) in [(263, ""), (263, TRIGGER), (TRIGGERED, "")] {
+        cases.push((
+            that_stops_what_runs_it(kind, trigger, Some(&A_CALL_NO_DEBAR_KNOWS)),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ));
+    }
     for (program, needs) in cases {
         let compiled = compile_files(&[("own.cbc", program.as_bytes())]).unwrap();
         assert!(

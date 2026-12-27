@@ -520,7 +520,6 @@ pub fn read_program(
     };
     let (_, trigger_line) = lines.next("trigger")?;
     let trigger = trigger_line.contains(&b';').then_some(trigger_line);
-    let kind = program_kind(header.kind, trigger.is_some())?;
     let mut program = Program {
         type_count: header.type_count,
         types: Vec::new(),
@@ -542,6 +541,7 @@ pub fn read_program(
             return Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar(beyond)));
         }
     };
+    let kind = program_kind(header.kind, trigger.is_some())?;
     let functions = read_functions(&program, &mut lines, header.function_count)?;
     prepare(&program, &globals, &functions)?;
     Ok(ReadProgram::Program(ParsedProgram {
