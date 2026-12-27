@@ -8,7 +8,9 @@ use crate::held_bytes::GrowingRoom;
 use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{EntryIndex, EntryType, RawEntry, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
-use crate::ole2::folders::PROJECT_DIRECTORY_STREAM;
+use crate::ole2::folders::{
+    COMPILED_PROJECT_STREAM, PROJECT_DIRECTORY_STREAM, is_of_a_project_itself,
+};
 use crate::ole2::project_text::ModuleSource;
 use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
@@ -191,6 +193,51 @@ impl ProjectsLeftOut {
         })
     }
 
+    pub fn leave_out_a_module_of(
+        &self,
+        caches_in_order: &[StreamChain],
+        sectors: &Sectors<'_>,
+    ) -> Result<bool, InputError> {
+        if caches_in_order.is_empty() {
+            return Ok(false);
+        }
+        let mut given: BTreeMap<Folder, BTreeSet<&str>> = BTreeMap::new();
+        for (folder, chain) in self
+            .streams
+            .get(COMPILED_PROJECT_STREAM)
+            .into_iter()
+            .flatten()
+        {
+            sectors.charge_an_entry_kept()?;
+            if caches_in_order.binary_search(chain).is_ok() {
+                given.insert(*folder, BTreeSet::new());
+            }
+        }
+        for (_, within, name, _, _) in self.given.keys() {
+            sectors.charge_an_entry_kept()?;
+            if let Some(names) = within.and_then(|folder| given.get_mut(&folder)) {
+                names.insert(name);
+            }
+        }
+        if given.is_empty() {
+            return Ok(true);
+        }
+        for (name, places) in &self.streams {
+            for (folder, chain) in places {
+                sectors.charge_an_entry_kept()?;
+                if chain.declared_size > 0
+                    && !is_of_a_project_itself(name)
+                    && given
+                        .get(folder)
+                        .is_some_and(|names| !names.contains(name.as_str()))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub const fn modules_of<'p, 'o>(
         &'p mut self,
         folder: Folder,
@@ -293,6 +340,8 @@ impl ModuleStreams for ModulesOfProjectsLeftOut<'_, '_> {
         self.projects.bytes_that_may_be_read = left.unwrap_or(0);
         left.is_some()
     }
+
+    fn are_named_unread(&mut self) {}
 }
 
 fn kept_entries(

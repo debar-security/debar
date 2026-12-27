@@ -2,3 +2,8 @@
 path = "crates/formats/src/signature_program/host_calls.rs"
 name = "LONGEST_NEEDLE"
 observed = "knowledge/signature-programs.md"
+
+[[bound]]
+path = "crates/formats/src/signature_program/host_calls.rs"
+name = "LONGEST_ICON_GROUP_NAME"
+observed = "knowledge/pe-icons.md"

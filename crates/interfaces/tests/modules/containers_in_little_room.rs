@@ -1,8 +1,8 @@
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, EngineFeature, FoundAtAnOffset, HeldStarts, Hosts, Image,
-    ImageBuilder, KindDescription, MagicTable, ObjectKind, OffsetsRecorded, OwnBytes,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TopLevelDomain,
-    TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule,
+    ByteSet, Category, EmbeddedObject, EngineFeature, ExecutableAnchor, FoundAtAnOffset,
+    HeldStarts, Hosts, Image, ImageBuilder, Indicator, KindDescription, MagicTable, ObjectKind,
+    OffsetsRecorded, OwnBytes, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TopLevelDomain, TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule,
 };
 use debar_scan::{FinishedObject, ObjectObserver, Verdict, scan};
 
@@ -16,6 +16,7 @@ use crate::nullsoft_installers::{Method, solid_installer};
 use crate::udf_image::{
     Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
 };
+use crate::windows_executable::{VersionResource, program_with_versions, utf16};
 use crate::xml_document::{DECLARATION, Language, base64};
 use crate::{
     Held, IN_A_MEMBER, MAIL_MAGIC, RAW, add_body, detected_inside, exact,
@@ -499,6 +500,7 @@ pub fn what_volumes_documents_and_archives_keep_is_held(requirement: &str) {
     }
     what_the_structures_of_a_disc_take_is_held(&image, requirement);
     messages_opened_are_remembered_in_it(&image, requirement);
+    the_strings_of_a_programs_versions_are_held(requirement);
 }
 
 struct ObjectsCounted(usize);
@@ -563,6 +565,113 @@ fn what_the_structures_of_a_disc_take_is_held(image: &Image, requirement: &str) 
             Verdict::NothingFound,
             "{requirement}: {name} at the default: {:?}",
             whole.limits
+        );
+    }
+}
+
+const AT_THE_FIRST_STRING: &str = "At.The.First.String";
+const AT_THE_LAST_STRING: &str = "At.The.Last.String";
+
+fn image_placing_at_version_strings() -> Vec<u8> {
+    const EXECUTABLES: SignatureGroup = SignatureGroup(1);
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 5,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, b"MZ", ObjectKind::WindowsExecutable);
+    for (name, key) in [(AT_THE_FIRST_STRING, "first"), (AT_THE_LAST_STRING, "last")] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: EXECUTABLES,
+                category: Category::Malware,
+                placement: Placement::InExecutable {
+                    anchor: ExecutableAnchor::VersionInformation,
+                    shift: 0,
+                },
+                report_rank: 0,
+                pattern: &exact(&utf16(key)),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            format_name: "a Windows program".to_owned(),
+            groups: vec![EXECUTABLES],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: true,
+        },
+    );
+    builder.finish().unwrap()
+}
+
+fn the_strings_of_a_programs_versions_are_held(requirement: &str) {
+    let image = image_placing_at_version_strings();
+    let image = Image::open(&image).unwrap();
+    let plain = vec![("key", ""); 3_000];
+    let programs = [
+        (AT_THE_FIRST_STRING, "4KiB", ("first", ""), ("key", "")),
+        (AT_THE_LAST_STRING, "4KiB", ("key", ""), ("last", "")),
+        (AT_THE_LAST_STRING, "0B", ("first", ""), ("last", "")),
+    ];
+    for (name, little, first, last) in programs {
+        let (first, last) = ([first], [last]);
+        let program = program_with_versions(&[
+            VersionResource::Strings(&first),
+            VersionResource::Strings(&plain),
+            VersionResource::Strings(&plain),
+            VersionResource::Strings(&last),
+        ]);
+        let named = |given: &[(&str, &str)]| {
+            let report = scanned_reading_within(&image, &program, given);
+            let found: Vec<String> = report
+                .reported
+                .iter()
+                .map(|reported| reported.name.to_string())
+                .collect();
+            (found, regenerated_reading_named(&report), report.verdict)
+        };
+
+        let (found, limited, verdict) = named(&[("memory.container-reading", little)]);
+        assert!(limited, "{requirement}: {name} within {little}: {found:?}");
+        if name == AT_THE_FIRST_STRING {
+            assert_eq!(
+                found,
+                [AT_THE_FIRST_STRING],
+                "{requirement}: a string that fits within {little}"
+            );
+        } else {
+            assert_eq!(
+                (found, verdict),
+                (Vec::new(), Verdict::NotWhollyScanned),
+                "{requirement}: strings past those that fit within {little}"
+            );
+        }
+
+        let (found, limited, _) = named(&[]);
+        assert!(
+            !limited
+                && found
+                    .iter()
+                    .any(|found| found == name || found == AT_THE_FIRST_STRING),
+            "{requirement}: {name} at the default: {found:?}"
         );
     }
 }

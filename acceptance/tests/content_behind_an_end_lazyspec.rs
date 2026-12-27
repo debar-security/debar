@@ -64,6 +64,8 @@ const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
     "nsis",
     "nsis-solid-bzip2",
     "nsis-solid-lzma",
+    "ole2 with a VBA project read through its cache",
+    "ole2 with a Word 6 document of macros",
     "ole2-under-the-default-password",
     "solid-egg",
     "symbian-Later-Compressed",

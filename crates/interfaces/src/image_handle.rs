@@ -627,6 +627,7 @@ mod tests {
             file: "own.yara".to_owned(),
             member: None,
             holds: "YARA rules".to_owned(),
+            needs: Vec::new(),
             lines: 1,
             signed_by_the_publisher: false,
             because: LeftOutBecause::NotSupported,

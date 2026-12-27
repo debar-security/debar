@@ -4,6 +4,7 @@ use crate::accounts::{AccountsForItself, ContentOwed};
 use crate::context::ModuleContext;
 use crate::executable_layout::installer_carrying_its_files;
 use crate::facts::{Fact, Unsupported};
+use crate::limits::Limit;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
 
@@ -32,7 +33,15 @@ impl FormatModule for InstallerPayloads {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let left_unopened = if context.records_wanted() || context.facts_wanted() {
-            installer_carrying_its_files(&object, &context.work())?
+            let looked_for = installer_carrying_its_files(
+                &object,
+                &context.work(),
+                context.regenerated_reading(),
+            )?;
+            if looked_for.some_resources_left_out {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
+            }
+            looked_for.found
         } else {
             None
         };

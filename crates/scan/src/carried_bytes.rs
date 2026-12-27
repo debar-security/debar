@@ -3,6 +3,8 @@ use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
+use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchivesSought {
     AtEveryOffset,
@@ -119,6 +121,16 @@ pub(crate) struct BytesPartsCarry {
 }
 
 impl BytesPartsCarry {
+    pub(crate) fn held_once_added(
+        stretches: &[CarriedStretch],
+        objects_found: &[EmbeddedObjectFound],
+    ) -> u64 {
+        widened(size_of_val(stretches))
+            .saturating_add(widened(size_of_val(objects_found)))
+            .saturating_add(widened(size_of::<ChargedRoom>()))
+            .saturating_mul(ROOM_A_GROWN_LIST_TAKES)
+    }
+
     pub(crate) fn add(
         &mut self,
         stretches: Vec<CarriedStretch>,

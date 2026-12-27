@@ -16,6 +16,8 @@ use super::{
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
 const LONGEST_NEEDLE: u32 = 1_024;
+const LONGEST_ICON_GROUP_NAME: u32 = 127;
+const NO_ICON_ALIKE: u32 = 0;
 const NUMBER_WINDOW: u64 = 16;
 const WHENCE_START: u32 = 0;
 const WHENCE_POSITION: u32 = 1;
@@ -124,6 +126,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::HandBackContent => hand_back_content(run),
         HostCall::ExecutableOffsetOfAnAddress => executable_offset_of(run, arguments),
         HostCall::DescribeHost => describe_host(run, arguments),
+        HostCall::CheckIconGroupNames => check_icon_group_names(run, arguments),
     })
 }
 
@@ -713,4 +716,21 @@ fn describe_host(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Run
     run.charge_bytes(ByteWork::Copy, u64::from(length))?;
     run.memory.write(record, described)?;
     Ok(0)
+}
+
+fn check_icon_group_names(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let mut names_fit = true;
+    for (name, length) in [(0, 1), (2, 3)] {
+        let length = integer(run, arguments, length)?;
+        checked_pointer(run, arguments, name, length, PointerCheck::Length)?;
+        names_fit &= length <= LONGEST_ICON_GROUP_NAME;
+    }
+    let is_entered = run
+        .executable
+        .is_some_and(|executable| executable.entry_point != 0);
+    Ok(if is_entered && names_fit {
+        NO_ICON_ALIKE
+    } else {
+        FAILED
+    })
 }

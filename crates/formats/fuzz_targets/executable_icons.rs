@@ -4,7 +4,7 @@
 use std::alloc::System;
 
 use cap::Cap;
-use debar_formats::executable_icons;
+use debar_formats::{BoundedMemory, executable_icons};
 use debar_matching::{MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
 
@@ -71,7 +71,7 @@ fn set_memory_limit(bytes: usize) {
 
 #[expect(clippy::panic)]
 fn icons_of(object: &[u8], work: &WorkMeter, most_entries: u64) -> Vec<MeasuredIcon> {
-    match executable_icons(&object, work, most_entries) {
+    match executable_icons(&object, work, most_entries, &BoundedMemory::default()) {
         Ok(measured) => measured.icons,
         Err(InputError::WorkSpent) if work.ran_out() => Vec::new(),
         Err(error) => panic!("{error}"),

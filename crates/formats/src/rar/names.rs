@@ -1,10 +1,11 @@
+use crate::rar::packed_wide_names::unpacked_wide_name;
+
 const LONGEST_NAME_PASSED: usize = 1_023;
 pub const LONGEST_NAME_FIELD: usize = 8_191;
-const LONGEST_WIDE_NAME: usize = 2_048;
 pub const LAST_ASCII: u32 = 0x7f;
-pub const MAPPED_NAME_MARK: u32 = 0xfffe;
-const MAPPED_BYTES: std::ops::RangeInclusive<u32> = 0xe080..=0xe0ff;
-const MAPPED_BYTES_START: u32 = 0xe000;
+pub const MARK_OF_RAW_BYTES: u32 = 0xfffe;
+const CARRIED_RAW_BYTES: std::ops::RangeInclusive<u32> = 0xe080..=0xe0ff;
+const RAW_BYTES_FROM: u32 = 0xe000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rar5Host {
@@ -20,7 +21,7 @@ pub fn rar4_name(field: &[u8], unicode: bool) -> Vec<u8> {
         .filter(|_| unicode)
         .and_then(|end| field.get(end.saturating_add(1)..))
         .filter(|encoded| !encoded.is_empty())
-        .map(|encoded| decoded_wide_name(field, encoded))
+        .map(|encoded| unpacked_wide_name(field, encoded))
         .filter(|wide| !wide.is_empty());
     let mut name = match wide {
         Some(wide) => {
@@ -74,11 +75,11 @@ fn in_the_posix_locale(characters: &[u32]) -> Vec<u8> {
         .take_while(|character| *character != 0);
     if characters
         .clone()
-        .any(|character| character == MAPPED_NAME_MARK)
+        .any(|character| character == MARK_OF_RAW_BYTES)
     {
         return characters
-            .filter(|character| *character != MAPPED_NAME_MARK)
-            .map(mapped_byte)
+            .filter(|character| *character != MARK_OF_RAW_BYTES)
+            .map(byte_carried_by)
             .collect();
     }
     characters
@@ -90,12 +91,12 @@ fn in_the_posix_locale(characters: &[u32]) -> Vec<u8> {
         .collect()
 }
 
-pub fn mapped_byte(character: u32) -> u8 {
+pub fn byte_carried_by(character: u32) -> u8 {
     if character <= LAST_ASCII {
         return u8::try_from(character).unwrap_or(b'_');
     }
-    if MAPPED_BYTES.contains(&character) {
-        return u8::try_from(character.saturating_sub(MAPPED_BYTES_START)).unwrap_or(b'_');
+    if CARRIED_RAW_BYTES.contains(&character) {
+        return u8::try_from(character.saturating_sub(RAW_BYTES_FROM)).unwrap_or(b'_');
     }
     b'_'
 }
@@ -105,63 +106,6 @@ fn utf8_characters(bytes: &[u8]) -> Vec<u32> {
         .chars()
         .map(u32::from)
         .collect()
-}
-
-fn decoded_wide_name(field: &[u8], encoded: &[u8]) -> Vec<u16> {
-    let mut bytes = encoded.iter().copied();
-    let high = u16::from(bytes.next().unwrap_or(0));
-    let mut wide: Vec<u16> = Vec::new();
-    let mut flags = 0u8;
-    let mut flags_left = 0u32;
-    while wide.len() < LONGEST_WIDE_NAME {
-        if flags_left == 0 {
-            let Some(next) = bytes.next() else { break };
-            flags = next;
-            flags_left = 8;
-        }
-        flags_left = flags_left.saturating_sub(2);
-        let command = flags.checked_shr(flags_left).unwrap_or(0) & 3;
-        let unit = match command {
-            0 => bytes.next().map(u16::from),
-            1 => bytes.next().map(|low| u16::from(low) | (high << 8)),
-            2 => bytes
-                .next()
-                .zip(bytes.next())
-                .map(|(low, upper)| u16::from_le_bytes([low, upper])),
-            _ => {
-                let Some(run) = bytes.next() else { break };
-                let correction = if run & 0x80 == 0 {
-                    None
-                } else {
-                    let Some(correction) = bytes.next() else {
-                        break;
-                    };
-                    Some(correction)
-                };
-                let count = usize::from(run & 0x7f).saturating_add(2);
-                for _ in 0..count {
-                    if wide.len() >= LONGEST_WIDE_NAME {
-                        break;
-                    }
-                    let Some(&from_the_field) = field.get(wide.len()) else {
-                        break;
-                    };
-                    wide.push(match correction {
-                        Some(correction) => {
-                            u16::from(from_the_field.wrapping_add(correction)) | (high << 8)
-                        }
-                        None => u16::from(from_the_field),
-                    });
-                }
-                continue;
-            }
-        };
-        match unit {
-            Some(unit) => wide.push(unit),
-            None => break,
-        }
-    }
-    wide
 }
 
 #[cfg(test)]
@@ -224,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_holding_the_mapping_mark_is_mapped_and_not_cut() {
+    fn a_name_holding_the_mark_of_raw_bytes_gives_them_back_and_is_not_cut() {
         assert_eq!(
             rar5_name("a\u{fffe}b".as_bytes(), Rar5Host::Other, None),
             b"ab"
@@ -242,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mapped_name_is_cut_to_the_longest_passed() {
+    fn a_name_of_raw_bytes_is_cut_to_the_longest_passed() {
         let long = format!("{}\u{fffe}", "m".repeat(2_000));
         assert_eq!(
             rar5_name(long.as_bytes(), Rar5Host::Other, None).len(),

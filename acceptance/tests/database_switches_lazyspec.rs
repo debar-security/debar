@@ -99,9 +99,14 @@ impl Databases {
     }
 
     fn native(&self, image: &Path, contents: &[u8]) -> Value {
+        self.native_within(image, &[], contents)
+    }
+
+    fn native_within(&self, image: &Path, limits: &[&str], contents: &[u8]) -> Value {
         let input = self.directory.join("input");
         write_file(&input, contents).unwrap();
-        native_scan(image, &["--matching.every-match=true"], &input).unwrap()
+        let settings = [&["--matching.every-match=true"], limits].concat();
+        native_scan(image, &settings, &input).unwrap()
     }
 
     fn folder(&self, case: &str, switches: &[(&str, &str)]) -> PathBuf {
@@ -226,6 +231,50 @@ fn a_switch_line_against_decoding_named_references_leaves_them_as_they_are_writt
         ],
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn a_switch_line_against_decoding_named_references_has_a_wide_page_but_a_little_endian_one_read_as_no_page()
+ {
+    const REQUIREMENT: &str = "A Switch Line Against Decoding Named References Has A Wide Page But A Little-Endian One Read As No Page";
+    let databases = Databases::recognising_every_type(
+        "switched-wide-pages",
+        vec![(
+            "own.ndb",
+            [
+                body("Own.Bytes", 0, b"\0\0\xfe\xff\0\0\0<"),
+                body("Page.View", 3, b"<b>shown"),
+                body("Text.View", 7, b"two words"),
+            ]
+            .concat(),
+        )],
+    );
+    let on = databases.image("on", &[]);
+    let off = databases.image("off", &[("own.cfg", "PHISHING:0x1")]);
+    let page = "\u{feff}<html><B>SHOWN</B> TWO   WORDS";
+    let pairs = |unit: fn(u16) -> [u8; 2]| page.encode_utf16().flat_map(unit).collect::<Vec<u8>>();
+    let fours = |unit: fn(u32) -> [u8; 4]| {
+        page.chars()
+            .flat_map(|character| unit(u32::from(character)))
+            .collect::<Vec<u8>>()
+    };
+    for (encoding, contents, switched_off) in [
+        ("little-endian UTF-16", pairs(u16::to_le_bytes), "Page.View"),
+        ("big-endian UTF-16", pairs(u16::to_be_bytes), "Text.View"),
+        ("little-endian UTF-32", fours(u32::to_le_bytes), "Text.View"),
+        ("big-endian UTF-32", fours(u32::to_be_bytes), "Own.Bytes"),
+    ] {
+        assert_eq!(
+            databases.detected_with(&on, &contents),
+            ["Page.View"],
+            "{REQUIREMENT}: {encoding}"
+        );
+        assert_eq!(
+            databases.detected_with(&off, &contents),
+            [switched_off],
+            "{REQUIREMENT}: {encoding}"
+        );
+    }
 }
 
 #[test]
@@ -1199,6 +1248,34 @@ fn a_view_a_switch_line_leaves_out_is_named_with_the_switch_as_the_cause() {
         databases.detected_with(&scripts_off, holding_a_file),
         ["Data.File"],
         "{REQUIREMENT}: what follows the scripts is still scanned"
+    );
+    let long_to_unpack = format!(
+        "<html><P>SHOWN</P><script> call ( \"a\" + \"b\" ) ; </script>{}",
+        format!("<script>eval('{}')</script>", "a;".repeat(768 * 1024)).repeat(4)
+    );
+    let within = ["--limits.scan-work=20s"];
+    let in_a_pass_of_their_own = databases.native_within(&on, &within, long_to_unpack.as_bytes());
+    assert_eq!(
+        in_a_pass_of_their_own["detections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{REQUIREMENT}: scripts that take long to unpack: {in_a_pass_of_their_own}"
+    );
+    let left_out = databases.native_within(&scripts_off, &within, long_to_unpack.as_bytes());
+    assert_eq!(
+        left_out["detections"].as_array().unwrap().len(),
+        1,
+        "{REQUIREMENT}: scripts that take long to unpack: {left_out}"
+    );
+    assert_eq!(
+        left_out["findings"],
+        json!([finding(
+            "web-page-scripts",
+            "document-javascript-normalisation"
+        )]),
+        "{REQUIREMENT}: scripts that take long to unpack"
     );
     assert_eq!(
         databases.native(&scripts_off, without_scripts)["findings"],

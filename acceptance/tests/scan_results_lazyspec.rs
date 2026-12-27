@@ -68,7 +68,6 @@ const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
 const BODY: &[u8] = b"BCDE";
-const UTF_16_PAGE: &[u8] = b"\xff\xfe<\0h\0t\0m\0l\0>\0w\0o\0r\0d\0s\0<\0/\0h\0t\0m\0l\0>\0\n\0";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
 const EXPRESSION: &str = "Test.Expression;Target:0;0&1;4d41524b;0/abc/\n";
@@ -377,6 +376,17 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> 
     Ok(())
 }
 
+fn a_result_that_does_not_list_a_detection_says_so(record: &Value, requirement: &str) {
+    assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
+    assert_eq!(
+        record["findings"],
+        serde_json::json!([
+            {"kind": "not-listed", "limit": "results", "setting": "memory.results"}
+        ]),
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and_the_settings()
 -> Checked<()> {
@@ -388,7 +398,12 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
     write_file(&detected, &detected_contents())?;
 
     let result = |image: &Path, options: &[&str]| -> Checked<Value> {
-        let (_, records) = scanned(debar_scan(image)?.args(options).arg(&detected))?;
+        let (_, records) = scanned(
+            debar_scan(image)?
+                .arg("--spill.space=unbounded")
+                .args(options)
+                .arg(&detected),
+        )?;
         assert_eq!(records.len(), 1, "{REQUIREMENT}");
         records.into_iter().next().ok_or_else(|| "no result".into())
     };
@@ -435,6 +450,11 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         result(&compiled.image, &["--walk.depth=3"])?["settings"],
         record["settings"],
         "{REQUIREMENT}"
+    );
+
+    a_result_that_does_not_list_a_detection_says_so(
+        &result(&compiled.image, &["--memory.results=0B"])?,
+        REQUIREMENT,
     );
 
     let two_parts = files.join("two-parts.zip");
@@ -1194,7 +1214,51 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
             .all(|record| record["skipped"]["reason"] != "other-filesystem"),
         "{REQUIREMENT}: {records:?}"
     );
+
+    let tree = scratch_directory("scan-results-one-filesystem-without-waiting")?;
+    write_file(&tree.join("file"), &clean_contents())?;
+    std::fs::create_dir(tree.join("directory"))?;
+    write_file(&tree.join("directory").join("inner"), &clean_contents())?;
+    std::os::unix::fs::symlink("file", tree.join("link-to-file"))?;
+    std::os::unix::fs::symlink(&mounted_inside[0], tree.join("link-to-mount"))?;
+    let on_the_tree = [
+        format!("OtherFilesystem {}", tree.join("link-to-mount").display()),
+        format!("file {}", tree.join("directory").join("inner").display()),
+        format!("file {}", tree.join("file").display()),
+        format!("file {}", tree.join("link-to-file").display()),
+    ];
+    for refusing in [
+        "refusing-nothing",
+        "refusing-to-wait",
+        "refusing-statx-as-not-permitted",
+        "refusing-statx-as-not-existing",
+    ] {
+        let mut reached = walked_on_one_filesystem(refusing, &tree)?;
+        reached.sort();
+        assert_eq!(reached, on_the_tree, "{REQUIREMENT}: {refusing}");
+    }
+    let reached = walked_on_one_filesystem("refusing-to-wait", named)?;
+    for mount in &mounted_inside {
+        assert!(
+            reached.contains(&format!("OtherFilesystem {}", mount.display())),
+            "{REQUIREMENT}: {}: {reached:?}",
+            mount.display()
+        );
+    }
     Ok(())
+}
+
+fn walked_on_one_filesystem(refusing: &str, named: &Path) -> Checked<Vec<String>> {
+    let output = Command::new(&release_binaries()?.process_gate_probe)
+        .arg("walk-one-filesystem")
+        .arg(refusing)
+        .arg(named)
+        .output()?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    Ok(String::from_utf8(output.stderr)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 #[test]
@@ -1854,7 +1918,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
-    ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_SCRENC", "encoded-script"),
 ];
 
@@ -2268,12 +2331,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_HTML_UTF16")?),
+        Member::stored("inner", &tagged_as("CL_TYPE_GPT")?),
     ]);
     files.push(left(
-        "utf-16-web-page-inside-a-zip",
+        "gpt-partition-table-inside-a-zip",
         inside,
-        "utf-16-web-page",
+        "gpt-partition-table",
         "not-built",
     ));
     files.push(left(
@@ -2676,7 +2739,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Checked<Vec<u8>> {
-    let mut contents = tagged_as("CL_TYPE_HTML_UTF16")?;
+    let mut contents = tagged_as("CL_TYPE_GPT")?;
     contents.extend_from_slice(b" and listed as a false positive");
     Ok(contents)
 }
@@ -2925,7 +2988,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "utf-16-web-page-listed-as-a-false-positive",
+            "gpt-partition-table-listed-as-a-false-positive",
             listed_as_a_false_positive()?,
         ),
     ];
@@ -3008,8 +3071,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-utf-16-web-page");
-    let mut contents = tagged_as("CL_TYPE_HTML_UTF16")?;
+    let detected_with_unopened_content = files.join("detected-gpt-partition-table");
+    let mut contents = tagged_as("CL_TYPE_GPT")?;
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -3025,7 +3088,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("utf-16-web-page".to_owned(), "not-built".to_owned())],
+            [("gpt-partition-table".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -3165,8 +3228,6 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     a_file_that_starts_uuencoded_in_a_form_not_decoded_is_named(REQUIREMENT)?;
     only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
-    a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
-    scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
     Ok(())
 }
@@ -3752,8 +3813,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-two-marks")?;
     let hidden = iso_9660_image::Node::file_with(
-        "HIDDEN.HTM;1",
-        UTF_16_PAGE,
+        "HIDDEN.JSE;1",
+        ENCODED_SCRIPT.as_bytes(),
         iso_9660_image::Fields {
             flags: HIDDEN,
             ..iso_9660_image::Fields::default()
@@ -3784,7 +3845,7 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["hfs-plus-partition", "utf-16-web-page"]
+            ["encoded-script", "hfs-plus-partition"]
                 .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
@@ -3885,16 +3946,16 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disc-behind-any-start")?;
     let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
-        primary: vec![iso_9660_image::Node::file("SETUP.HTM;1", UTF_16_PAGE)],
+        primary: vec![iso_9660_image::Node::file("SETUP.JSE;1", ENCODED_SCRIPT.as_bytes())],
         ..iso_9660_image::Contents::default()
     });
     let udf = udf_image::udf_image(
         udf_image::Volume::default(),
-        &[udf_image::UdfNode::file("setup.htm", UTF_16_PAGE)],
+        &[udf_image::UdfNode::file("setup.jse", ENCODED_SCRIPT.as_bytes())],
     );
     for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
         let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
-        assert_eq!(alone, ["utf-16-web-page"], "{requirement}: {what}");
+        assert_eq!(alone, ["encoded-script"], "{requirement}: {what}");
         for (start, first_bytes) in STARTS_OF_FORMATS {
             let file = directory.join(format!("{what}-behind-{start}"));
             let named =
@@ -3902,7 +3963,7 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
             assert!(
                 named
                     .iter()
-                    .any(|named| named == what || named == "utf-16-web-page"),
+                    .any(|named| named == what || named == "encoded-script"),
                 "{requirement}: {what} behind {start}: {named:?}"
             );
         }
@@ -4041,9 +4102,6 @@ fn xml_documents_holding(marks: &[(usize, &[u8])]) -> Vec<(&'static str, Vec<u8>
     .collect()
 }
 
-const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
-const PAGE_WITHOUT_COMMENTS: &[u8] = b"<html><body>alpha <b>beta</b>gamma</body></html>";
-
 const PAGE_AND_ZIP_TYPES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
 const OLE2_AND_EMBEDDED_ZIP_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n1:*:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n";
 
@@ -4092,96 +4150,6 @@ fn naming_zip64_sizes_costs_no_detection(requirement: &str) -> Checked<()> {
     let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
     let record = record_for(&records, &path)?;
     assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
-    Ok(())
-}
-
-const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
-
-fn scripts_trusted_as_a_page_leave_only_data_files_to_name(requirement: &str) -> Checked<()> {
-    let (directory, compiled) = image_listing(
-        "scan-results-trusted-scripts",
-        SCRIPT_AS_NORMALISED,
-        PAGE_AND_ZIP_TYPES,
-        "Test.ScriptsAsAPage:3:*:6e3030303d226162223b\nTest.ScriptsAsText:7:*:6e3030303d226162223b\n",
-    )?;
-    let script = "<script>var Payload = unescape('%41%42');</script>";
-    for (name, after_the_script, named) in [
-        ("scripts-alone", "", None),
-        (
-            "scripts-and-a-data-file",
-            "<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZSBhdCBhbGw=\">",
-            Some("web-page-views-after-a-trusted-view"),
-        ),
-    ] {
-        let page = directory.join(name);
-        write_file(
-            &page,
-            format!("<html>{script}{after_the_script}</html>").as_bytes(),
-        )?;
-        let (_, records) = scanned(
-            debar_scan(&compiled.image)?
-                .arg("--matching.every-match=true")
-                .arg(&page),
-        )?;
-        let record = record_for(&records, &page)?;
-        let expected: Vec<(String, String)> = named
-            .iter()
-            .map(|what| ((*what).to_owned(), "not-built".to_owned()))
-            .collect();
-        assert_eq!(
-            content_findings(record)?,
-            expected,
-            "{requirement}: {name}: {record}"
-        );
-        assert_eq!(
-            record["verdict"],
-            if named.is_some() {
-                "incomplete"
-            } else {
-                "clean"
-            },
-            "{requirement}: {name}: {record}"
-        );
-    }
-    Ok(())
-}
-
-fn a_page_whose_view_alone_is_trusted_names_the_views_after_it(requirement: &str) -> Checked<()> {
-    let signature = "Test.WithoutComments:3:*:616c706861203c623e62657461\n";
-    let trusting = |directory: &str, trusted: &[u8]| {
-        image_listing(directory, trusted, PAGE_AND_ZIP_TYPES, signature)
-    };
-
-    let (directory, compiled) = trusting("scan-results-trusted-view", PAGE_WITHOUT_COMMENTS)?;
-    let page = directory.join("page");
-    write_file(&page, PAGE)?;
-    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&page))?;
-    let record = record_for(&records, &page)?;
-    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
-    assert_eq!(
-        content_findings(record)?,
-        [(
-            "web-page-views-after-a-trusted-view".to_owned(),
-            "not-built".to_owned()
-        )],
-        "{requirement}: {record}"
-    );
-    let reference = acceptance::comparison_report(&compiled.image, &page, &directory)?;
-    assert_eq!(
-        reference.get("verdict").and_then(Value::as_str),
-        Some("nothing_found"),
-        "{requirement}: {reference}"
-    );
-
-    let (directory, compiled) = trusting("scan-results-trusted-page", PAGE)?;
-    let archive = directory.join("archive");
-    write_file(&archive, &zip_archive(&[Member::stored("page", PAGE)]))?;
-    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&archive))?;
-    let record = record_for(&records, &archive)?;
-    assert_eq!(
-        record["verdict"], "clean",
-        "{requirement}: a page trusted with its view: {record}"
-    );
     Ok(())
 }
 
@@ -4258,6 +4226,7 @@ const GZIP_LENGTH_BYTES: usize = 4;
 const GZIP_PADDING_BYTES: usize = 512;
 const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
 const BZIP2_END_BYTES: usize = 6;
+const DECODER_HISTORY_OF_64_MEBIBYTES: &str = "--memory.decoder=64MiB";
 const NEXT_HEADER_PAST_THE_DECODER_HISTORY: u64 = (64 << 20) + 1;
 const START_HEADER_CHECK_THAT_FAILS: [u8; 4] = [0; 4];
 const TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES: usize = 1024;
@@ -5128,6 +5097,16 @@ fn ole2_document_holding_a_project(dir: &[u8]) -> Vec<u8> {
     ole2_document_holding_a_project_and_module(dir, &compressed(b"rem no macro\r\n"))
 }
 
+fn ole2_document_holding_a_project_without_modules(dir: &[u8]) -> Vec<u8> {
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &clean_contents()),
+            Node::stream("dir", dir),
+        ],
+    )])
+}
+
 fn ole2_document_holding_a_project_and_module(dir: &[u8], module: &[u8]) -> Vec<u8> {
     ole2_document(&[Node::storage(
         "VBA",
@@ -5195,8 +5174,12 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         },
         DamagedAndWhole {
             name: "ole2-stream-named-dir-that-holds-no-project",
-            damaged: ole2_document_holding_a_project(b"\x01 not the records of a project"),
-            whole: ole2_document_holding_a_project(b"\xcc not the records of a project"),
+            damaged: ole2_document_holding_a_project_without_modules(
+                b"\x01 not the records of a project",
+            ),
+            whole: ole2_document_holding_a_project_without_modules(
+                b"\xcc not the records of a project",
+            ),
         },
     ];
     documents.extend(zips_in_the_raw_bytes_of_an_ole2_document()?);
@@ -5521,6 +5504,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     ));
     let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
+    command.arg(DECODER_HISTORY_OF_64_MEBIBYTES);
     for (name, contents) in damaged
         .iter()
         .chain(&whole)
