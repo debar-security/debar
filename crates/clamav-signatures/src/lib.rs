@@ -3,6 +3,7 @@
 mod account;
 mod archive_entry_lines;
 mod ascii_extensions;
+mod beyond_ascii;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;

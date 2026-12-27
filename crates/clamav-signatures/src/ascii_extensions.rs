@@ -1,6 +1,10 @@
 use std::borrow::Cow;
 
-const BEYOND_ASCII: char = char::REPLACEMENT_CHARACTER;
+use crate::beyond_ascii::CharacterSet;
+
+const SINGLE_BYTES: CharacterSet = CharacterSet(0);
+const PAIRS: CharacterSet = CharacterSet(1);
+const HALVES_OF_FOUR_BYTES: CharacterSet = CharacterSet(2);
 
 #[derive(Clone, Copy)]
 enum Sequences {
@@ -55,12 +59,16 @@ impl AsciiExtension {
         let mut rest = document;
         while let Some(byte) = rest.first() {
             let length = self.sequences.length_of_the_one_at_the_start_of(rest);
-            text.push(if length == 1 {
-                self.character(*byte)
-            } else {
-                BEYOND_ASCII
-            });
-            rest = rest.get(length..).unwrap_or_default();
+            let (sequence, behind) = rest.split_at_checked(length).unwrap_or((rest, &[]));
+            match *sequence {
+                [first, second] => text.push(pair_beyond_ascii(PAIRS, [first, second])),
+                [first, second, third, fourth] => text.extend(
+                    [[first, second], [third, fourth]]
+                        .map(|half| pair_beyond_ascii(HALVES_OF_FOUR_BYTES, half)),
+                ),
+                _ => text.push(self.character(*byte)),
+            }
+            rest = behind;
         }
         Cow::Owned(text)
     }
@@ -73,9 +81,13 @@ impl AsciiExtension {
         match other {
             Some((_, character)) => *character,
             None if byte.is_ascii() && !self.bytes_beyond_ascii.contains(&byte) => char::from(byte),
-            None => BEYOND_ASCII,
+            None => SINGLE_BYTES.character(u16::from(byte)),
         }
     }
+}
+
+fn pair_beyond_ascii(set: CharacterSet, bytes: [u8; 2]) -> char {
+    set.character(u16::from_be_bytes(bytes))
 }
 
 const ASCII_EXTENSIONS: [AsciiExtension; 37] = [
@@ -436,7 +448,7 @@ mod tests {
         ascii_extension_named(encoding)
             .unwrap()
             .ascii_characters_of(bytes)
-            .replace(BEYOND_ASCII, "_")
+            .replace(|character: char| !character.is_ascii(), "_")
     }
 
     #[test]
@@ -476,11 +488,11 @@ mod tests {
     }
 
     #[test]
-    fn four_bytes_are_one_character_of_gb_18030() {
+    fn four_bytes_of_gb_18030_are_read_together() {
         for (bytes, read) in [
-            (b"a\x81\x30\x81\x30b".as_slice(), "a_b"),
-            (b"a\xfe\x39\xfe\x39b", "a_b"),
-            (b"a\x81\x30\x81\x30\x81\x30\x81\x30b", "a__b"),
+            (b"a\x81\x30\x81\x30b".as_slice(), "a__b"),
+            (b"a\xfe\x39\xfe\x39b", "a__b"),
+            (b"a\x81\x30\x81\x30\x81\x30\x81\x30b", "a____b"),
             (b"a\x81\x30\x81b", "a_0_"),
             (b"a\x81\x30b", "a_0b"),
         ] {

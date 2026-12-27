@@ -449,7 +449,10 @@ const LETTERS_IN_EBCDIC: [(u8, &[u8]); 7] = [
     (0xe2, b"STUVWXYZ"),
     (0xf0, b"0123456789"),
 ];
-const SIGNS_IN_EBCDIC: [(u8, u8); 18] = [
+const SIGNS_IN_EBCDIC: [(u8, u8); 21] = [
+    (b'!', 0x5a),
+    (b'[', 0xba),
+    (b']', 0xbb),
     (b'\n', 0x25),
     (b' ', 0x40),
     (b'.', 0x4b),
@@ -1964,5 +1967,53 @@ fn a_value_that_is_damage_is_named_at_the_line_its_tag_or_text_begins_in() {
             Some((5, DocumentDamage::Markup(MarkupDamage::ReferenceNotWritten))),
             "{case}"
         );
+    }
+}
+
+#[test]
+fn names_that_differ_only_beyond_ascii_stay_apart_in_every_encoding() {
+    let document = |encoding: &str, ascii: fn(&[u8]) -> Vec<u8>, first: &[u8], second: &[u8]| {
+        [
+            &ascii(format!("<?xml version='1.0' encoding='{encoding}'?>").as_bytes())[..],
+            &ascii(b"<!DOCTYPE ioc [<!ENTITY "),
+            first,
+            &ascii(b" 'string'><!ENTITY "),
+            second,
+            &ascii(b" 'md5'>]><ioc><Indicator><IndicatorItem><Content type='&"),
+            second,
+            &ascii(b";'>"),
+            &ascii(MD5.as_bytes()),
+            &ascii(b"</Content></IndicatorItem></Indicator></ioc>"),
+        ]
+        .concat()
+    };
+    for (encoding, first, second) in [
+        ("ISO-8859-1", b"\xe9".as_slice(), b"\xe8".as_slice()),
+        ("Shift_JIS", b"\x89\xef", b"\x8e\xed"),
+        ("Shift_JIS", b"\x89\x5c", b"\x8e\x5c"),
+        ("GB18030", b"\x81\x30\x81\x30", b"\x81\x30\x81\x31"),
+        ("ISO-2022-JP", b"\x1b$B2q\x1b(B", b"\x1b$B<o\x1b(B"),
+        ("ISO-2022-KR", b"\x1b$)C\x0e0!\x0f", b"\x0e0\"\x0f"),
+        ("UTF-7", b"+AOk-", b"+AOg-"),
+    ] {
+        let document = document(encoding, <[u8]>::to_vec, first, second);
+        assert_read_to_its_end(encoding, &document);
+    }
+    let in_ebcdic = document("IBM037", in_ebcdic_of_the_united_states, b"\x43", b"\x44");
+    assert_read_to_its_end("IBM037", &in_ebcdic);
+}
+
+#[test]
+fn a_document_in_ebcdic_that_names_no_code_page_is_in_that_of_the_united_states() {
+    for encoding in ["utf-8", "UTF8", "utf-16", "utf16"] {
+        let document = in_ebcdic_of_the_united_states(&declaring(encoding, b""));
+        assert_read_to_its_end(encoding, &document);
+        let comment = [
+            &in_ebcdic_of_the_united_states(b"<x a='")[..],
+            b"\x41",
+            &in_ebcdic_of_the_united_states(b"'/>"),
+        ];
+        let document = with_bytes_before_the_hash(&document, &comment.concat());
+        assert_damaged_before_the_hash(encoding, &document);
     }
 }

@@ -148,7 +148,9 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one, and in ISO-2022 each byte while a set of two-byte characters is in use.
 - One that declares an ISO-2022 encoding or UTF-7 is read in it, behind a byte order mark of UTF-8 too. In UTF-7 an encoded character counts as the character it stands for.
 - One whose first bytes are a declaration in EBCDIC is read in the EBCDIC code page it declares, and in that of the United States when it declares none.
-- Bytes that are no character of the encoding are damage where they stand, and a document written in another encoding than it declares is damaged from its start.
+- Characters beyond ASCII are told apart by their bytes, so names that differ only in them stay different names.
+- A byte that is no character of a single-byte encoding, and a sequence outside the ranges of an encoding with pairs, is damage where it stands. A pair within those ranges that has no character is read on past.
+- A document in ASCII that declares an EBCDIC code page is damaged from its start, and so is one in EBCDIC that declares an encoding which is not EBCDIC, except UTF-8 and UTF-16: it is then read in the code page of the United States.
 - One that declares an encoding Debar does not know is not supported, behind a byte order mark of UTF-8 too, and the refusal names it.
 
 ## What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched

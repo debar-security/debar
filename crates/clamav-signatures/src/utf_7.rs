@@ -150,3 +150,43 @@ impl Iterator for Utf7Characters<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Utf7;
+
+    fn read(encoding: Utf7, text: &[u8]) -> Vec<Option<char>> {
+        encoding.characters_of(text).collect()
+    }
+
+    #[test]
+    fn every_digit_counts_as_its_place_among_them() {
+        for (encoding, first, last) in [
+            (Utf7::ForMail, b'+', b'/'),
+            (Utf7::ForMailboxNames, b'&', b','),
+        ] {
+            let every_bit = [first, last, last, b'8', b'-'];
+            assert_eq!(read(encoding, &every_bit), [Some('\u{ffff}')]);
+            let with_a_plus = [first, b'A', b'+', b'8', b'-'];
+            assert_eq!(read(encoding, &with_a_plus), [Some('\u{3ef}')]);
+        }
+        assert_eq!(
+            read(Utf7::ForMail, b"+Zaz09w-").first(),
+            Some(&Some('\u{65ac}'))
+        );
+    }
+
+    #[test]
+    fn a_character_cut_short_is_none() {
+        for cut in [
+            b"+".as_slice(),
+            b"+2D0",
+            b"+2D0-",
+            b"+AAAA-",
+            b"+3AA-",
+            b"+2D0AZA-",
+        ] {
+            assert!(read(Utf7::ForMail, cut).contains(&None), "{cut:?}");
+        }
+    }
+}
