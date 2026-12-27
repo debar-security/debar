@@ -78,8 +78,11 @@ fn an_attached_message_is_read_alike_wherever_its_header_lies_in_what_was_read_a
                 "From: a\nX: {}\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: message/rfc822\n\n{attached}--b--\n",
                 "x".repeat(bytes)
             );
-            let module = (&MAIL_MESSAGES as _, ObjectKind::Mail, None);
-            walked_counting_the_times_it_goes_back(module, message.into_bytes()).parts
+            walked_counting_the_times_it_goes_back(
+                (&MAIL_MESSAGES, ObjectKind::Mail, None),
+                message.into_bytes(),
+            )
+            .parts
         };
         let read_at_first = read_after(0);
         assert_eq!(read_at_first.len(), parts, "{attached:?}");
