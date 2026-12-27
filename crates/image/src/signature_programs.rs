@@ -162,6 +162,7 @@ pub enum HostCall {
     DescribeHost,
     CheckIconGroupNames,
     CheckTextAndRefuse,
+    CheckTextOfALengthTextsHave,
     RecogniseNumber,
     RecogniseNumberPair,
     DescribeScanSettings,
@@ -551,6 +552,7 @@ pub struct HostAnswers {
     pub origins: OriginAnswers,
     pub number: NumbersRecognised,
     pub number_pair: NumbersRecognised,
+    pub length_no_text_has: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -662,7 +664,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 27] = [
+const HOST_CALLS: [HostCall; 28] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -682,6 +684,7 @@ const HOST_CALLS: [HostCall; 27] = [
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
     HostCall::CheckTextAndRefuse,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::RecogniseNumber,
     HostCall::RecogniseNumberPair,
     HostCall::DescribeScanSettings,
@@ -1593,6 +1596,7 @@ fn put_host_answers(
         }
         fields.u32(test.recognised).u32(test.otherwise);
     }
+    fields.u32(answers.length_no_text_has);
     Ok(())
 }
 
@@ -1950,6 +1954,7 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             },
             number: numbers_recognised_of(fields)?,
             number_pair: numbers_recognised_of(fields)?,
+            length_no_text_has: fields.u32()?,
         },
     })
 }
