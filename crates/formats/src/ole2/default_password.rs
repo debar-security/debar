@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha1::{Digest as _, Sha1};
 
@@ -287,5 +287,5 @@ fn salted_password(salted: Salted, work: &WorkMeter) -> Result<[u8; DIGEST_BYTES
 }
 
 fn charge_blocks_hashed(blocks: u64, work: &WorkMeter) -> Result<(), InputError> {
-    work.charge_setup_within_the_budget(SetupWork::PasswordHashed { blocks })
+    work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::PasswordHashed { blocks }))
 }

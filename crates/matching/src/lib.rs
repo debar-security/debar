@@ -95,7 +95,7 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, CertificateWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
+    ByteWork, CertificateWork, CipherWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
     INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, ImportWork, LzfseWork, PageStep, PictureCounts,
     RarFilter, ResourceWork, RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
     UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnpackingStep, UnpackingSteps, WorkMeter, WorkSetAside,

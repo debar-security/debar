@@ -1,6 +1,8 @@
 use super::certificate_work::CertificateWork;
+use super::cipher_work::CipherWork;
 use super::import_work::ImportWork;
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
+use super::link_work::LinkWork;
 use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
 use super::resource_work::ResourceWork;
@@ -42,9 +44,6 @@ const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
 const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
-const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
-const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
-const INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
 const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
 const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
@@ -52,12 +51,6 @@ const INSTRUCTIONS_FOR_A_REPEATED_RUN: u64 = 60;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE: u64 = 6;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_LINE: u64 = 300;
-const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
-const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 14;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
-const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
 const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
 const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
@@ -124,16 +117,10 @@ pub enum SetupWork {
         streams: u64,
     },
     PictureFingerprint(PictureCounts),
-    CipherKeyed,
-    Ciphered {
-        bytes: u64,
-    },
+    Cipher(CipherWork),
     MessageStartRead {
         bytes: u64,
         lines: u64,
-    },
-    PasswordHashed {
-        blocks: u64,
     },
     PdfFilterStarted,
     PredictionsUndone {
@@ -161,17 +148,9 @@ pub enum SetupWork {
     SourceNormalised {
         bytes: usize,
     },
-    LinkRulesRead {
-        rules: u64,
-    },
+    Link(LinkWork),
     Certificate(CertificateWork),
     Resource(ResourceWork),
-    LinkChecked {
-        bytes_cleaned: u64,
-        expressions_tried: u64,
-        bytes_searched: u64,
-        bytes_digested: u64,
-    },
 }
 
 impl SetupWork {
@@ -249,14 +228,10 @@ impl SetupWork {
             Self::Certificate(certificate) => certificate.instructions(),
             Self::Resource(resource) => resource.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
-            Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
-            Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::Cipher(cipher) => cipher.instructions(),
             Self::MessageStartRead { bytes, lines } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE)
                 .saturating_add(lines.saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_LINE)),
-            Self::PasswordHashed { blocks } => {
-                blocks.saturating_mul(INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED)
-            }
             Self::PdfFilterStarted => INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED,
             Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
                 .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
@@ -270,21 +245,7 @@ impl SetupWork {
             }
             Self::ExecutableImports(imports) => imports.instructions(),
             Self::PageSteps { instructions } => instructions,
-            Self::LinkRulesRead { rules } => {
-                rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
-            }
-            Self::LinkChecked {
-                bytes_cleaned,
-                expressions_tried,
-                bytes_searched,
-                bytes_digested,
-            } => all_of(&[
-                (bytes_cleaned, INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED),
-                (expressions_tried, INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
-                (bytes_searched, INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
-                (bytes_digested, INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
-                (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
-            ]),
+            Self::Link(link) => link.instructions(),
         }
     }
 }

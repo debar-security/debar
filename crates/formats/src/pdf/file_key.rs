@@ -1,6 +1,6 @@
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
@@ -84,14 +84,14 @@ pub fn file_key_of_the_empty_password(
 }
 
 fn charged_for_a_cipher_key(work: &WorkMeter) -> Result<(), InputError> {
-    work.charge_setup_within_the_budget(SetupWork::CipherKeyed)
+    work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Keyed))
 }
 
 fn charged_for_bytes_ciphered(work: &WorkMeter, bytes: usize) -> Result<(), InputError> {
     let bytes = u64::try_from(bytes)
         .unwrap_or(u64::MAX)
         .max(HASH_BLOCK_BYTES);
-    work.charge_setup_within_the_budget(SetupWork::Ciphered { bytes })
+    work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Ciphered { bytes }))
 }
 
 fn rc4_era_key(

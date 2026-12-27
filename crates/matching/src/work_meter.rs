@@ -7,9 +7,11 @@ use crate::scan_stop::{ScanStop, StopReason};
 
 mod byte_work;
 mod certificate_work;
+mod cipher_work;
 mod decoding_work;
 mod import_work;
 mod instructions;
+mod link_work;
 mod lzfse_work;
 mod matching_work;
 mod page_work;
@@ -22,9 +24,11 @@ mod unpacking_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
 pub use certificate_work::CertificateWork;
+pub use cipher_work::CipherWork;
 pub use decoding_work::{Codec, Decoded, DecodingWork, FourStreamsJoined, RarFilter};
 pub use import_work::ImportWork;
 pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
+pub(crate) use link_work::LinkWork;
 pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;

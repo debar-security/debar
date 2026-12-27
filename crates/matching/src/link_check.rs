@@ -19,7 +19,7 @@ use crate::link_addresses::{
 };
 use crate::link_digests::CanonicalAddress;
 use crate::plug_in_matching::aligned_copy;
-use crate::work_meter::{SetupWork, WorkMeter};
+use crate::work_meter::{LinkWork, SetupWork, WorkMeter};
 
 const SECURE_SCHEME: &[u8] = b"https:";
 const SHORTEST_ADDRESSES_LOOKED_UP: usize = 3;
@@ -158,9 +158,9 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         let Some(listed) = image.url_rules()? else {
             return Ok(rules);
         };
-        meter.charge_setup_within_the_budget(SetupWork::LinkRulesRead {
+        meter.charge_setup_within_the_budget(SetupWork::Link(LinkWork::RulesRead {
             rules: u64::from(listed.count()),
-        })?;
+        }))?;
         for rule in listed.rules() {
             let rule = rule.map_err(malformed)?;
             if rule.never_matches {
@@ -212,12 +212,12 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         work.cleaned(link.goes_to.len());
         work.cleaned(link.shows.len());
         let found = self.judged(link, &mut work);
-        meter.charge_setup_within_the_budget(SetupWork::LinkChecked {
+        meter.charge_setup_within_the_budget(SetupWork::Link(LinkWork::Checked {
             bytes_cleaned: work.bytes_cleaned,
             expressions_tried: work.expressions_tried,
             bytes_searched: work.bytes_searched,
             bytes_digested: work.bytes_digested,
-        })?;
+        }))?;
         found
     }
 

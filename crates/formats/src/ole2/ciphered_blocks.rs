@@ -1,6 +1,6 @@
 use aes::Aes128;
 use aes::cipher::{Array, BlockCipherDecrypt as _, Key, KeyInit as _};
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 pub const BLOCK_BYTES: u64 = 16;
@@ -13,7 +13,7 @@ pub struct BlockCipher(Aes128);
 
 impl BlockCipher {
     pub fn keyed(key: [u8; KEY_BYTES], work: &WorkMeter) -> Result<Self, InputError> {
-        work.charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
+        work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Keyed))?;
         Ok(Self(Aes128::new(&Key::<Aes128>::from(key))))
     }
 
@@ -48,7 +48,9 @@ impl BlockCipher {
                 return Ok(());
             };
             read_ciphered(start, ciphered)?;
-            work.charge_setup_within_the_budget(SetupWork::Ciphered { bytes: wanted })?;
+            work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Ciphered {
+                bytes: wanted,
+            }))?;
             self.decipher(ciphered);
             let deciphered = ciphered.get(skipped..).unwrap_or_default();
             let taken = deciphered.len().min(left.len());
