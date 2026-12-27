@@ -126,7 +126,7 @@ ExecStart=/usr/local/bin/debar scan /srv/incoming
 MemoryMax=4G
 ```
 
-With `PrivateTmp=yes` the unit sees an empty `/tmp` and `/var/tmp` of its own: to scan the host's, take that line out, or the scan finds nothing there and exits 0. The same holds for `/home` and `ProtectHome=yes`.
+With `PrivateTmp=yes` the unit sees an empty `/tmp` and `/var/tmp` of its own: to scan the host's, take that line out, or the scan finds nothing there and exits 0. To scan `/home`, `/root` or `/run/user`, take out `ProtectHome=yes`, which hides them.
 
 The unit exits 1 on a detection, so the unit shows as failed, as it does for a file not wholly scanned (2) or not scanned (3).
 
