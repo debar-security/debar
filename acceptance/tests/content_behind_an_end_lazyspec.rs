@@ -53,7 +53,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "uuencoded_files",
 ];
 const ONLY_TEXT_BELONGS_BEHIND: &str = "uuencoded";
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 21] = [
     "autoit-ea06",
     "binhex",
     "cryptff",
