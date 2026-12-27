@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome};
@@ -10,6 +10,12 @@ use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::Decoding;
+use crate::ole2::deciphered_stream::{
+    DecipheredStream, GivenDeciphered, StreamsDeciphered, ends_the_references_walk, is_large,
+};
+use crate::ole2::default_password::{
+    KeysOfTheDefaultPassword, cipher_where_the_reference_reads_it,
+};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::Findings;
@@ -45,6 +51,7 @@ pub struct DocumentStreams<'o> {
     macros: Option<Box<OfficeMacros<'o>>>,
     pending: VecDeque<ModuleOutput<'o>>,
     encryption_reported: bool,
+    keys: KeysOfTheDefaultPassword,
 }
 
 enum Phase<'o> {
@@ -64,6 +71,13 @@ struct Pass<'o> {
     scan_budget: u64,
     items_never_compressed: Option<ItemsNeverCompressed>,
     raw_streams: Option<RawStreamsInflated>,
+    deciphered: Option<StreamsDeciphered>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TheWalk {
+    GoesOn,
+    EndsHere,
 }
 
 struct FolderPass<'o> {
@@ -94,6 +108,7 @@ impl<'o> DocumentStreams<'o> {
             macros: None,
             pending: VecDeque::new(),
             encryption_reported: false,
+            keys: KeysOfTheDefaultPassword::default(),
         }
     }
 }
@@ -133,6 +148,7 @@ impl<'o> DocumentStreams<'o> {
                     self.report_encryption(pass.findings, context);
                     let read = ReadByTheReference {
                         raw_streams: pass.raw_streams,
+                        deciphered: pass.deciphered,
                         ..ReadByTheReference::with(pass.findings, StreamsHandedOver::AsRead)
                     };
                     self.phase = self.streams_left_out(read, context)?;
@@ -247,7 +263,7 @@ impl<'o> DocumentStreams<'o> {
 
     fn streams_left_out(
         &mut self,
-        by_the_reference: ReadByTheReference,
+        mut by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
@@ -261,6 +277,7 @@ impl<'o> DocumentStreams<'o> {
                 .is_some_and(HangulHeader::says_encrypted),
             ..Findings::default()
         };
+        by_the_reference.keys = std::mem::take(&mut self.keys);
         let left = StreamsLeftOut::of(
             sectors,
             by_the_reference,
@@ -304,6 +321,16 @@ impl<'o> DocumentStreams<'o> {
             return Ok(Phase::Finished);
         };
         first.look(context, &mut self.pending)?;
+        let mut deciphered = None;
+        if first.counted > 0 && !first.findings.streams_go_to_a_folder() {
+            deciphered = cipher_where_the_reference_reads_it(
+                &self.document,
+                sectors.geometry(),
+                &mut self.keys,
+                &context.work(),
+            )?
+            .map(|cipher| StreamsDeciphered::with(cipher, sectors.memory()));
+        }
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
             let read = ReadByTheReference::with(first.findings, StreamsHandedOver::NotAtAll);
@@ -312,12 +339,13 @@ impl<'o> DocumentStreams<'o> {
         let findings = first.findings;
         drop(first);
         self.report_facts(findings, Findings::default(), context);
-        let Some(second) = Pass::new(sectors, findings, self.initial_scan_budget) else {
+        let Some(mut second) = Pass::new(sectors, findings, self.initial_scan_budget) else {
             return Ok(Phase::Finished);
         };
         if findings.streams_go_to_a_folder() {
             return second.into_folders(context, &mut self.pending);
         }
+        second.deciphered = deciphered;
         Ok(Phase::StreamsAsRead(second))
     }
 
@@ -385,6 +413,7 @@ impl<'o> Pass<'o> {
             scan_budget,
             items_never_compressed: None,
             raw_streams: None,
+            deciphered: None,
         })
     }
 
@@ -484,7 +513,9 @@ impl<'o> Pass<'o> {
             };
             match self.admission(&entry, context) {
                 Admission::Counted => {
-                    self.stream_as_read(&entry, context, pending)?;
+                    if self.stream_as_read(&entry, context, pending)? == TheWalk::EndsHere {
+                        return Ok(false);
+                    }
                     if !pending.is_empty() {
                         return Ok(true);
                     }
@@ -501,12 +532,22 @@ impl<'o> Pass<'o> {
         entry: &DirectoryEntry,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<(), ModuleError> {
+    ) -> Result<TheWalk, ModuleError> {
         let sectors = Rc::clone(&self.sectors);
         let Some(stream) = ChainedStream::to_hand_on(sectors, entry.chain, context.accounts())?
         else {
-            return Ok(());
+            return Ok(TheWalk::GoesOn);
         };
+        if let Some(deciphered) = &mut self.deciphered
+            && is_large(entry.chain, self.sectors.geometry())
+        {
+            if ends_the_references_walk(&stream, entry.chain) {
+                deciphered.the_walk_ended_at(entry.index);
+                return Ok(TheWalk::EndsHere);
+            }
+            self.deciphered_as_read(entry, stream, context, pending)?;
+            return Ok(TheWalk::GoesOn);
+        }
         let method = self
             .findings
             .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
@@ -541,10 +582,49 @@ impl<'o> Pass<'o> {
                     self.sectors.note_reading_refused();
                 }
             }
-            return Ok(());
+            return Ok(TheWalk::GoesOn);
         }
         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
-        Ok(())
+        Ok(TheWalk::GoesOn)
+    }
+
+    fn deciphered_as_read(
+        &mut self,
+        entry: &DirectoryEntry,
+        stream: ChainedStream<'o>,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<(), ModuleError> {
+        let Some(deciphered) = &mut self.deciphered else {
+            return Ok(());
+        };
+        let reads_what_is_left = context.beyond_the_reference().is_some();
+        let cipher = deciphered.cipher();
+        let name = entry.name.as_deref();
+        let stream = DecipheredStream::of(stream, cipher, context.accounts(), context.work())?;
+        let method = self.findings.compressed_to_the_reference(name, &stream)?;
+        let given = match method {
+            None => GivenDeciphered::AsItIs {
+                length: stream.length(),
+            },
+            Some(_) => GivenDeciphered::Inflated,
+        };
+        if !deciphered.noted(entry.chain, given) {
+            self.sectors.note_reading_refused();
+        }
+        let Some(method) = method else {
+            pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+            return Ok(());
+        };
+        let mut not_whole = |_: &mut ModuleContext| {
+            Ok(if reads_what_is_left {
+                NotWhole::NeverCompressed
+            } else {
+                NotWhole::Damaged
+            })
+        };
+        let compressed = Compressed::from_its_start(method, &mut not_whole);
+        inflated_stream(Box::new(stream), compressed, context, pending).map(drop)
     }
 
     fn is_never_compressed(

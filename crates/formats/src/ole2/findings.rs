@@ -99,7 +99,7 @@ impl Findings {
     pub fn compressed_to_the_reference(
         self,
         name: Option<&str>,
-        stream: &ChainedStream<'_>,
+        stream: &dyn ObjectBytes,
     ) -> Result<Option<CompressedAs>, InputError> {
         Ok(match self.hangul {
             Some(header) => header

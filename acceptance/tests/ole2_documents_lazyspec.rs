@@ -5,6 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
+mod default_password;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -6434,4 +6436,45 @@ fn a_module_or_macro_of_the_same_bytes_is_matched_once() {
         FOUND_IN_THE_FIRST,
         "{REQUIREMENT}: copies of a module something is found in"
     );
+}
+
+#[test]
+fn an_office_document_protected_with_the_default_password_is_scanned_decrypted() {
+    const REQUIREMENT: &str =
+        "An Office Document Protected With The Default Password Is Scanned Decrypted";
+    default_password::assert_a_document_is_scanned_decrypted(REQUIREMENT);
+}
+
+#[test]
+fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_reads_it() {
+    const REQUIREMENT: &str =
+        "A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It";
+    default_password::assert_the_reference_decrypts(REQUIREMENT);
+}
+
+#[test]
+fn every_package_the_directory_names_is_tried_with_the_default_password() {
+    const REQUIREMENT: &str =
+        "Every Package The Directory Names Is Tried With The Default Password";
+    default_password::assert_every_package_is_tried(REQUIREMENT);
+}
+
+#[test]
+fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decrypted() {
+    const REQUIREMENT: &str =
+        "Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted";
+    default_password::assert_nothing_is_lost_beside_the_package(REQUIREMENT);
+}
+
+#[test]
+fn macros_beside_or_inside_a_decrypted_package_are_read_as_in_any_document() {
+    const REQUIREMENT: &str =
+        "Macros Beside Or Inside A Decrypted Package Are Read As In Any Document";
+    default_password::assert_macros_are_read_as_in_any_document(REQUIREMENT);
+}
+
+#[test]
+fn a_protected_document_is_named_whether_or_not_it_is_decrypted() {
+    const REQUIREMENT: &str = "A Protected Document Is Named Whether Or Not It Is Decrypted";
+    default_password::assert_a_protected_document_is_named(REQUIREMENT);
 }

@@ -41,6 +41,7 @@ const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
 const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
 const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
 const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
@@ -121,6 +122,9 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    PasswordHashed {
+        blocks: u64,
     },
     PdfFilterStarted,
     PredictionsUndone {
@@ -233,6 +237,9 @@ impl SetupWork {
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::PasswordHashed { blocks } => {
+                blocks.saturating_mul(INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED)
+            }
             Self::PdfFilterStarted => INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED,
             Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
                 .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
