@@ -688,7 +688,10 @@ fn hand_back_content(run: &mut Run<'_>) -> Result<u32, RunStop> {
         HandedBack::KeptForALimit => FAILED,
         HandedBack::Scanned => answers.scanned,
         HandedBack::TooDeep => answers.too_deep,
-        HandedBack::PassedOver => answers.passed_over,
+        HandedBack::PassedOver { length } if length < u64::from(answers.passed_over_from) => {
+            answers.scanned
+        }
+        HandedBack::PassedOver { .. } => answers.passed_over,
     })
 }
 
