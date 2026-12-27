@@ -18,7 +18,11 @@ impl Word {
     };
 
     pub fn is(&self, text: &[u8]) -> bool {
-        self.length == text.len() && self.bytes.get(..self.length) == Some(text)
+        self.text() == Some(text)
+    }
+
+    pub fn text(&self) -> Option<&[u8]> {
+        self.bytes.get(..self.length)
     }
 
     pub fn starts_with(&self, byte: u8) -> bool {
@@ -41,7 +45,7 @@ impl Word {
     }
 
     fn as_a_count(&self) -> Option<u64> {
-        let digits = self.bytes.get(..self.length)?;
+        let digits = self.text()?;
         let unsigned = digits.strip_prefix(b"+").unwrap_or(digits);
         if unsigned.is_empty() {
             return None;

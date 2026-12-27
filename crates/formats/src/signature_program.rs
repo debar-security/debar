@@ -52,6 +52,7 @@ pub enum RunEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramRun {
     pub end: RunEnd,
+    pub named_before_its_fault: Option<Vec<u8>>,
     pub work: u64,
     pub most_state_held: u64,
     pub most_frames_visited_per_lookup: u32,
@@ -256,7 +257,8 @@ pub fn run_program_charged(
         rules,
         code,
         object,
-        object_length: object.length(),
+        input: ProgramInput::TheObject,
+        input_length: object.length(),
         executable,
         origin,
         settings,
@@ -275,11 +277,20 @@ pub fn run_program_charged(
         most_functions_visited_per_lookup: 0,
         bounds,
     };
+    let mut named_before_its_fault = None;
     let ended = match run.execute(facts) {
         Ok(()) => run.detection_name().map(|detection| RunEnd::Finished {
             detection,
             result: run.result,
         }),
+        Err(RunStop::Fault(fault)) => match run.detection_name() {
+            Ok(named) => {
+                named_before_its_fault = named;
+                Err(RunStop::Fault(fault))
+            }
+            Err(RunStop::Fault(_)) => Err(RunStop::Fault(fault)),
+            Err(stop) => Err(stop),
+        },
         Err(stop) => Err(stop),
     };
     let lookups_settled = run.settle_lookup_work();
@@ -297,6 +308,7 @@ pub fn run_program_charged(
     };
     Ok(ProgramRun {
         end,
+        named_before_its_fault,
         work: run.work_done(),
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run.memory.most_frames_visited_per_lookup(),
@@ -314,11 +326,33 @@ fn end_of(stop: RunStop) -> Result<RunEnd, RunFailure> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgramInput {
+    TheObject,
+    WhatItWrote,
+}
+
+impl ProgramInput {
+    fn read_at(
+        self,
+        object: &dyn ObjectBytes,
+        content: &dyn ProgramContent,
+        offset: u64,
+        into: &mut [u8],
+    ) -> Result<(), InputError> {
+        match self {
+            Self::TheObject => object.read_at(offset, into),
+            Self::WhatItWrote => content.read_at(offset, into),
+        }
+    }
+}
+
 struct Run<'r> {
     rules: &'r ProgramRules,
     code: &'r ProgramCode<'r>,
     object: &'r dyn ObjectBytes,
-    object_length: u64,
+    input: ProgramInput,
+    input_length: u64,
     executable: Option<&'r ExecutableFacts>,
     origin: ObjectOrigin,
     settings: &'r [SettingInForce],
@@ -757,13 +791,33 @@ impl<'r> Run<'r> {
     fn fill_fact_regions(&mut self, facts: TriggerFacts<'_>) {
         let sources = FactSources {
             trigger: facts,
-            object_length: self.object_length,
+            object_length: self.input_length,
             executable: self.executable,
             section: None,
         };
         for (region_index, region) in self.rules.facts.iter().enumerate() {
             if let Some(bytes) = self.memory.fact_bytes_mut(region_index) {
                 fill_fields(bytes, &region.fields, &sources);
+            }
+        }
+    }
+
+    fn read_input(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.input
+            .read_at(self.object, &*self.content, offset, into)
+    }
+
+    fn read_from(&mut self, input: ProgramInput, length: u64) {
+        self.input = input;
+        self.input_length = length;
+        for (region_index, region) in self.rules.facts.iter().enumerate() {
+            let Some(bytes) = self.memory.fact_bytes_mut(region_index) else {
+                continue;
+            };
+            for field in &region.fields {
+                if field.fact == Fact::ObjectLength {
+                    fill_field(bytes, field, |_| Some(length_a_program_sees(length)));
+                }
             }
         }
     }
@@ -951,21 +1005,29 @@ struct FactSources<'f> {
 
 fn fill_fields(bytes: &mut [u8], fields: &[FactField], sources: &FactSources<'_>) {
     for field in fields {
-        for index in 0..field.count {
-            let value = sources.value(field.fact, index).unwrap_or(field.absent);
-            let at = index
-                .checked_mul(field.width.bytes())
-                .and_then(|at| at.checked_add(field.offset));
-            let span = at.and_then(|at| {
-                let start = usize::try_from(at).ok()?;
-                let end = start.checked_add(usize::try_from(field.width.bytes()).ok()?)?;
-                bytes.get_mut(start..end)
-            });
-            if let Some(span) = span {
-                write_value(span, value);
-            }
+        fill_field(bytes, field, |index| sources.value(field.fact, index));
+    }
+}
+
+fn fill_field(bytes: &mut [u8], field: &FactField, value_at: impl Fn(u32) -> Option<u64>) {
+    for index in 0..field.count {
+        let value = value_at(index).unwrap_or(field.absent);
+        let at = index
+            .checked_mul(field.width.bytes())
+            .and_then(|at| at.checked_add(field.offset));
+        let span = at.and_then(|at| {
+            let start = usize::try_from(at).ok()?;
+            let end = start.checked_add(usize::try_from(field.width.bytes()).ok()?)?;
+            bytes.get_mut(start..end)
+        });
+        if let Some(span) = span {
+            write_value(span, value);
         }
     }
+}
+
+fn length_a_program_sees(length: u64) -> u64 {
+    length & u64::from(u32::MAX)
 }
 
 impl<'f> FactSources<'f> {
@@ -996,7 +1058,7 @@ impl<'f> FactSources<'f> {
                 .copied()
                 .flatten()
                 .map(u64::from),
-            Fact::ObjectLength => first.map(|()| self.object_length & u64::from(u32::MAX)),
+            Fact::ObjectLength => first.map(|()| length_a_program_sees(self.object_length)),
             Fact::ExecutableEntryPoint => executable().map(|facts| u64::from(facts.entry_point)),
             Fact::ExecutableSectionCount => {
                 executable().map(|facts| u64::from(facts.section_count))

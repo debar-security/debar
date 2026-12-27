@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
+use debar_formats::{
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_MOST_EXECUTABLE_IMPORTS, LARGEST_WRITE_PAST_A_LIMIT,
+};
 use debar_image::{SecondsSinceTheEpoch, SettingInForce};
 use debar_matching::{
     DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
@@ -27,7 +29,7 @@ pub const DEFAULT_MOST_ICON_GROUP_ENTRIES: u64 = 100;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_MOST_REGENERATED_READING_MEMORY: u64 = 40 * MEBIBYTE;
-pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
+pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 264 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_LARGEST_SOLID_BLOCKS: u64 = 2 * 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
@@ -164,7 +166,9 @@ pub enum UnsignedPrograms {
     Run,
 }
 
-pub const DEFAULT_LARGEST_PICTURE: u64 = 2 << 30;
+pub const DEFAULT_LARGEST_PICTURE: u64 = 576 << 20;
+
+pub const DEFAULT_MOST_HELD_FOR_RESULTS: u64 = 16 << 20;
 
 pub const DEFAULT_LARGEST_EMBEDDED_EXECUTABLE: u64 = 40 << 20;
 
@@ -206,6 +210,7 @@ pub struct Limits {
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
+    pub most_executable_imports: u64,
     pub extra_content: ExtraContentLimits,
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
@@ -216,6 +221,7 @@ pub struct Limits {
     pub most_held_for_a_script: Option<u64>,
     pub largest_embedded_executable: Option<u64>,
     pub largest_matching_state: Option<u64>,
+    pub most_held_for_results: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -261,6 +267,7 @@ impl Default for Limits {
             largest_vba_module: Some(LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            most_executable_imports: DEFAULT_MOST_EXECUTABLE_IMPORTS,
             extra_content: ExtraContentLimits::default(),
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
@@ -271,6 +278,7 @@ impl Default for Limits {
             most_held_for_a_script: Some(DEFAULT_LARGEST_PICTURE),
             largest_embedded_executable: Some(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
             largest_matching_state: Some(DEFAULT_MATCHING_STATE_BYTES),
+            most_held_for_results: Some(DEFAULT_MOST_HELD_FOR_RESULTS),
             matching: MatchingBounds::default(),
         }
     }
@@ -415,6 +423,7 @@ impl<'s> ScanSettings<'s> {
         let views_alive_at_once = u64::from(limits.deepest_level.level())
             .checked_div(2)?
             .checked_add(1)?;
+        let one_matched_alone = limits.largest_file?;
         let views = views_alive_at_once.checked_mul(limits.largest_file?)?;
         let written_past_limits = levels.checked_mul(LARGEST_WRITE_PAST_A_LIMIT)?;
         let program_buffers = limits
@@ -424,6 +433,7 @@ impl<'s> ScanSettings<'s> {
         limits
             .largest_scan?
             .checked_add(views)?
+            .checked_add(one_matched_alone)?
             .checked_add(auxiliary_content)?
             .checked_add(program_buffers)?
             .checked_add(written_past_limits)?

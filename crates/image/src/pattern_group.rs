@@ -1,9 +1,10 @@
 use std::ops::ControlFlow;
 
-use zerocopy::little_endian::{U16, U32};
+use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::logical_group::{LogicalSignatureId, MatchingPass};
+use crate::macro_subsignatures::MacroBodyId;
 use crate::model::{Category, ExecutableAnchor, PartMemory, Placement, ReportWindows, TypeFinding};
 use crate::names::NameId;
 use crate::object_kind::ObjectKind;
@@ -21,6 +22,8 @@ const LARGEST_FILTER_BITS: u32 = 30;
 const SMALLEST_BUCKET_BITS: u32 = 4;
 const SHORT_FILTER_BYTES: usize = 1 << 13;
 const TABLE_PART_COUNT: usize = 9;
+pub const STARTS_PER_BLOCK: u64 = 4096;
+const BYTES_FROM_ONE_RANGE_OF_ENDS_TO_THE_NEXT: u64 = 2;
 const PART_COUNT: usize = 2 * TABLE_PART_COUNT + 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,7 @@ struct GroupHeader {
     programs_at_one_position: U32,
     armed_programs: U32,
     armed_at_one_position: U32,
+    part_ends_in_reach: U64,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -290,6 +294,8 @@ const CATEGORY_POTENTIALLY_UNWANTED: u8 = 2;
 const OUTCOME_DETECTION: u8 = 1;
 const OUTCOME_TYPE_FOUND: u8 = 2;
 const OUTCOME_SUBSIGNATURE: u8 = 3;
+const OUTCOME_SEEN_BY_MACROS: u8 = 4;
+const OUTCOME_PART_BESIDE_MACROS: u8 = 5;
 const ANY_REQUIRED_KIND: u16 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,6 +312,31 @@ pub enum RecordedOutcome {
         logical: LogicalSignatureId,
         index: u16,
     },
+    SeenByMacros(MacroBodyId),
+    PartBesideMacros {
+        pattern: PatternSignatureId,
+        segment: u16,
+    },
+}
+
+impl RecordedOutcome {
+    #[must_use]
+    pub const fn is_reported(self) -> bool {
+        match self {
+            Self::Detection(_) | Self::TypeFound(_) => true,
+            Self::Subsignature { .. } | Self::SeenByMacros(_) | Self::PartBesideMacros { .. } => {
+                false
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn is_seen_by_macros_alone(self) -> bool {
+        match self {
+            Self::SeenByMacros(_) | Self::PartBesideMacros { .. } => true,
+            Self::Detection(_) | Self::TypeFound(_) | Self::Subsignature { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +449,13 @@ impl PendingTables {
     }
 }
 
+const fn latest_part_ends(memory: PartMemory) -> u32 {
+    match memory {
+        PartMemory::EarliestEnd => 0,
+        PartMemory::FirstAndLatestEnds { latest } => latest,
+    }
+}
+
 fn most_sharing_one_anchor<A: Ord>(anchors: impl Iterator<Item = A>) -> u32 {
     let mut anchors: Vec<A> = anchors.collect();
     anchors.sort_unstable();
@@ -461,6 +499,7 @@ struct PlacedPrograms {
     executable_placements: bool,
     version_information_placements: bool,
     armed_anchors: Vec<[u8; SHORT_ANCHOR_LENGTH]>,
+    part_ends_in_reach: u64,
 }
 
 pub fn build(
@@ -484,6 +523,7 @@ pub fn build(
         executable_placements,
         version_information_placements,
         armed_anchors,
+        part_ends_in_reach,
     } = placed;
     program_starts.push(U32::new(
         u32::try_from(programs.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
@@ -530,10 +570,7 @@ pub fn build(
                 0
             },
         ),
-        latest_part_ends: U32::new(match part_memory {
-            PartMemory::EarliestEnd => 0,
-            PartMemory::FirstAndLatestEnds { latest } => latest,
-        }),
+        latest_part_ends: U32::new(latest_part_ends(part_memory)),
         programs_at_one_position: U32::new(
             main.programs_at_one_position
                 .max(second.programs_at_one_position),
@@ -542,6 +579,7 @@ pub fn build(
             u32::try_from(armed_anchors.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
         ),
         armed_at_one_position: U32::new(most_sharing_one_anchor(armed_anchors.into_iter())),
+        part_ends_in_reach: U64::new(part_ends_in_reach),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -563,7 +601,7 @@ pub fn build(
         bytes: assemble(header, parts)?,
         signature_count: signatures
             .iter()
-            .filter(|signature| !matches!(signature.outcome, RecordedOutcome::Subsignature { .. }))
+            .filter(|signature| signature.outcome.is_reported())
             .count(),
         main_anchors,
     })
@@ -630,6 +668,11 @@ impl PlacedPrograms {
             first_program: U32::new(first_program),
             segment_count: U32::new(segment_count),
         });
+        if !matches!(signature.outcome, RecordedOutcome::TypeFound(_)) {
+            self.part_ends_in_reach = self
+                .part_ends_in_reach
+                .saturating_add(part_ends_in_reach(signature, &fields));
+        }
         let mut predecessor_found_on_its_own = false;
         for (segment_index, segment) in signature.segments.iter().enumerate() {
             let successor = signature.segments.get(segment_index.saturating_add(1));
@@ -733,6 +776,46 @@ impl PlacedPrograms {
     }
 }
 
+fn part_ends_in_reach(signature: &PendingPatternSignature, placement: &PlacementFields) -> u64 {
+    signature
+        .segments
+        .iter()
+        .zip(signature.segments.iter().skip(1))
+        .enumerate()
+        .filter(|(_, (_, successor))| successor.gap_most.is_some())
+        .map(|(index, (segment, successor))| {
+            let starts_weighed_together = if index == 0 {
+                placement.starts_weighed_together()
+            } else if matches!(segment.anchor, Anchor::Everywhere) {
+                STARTS_PER_BLOCK
+            } else {
+                1
+            };
+            let reach_of_ends_not_replaced = u64::from(successor.gap_before)
+                .saturating_add(farthest_start_before_the_anchor(successor));
+            let reach_of_ends_just_found = farthest_start_before_the_anchor(segment);
+            [
+                reach_of_ends_not_replaced.max(reach_of_ends_just_found),
+                starts_weighed_together,
+                u64::from(segment.longest),
+            ]
+            .into_iter()
+            .fold(0, u64::saturating_add)
+            .div_ceil(BYTES_FROM_ONE_RANGE_OF_ENDS_TO_THE_NEXT)
+            .saturating_add(1)
+        })
+        .fold(0, u64::saturating_add)
+}
+
+fn farthest_start_before_the_anchor(segment: &Segment) -> u64 {
+    match segment.anchor {
+        Anchor::Long { displacement, .. } | Anchor::Short { displacement, .. } => {
+            u64::from(displacement.farthest)
+        }
+        Anchor::Everywhere => 0,
+    }
+}
+
 pub(crate) fn placed_by_offset(placement: Placement, segment_index: u32) -> bool {
     segment_index == 0 && placement_fields(placement).code != PLACEMENT_ANYWHERE
 }
@@ -759,6 +842,19 @@ pub(crate) struct PlacementFields {
     pub shift: u32,
     pub section: u32,
     pub in_executable: bool,
+}
+
+impl PlacementFields {
+    fn starts_weighed_together(&self) -> u64 {
+        match self.code {
+            PLACEMENT_WHOLE_SECTION | PLACEMENT_WHOLE_SECTION_BUT_ITS_START_IN_LARGE_OBJECTS => {
+                STARTS_PER_BLOCK
+            }
+            _ => u64::from(self.shift)
+                .saturating_add(1)
+                .min(STARTS_PER_BLOCK),
+        }
+    }
 }
 
 pub(crate) fn placement_fields(placement: Placement) -> PlacementFields {
@@ -861,6 +957,27 @@ fn outcome_fields(outcome: RecordedOutcome) -> (u8, u32, u16, u16) {
         RecordedOutcome::Subsignature { logical, index } => {
             (OUTCOME_SUBSIGNATURE, logical.0, ANY_REQUIRED_KIND, index)
         }
+        RecordedOutcome::SeenByMacros(body) => {
+            (OUTCOME_SEEN_BY_MACROS, body.0, ANY_REQUIRED_KIND, 0)
+        }
+        RecordedOutcome::PartBesideMacros { pattern, segment } => (
+            OUTCOME_PART_BESIDE_MACROS,
+            pattern.0,
+            ANY_REQUIRED_KIND,
+            segment,
+        ),
+    }
+}
+
+#[cold]
+fn outcome_beside_macros(code: u8, value: u32, segment: u16) -> Option<RecordedOutcome> {
+    match code {
+        OUTCOME_PART_BESIDE_MACROS => Some(RecordedOutcome::PartBesideMacros {
+            pattern: PatternSignatureId(value),
+            segment,
+        }),
+        OUTCOME_SEEN_BY_MACROS => Some(RecordedOutcome::SeenByMacros(MacroBodyId(value))),
+        _ => None,
     }
 }
 
@@ -885,7 +1002,7 @@ fn outcome_of(
             };
             Some(RecordedOutcome::TypeFound(TypeFinding { found, required }))
         }
-        _ => None,
+        _ => outcome_beside_macros(code, value, subsignature),
     }
 }
 
@@ -1292,6 +1409,7 @@ pub struct PatternGroup<'m> {
     programs_at_one_position: u32,
     armed_programs: u32,
     armed_at_one_position: u32,
+    part_ends_in_reach: u64,
     executable_placements: bool,
     version_information_placements: bool,
     part_memory: PartMemory,
@@ -1334,6 +1452,7 @@ impl<'m> PatternGroup<'m> {
             programs_at_one_position: header.programs_at_one_position.get(),
             armed_programs: header.armed_programs.get(),
             armed_at_one_position: header.armed_at_one_position.get(),
+            part_ends_in_reach: header.part_ends_in_reach.get(),
             executable_placements: header.executable_placement_kinds.get()
                 & PLACEMENTS_IN_AN_EXECUTABLE
                 != 0,
@@ -1490,6 +1609,11 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn armed_at_one_position(&self) -> u32 {
         self.armed_at_one_position
+    }
+
+    #[must_use]
+    pub fn part_ends_in_reach(&self) -> u64 {
+        self.part_ends_in_reach
     }
 
     #[must_use]

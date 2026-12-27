@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_survey;
 mod expression_text;
 mod expression_tree;
 mod fuse_filter;
@@ -20,8 +21,10 @@ mod layout;
 mod listed_enum;
 mod logical_expression;
 mod logical_group;
+mod macro_subsignatures;
 mod matching_counts;
 mod model;
+mod most_at_one_start;
 mod names;
 mod object_kind;
 mod object_kinds;
@@ -40,6 +43,7 @@ mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod what_may_follow;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
@@ -61,9 +65,10 @@ pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
     automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
+    compile_text_read_backwards,
 };
 pub use expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
+    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
 pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
@@ -79,17 +84,21 @@ pub use logical_group::{
     ConditionsRecord, LogicalGroup, LogicalGroupMalformed, LogicalSignatureId,
     LogicalSignatureRecord, MatchingPass, SubsignatureRecord,
 };
+pub use macro_subsignatures::{
+    Chain, ChainId, MacroBodyId, MacroObserver, MacroSubsignatures, MacrosMalformed, MeetingRun,
+    PartDistance, RunEnd, SeenFor,
+};
 pub use matching_counts::MatchingCounts;
 pub use model::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
+    ByteBeside, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, ContextTest, CountComparison, CountTest, DatabaseRecord, Digest,
     DigestAlgorithm, ExecutableAnchor, Expression, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames,
     InclusiveRange, Indicator, KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
-    SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
-    ValueComparison, WithItsOptionsSwitchedOff,
+    MACRO_GROUPS, MacroGroup, MacroSubsignature, MaskedByte, PartMemory, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, Provenance, RegularExpressionSubsignature,
+    ReportWindows, Side, SignatureGroup, SignatureName, SignatureProgramId, SizeCondition,
+    Subsignature, TypeFinding, UnwantedCategory, ValueComparison, WithItsOptionsSwitchedOff,
 };
 pub use names::NameId;
 pub use object_kind::ObjectKind;
@@ -100,8 +109,9 @@ pub use object_kinds::{
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
+    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, STARTS_PER_BLOCK,
+    ShortAnchorBucket, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
+    ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,
@@ -121,10 +131,10 @@ pub use required_text::{
 pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
-    Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison,
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DivisionOverflow, Fact, FactField, FactRegion,
-    FunctionView, GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules, HostAnswers,
-    HostCall, IndexedProgram, Instruction as ProgramInstruction, InstructionKind,
+    Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison, ContentKinds,
+    ContentScannedAs, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DivisionOverflow, Fact, FactField,
+    FactRegion, FunctionView, GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules,
+    HostAnswers, HostCall, IndexedProgram, Instruction as ProgramInstruction, InstructionKind,
     InstructionRecord, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, NumbersRecognised,
     Operand, OriginAnswers, PointerNumbering, PrefixClass, ProgramBody, ProgramCode,
     ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord,
@@ -138,8 +148,8 @@ pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalf
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
-    RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
-    UrlVerdict,
+    RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
+    UrlRulesNotBuilt, UrlVerdict,
 };
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,

@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::scan_speed::{as_float, best_recorded};
-use crate::{Failure, Outcome, instruction_counter, run, target_directory, workspace_root};
+use crate::{Failure, Outcome, instruction_counter, release_example, run, target_directory};
 
 pub const BEST_PROGRAM_COST_RECORD: &str = "acceptance/best-program-cost.json";
 pub const PROGRAM_WORK_KINDS: [&str; 6] = [
@@ -42,7 +41,7 @@ pub fn best_program_cost(kind: &str) -> Outcome<u64> {
 }
 
 pub fn measured_program_cost() -> Outcome<Vec<ProgramCost>> {
-    let program_cost = program_cost_example()?;
+    let program_cost = release_example("program_cost")?;
     PROGRAM_WORK_KINDS
         .iter()
         .map(|kind| {
@@ -65,31 +64,6 @@ pub fn measured_program_cost() -> Outcome<Vec<ProgramCost>> {
             })
         })
         .collect()
-}
-
-fn program_cost_example() -> Outcome<PathBuf> {
-    static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            run(crate::cargo()
-                .args([
-                    "build",
-                    "--release",
-                    "--locked",
-                    "-p",
-                    "debar-formats",
-                    "--example",
-                    "program_cost",
-                ])
-                .current_dir(workspace_root()))
-            .map_err(|failure| failure.0)?;
-            Ok(target_directory()
-                .join("release")
-                .join("examples")
-                .join("program_cost"))
-        })
-        .clone()
-        .map_err(Failure)
 }
 
 struct CountedRun {

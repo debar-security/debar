@@ -22,6 +22,7 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 ## A Bzip2 File's Content Is Scanned As One Object
 
 - The content of its first stream is one object one level below the file, typed from its bytes.
+- A block marked as randomised, as early versions of bzip2 could write, is decoded as any other.
 
 ## A Damaged Bzip2 File Is Scanned As The Whole 8,192-Byte Pieces Decoded Before The Damage
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use acceptance::{
@@ -148,6 +149,7 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
             "Test.Nocase;Target:0;0;4e4f43415345::i\n\
              Test.Wide;Target:0;0;57494445::w\n\
              Test.WideGap;Target:0;0;4741{2}5021::w\n\
+             Test.WideWord;Target:0;0;(W)45444745(W)::w\n\
              Test.Both;Target:0;0;424f5448::wa\n\
              Test.Word;Target:0;0;574f5244::f\n",
         )],
@@ -175,6 +177,30 @@ fn a_subsignatures_modifiers_match_as_the_signature_format_defines_them() {
         Vec::<String>::new(),
         "{REQUIREMENT}"
     );
+    for (piece, found) in [
+        (&b"EDGE"[..], true),
+        (b"-EDGE", true),
+        (b"xEDGE", false),
+        (b"EDGEx", false),
+        (b"EDGE-", true),
+    ] {
+        assert_eq!(
+            scan(&[&wide(piece)]),
+            Vec::from_iter(found.then_some("Test.WideWord.UNOFFICIAL")),
+            "{REQUIREMENT}: {}",
+            piece.escape_ascii()
+        );
+    }
+    let at_the_end = |last: &[u8]| {
+        let contents = [&b".........."[..], &wide(b"EDGE"), last].concat();
+        scanned(&directory, &compiled.image, &[], &contents)
+    };
+    assert_eq!(
+        at_the_end(b"-"),
+        ["Test.WideWord.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(at_the_end(b"x"), Vec::<String>::new(), "{REQUIREMENT}");
     assert_eq!(scan(&[b"BOTH"]), ["Test.Both.UNOFFICIAL"], "{REQUIREMENT}");
     assert_eq!(
         scan(&[&wide(b"BOTH")]),
@@ -419,4 +445,270 @@ fn a_logical_signature_whose_regular_expression_holds_a_backreference_or_lookaro
     exhausting.extend_from_slice(b"c ab");
     assert!(found(b"MARK aaab", "Test.Exhausting"), "{REQUIREMENT}");
     assert!(!found(&exhausting, "Test.Exhausting"), "{REQUIREMENT}");
+}
+
+const MACRO_SUBSIGNATURES: &str = "\
+Test.Followed;Target:0;1;414243;${3-6}1$
+Test.FollowedTwice;Target:0;1>1;414243;${3-6}1$
+Test.TwoLeft;Target:0;0=2&(1=0|1>0);414243;${3-6}1$
+Test.WrittenFirst;Target:0;0&1;${3-6}1$;5a5a5a5a
+Test.FollowedInAnotherGroup;Target:0;0&1;515253;${3-6}2$
+Test.InThreeParts;Target:0;0&1;616263{0-3}646566*676869;${9-12}1$
+Test.FollowedByALaterPart;Target:0;0&1;71727374;${4-7}3$
+Test.FollowedByASharedBody;Target:0;0&1;6b6c6d6e;${4-7}4$
+";
+
+const GROUP_BODIES: &str = "\
+Test.Group:0:$1$:5859
+Test.AnotherGroup:0:$2$:5657
+Test.AnotherTarget:3:$1$:5657
+Test.SharedBody:0:$2$:5859
+Test.InTwoParts:0:$3$:4a4b4c*4d4e4f
+Test.AsFarAsItsSecondPart:0:*:757677*7a7a7a*787878
+Test.GivenToAGroup:0:$4$:262626
+Test.GivenUnderAName:0:*:262626
+";
+
+fn found_once_each(directory: &Path, image: &Path, pieces: &[&[u8]]) -> BTreeSet<String> {
+    scanned(directory, image, &[], &file_with(pieces))
+        .into_iter()
+        .collect()
+}
+
+fn a_body_of_parts_in_reach_is_counted_as_the_format_counts_it(requirement: &str) {
+    let (directory, compiled) = loose_databases(
+        "logical-macros-of-parts-in-reach",
+        &[
+            (
+                "local.ldb",
+                "Test.BeforeAMacro;Target:0;0&(1=0|1>0);41616161{60-64}42626262;${0-9}1$\n\
+                 Test.WithoutAMacro;Target:0;0;41616161{60-64}42626262\n",
+            ),
+            ("local.ndb", GROUP_BODIES),
+        ],
+    );
+    for (too_close, names) in [
+        (
+            7,
+            &[
+                "Test.BeforeAMacro.UNOFFICIAL",
+                "Test.WithoutAMacro.UNOFFICIAL",
+            ][..],
+        ),
+        (9, &["Test.WithoutAMacro.UNOFFICIAL"]),
+    ] {
+        let mut between = b"\x01Aaaa".repeat(too_close);
+        between.resize(61, b'-');
+        let object = [
+            b"\x03\x00Aaaa".as_slice(),
+            &[b'.'; 60],
+            b"Aaaa",
+            &between,
+            b"Bbbb.",
+        ]
+        .concat();
+        assert_eq!(
+            scanned(&directory, &compiled.image, &[], &object)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{requirement}: {too_close} occurrences too close"
+        );
+    }
+}
+
+#[test]
+fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_body_of_its_group_follows()
+ {
+    const REQUIREMENT: &str = "A Macro Subsignature Counts The Matches Of The Subsignature Before It That A Body Of Its Group Follows";
+    const FOLLOWED: &str = "Test.Followed.UNOFFICIAL";
+    const FOLLOWED_TWICE: &str = "Test.FollowedTwice.UNOFFICIAL";
+    const TWO_LEFT: &str = "Test.TwoLeft.UNOFFICIAL";
+    const IN_ANOTHER_GROUP: &str = "Test.FollowedInAnotherGroup.UNOFFICIAL";
+    const IN_THREE_PARTS: &str = "Test.InThreeParts.UNOFFICIAL";
+    const BY_A_LATER_PART: &str = "Test.FollowedByALaterPart.UNOFFICIAL";
+    const BY_A_SHARED_BODY: &str = "Test.FollowedByASharedBody.UNOFFICIAL";
+    const GIVEN_UNDER_A_NAME: &str = "Test.GivenUnderAName.UNOFFICIAL";
+    let (directory, compiled) = loose_databases(
+        "logical-macros",
+        &[
+            ("local.ldb", MACRO_SUBSIGNATURES),
+            ("local.ndb", GROUP_BODIES),
+        ],
+    );
+    for (pieces, names) in [
+        (&[&b"ABCXY"[..]][..], &[][..]),
+        (&[b"XY"], &[]),
+        (&[b"ABCXY", b"ABCXY"], &[FOLLOWED]),
+        (&[b"ABC...XY", b"ABC...XY"], &[FOLLOWED]),
+        (&[b"ABC....XY", b"ABC....XY"], &[]),
+        (&[b"ABCXY", b"ABC"], &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT]),
+        (&[b"ABCVW", b"ABCVW"], &[]),
+        (&[b"XY.ABC", b"ABC"], &[]),
+        (
+            &[b"ABCXY", b"ABCXY", b"ABCXY"],
+            &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT],
+        ),
+        (&[b"ZZZZZXY", b"ZZZZZXY"], &[]),
+        (&[b"QRSXY", b"QRSXY"], &[IN_ANOTHER_GROUP]),
+        (&[b"abcdefghiXY", b"abcdefghiXY"], &[IN_THREE_PARTS]),
+        (
+            &[b"abcdefghi", b"abcdefghiXY", b"abcdefghiXY"],
+            &[IN_THREE_PARTS],
+        ),
+        (&[b"abcdefghi", b"abcdefghiXY"], &[]),
+        (&[b"abc", b"defghiXY", b"abcdefghi", b"abcdefghi"], &[]),
+        (&[b"qrstJKL", b"qrstJKL"], &[BY_A_LATER_PART]),
+        (&[b"JKL", b"qrstMNO", b"qrstMNO"], &[]),
+        (&[b"uvw", b"qrstMNO", b"qrstMNO"], &[BY_A_LATER_PART]),
+        (&[b"qrstMNO", b"qrstMNO", b"uvw"], &[]),
+        (
+            &[b"klmn&&&", b"klmn&&&"],
+            &[BY_A_SHARED_BODY, GIVEN_UNDER_A_NAME],
+        ),
+    ] {
+        assert_eq!(
+            found_once_each(&directory, &compiled.image, pieces),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{REQUIREMENT}: {}",
+            file_with(pieces).escape_ascii()
+        );
+    }
+    let (directory, compiled) = loose_databases(
+        "logical-macros-beside-a-type-mark",
+        &[
+            ("local.ldb", MACRO_SUBSIGNATURES),
+            ("local.ndb", "Test.InTwoParts:0:$3$:4a4b4c*4d4e4f\n"),
+            (
+                "local.ftm",
+                "1:*:757677*7a7a7a:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n",
+            ),
+        ],
+    );
+    for (pieces, names) in [
+        (
+            &[&b"uvw"[..], b"qrstMNO", b"qrstMNO"][..],
+            &[BY_A_LATER_PART][..],
+        ),
+        (&[b"qrstMNO", b"qrstMNO"], &[]),
+    ] {
+        assert_eq!(
+            found_once_each(&directory, &compiled.image, pieces),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            "{REQUIREMENT}: beside a type mark, {}",
+            file_with(pieces).escape_ascii()
+        );
+    }
+    a_body_of_parts_in_reach_is_counted_as_the_format_counts_it(REQUIREMENT);
+}
+
+const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
+    (r"q\Qa.\E+z", "", b"qa..z", b"qa.a.z"),
+    (r"q\Qa\E\Q\E{2}z", "", b"qaaz", b"qaz"),
+    (r"q a (?# seen ) + z", "x", b"qaaz", b"qz"),
+    (r"qa{,2}z", "", b"qaaz", b"qaaaz"),
+    (r"qa{ 1, 2 }z", "", b"qaz", b"qz"),
+    (r"qa{,}z", "", b"qa{,}z", b"qaz"),
+    (r"q[\Qa-c\E]z", "", b"q-z", b"qbz"),
+    (r"q[[:^lower:]]z", "i", b"q1z", b"qAz"),
+    (r"q[\w-]z", "", b"q-z", b"q z"),
+    (r"q(?[ [a-f] - [c] + \d ])z", "", b"q7z", b"qcz"),
+    (r"q(a|b\1)+z", "", b"qabaz", b"qabbz"),
+    (r"q(?|(a)|(b))\1z", "", b"qbbz", b"qabz"),
+    (r"q(?xx:[a c])z", "", b"qcz", b"q z"),
+    (r"q\n^", "m", b"q\nz", b"q\n"),
+    (r"q(?<=(a|xb)q)z", "", b"xbqz", b"bbqz"),
+    (r"[[:<:]]qz[[:>:]]", "", b"-qz-", b"aqz"),
+    (r"(?<=(a|ba)b)c\1z", "", b"babcbaz", b"babcaz"),
+    (r"q(a|ab)(?<=\1)z", "", b"qabz", b"qbz"),
+    (r"q(?|(a)|(b)(c))(d)\3z", "", b"qaddz", b"qadaz"),
+    (r"q\x{ 7a }", "", b"qz", b"qx"),
+];
+
+#[test]
+fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str = "A Regular Expression Is Read As The Signature Format Reads It";
+    let signatures = FORMS_OF_REGULAR_EXPRESSIONS
+        .iter()
+        .enumerate()
+        .map(|(number, (expression, flags, _, _))| {
+            format!("Test.Form{number};Target:0;0&1;4d41524b;0/{expression}/{flags}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (directory, compiled) = loose_databases("expression-forms", &[("local.ldb", &signatures)]);
+    let found = |number: usize, text: &[u8]| {
+        scanned(
+            &directory,
+            &compiled.image,
+            &[],
+            &[b"MARK ".as_slice(), text].concat(),
+        )
+        .contains(&format!("Test.Form{number}.UNOFFICIAL"))
+    };
+
+    for (number, (expression, flags, matching, other)) in
+        FORMS_OF_REGULAR_EXPRESSIONS.iter().enumerate()
+    {
+        assert!(
+            found(number, matching),
+            "{REQUIREMENT}: /{expression}/{flags} misses {:?}",
+            matching.escape_ascii().to_string()
+        );
+        assert!(
+            !found(number, other),
+            "{REQUIREMENT}: /{expression}/{flags} matches {:?}",
+            other.escape_ascii().to_string()
+        );
+    }
+}
+
+#[test]
+fn a_call_of_a_group_is_not_read_as_a_backreference() {
+    const REQUIREMENT: &str = "A Call Of A Group Is Not Read As A Backreference";
+    let directory = scratch_directory("calls-of-groups").unwrap();
+    for (case, call) in [r"\g<1>", r"\g'1'", r"\g<-1>", r"\g<n>"].iter().enumerate() {
+        let databases = directory.join(format!("databases-{case}"));
+        std::fs::create_dir(&databases).unwrap();
+        let signature = format!("Test.Call;Target:0;0&1;4d41524b;0/(?<n>a|b){call}/\n");
+        write_file(&databases.join("local.ldb"), signature.as_bytes()).unwrap();
+
+        let refused = compile(&databases, &directory, "calls").err().unwrap().0;
+
+        assert!(
+            refused.contains("local.ldb (logical signatures, 1 line)"),
+            "{REQUIREMENT}: {call}: {refused}"
+        );
+    }
+}
+
+const EXPRESSIONS_PASSED_OVER: &str = "\
+Test.Possessive;Target:0;0&1;4d41524b;0/(.*?)++(e)/
+Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
+Test.Class.Behind;Target:0;0&1;4d41524b;0/(?<=(?[ [a-d] - [c] ]))x/
+Test.Refers.To.Itself;Target:0;0&1;4d41524b;0/(]|\\1*)}/
+Test.Takes.The.Same.Byte;Target:0;0&1;4d41524b;0/\\v?\\Sa/
+";
+
+#[test]
+fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_over() {
+    const REQUIREMENT: &str =
+        "A Regular Expression Is Matched Where The Reference Scanner Passes A Match Over";
+    let (directory, compiled) = loose_databases(
+        "expressions-passed-over",
+        &[("local.ldb", EXPRESSIONS_PASSED_OVER)],
+    );
+    for (contents, name) in [
+        (b"x MARK e".as_slice(), "Test.Possessive"),
+        (b"MARK d", "Test.Never.Taken"),
+        (b"MARK dx", "Test.Class.Behind"),
+        (b"MARK }", "Test.Refers.To.Itself"),
+        (b"MARK \x85a", "Test.Takes.The.Same.Byte"),
+    ] {
+        assert!(
+            scanned(&directory, &compiled.image, &[], contents)
+                .contains(&format!("{name}.UNOFFICIAL")),
+            "{REQUIREMENT}: {name}"
+        );
+    }
 }

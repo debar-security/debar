@@ -6,8 +6,31 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/binhex.rs"]
+#[allow(dead_code)]
+mod binhex;
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
+#[path = "modules/containers_in_little_room.rs"]
+mod containers_in_little_room;
+#[path = "../../../acceptance/src/hfs_plus_volume.rs"]
+#[allow(dead_code)]
+mod hfs_plus_volume;
+#[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+#[path = "../../../acceptance/src/lzfse_stream.rs"]
+#[allow(dead_code)]
+mod lzfse_stream;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/nullsoft_installers.rs"]
+#[allow(dead_code)]
+mod nullsoft_installers;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/src/quantum_compression.rs"]
 #[allow(dead_code)]
 mod quantum_compression;
@@ -16,6 +39,24 @@ mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "../../../acceptance/tests/builders/udf_image.rs"]
+#[allow(dead_code)]
+mod udf_image;
+#[path = "../../../acceptance/src/windows_executable.rs"]
+#[allow(dead_code)]
+mod windows_executable;
+#[path = "../../../acceptance/src/xar_archive.rs"]
+#[allow(dead_code)]
+mod xar_archive;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
+#[path = "../../../acceptance/src/xz_files.rs"]
+#[allow(dead_code)]
+mod xz_files;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -24,11 +65,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use debar::for_the_crates_own_tests::{ComparisonReportError, write_comparison_report};
-use debar::{EffectiveSettings, GivenSettings};
+use debar::confinement::ConfinementInForce;
+use debar::for_the_crates_own_tests::{
+    ComparisonReportError, file_result, write_comparison_report,
+};
+use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_formats::{
-    AccountsForItself, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError, ModuleOutput,
-    Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage, executable_icons,
+    AccountsForItself, BoundedMemory, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError,
+    ModuleOutput, Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage,
+    executable_icons,
 };
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
@@ -37,12 +82,12 @@ use debar_image::{
     FoundBy, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
     Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
     ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
-    LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
-    ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
-    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
+    LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
+    MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup,
+    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
+    TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -56,11 +101,12 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit, NotScannedRecords,
-    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError, Unobserved, UnprovedExtraContent,
-    Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId,
+    Limit, NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError,
+    Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -258,7 +304,7 @@ fn complete(report: ScanReport) -> Vec<String> {
     let mut names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -303,7 +349,7 @@ fn views_matched(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Views
     let mut detections: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     detections.sort();
     detections.dedup();
@@ -452,6 +498,11 @@ fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
             "{REQUIREMENT}: {value}"
         );
     }
+    assert_eq!(
+        DEFAULT_LARGEST_PICTURE,
+        576 * 1024 * 1024,
+        "{REQUIREMENT}: the default"
+    );
 }
 
 #[test]
@@ -1035,7 +1086,7 @@ fn seen_with_a_spill_space(
     let mut detections: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     detections.sort();
     detections.dedup();
@@ -2385,7 +2436,7 @@ fn hashes_at_most_its_bound_whatever_the_scan_time(
             let found: Vec<String> = report
                 .reported
                 .into_iter()
-                .map(|found| found.name)
+                .map(|found| found.name.to_string())
                 .collect();
             let hashed: usize = (1..=OVERLAPPING.sections)
                 .filter(|index| found.contains(&section_name(*index)))
@@ -2488,7 +2539,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
         let found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         (found, limits, report.work_spent)
     };
@@ -2914,7 +2965,7 @@ fn found_and_limits(
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -2934,6 +2985,67 @@ fn every_partition_of_a_run_of_a() -> ExpressionTree {
         },
         byte(b'b'),
     ])
+}
+
+fn a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(requirement: &str) {
+    let one_or_more = |repeats| repeated(1, byte(repeats));
+    let image = backtracking_image(ExpressionTree::Concat(vec![
+        one_or_more(b'a'),
+        one_or_more(b' '),
+        byte(b'='),
+        one_or_more(b' '),
+        byte(b'"'),
+    ]));
+    let (letters, spaces) = (vec![b'a'; 145_000], vec![b' '; 145_000]);
+    assert_cut_by(
+        &backtracked(
+            &image,
+            &marked(&[&letters, &spaces, b"=", &spaces, b";\""]),
+            &[],
+        ),
+        Limit::RegularExpressionSteps,
+        requirement,
+        "145,000 letters and twice as many spaces, looked through again from every letter",
+    );
+}
+
+fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
+    let spaces_then_a_doubled_letter = ExpressionTree::Concat(vec![
+        byte(b':'),
+        repeated(0, byte(b' ')),
+        captured(byte(b'a')),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    let image = backtracking_image(spaces_then_a_doubled_letter);
+    let spaces = vec![b' '; 200_000];
+    assert_detected_and_complete(
+        &backtracked(
+            &image,
+            &marked(&[b":", &spaces, b"b :", &spaces, b"aa"]),
+            &[],
+        ),
+        requirement,
+        "a match behind a long run",
+    );
+}
+
+fn a_search_without_the_byte_every_match_needs_names_no_bound(image: &[u8], requirement: &str) {
+    let without_the_needed_byte = marked(&[&[b'a'; 18], b"c aa"]);
+    for tightened in [
+        Vec::new(),
+        vec![("limits.regular-expression-choices", "4".to_owned())],
+        vec![("limits.regular-expression-stack", "4".to_owned())],
+    ] {
+        let nothing_to_find = backtracked(image, &without_the_needed_byte, &tightened);
+        assert!(
+            !nothing_to_find.found && nothing_to_find.limits.is_empty() && nothing_to_find.complete,
+            "{requirement}: {tightened:?}: without the byte every match needs, no limit is named: {:?}",
+            nothing_to_find.limits
+        );
+    }
 }
 
 #[test]
@@ -2979,6 +3091,9 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     trials_that_take_no_step_stop_at_the_instructions_the_steps_allow(REQUIREMENT);
     the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
+    a_run_that_what_follows_cannot_begin_with_takes_no_steps(REQUIREMENT);
+    a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(REQUIREMENT);
+    a_search_without_the_byte_every_match_needs_names_no_bound(&image, REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
     let (found, limits, completion) =
@@ -3281,7 +3396,7 @@ fn scanned_whole(
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -3588,7 +3703,7 @@ fn a_bound_reached_before_the_scan_time_is_named_with_it(requirement: &str) {
     let after_the_mark = backreference_across_pages_contents();
     let path = file_holding(
         "regular-expression-steps-and-scan-time",
-        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..]]),
+        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..], b" b"]),
     );
     let paged = whole_object_bytes(Some("0B"));
     let whole = scanned_whole(&image, &path, &paged);
@@ -3914,6 +4029,7 @@ fn second_pass_route(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,
@@ -3963,7 +4079,7 @@ fn detected(report: &ScanReport) -> Vec<String> {
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -5186,9 +5302,44 @@ fn icon_entries_scanned(
     let found = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     (found, limits)
+}
+
+fn icons_past_the_room_to_remember_them_are_not_compared(requirement: &str) {
+    let first = icon_bitmap([0, 0, 0xff]);
+    let second = icon_bitmap([0xff, 0xff, 0xff]);
+    let alone = program_with_one_icon_group(&[Some(second.clone())]);
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
+    let image = icon_image(icon_signature_of(&measured.icons[0]));
+    let image = Image::open(&image).unwrap();
+    let both = program_with_one_icon_group(&[Some(first), Some(second)]);
+
+    for (program, room, found, verdict) in [
+        (&both, "1KiB", 0, Verdict::NotWhollyScanned),
+        (&alone, "1KiB", 1, Verdict::StrongIndicator),
+        (&both, "8KiB", 1, Verdict::StrongIndicator),
+    ] {
+        let report = scanned_reading_within(&image, program, &[("memory.container-reading", room)]);
+        assert_eq!(
+            (report.reported.len(), report.verdict),
+            (found, verdict),
+            "{requirement}: icons within {room}: {:?}",
+            report.limits
+        );
+        assert_eq!(
+            regenerated_reading_named(&report),
+            room == "1KiB",
+            "{requirement}: icons within {room}"
+        );
+    }
 }
 
 #[test]
@@ -5197,7 +5348,13 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
         "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
     let last_icon = icon_bitmap([0, 0, 0xff]);
     let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
-    let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
     let image = icon_image(icon_signature_of(&measured.icons[0]));
     let image = Image::open(&image).unwrap();
     let program = program_with_one_icon_group(&[
@@ -5249,8 +5406,172 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     }
 }
 
+const IMPORTING_SECTION_AT: usize = 0x200;
+const NAMED_FUNCTION_AT: usize = IMPORTING_SECTION_AT + 0x50;
+
+fn program_importing_named_functions(functions: usize) -> Vec<u8> {
+    const SECTION_AT: usize = IMPORTING_SECTION_AT;
+    const LIBRARY_AT: usize = 0x40;
+    const FUNCTION_AT: usize = NAMED_FUNCTION_AT - IMPORTING_SECTION_AT;
+    const LIST_AT: usize = 0x60;
+    let section = (LIST_AT + 4 * (functions + 1) + 0x200).next_multiple_of(0x200);
+    let address = |offset: usize| u32::try_from(0x1000 + offset).unwrap();
+    let mut program = vec![0u8; SECTION_AT + section];
+    let mut put = |at: usize, field: &[u8]| {
+        program[at..at + field.len()].copy_from_slice(field);
+    };
+    put(0, b"MZ\x90");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &1u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    let section_length = u32::try_from(section).unwrap();
+    for (at, field) in [
+        (0x98 + 16, address(0)),
+        (0x98 + 32, 0x1000),
+        (0x98 + 36, 0x200),
+        (0x98 + 60, 0x200),
+        (0x98 + 92, 16),
+        (0x98 + 104, address(0)),
+        (0x98 + 108, 40),
+        (0x178 + 8, section_length),
+        (0x178 + 12, address(0)),
+        (0x178 + 16, section_length),
+        (0x178 + 20, 0x200),
+        (SECTION_AT + 12, address(LIBRARY_AT)),
+        (SECTION_AT + 16, address(LIST_AT)),
+    ] {
+        put(at, &field.to_le_bytes());
+    }
+    put(SECTION_AT + LIBRARY_AT, b"a.dll");
+    put(SECTION_AT + FUNCTION_AT + 2, b"f");
+    for index in 0..functions {
+        put(
+            SECTION_AT + LIST_AT + 4 * index,
+            &address(FUNCTION_AT).to_le_bytes(),
+        );
+    }
+    program
+}
+
+const LISTED_IMPORTS: &str = "Test.Imports";
+
+fn image_listing_the_imports_of(functions: usize) -> Vec<u8> {
+    let text = vec!["a.f"; functions].join(",");
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            format_name: "WindowsExecutable".to_owned(),
+            groups: vec![RAW],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: true,
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableImportHashes]);
+    let need = DigestNeed {
+        md5: true,
+        ..DigestNeed::default()
+    };
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::ExecutableImportDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(text.len()).unwrap()),
+            digest: Digest::Md5(ObjectDigests::of(text.as_bytes(), need).md5.unwrap()),
+            name: LISTED_IMPORTS,
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name: "Test.Elsewhere",
+            indicator: Indicator::Strong,
+            expression: &leaf(0),
+            subsignatures: &[content(b"a.dll")],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+#[test]
+fn limits_executable_imports_bounds_the_functions_read_from_a_windows_programs_import_table() {
+    const REQUIREMENT: &str =
+        "limits.executable-imports Bounds The Functions Read From A Windows Program's Import Table";
+    let scanned_program = |functions: usize, program: &[u8], given: &[(&str, String)]| {
+        let image = image_listing_the_imports_of(functions);
+        let report = scan(
+            &Image::open(&image).unwrap(),
+            &Held(program),
+            &settings(given),
+            &mut Unobserved,
+        );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        let found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name.to_string())
+            .collect();
+        (found, limits)
+    };
+    let scanned = |functions: usize, given: &[(&str, String)]| {
+        let program = program_importing_named_functions(functions);
+        scanned_program(functions, &program, given)
+    };
+    let most = |most: &str| ("limits.executable-imports", most.to_owned());
+    let both = || vec!["Test.Elsewhere".to_owned(), LISTED_IMPORTS.to_owned()];
+    let elsewhere = || vec!["Test.Elsewhere".to_owned()];
+
+    assert_eq!(scanned(3, &[most("3")]), (both(), vec![]), "{REQUIREMENT}");
+    assert_eq!(
+        scanned(3, &[most("2")]),
+        (elsewhere(), vec![Limit::ExecutableImports]),
+        "{REQUIREMENT}"
+    );
+    let whole = program_importing_named_functions(3);
+    let names_too_near_the_end = &whole[..NAMED_FUNCTION_AT + 257];
+    for (allowed, limits) in [("3", vec![]), ("2", vec![Limit::ExecutableImports])] {
+        assert_eq!(
+            scanned_program(3, names_too_near_the_end, &[most(allowed)]),
+            (elsewhere(), limits),
+            "{REQUIREMENT}: names left out"
+        );
+    }
+    assert_eq!(
+        scanned(100_000, &[]),
+        (both(), vec![]),
+        "{REQUIREMENT}: at the default"
+    );
+    assert_eq!(
+        scanned(100_000, &[("limits.scan-work", "40ms".to_owned())]),
+        (elsewhere(), vec![Limit::ScanTime]),
+        "{REQUIREMENT}: past the scan work limit"
+    );
+
+    for refused in ["unbounded", "0"] {
+        let given = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.executable-imports".to_owned(), refused.to_owned())],
+        });
+        assert!(given.is_err(), "{REQUIREMENT}: {refused}");
+    }
+}
+
 const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
-const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
+const ONE_COLOURS_MEASURING_UNITS: u64 = 1_772;
 
 fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &str) {
     let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)
@@ -5355,7 +5676,7 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
         let found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
         assert_eq!(found, [UNCONDITIONAL], "{requirement}: {rescanned_as:?}");
@@ -5472,7 +5793,7 @@ fn a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
     let found: Vec<String> = dropped
         .reported
         .iter()
-        .map(|found| found.name.clone())
+        .map(|found| found.name.to_string())
         .collect();
     assert_eq!(found, [UNCONDITIONAL], "{requirement}");
     assert_eq!(dropped.limits, [], "{requirement}");
@@ -5557,9 +5878,14 @@ fn image_of_two_signatures_like_one_icon(
 fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) {
     let icon_bytes = icon_bitmap([0, 0, 0xff]);
     let mut program = program_with_one_icon_group(&[Some(icon_bytes)]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons[0];
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
     program.resize(
         program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
         0,
@@ -5593,7 +5919,7 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
         let mut found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         found.sort();
         let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
@@ -5633,7 +5959,7 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     let mut found: Vec<String> = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     found.sort();
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
@@ -5804,7 +6130,7 @@ fn rtf_scanned(image: &Image<'_>, rtf: &[u8], depth: &str) -> (Vec<String>, Vec<
     let found = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     (found, limits)
 }
@@ -6183,7 +6509,25 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
     marks_recorded_at_offsets_builder(OffsetsRecorded::UpToTheTypingRulesCount)
 }
 
+fn marks_ending_a_gzip_file_of(length: u16) -> Vec<u8> {
+    let mut builder = marks_opening(
+        ObjectKind::Gzip,
+        length,
+        OffsetsRecorded::UpToTheTypingRulesCount,
+    );
+    builder.describe_object_kind(ObjectKind::Gzip, matched_kind(ObjectKind::Gzip));
+    builder.finish().unwrap()
+}
+
 fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder {
+    marks_opening(ObjectKind::MicrosoftCabinet, 0, recorded)
+}
+
+fn marks_opening(
+    scanned_as: ObjectKind,
+    starts_before_the_match: u16,
+    recorded: OffsetsRecorded,
+) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 32,
@@ -6216,8 +6560,8 @@ fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder 
             own_bytes: OwnBytes::NotMatched,
             found_at_an_offset: Some(FoundAtAnOffset::Embedded {
                 object: EmbeddedObject {
-                    scanned_as: ObjectKind::MicrosoftCabinet,
-                    starts_before_the_match: 0,
+                    scanned_as,
+                    starts_before_the_match,
                     recorded,
                     held_starts: HeldStarts::CompletingStartFirst,
                 },
@@ -6242,6 +6586,223 @@ fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder 
     add_body(&mut builder, RAW, BEFORE_THE_MARKS, b"BEFORETHEMARKS");
     add_body(&mut builder, RAW, AFTER_THE_MARKS, b"AFTERTHEMARKS");
     builder
+}
+
+fn detected_in(report: &ScanReport) -> Vec<String> {
+    report
+        .reported
+        .iter()
+        .map(|reported| reported.name.to_string())
+        .collect()
+}
+
+fn result_line_of(report: ScanReport) -> serde_json::Value {
+    let provenance = Provenance {
+        image: String::new(),
+        image_from_a_shared_folder: false,
+        settings: String::new(),
+        confinement: ConfinementInForce::Confined,
+        newer_image_refused: None,
+        signatures_left_out: None,
+    };
+    let result = file_result(PathBuf::from("archive"), report);
+    serde_json::from_str(&json_line(&result, &provenance)).unwrap()
+}
+
+fn names_the_results_bound(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .any(|reached| reached.limit == Limit::ResultsMemory)
+}
+
+const ICONS_OF_THE_PROGRAM: usize = 60;
+const ROOM_FOR_THE_DETECTIONS_AND_NOT_THE_ICONS: &str = "8KiB";
+
+#[test]
+fn memory_results_bounds_what_one_scan_lists_and_never_turns_a_detection_into_clean() {
+    const REQUIREMENT: &str =
+        "memory.results Bounds What One Scan Lists And Never Turns A Detection Into Clean";
+    const SIGNATURES: usize = 30;
+    const MEMBERS: usize = 8;
+    const ROOM_FOR_EVERY_NAME: &str = "40KiB";
+    let bodies: Vec<(String, String)> = (0..SIGNATURES)
+        .map(|number| {
+            (
+                format!("Test.Listed-{number:02}"),
+                format!("BODY{number:02}LISTED"),
+            )
+        })
+        .collect();
+    let signatures: Vec<(&str, &[u8])> = bodies
+        .iter()
+        .map(|(name, body)| (name.as_str(), body.as_bytes()))
+        .collect();
+    let image = logical_image_and_bodies(&[], &signatures);
+    let image = Image::open(&image).unwrap();
+    let every_body: String = bodies
+        .iter()
+        .flat_map(|(_, body)| [body.as_str(), " "])
+        .collect();
+    let member = [MARK, every_body.as_bytes()].concat();
+    let archive = zip_archive::zip_archive(
+        &(0..MEMBERS)
+            .map(|_| zip_archive::Member::stored("member", &member))
+            .collect::<Vec<_>>(),
+    );
+    let scanned = |room: &str| {
+        scan(
+            &image,
+            &Held(&archive),
+            &settings(&[
+                ("matching.every-match", "true".to_owned()),
+                ("memory.results", room.to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+
+    let unbounded = scanned("unbounded");
+    let at_the_default = scanned("16MiB");
+    assert!(
+        unbounded.reported.len() >= SIGNATURES * MEMBERS,
+        "{REQUIREMENT}: {}",
+        unbounded.reported.len()
+    );
+    assert_eq!(
+        at_the_default.reported, unbounded.reported,
+        "{REQUIREMENT}: what fits is listed the same, in the same order"
+    );
+    assert!(!names_the_results_bound(&at_the_default), "{REQUIREMENT}");
+    for room in ["0B", "1B", "1KiB", "16KiB", ROOM_FOR_EVERY_NAME] {
+        let bounded = scanned(room);
+        assert_eq!(
+            bounded.verdict, unbounded.verdict,
+            "{REQUIREMENT}: the verdict within {room}"
+        );
+        assert!(
+            names_the_results_bound(&bounded),
+            "{REQUIREMENT}: within {room}, what is not listed is named"
+        );
+        let result = result_line_of(bounded);
+        assert_eq!(
+            result["verdict"], "detected",
+            "{REQUIREMENT}: within {room}: {result}"
+        );
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({
+                    "kind": "not-listed",
+                    "limit": "results",
+                    "setting": "memory.results",
+                })),
+            "{REQUIREMENT}: within {room}: {result}"
+        );
+    }
+    let mut names = detected_in(&scanned(ROOM_FOR_EVERY_NAME));
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        SIGNATURES,
+        "{REQUIREMENT}: names listed already leave room for others"
+    );
+    what_signatures_ask_for_past_the_room_is_named(REQUIREMENT);
+    icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(REQUIREMENT);
+}
+
+fn icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(requirement: &str) {
+    let program =
+        program_with_one_icon_group(&vec![Some(icon_bitmap([0, 0, 0xff])); ICONS_OF_THE_PROGRAM]);
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
+    let image = image_of_two_signatures_like_one_icon(&icon, None, true);
+    let image = Image::open(&image).unwrap();
+    let within = |room: &str| {
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[
+                ("matching.every-match", "true".to_owned()),
+                ("memory.results", room.to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+    let kept = within("16MiB");
+    let measured_again = within(ROOM_FOR_THE_DETECTIONS_AND_NOT_THE_ICONS);
+
+    assert_eq!(
+        detected_in(&measured_again),
+        detected_in(&kept),
+        "{requirement}"
+    );
+    assert!(
+        measured_again.work_spent > kept.work_spent,
+        "{requirement}: {} and {}",
+        measured_again.work_spent,
+        kept.work_spent
+    );
+}
+
+fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
+    let program = program_with_one_icon_group(&[Some(icon_bitmap([200, 30, 30]))]);
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons
+    .swap_remove(0);
+    for (outcome, verdict_with_room) in [
+        (LogicalOutcome::Detection, Verdict::StrongIndicator),
+        (
+            LogicalOutcome::RunProgram(SignatureProgramId(0)),
+            Verdict::NotWhollyScanned,
+        ),
+    ] {
+        let image = icon_image_with(icon_signature_of(&icon), b"G1", outcome, None, &[]);
+        let image = Image::open(&image).unwrap();
+        let within = |room: &str| {
+            scan(
+                &image,
+                &Held(&program),
+                &settings(&[("memory.results", room.to_owned())]),
+                &mut Unobserved,
+            )
+        };
+        let named = |report: &ScanReport| {
+            report.not_scanned.iter().any(|record| {
+                record.what == WhatWasNotScanned::Content("what-signatures-asked-for")
+            })
+        };
+        let without_room = within("0B");
+        let with_room = within("16MiB");
+
+        assert!(named(&without_room), "{requirement}: {without_room:?}");
+        assert!(
+            names_the_results_bound(&without_room),
+            "{requirement}: {without_room:?}"
+        );
+        assert_eq!(
+            without_room.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}"
+        );
+        assert_eq!(with_room.verdict, verdict_with_room, "{requirement}");
+        assert!(!named(&with_room), "{requirement}: {with_room:?}");
+        assert!(!names_the_results_bound(&with_room), "{requirement}");
+    }
 }
 
 #[test]
@@ -6287,6 +6848,53 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
     the_bound_reached_while_typing_is_named(REQUIREMENT);
     the_recognised_type_is_the_same_whatever_the_bound_holds(REQUIREMENT);
+    the_objects_open_together_keep_no_more_than_the_bound(REQUIREMENT);
+}
+
+fn the_objects_open_together_keep_no_more_than_the_bound(requirement: &str) {
+    const PAST_THE_COUNT_IN_EACH: usize = 12;
+    let marks = |ending: &[u8]| {
+        let mut object = Vec::new();
+        for _ in 0..=PAST_THE_COUNT_IN_EACH {
+            object.extend_from_slice(ACTED_ON_MARK);
+            object.extend_from_slice(b"\x00\x01");
+        }
+        object.extend_from_slice(ending);
+        object
+    };
+    let compressed = gzip_file(
+        &[
+            b"BIN!\x00\x01binary BEFORETHEMARKS ".as_slice(),
+            &marks(b""),
+        ]
+        .concat(),
+    );
+    let object = [
+        b"BIN!\x00\x01binary ".as_slice(),
+        &compressed,
+        &marks(b"AFTERTHEMARKS"),
+    ]
+    .concat();
+    let image = marks_ending_a_gzip_file_of(u16::try_from(compressed.len()).unwrap());
+    let named_at = |bound: usize| {
+        let (found, limits, _) =
+            found_and_limits(&image, &object, &[("memory.type-finds", bound.to_string())]);
+        assert_eq!(
+            found,
+            [AFTER_THE_MARKS, BEFORE_THE_MARKS],
+            "{requirement}: at {bound}, a detection was lost"
+        );
+        limits.contains(&Limit::HeldTypeFinds)
+    };
+
+    assert!(
+        named_at(PAST_THE_COUNT_IN_EACH),
+        "{requirement}: an object keeping as many finds as the bound leaves no room to one in it"
+    );
+    assert!(
+        !named_at(2 * PAST_THE_COUNT_IN_EACH),
+        "{requirement}: with room for the finds of both, no limit is named"
+    );
 }
 
 fn finds_within_the_count_count_only_while_the_files_are_unbounded(
@@ -6636,7 +7244,7 @@ fn a_7z_folder_whose_history_reaches_past_its_last_file_is_still_checked_against
         let names: Vec<String> = report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect();
         (report.verdict, names, limits)
     };
@@ -7984,6 +8592,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
     builder.add_type_magic(MagicTable::Files, 0, RAR5_MAGIC, ObjectKind::Rar);
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
     for kind in ObjectKind::ALL {
         builder.describe_object_kind(
             kind,
@@ -9050,6 +9659,142 @@ fn zip_file_of_deflated_members(members: &[Vec<u8>]) -> Vec<u8> {
     file
 }
 
+fn page_of_data_files(files: usize, last: &[u8]) -> Vec<u8> {
+    [
+        b"<html><a ".as_slice(),
+        &b"src=\"data:,nothing\" ".repeat(files.saturating_sub(1)),
+        b"src=\"data:,",
+        last,
+        b"\">a page</a>",
+    ]
+    .concat()
+}
+
+fn page_whose_script_tag_names(arguments: usize) -> Vec<u8> {
+    format!(
+        "<html><script language=jscript.encode {}>MEMBER-END-MARK</script>",
+        "defer ".repeat(arguments)
+    )
+    .into_bytes()
+}
+
+const LITTLE_READING: [(&str, &str); 1] = [("memory.container-reading", "1KiB")];
+
+fn what_a_pdf_keeps_is_held(image: &Image, pdf: &[u8], requirement: &str) {
+    let pdf_pages_refused = scanned_reading_within(image, pdf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&pdf_pages_refused)
+            && pdf_pages_refused
+                .reported
+                .iter()
+                .all(|reported| reported.layer == LayerId(0)),
+        "{requirement}: a PDF of which not even one page fits: {:?} {:?}",
+        pdf_pages_refused.limits,
+        pdf_pages_refused.reported
+    );
+    let one_page_and_little_of_its_table =
+        format!("{}B", pdf.len().min(16 * 1024).saturating_add(1024));
+    let pdf_cut = scanned_reading_within(
+        image,
+        pdf,
+        &[(
+            "memory.container-reading",
+            one_page_and_little_of_its_table.as_str(),
+        )],
+    );
+    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
+        "{requirement}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
+        pdf_cut.limits,
+        pdf_cut.reported
+    );
+}
+
+fn a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(image: &Image, requirement: &str) {
+    let packed = xar_archive::zlib(b"an inflated stream MEMBER-END-MARK").unwrap();
+    let pdf = [
+        format!(
+            "%PDF-1.4\n1 0 obj<</Filter/FlateDecode/Length {}>>stream\n",
+            packed.len()
+        )
+        .into_bytes(),
+        packed,
+        b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n".to_vec(),
+    ]
+    .concat();
+    let report = scanned_reading_within(image, &pdf, &[("memory.container-reading", "40KiB")]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: a PDF whose inflater finds no room to be kept: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
+}
+
+fn what_an_rtf_document_keeps_is_held(requirement: &str) {
+    const OPEN_GROUPS: usize = 100;
+    let rtf_image = rtf_image();
+    let rtf_image = Image::open(&rtf_image).unwrap();
+    let rtf = rtf_with_object_data_groups_open(OPEN_GROUPS);
+    let packaged_file_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_AN_RTF_OBJECT)
+    };
+    let rtf_cut = scanned_reading_within(&rtf_image, &rtf, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&rtf_cut)
+            && rtf_cut.verdict == Verdict::NotWhollyScanned
+            && !packaged_file_detected(&rtf_cut),
+        "{requirement}: an RTF document whose records do not fit: {:?} {:?}",
+        rtf_cut.limits,
+        rtf_cut.reported
+    );
+    let rtf_whole = scanned_reading_within(&rtf_image, &rtf, &[]);
+    assert!(
+        !regenerated_reading_named(&rtf_whole) && packaged_file_detected(&rtf_whole),
+        "{requirement}: an RTF document whose records fit: {:?} {:?}",
+        rtf_whole.limits,
+        rtf_whole.reported
+    );
+}
+
+fn what_a_web_page_keeps_is_held(image: &Image, page: &[u8], requirement: &str) {
+    const SCRIPT_ARGUMENTS: usize = 100;
+    let tagged = page_whose_script_tag_names(SCRIPT_ARGUMENTS);
+    let page_cut = scanned_reading_within(image, page, &LITTLE_READING);
+    assert!(
+        regenerated_reading_named(&page_cut) && !detected_inside(&page_cut),
+        "{requirement}: a web page whose list of data files does not fit: {:?} {:?}",
+        page_cut.limits,
+        page_cut.reported
+    );
+    let tag_cut = scanned_reading_within(image, &tagged, &LITTLE_READING);
+    let own_bytes_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_A_MEMBER && reported.layer == LayerId(0))
+    };
+    assert!(
+        regenerated_reading_named(&tag_cut) && own_bytes_detected(&tag_cut),
+        "{requirement}: a page whose script's tag does not fit: {:?} {:?}",
+        tag_cut.limits,
+        tag_cut.reported
+    );
+    let tag_kept = scanned_reading_within(image, &tagged, &[]);
+    assert!(
+        !regenerated_reading_named(&tag_kept) && own_bytes_detected(&tag_kept),
+        "{requirement}: a page whose script's tag fits: {:?} {:?}",
+        tag_kept.limits,
+        tag_kept.reported
+    );
+}
+
 #[test]
 fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const REQUIREMENT: &str =
@@ -9057,6 +9802,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const MEMBERS: usize = 200;
     const MAIL_PARTS: usize = 2000;
     const OBJECTS: usize = 2000;
+    const DATA_FILES: usize = 100;
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
@@ -9104,16 +9850,8 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     ));
     let mail = multipart_mail("plan-of-parts", &parts);
     let pdf = pdf_of_streams(OBJECTS);
-    let pdf_cut = scanned_reading_within(&image, &pdf, &list_too_large);
-    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
-        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
-    });
-    assert!(
-        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
-        "{REQUIREMENT}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
-        pdf_cut.limits,
-        pdf_cut.reported
-    );
+    what_a_pdf_keeps_is_held(&image, &pdf, REQUIREMENT);
+    a_pdf_is_scanned_whole_without_room_to_keep_an_inflater(&image, REQUIREMENT);
     let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
     let first_part_detected = mail_cut.reported.iter().any(|reported| {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
@@ -9131,11 +9869,20 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
         "{REQUIREMENT}: an OLE2 document whose walk stops before its first stream scans no stream: {:?}",
         document_without_reading.limits
     );
+    let page = page_of_data_files(DATA_FILES, b"the last file MEMBER-END-MARK");
+    what_an_rtf_document_keeps_is_held(REQUIREMENT);
+    what_a_web_page_keeps_is_held(&image, &page, REQUIREMENT);
+    archives_nested_as_deep_as_the_defaults_scan_find_room(&image, REQUIREMENT);
+    a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
+    an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
+    containers_in_little_room::what_volumes_documents_and_archives_keep_is_held(REQUIREMENT);
+    icons_past_the_room_to_remember_them_are_not_compared(REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
     ] {
         for (container, file) in [
+            ("page of data files", &page),
             ("ZIP", &archive),
             ("OLE2", &document),
             ("mail", &mail),
@@ -9150,6 +9897,130 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
             );
         }
     }
+}
+
+const CABINET_FILES: usize = 5000;
+
+fn a_cabinets_catalogue_is_scanned_as_far_as_it_fits(image: &Image, requirement: &str) {
+    let mut listed = vec![b"nothing to see here".to_vec(); CABINET_FILES - 1];
+    listed.push(b"the last file MEMBER-END-MARK".to_vec());
+    let cabinet = cabinet_of(CabinetCompression::Mszip, &listed);
+    listed[0] = b"the first file MEMBER-END-MARK".to_vec();
+    listed[CABINET_FILES - 1] = b"nothing to see here".to_vec();
+    let cabinet_marked_first = cabinet_of(CabinetCompression::Mszip, &listed);
+    let part_of_the_catalogue = [("memory.container-reading", "176KiB")];
+    let catalogue_cut = scanned_reading_within(image, &cabinet, &part_of_the_catalogue);
+    let marked_first_cut =
+        scanned_reading_within(image, &cabinet_marked_first, &part_of_the_catalogue);
+    assert!(
+        regenerated_reading_named(&catalogue_cut)
+            && !detected_inside(&catalogue_cut)
+            && regenerated_reading_named(&marked_first_cut)
+            && detected_inside(&marked_first_cut),
+        "{requirement}: a CAB whose catalogue does not fit scans the files that fit and not its later ones: {:?} {:?} {:?}",
+        catalogue_cut.limits,
+        catalogue_cut.reported,
+        marked_first_cut.reported
+    );
+    let whole = scanned_reading_within(image, &cabinet, &[]);
+    assert!(
+        !regenerated_reading_named(&whole) && detected_inside(&whole),
+        "{requirement}: every file of the CAB is scanned at the default: {:?} {:?}",
+        whole.limits,
+        whole.reported
+    );
+}
+
+fn an_archive_whose_decoder_finds_no_room_is_scanned_without_it(image: &Image, requirement: &str) {
+    let marked = b"in an archive MEMBER-END-MARK";
+    let seven_zip = seven_zip_with_one_file(marked, 1);
+    let packed_rar = |marked_entry: &[u8], stored: &[u8]| {
+        rar_archive::rar_archive(
+            rar_archive::Format::Rar5,
+            &[
+                rar_archive::Entry::file("packed", marked_entry)
+                    .packed_as(rar5_compression::compressed(marked_entry)),
+                rar_archive::Entry::file("stored", stored),
+            ],
+        )
+    };
+    let rar = packed_rar(marked, b"nothing to see here");
+    let no_room_to_decode = [("memory.container-reading", "16KiB")];
+    let small_cabinet = cabinet_of(CabinetCompression::Mszip, &[marked.to_vec()]);
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar), ("CAB", &small_cabinet)] {
+        let undecoded = scanned_reading_within(image, file, &no_room_to_decode);
+        assert!(
+            regenerated_reading_named(&undecoded) && !detected_inside(&undecoded),
+            "{requirement}: a {container} whose decoder's state does not fit: {:?} {:?}",
+            undecoded.limits,
+            undecoded.reported
+        );
+    }
+    let plain = b"nothing to see here";
+    for (container, file) in [
+        ("7z", seven_zip_with_one_file(plain, 1)),
+        ("RAR", packed_rar(plain, plain)),
+        (
+            "CAB",
+            cabinet_of(CabinetCompression::Mszip, &[plain.to_vec()]),
+        ),
+    ] {
+        let undecoded = scanned_reading_within(image, &file, &no_room_to_decode);
+        assert_eq!(
+            undecoded.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: a {container} whose decoder's state does not fit"
+        );
+    }
+    let stored_after = scanned_reading_within(
+        image,
+        &packed_rar(b"nothing to see here", marked),
+        &no_room_to_decode,
+    );
+    assert!(
+        regenerated_reading_named(&stored_after) && detected_inside(&stored_after),
+        "{requirement}: a stored file after one whose decoder does not fit is scanned: {:?} {:?}",
+        stored_after.limits,
+        stored_after.reported
+    );
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar)] {
+        let whole = scanned_reading_within(image, file, &[]);
+        assert!(
+            !regenerated_reading_named(&whole) && detected_inside(&whole),
+            "{requirement}: every file of the {container} is scanned at the default: {:?} {:?}",
+            whole.limits,
+            whole.reported
+        );
+    }
+}
+
+const ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH: usize = 16;
+
+fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
+    let mut state = 7u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        })
+        .collect()
+}
+
+fn archives_nested_as_deep_as_the_defaults_scan_find_room(image: &Image, requirement: &str) {
+    let mut innermost = bytes_that_do_not_compress(1_200_000);
+    innermost.extend_from_slice(b"MEMBER-END-MARK");
+    let nested = (0..ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH).fold(innermost, |inner, _| {
+        seven_zip_with_one_x86_filtered_file(&inner)
+    });
+    let report = scanned_reading_within(image, &nested, &[]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: 7z archives nested as deep as the defaults scan: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
 }
 
 const COUNTED_TWICE: &str = "Test.CountedTwice";
@@ -9169,6 +10040,14 @@ fn image_whose_kinds_need_every_count() -> Vec<u8> {
             ])),
         ),
     ];
+    let counted_by_a_macro = vec![
+        content(b"BEFORE-A-MACRO"),
+        Subsignature::Macro(MacroSubsignature {
+            group: MacroGroup::numbered(0).unwrap(),
+            minimum: 0,
+            maximum: 8,
+        }),
+    ];
     logical_image_and_bodies(
         &[
             (
@@ -9180,6 +10059,11 @@ fn image_whose_kinds_need_every_count() -> Vec<u8> {
                 FOUND_BY_A_TRIGGER,
                 Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
                 triggered,
+            ),
+            (
+                "Test.CountedByAMacro",
+                Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
+                counted_by_a_macro,
             ),
         ],
         &[(PLAIN_BODY, b"PLAINBODY")],
@@ -9193,7 +10077,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 16] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -9205,6 +10089,12 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
         counts.program_trigger_subsignatures,
         counts.armed_programs,
         counts.armed_at_one_position,
+        counts.macro_subsignatures,
+        counts.parts_before_macros,
+        counts.macro_matches_at_one_start,
+        counts.macro_match_reach,
+        counts.window_overlap,
+        counts.part_ends_in_reach,
     ]
 }
 
@@ -9340,7 +10230,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 16]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -9352,6 +10242,12 @@ const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
         program_trigger_subsignatures: fields[7],
         armed_programs: fields[8],
         armed_at_one_position: fields[9],
+        macro_subsignatures: fields[10],
+        parts_before_macros: fields[11],
+        macro_matches_at_one_start: fields[12],
+        macro_match_reach: fields[13],
+        window_overlap: fields[14],
+        part_ends_in_reach: fields[15],
     }
 }
 
@@ -9361,9 +10257,11 @@ const ARMED_ANCHOR: &[u8] = b"BB";
 const PROGRAMS_AT_ONE_POSITION_IN_THE_HEADER: usize = 52;
 const ARMED_PROGRAMS_IN_THE_HEADER: usize = 56;
 const ARMED_AT_ONE_POSITION_IN_THE_HEADER: usize = 60;
+const PART_ENDS_IN_REACH_IN_THE_HEADER: usize = 64;
 const PROGRAMS_AT_ONE_POSITION_FIELD: usize = 1;
 const ARMED_PROGRAMS_FIELD: usize = 8;
 const ARMED_AT_ONE_POSITION_FIELD: usize = 9;
+const PART_ENDS_IN_REACH_FIELD: usize = 15;
 
 fn first_anchor_of(index: u32) -> [u8; 4] {
     (index | 0x8000_0000).to_be_bytes()
@@ -9382,9 +10280,9 @@ fn image_whose_positions_pass_one_pass(armed: bool) -> Vec<u8> {
             Pattern {
                 before: None,
                 elements: exact_bytes(&first_anchor_of(index))
-                    .chain([PatternElement::Gap {
+                    .chain([PatternElement::PartBreak {
                         minimum: 0,
-                        maximum: None,
+                        maximum: Some(8 * SIGNATURES_PAST_ONE_PASS),
                     }])
                     .chain(exact_bytes(ARMED_ANCHOR))
                     .collect(),
@@ -9438,7 +10336,10 @@ fn with_the_group_declaring(compiled: &[u8], in_the_header: usize, field: usize)
 }
 
 fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requirement: &str) {
-    let unbounded_state = [("memory.matching-state", "unbounded".to_owned())];
+    let unbounded_state = [
+        ("memory.matching-state", "unbounded".to_owned()),
+        ("memory.results", "unbounded".to_owned()),
+    ];
     let shared = image_whose_positions_pass_one_pass(false);
     let armed = image_whose_positions_pass_one_pass(true);
     let shared_object = marked(&[b"..", SHARED_LONG_ANCHOR, b".."]);
@@ -9480,6 +10381,13 @@ fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requiremen
             &armed_object,
             ARMED_AT_ONE_POSITION_IN_THE_HEADER,
             ARMED_AT_ONE_POSITION_FIELD,
+        ),
+        (
+            "the part ends a later part can reach",
+            &armed,
+            &armed_object,
+            PART_ENDS_IN_REACH_IN_THE_HEADER,
+            PART_ENDS_IN_REACH_FIELD,
         ),
     ] {
         let forged = with_the_group_declaring(compiled, in_the_header, field);

@@ -102,7 +102,7 @@ fn layout() -> ExecutableLayout {
                 length: 0x200,
             },
         ],
-        version_information: vec![0x700],
+        version_information: [0x700].into_iter().collect(),
     }
 }
 
@@ -129,6 +129,7 @@ fn detected(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -339,6 +340,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -353,7 +355,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
             .unwrap()
             .detections
             .into_iter()
-            .map(|detection| detection.name)
+            .map(|detection| image.signature_name(detection.name).unwrap().text)
             .collect();
         names.sort();
         names
@@ -395,7 +397,7 @@ fn the_executable_layout_is_asked_for_only_for_an_executable_kind() {
 }
 
 #[test]
-fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_predecessor() {
+fn a_body_split_by_a_bounded_gap_is_found_however_many_later_parts_are_too_close() {
     let mut elements = exact(b"ABCD").elements;
     elements.push(PatternElement::PartBreak {
         minimum: 40,
@@ -424,7 +426,7 @@ fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_pre
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     describe(&mut builder, ObjectKind::BinaryData, vec![GENERIC], false);
     let image = builder.finish().unwrap();
-    for (too_close, expected) in [(6, true), (7, true), (8, false), (9, false), (10, false)] {
+    for too_close in [6, 7, 8, 9, 10, 20] {
         let mut object = b"ABCD".to_vec();
         object.extend(vec![b'.'; 300]);
         object.extend_from_slice(b"ABCD");
@@ -435,9 +437,8 @@ fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_pre
         }
         object.extend_from_slice(b"ZZZZ");
         object.extend(vec![b'.'; 10]);
-        assert_eq!(
+        assert!(
             detected(&image, ObjectKind::BinaryData, &object, None),
-            expected,
             "{too_close} too-close predecessors"
         );
     }
@@ -458,6 +459,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: 64,
             context: ObjectContext::TOP_LEVEL,
@@ -521,6 +523,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: KEYS,
         context: ObjectContext::TOP_LEVEL,
@@ -565,55 +568,73 @@ fn placing_signatures_at_version_information_keys_stops_within_the_work_budget()
     assert!(work.spent() <= 10_000);
 }
 
-#[test]
-fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+fn spent_placing_at_keys(pattern: Pattern, version_information: Vec<u64>) -> u64 {
     let image = image_with(&[(
         EXECUTABLES,
         in_executable(ExecutableAnchor::VersionInformation, 0),
-        exact(MARKER),
+        pattern,
     )]);
     let image = Image::open(&image).unwrap();
     let object = vec![0u8; 0x2000];
-    let positions: u64 = 1024;
-    let spent_with = |version_information: Vec<u64>| {
-        let request = PatternRequest {
-            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
-            settings: PatternSettings {
-                bounds: &debar_matching::MatchingBounds::DEFAULT,
-                potentially_unwanted: false,
-                unwanted_categories: UnwantedCategories::Every,
-                every_match: true,
-                largest_object_for_regular_expressions: None,
-                most_files: None,
-                most_extra_files: None,
-            },
-            object_length: object.len() as u64,
-            context: ObjectContext::TOP_LEVEL,
-            image_fuzzy_hash: None,
-        };
-        let mut work = WorkMeter::unlimited();
-        scan_object_within(
-            &image,
-            request,
-            || {
-                Ok(Some(ExecutableLayout {
-                    version_information,
-                    ..layout()
-                }))
-            },
-            &object,
-            &mut work,
-        )
-        .unwrap();
-        work.spent()
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+        settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+            most_held_for_finds: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
     };
+    let mut work = WorkMeter::unlimited();
+    scan_object_within(
+        &image,
+        request,
+        || {
+            Ok(Some(ExecutableLayout {
+                version_information: version_information.into_iter().collect(),
+                ..layout()
+            }))
+        },
+        &object,
+        &mut work,
+    )
+    .unwrap();
+    work.spent()
+}
 
-    let without = spent_with(Vec::new());
-    let with_candidates = spent_with((0..positions).collect());
+#[test]
+fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+    let positions: u64 = 1024;
+    let without = spent_placing_at_keys(exact(MARKER), Vec::new());
+    let with_candidates = spent_placing_at_keys(exact(MARKER), (0..positions).collect());
 
     assert!(
         with_candidates >= without + positions * 16 / 256,
         "{with_candidates} work with {positions} version-information positions, {without} without"
+    );
+}
+
+#[test]
+fn keys_too_near_the_end_for_a_signature_are_charged_as_looked_at_and_not_as_candidates() {
+    let positions: u64 = 1024;
+    let longer_than_what_follows_a_key = || exact(&[b'k'; 0x1f00]);
+    let late_keys: Vec<u64> = (0..positions).map(|key| 0x1000 + key).collect();
+
+    let without = spent_placing_at_keys(longer_than_what_follows_a_key(), Vec::new());
+    let with_late_keys = spent_placing_at_keys(longer_than_what_follows_a_key(), late_keys);
+
+    let looked_at = positions * 16 / 256;
+    let spent = with_late_keys - without;
+    assert!(
+        (looked_at..=looked_at + 2).contains(&spent),
+        "{spent} units for {positions} keys too near the end"
     );
 }
 
@@ -641,6 +662,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -651,7 +673,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
             request,
             || {
                 Ok(Some(ExecutableLayout {
-                    version_information,
+                    version_information: version_information.into_iter().collect(),
                     ..layout()
                 }))
             },
@@ -706,6 +728,7 @@ fn a_scan_whose_executable_layout_ran_out_of_work_ends_out_of_work_and_finds_not
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -732,4 +755,199 @@ fn a_scan_whose_executable_layout_ran_out_of_work_ends_out_of_work_and_finds_not
         &ended,
         ScanEnd::OutOfWork(outcomes) if outcomes.detections.is_empty()
     ));
+}
+
+fn detected_in_order(
+    signatures: &[(SignatureGroup, Placement, Pattern)],
+    object: &[u8],
+    keys: &[u64],
+    chunk: usize,
+    most_held_for_finds: Option<u64>,
+) -> Vec<String> {
+    let bytes = image_with(signatures);
+    let image = Image::open(&bytes).unwrap();
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+        settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+            most_held_for_finds,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let layout = ExecutableLayout {
+        version_information: keys.iter().copied().collect(),
+        ..layout()
+    };
+    let mut scan = PatternScan::new(&image, request, object, || Ok(Some(layout))).unwrap();
+    for piece in object.chunks(chunk) {
+        scan.feed(piece).unwrap();
+    }
+    scan.finish()
+        .unwrap()
+        .into_outcomes()
+        .unwrap()
+        .detections
+        .iter()
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
+        .collect()
+}
+
+fn letters(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            b'a' + u8::try_from(state >> 40 & 3).unwrap()
+        })
+        .collect()
+}
+
+fn with_a_gap(first: &[u8], minimum: u32, maximum: Option<u32>, second: &[u8]) -> Pattern {
+    let mut pattern = exact(first);
+    pattern
+        .elements
+        .push(PatternElement::Gap { minimum, maximum });
+    pattern.elements.extend(exact(second).elements);
+    pattern
+}
+
+fn patterns_for_the_keys() -> Vec<Pattern> {
+    vec![
+        exact(b"abcda"),
+        exact(b"dd"),
+        exact(b"cbad"),
+        with_a_gap(b"ab", 0, None, b"cccc"),
+        with_a_gap(b"dc", 2, Some(40), b"bbba"),
+        with_a_gap(b"dca", 5000, Some(6000), b"abca"),
+        exact(b"dcbab"),
+        exact(b"dddddddddddddddd"),
+        with_a_gap(b"aa", 3, Some(3), b"cab"),
+        exact(b"dd"),
+    ]
+}
+
+#[test]
+fn what_is_placed_at_many_keys_is_found_as_if_each_key_had_a_signature_of_its_own() {
+    let between = |placement: Placement, text: &[u8]| (EXECUTABLES, placement, exact(text));
+    let beside = [
+        between(Placement::Anywhere, b"cdabcd"),
+        between(
+            Placement::FromStart {
+                distance: 0,
+                shift: 9_000,
+            },
+            b"dddaa",
+        ),
+        between(
+            in_executable(ExecutableAnchor::LastSectionStart { distance: 0 }, 400),
+            b"bbb",
+        ),
+    ];
+    for seed in 1..=6u64 {
+        let object = letters(20_000, seed);
+        let keys: Vec<u64> = (0..20_000u64)
+            .filter(|at| at * at * seed % 61 < 3 || *at > 19_990 || (8_190..8_194).contains(at))
+            .collect();
+        let at_the_keys: Vec<_> = patterns_for_the_keys()
+            .into_iter()
+            .map(|pattern| {
+                (
+                    EXECUTABLES,
+                    in_executable(ExecutableAnchor::VersionInformation, 0),
+                    pattern,
+                )
+            })
+            .chain(beside.iter().cloned())
+            .collect();
+        let mut named = Vec::new();
+        let mut at_each_key = Vec::new();
+        for (index, (group, placement, pattern)) in at_the_keys.iter().enumerate() {
+            let placements: Vec<Placement> = if index < patterns_for_the_keys().len() {
+                keys.iter()
+                    .map(|key| Placement::FromStart {
+                        distance: u32::try_from(*key).unwrap(),
+                        shift: 0,
+                    })
+                    .collect()
+            } else {
+                vec![*placement]
+            };
+            for placement in placements {
+                named.push(format!("Test.{index}"));
+                at_each_key.push((*group, placement, pattern.clone()));
+            }
+        }
+        let mut expected: Vec<String> = Vec::new();
+        for found in detected_in_order(&at_each_key, &object, &[], object.len(), None) {
+            let index: usize = found.strip_prefix("Test.").unwrap().parse().unwrap();
+            if !expected.contains(&named[index]) {
+                expected.push(named[index].clone());
+            }
+        }
+        assert!(expected.len() >= 9, "{expected:?}");
+
+        for chunk in [object.len(), 1_000, 7] {
+            assert_eq!(
+                detected_in_order(&at_the_keys, &object, &keys, chunk, None),
+                expected,
+                "seed {seed}, {chunk} bytes at a time"
+            );
+        }
+    }
+}
+
+#[test]
+fn signatures_placed_at_a_key_are_found_before_one_found_there_by_its_text() {
+    let mut object = vec![b'.'; 4096];
+    object[1024..1031].copy_from_slice(b"KEYTEXT");
+    let at_the_keys = in_executable(ExecutableAnchor::VersionInformation, 0);
+    let signatures = [
+        (EXECUTABLES, Placement::Anywhere, exact(b"KEYT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYTEXT")),
+        (EXECUTABLES, at_the_keys, exact(b"KEYTEXT.")),
+    ];
+    let found_with = |placement: Placement, keys: &[u64], most_held: u64| {
+        let placed: Vec<_> = signatures
+            .iter()
+            .map(|(group, given, pattern)| {
+                let placement = if *given == at_the_keys {
+                    placement
+                } else {
+                    *given
+                };
+                (*group, placement, pattern.clone())
+            })
+            .collect();
+        detected_in_order(&placed, &object, keys, object.len(), Some(most_held))
+    };
+
+    let at_one_place = Placement::FromStart {
+        distance: 1024,
+        shift: 0,
+    };
+    let mut numbers_listed = Vec::new();
+    for most_held in (0..=2048).step_by(32) {
+        let expected = found_with(at_one_place, &[], most_held);
+        for keys in [&[1024][..], &[512, 1024, 2048]] {
+            assert_eq!(
+                found_with(at_the_keys, keys, most_held),
+                expected,
+                "{most_held} bytes, keys at {keys:?}"
+            );
+        }
+        numbers_listed.push(expected.len());
+    }
+    numbers_listed.dedup();
+    assert_eq!(numbers_listed, [0, 1, 2, 3, 4]);
 }

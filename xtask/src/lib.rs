@@ -38,6 +38,7 @@ pub mod start;
 pub mod task_arguments;
 pub mod task_outcome;
 pub mod test_only_code;
+pub mod test_shares;
 pub mod unsafe_code;
 pub mod unsafe_reviews;
 pub mod work_classification;

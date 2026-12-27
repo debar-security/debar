@@ -5,6 +5,7 @@ use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::object::Object;
 
 const INPUT_BYTES: usize = 4096;
+pub const HELD_BY_A_ZLIB_STREAM_BYTES: u64 = 112 * 1024;
 
 pub struct ZlibStream<'o> {
     packed: Object<'o>,

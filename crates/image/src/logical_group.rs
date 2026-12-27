@@ -157,6 +157,17 @@ pub struct PendingSubsignature {
     pub pass: MatchingPass,
 }
 
+impl PendingSubsignature {
+    pub const fn without_a_pattern(ceiling: u32) -> Self {
+        Self {
+            pattern: None,
+            pattern_count: 0,
+            ceiling,
+            pass: MatchingPass::Main,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingLogicalSignature {
     pub name: NameId,

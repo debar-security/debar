@@ -5,6 +5,7 @@ use num_bigint::BigUint;
 use sha2::{Digest as _, Sha256};
 
 use crate::certificate_dates::DatabaseValidityMoment;
+use crate::detached_signature_file::{DetachedSignatureFile, DetachedSignatureFileTooLong};
 use crate::signatures::{
     DetachedSignatureInvalid, DetachedVerification, detached_signature_reaches,
 };
@@ -23,30 +24,30 @@ const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x0
 const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
 const MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
-const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+pub(crate) const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const SHA256_DIGEST_INFO: [u8; 19] = [
     0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20,
 ];
 
-const DAY_2026: i64 = 1_767_225_600;
-const DAY_2030: i64 = 1_893_456_000;
+pub(crate) const DAY_2026: i64 = 1_767_225_600;
+pub(crate) const DAY_2030: i64 = 1_893_456_000;
 const LAST_SECOND_OF_9999: i64 = 253_402_300_799;
 
-struct Key {
+pub(crate) struct Key {
     modulus: &'static str,
     private_exponent: &'static str,
 }
 
-const ROOT_KEY: Key = Key {
+pub(crate) const ROOT_KEY: Key = Key {
     modulus: "d6a5498ce067bdde7741e64d369d19e113d227096f6b8ff98ba2be4578ba3db0b404c0f83824442741702b1f3fe87b1261a3558502d159edb5a4d82dfc2196010d2740600899c8a7c0642852b093baa2e1d96a6ddc9b4b6844d3d3d74bddf4cf7f329aee9fc48dfb8767816b654918284d4622c6a2ddf623dcd17db5f25f65a7",
     private_exponent: "aaa81bc4401efb5cc720c4049be9684c05c04e7d37f323335b0bf78fb09f12b14d4f8245580dad8a30830825fe5fce8a1ccb0a1188ddfe4bfae1a767585133bb08a82e7b778f074b9a78102a3d02c8c676ccf3f70e617445187f8c08104da3a8462295df38c5fc98a6f94b72afaf60878142486494ecf75a617464af9ba48af1",
 };
-const AUTHORITY_KEY: Key = Key {
+pub(crate) const AUTHORITY_KEY: Key = Key {
     modulus: "cca69f4925189da181ac5f78f6e3b4ea3e6b5f8b789e4df93d559ca2cb9879158f296fe20ae722a6f1ca53e2727c9a85a4350ece1916565f7753c047232209b0486a9b6b9ec0db3f5712a0dbdd4c1e10a221fc20f17867ddb76f968f8163ce17ded538d168875224400eda6bc68544adaad8bad7f0c66b30a37dc70bc2cf5067",
     private_exponent: "68d73b66d77042e0c873abfd664dc512f3a342314b3b9e2a7f376aa523b41ae3e6918dd5b94c2bbe66c406314e01738fdf4da7260248253b87000ad2e6b6bb4afed5d8631739f0732ad178f8354760321e4d004bb06ba2af92d8361bf10c6107d636d499cb9e67c9317d168deee1b4440e25c2f82f67054d70107aa6d9f3a491",
 };
-const SIGNER_KEY: Key = Key {
+pub(crate) const SIGNER_KEY: Key = Key {
     modulus: "d7d5fbce5dec86ae52a0df8ca8dd7a3fbdd7e620f4f5d628ae2a9edf4f5dbd2a8822f518c43df05d8dafc876609ce126ba3c824e3ff19dab4bda777b1031599f39c7b5cb0b3d435a84a4cbfd2f2c659cf33a11177a9e5146553bb86bcaa56dbfa38de6afb961fdcd5b38480028147e9e264308d0643bff926ae00d10eb5df2e5",
     private_exponent: "9261ee85e7eda2ea57e003bdc24973c0076186129410a74eafd0f82f3c04b767412d744d77cb0a5a68ddef7759cf0c64d7aa7235dfe85ea6eeab1c9dba3dbe29a085e8e31ff39c3ddf54c5b0940be0ff0028e977a99e43f099602490f85573f9fe7d0d7a9d158963e0a48c0d64d2fc6902b35cf230145575d8300584a30f741",
 };
@@ -85,7 +86,7 @@ impl Key {
     }
 }
 
-fn tagged(tag: u8, contents: &[u8]) -> Vec<u8> {
+pub(crate) fn tagged(tag: u8, contents: &[u8]) -> Vec<u8> {
     let length = contents.len();
     let mut encoded = vec![tag];
     match (u8::try_from(length), u16::try_from(length)) {
@@ -114,7 +115,7 @@ fn name(common_name: &str) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy)]
-struct Validity {
+pub(crate) struct Validity {
     from: (u8, &'static str),
     until: (u8, &'static str),
 }
@@ -133,21 +134,21 @@ const fn generalized(from: &'static str, until: &'static str) -> Validity {
     }
 }
 
-const IN_2026_ONLY: Validity = utc("260101000000Z", "261231235959Z");
-const FROM_2020_TO_2049: Validity = utc("200101000000Z", "491231235959Z");
+pub(crate) const IN_2026_ONLY: Validity = utc("260101000000Z", "261231235959Z");
+pub(crate) const FROM_2020_TO_2049: Validity = utc("200101000000Z", "491231235959Z");
 
-struct Issued<'a> {
-    holder: &'a str,
-    key: &'a Key,
-    serial: u8,
-    issuer: &'a str,
-    issuer_key: &'a Key,
-    authority: bool,
-    validity: Validity,
+pub(crate) struct Issued<'a> {
+    pub(crate) holder: &'a str,
+    pub(crate) key: &'a Key,
+    pub(crate) serial: u8,
+    pub(crate) issuer: &'a str,
+    pub(crate) issuer_key: &'a Key,
+    pub(crate) extensions: Vec<Vec<u8>>,
+    pub(crate) validity: Validity,
 }
 
 impl Issued<'_> {
-    fn certificate(&self) -> Vec<u8> {
+    pub(crate) fn certificate(&self) -> Vec<u8> {
         let validity = [self.validity.from, self.validity.until]
             .map(|(tag, date)| tagged(tag, date.as_bytes()))
             .concat();
@@ -160,10 +161,8 @@ impl Issued<'_> {
             name(self.holder),
             self.key.public(),
         ];
-        if self.authority {
-            let constraints = tagged(0x30, &tagged(0x01, &[0xff]));
-            let extension = [tagged(0x06, BASIC_CONSTRAINTS), tagged(0x04, &constraints)].concat();
-            fields.push(tagged(0xa3, &tagged(0x30, &tagged(0x30, &extension))));
+        if !self.extensions.is_empty() {
+            fields.push(tagged(0xa3, &tagged(0x30, &self.extensions.concat())));
         }
         let to_be_signed = tagged(0x30, &fields.concat());
         let signature = [&[0x00][..], &self.issuer_key.sign(&to_be_signed)].concat();
@@ -179,6 +178,23 @@ impl Issued<'_> {
     }
 }
 
+pub(crate) fn extension(arcs: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
+    let critical = if critical {
+        tagged(0x01, &[0xff])
+    } else {
+        Vec::new()
+    };
+    tagged(
+        0x30,
+        &[tagged(0x06, arcs), critical, tagged(0x04, value)].concat(),
+    )
+}
+
+pub(crate) fn an_authority() -> Vec<u8> {
+    let constraints = tagged(0x30, &tagged(0x01, &[0xff]));
+    extension(BASIC_CONSTRAINTS, false, &constraints)
+}
+
 fn root(validity: Validity) -> Vec<u8> {
     Issued {
         holder: "root",
@@ -186,7 +202,7 @@ fn root(validity: Validity) -> Vec<u8> {
         serial: 1,
         issuer: "root",
         issuer_key: &ROOT_KEY,
-        authority: true,
+        extensions: vec![an_authority()],
         validity,
     }
     .certificate()
@@ -199,7 +215,7 @@ fn authority(serial: u8, validity: Validity) -> Vec<u8> {
         serial,
         issuer: "root",
         issuer_key: &ROOT_KEY,
-        authority: true,
+        extensions: vec![an_authority()],
         validity,
     }
     .certificate()
@@ -216,13 +232,13 @@ fn signer_numbered(serial: u8, validity: Validity) -> Vec<u8> {
         serial,
         issuer: "authority",
         issuer_key: &AUTHORITY_KEY,
-        authority: false,
+        extensions: Vec::new(),
         validity,
     }
     .certificate()
 }
 
-fn signature_line(certificates: &[Vec<u8>]) -> String {
+pub(crate) fn signature_line(certificates: &[Vec<u8>]) -> String {
     signature_line_of(&signed_information(certificates, &[9]))
 }
 
@@ -269,7 +285,7 @@ fn signed_information(certificates: &[Vec<u8>], signers: &[u8]) -> Vec<u8> {
     tagged(0x30, &[tagged(0x06, SIGNED_DATA), content].concat())
 }
 
-fn verified_through(
+pub(crate) fn verified_through(
     trusted_root: &[u8],
     lines: &[String],
     seconds_since_the_epoch: i64,
@@ -278,7 +294,7 @@ fn verified_through(
     detached_signature_reaches(
         &Sha256::digest(trusted_root).into(),
         CONTAINER,
-        sign_file.as_bytes(),
+        DetachedSignatureFile::new("daily-1.cvd.sign", sign_file.as_bytes()).unwrap(),
         LEVEL,
         DatabaseValidityMoment {
             seconds_since_the_epoch,
@@ -478,7 +494,7 @@ fn a_valid_certificate_that_did_not_sign_the_chain_does_not_hide_the_expired_one
         serial: 4,
         issuer: "root",
         issuer_key: &ROOT_KEY,
-        authority: true,
+        extensions: vec![an_authority()],
         validity: long,
     }
     .certificate();
@@ -488,7 +504,7 @@ fn a_valid_certificate_that_did_not_sign_the_chain_does_not_hide_the_expired_one
         serial: 5,
         issuer: "root",
         issuer_key: &AUTHORITY_KEY,
-        authority: true,
+        extensions: vec![an_authority()],
         validity: long,
     }
     .certificate();
@@ -641,13 +657,21 @@ fn a_signature_file_is_read_up_to_64_kib_and_refused_beyond_before_it_is_decoded
         verified_through(root, &[comment(65_536), line.clone()], DAY_2026),
         DetachedVerification::Verified
     );
+    let too_long = b"#".repeat(65_537);
+    let refused = DetachedSignatureFile::new("daily-1.cvd.sign", &too_long);
     assert_eq!(
-        verified_through(root, &[comment(65_537), line.clone()], DAY_2026),
-        DetachedVerification::Invalid(DetachedSignatureInvalid::LongerThan { most_bytes: 65_536 })
+        refused,
+        Err(DetachedSignatureFileTooLong {
+            file: "daily-1.cvd.sign".to_owned()
+        })
+    );
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "daily-1.cvd.sign is larger than the 65536 bytes it may hold"
     );
 }
 
-fn below_the_root(holder: &str, issuer: &str, authority: bool) -> Vec<u8> {
+fn below_the_root(holder: &str, issuer: &str) -> Vec<u8> {
     Issued {
         holder,
         key: &AUTHORITY_KEY,
@@ -658,7 +682,7 @@ fn below_the_root(holder: &str, issuer: &str, authority: bool) -> Vec<u8> {
         } else {
             &AUTHORITY_KEY
         },
-        authority,
+        extensions: vec![an_authority()],
         validity: FROM_2020_TO_2049,
     }
     .certificate()
@@ -675,7 +699,7 @@ fn a_chain_reaches_the_root_through_at_most_eight_certificates() {
             names
                 .iter()
                 .zip(issuers)
-                .map(|(holder, issuer)| below_the_root(holder, issuer, true)),
+                .map(|(holder, issuer)| below_the_root(holder, issuer)),
         );
         assert_eq!(certificates.len(), between + 2);
         assert_eq!(
@@ -691,13 +715,13 @@ fn a_chain_reaches_the_root_through_at_most_eight_certificates() {
 fn an_issuer_that_leads_nowhere_does_not_hide_one_that_leads_to_the_root() {
     let root = root(FROM_2020_TO_2049);
     for elsewhere in [
-        below_the_root("authority", "a", true),
-        below_the_root("authority", "zzzzzzzz", true),
+        below_the_root("authority", "a"),
+        below_the_root("authority", "zzzzzzzz"),
     ] {
         let certificates = [
             signer(FROM_2020_TO_2049),
             elsewhere,
-            below_the_root("authority", "root", true),
+            below_the_root("authority", "root"),
             root.clone(),
         ];
         assert_eq!(
@@ -705,18 +729,4 @@ fn an_issuer_that_leads_nowhere_does_not_hide_one_that_leads_to_the_root() {
             DetachedVerification::Verified
         );
     }
-}
-
-#[test]
-fn a_certificate_that_is_no_authority_vouches_for_no_other() {
-    let root = root(FROM_2020_TO_2049);
-    let certificates = [
-        signer(FROM_2020_TO_2049),
-        below_the_root("authority", "root", false),
-        root.clone(),
-    ];
-    assert_eq!(
-        verified_through(&root, &[signature_line(&certificates)], DAY_2026),
-        DetachedVerification::Invalid(DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot)
-    );
 }

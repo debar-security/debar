@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
@@ -55,6 +56,15 @@ impl<'o> DecodedAgain<'o> {
             decodings_started: Cell::new(0),
             reading_memory: reading_memory.clone(),
         }
+    }
+
+    pub fn metered_by(&self, work: &WorkMeter, reading_memory: &BoundedMemory) -> Self {
+        Self::new(
+            self.window.clone().metered_by(work),
+            &self.filters,
+            self.length,
+            reading_memory,
+        )
     }
 
     pub fn held_by_its_entry(&self) -> usize {

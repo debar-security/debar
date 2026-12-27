@@ -116,9 +116,11 @@ use acceptance::tnef_file::{
     recipients, rendering, rich_text_property, title, tnef_file, version,
 };
 use acceptance::vba_project::{
-    Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
+    CacheNumbers, Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
+    vba_project_stream_caching,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
+use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
 use acceptance::xz_files::{Check, compressed_xz_file, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 
@@ -757,6 +759,40 @@ fn ole2() {
             vba_storage(source),
         ]),
     );
+    out(
+        "ole2",
+        "project_with_a_performance_cache.doc",
+        &project_with_a_performance_cache(source),
+    );
+    out(
+        "ole2",
+        "word_6_document_with_macros.doc",
+        &word_6_document_with_macros(),
+    );
+}
+
+fn project_with_a_performance_cache(source: &[u8]) -> Vec<u8> {
+    let cache = vba_project_stream_caching(
+        CacheNumbers::LittleEndian,
+        &[("Module1", 0), ("Module2", 0)],
+    );
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &cache),
+            Node::stream("Module1", &vba_compressed(source)),
+            Node::stream("Module2", &vba_compressed(TEXT)),
+        ],
+    )])
+}
+
+fn word_6_document_with_macros() -> Vec<u8> {
+    let macros = [(TEXT, 0x5a), (CSV, 0)].map(|(text, key)| WordBasicMacro {
+        text: text.to_vec(),
+        key,
+    });
+    let stream = word_document_with_macros(WordVersion::Six, &[0x05, 0, 0], &macros);
+    ole2_document(&[Node::stream("WordDocument", &stream)])
 }
 
 fn rtf() {
@@ -788,6 +824,58 @@ fn xar_archives() {
     ];
     let members = Members::holding(&files).unwrap();
     out("xar", "archive.xar", &members.archive().unwrap());
+}
+
+fn nsis_installers() {
+    use acceptance::nullsoft_installers::{Method, installer, solid_installer};
+    let files = [TEXT, CSV, C_SOURCE, TEXT];
+    let tiny: Vec<Vec<u8>> = (0..32)
+        .map(|number| format!("file {number}").into_bytes())
+        .collect();
+    let tiny: Vec<&[u8]> = tiny.iter().map(Vec::as_slice).collect();
+    let empty_among_them: [&[u8]; 6] = [TEXT, b"", CSV, b"", b"", C_SOURCE];
+    for (name, method) in [
+        ("stored", Method::Stored),
+        ("deflated", Method::Deflate),
+        ("stored_by_lengths", Method::DeflateStoredByLengthsAlone),
+        ("bzip2", Method::Bzip2),
+        ("lzma", Method::USUAL_LZMA),
+        (
+            "filtered_lzma",
+            Method::LzmaBehindAFilterByte { is_filtered: true },
+        ),
+    ] {
+        out(
+            "nsis",
+            &format!("{name}.nsis"),
+            &installer(&files, method).unwrap(),
+        );
+        out(
+            "nsis",
+            &format!("solid_{name}.nsis"),
+            &solid_installer(&files, method).unwrap(),
+        );
+    }
+    out(
+        "nsis",
+        "empty_blocks.nsis",
+        &installer(&empty_among_them, Method::Deflate).unwrap(),
+    );
+    out(
+        "nsis",
+        "solid_empty_blocks.nsis",
+        &solid_installer(&empty_among_them, Method::USUAL_LZMA).unwrap(),
+    );
+    out(
+        "nsis",
+        "tiny_files.nsis",
+        &installer(&tiny, Method::Deflate).unwrap(),
+    );
+    out(
+        "nsis",
+        "solid_tiny_files.nsis",
+        &solid_installer(&tiny, Method::Bzip2).unwrap(),
+    );
 }
 
 fn xml_documents() {
@@ -1115,6 +1203,7 @@ fn main() {
     rtf();
     onenote();
     xar_archives();
+    nsis_installers();
     xml_documents();
     pdf_encrypted();
     pictures();

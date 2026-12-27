@@ -213,7 +213,7 @@ pub fn dictionary_int<T: Searchable + ?Sized>(text: &T, from: u64, length: i64, 
         .map_or(-1, truncated_to_int)
 }
 
-fn truncated_to_int(value: i64) -> i32 {
+pub fn truncated_to_int(value: i64) -> i32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();
     i32::from_le_bytes([first, second, third, fourth])
 }

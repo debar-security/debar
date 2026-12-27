@@ -2,13 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use acceptance::hostile_xml_documents::hostile_documents;
 use acceptance::xml_document::Language;
-use acceptance::{
-    instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
-};
+use acceptance::{instruction_counter, release_example, run, scratch_directory, write_file};
 
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 10;
@@ -23,22 +20,7 @@ struct Cost {
 }
 
 fn reader_alone() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "xml_reading_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("xml_reading_cost")
+    release_example("xml_reading_cost").unwrap()
 }
 
 fn cost_of_reading(reader: &Path, language: Language, document: &[u8], into: &Path) -> Cost {

@@ -11,9 +11,10 @@ use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, Category, ContentSubsignature, CountComparison,
     CountTest, Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, Image,
     ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
-    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgramId,
-    Subsignature, ValueComparison, WithItsOptionsSwitchedOff,
+    MacroGroup, MacroSubsignature, MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
+    ValueComparison, WithItsOptionsSwitchedOff,
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
@@ -96,6 +97,15 @@ fn image_of(
     expression: &Expression,
     subsignatures: &[Subsignature],
 ) -> Vec<u8> {
+    image_with_macro_groups(outcome, expression, subsignatures, &[])
+}
+
+fn image_with_macro_groups(
+    outcome: LogicalOutcome,
+    expression: &Expression,
+    subsignatures: &[Subsignature],
+    macro_groups: &[(MacroGroup, &[u8])],
+) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder
         .add_logical_signature(&LogicalSignature {
@@ -109,6 +119,18 @@ fn image_of(
             conditions: &LogicalConditions::default(),
         })
         .unwrap();
+    for (number, text) in macro_groups {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern(bytes(text)),
+                outcome: PatternOutcome::SeenByMacros(*number),
+            })
+            .unwrap();
+    }
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
     builder.finish().unwrap()
@@ -133,6 +155,7 @@ fn request(object: &[u8]) -> PatternRequest<'static> {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -211,6 +234,26 @@ fn a_trigger_counts_every_match_past_the_ceiling_its_expression_needs() {
 }
 
 #[test]
+fn a_trigger_is_told_of_a_body_before_a_macro_the_count_the_macro_leaves_and_its_first_start() {
+    let group = MacroGroup::numbered(3).unwrap();
+    let image = image_with_macro_groups(
+        LogicalOutcome::RunProgram(PROGRAM),
+        &leaf(0),
+        &[
+            content(b"MARK"),
+            Subsignature::Macro(MacroSubsignature {
+                group,
+                minimum: 5,
+                maximum: 7,
+            }),
+        ],
+        &[(group, b"near")],
+    );
+    let object = b"..MARK....MARK.near..MARK...";
+    assert_eq!(facts(&image, object)[0], seen(2, 2));
+}
+
+#[test]
 fn a_trigger_counts_overlapping_matches_at_each_later_start() {
     let image = trigger_image(&leaf(0), &[content(b"AAAA")]);
     assert_eq!(facts(&image, b"AAAAAA"), [seen(3, 0)]);
@@ -269,6 +312,22 @@ fn a_subsignature_in_parts_starts_at_the_first_part_its_second_part_chained_to()
     object.extend_from_slice(&[b'.'; 20]);
     object.extend_from_slice(b"ABCD...xy");
     assert_eq!(facts(&image, &object), [seen(1, 24)]);
+}
+
+#[test]
+fn a_subsignature_in_parts_starts_at_the_first_part_in_reach_however_many_follow_it_too_close() {
+    let image = trigger_image(&leaf(0), &[in_parts(b"ABCD", 60, 70, b"xy")]);
+    for too_close in [0, 1, 8, 9, 10] {
+        let mut object = b"ABCD".to_vec();
+        object.extend_from_slice(&[b'.'; 200]);
+        object.extend_from_slice(b"ABCD");
+        for _ in 0..too_close {
+            object.extend_from_slice(b"ABCD.");
+        }
+        object.resize(270, b'.');
+        object.extend_from_slice(b"xy");
+        assert_eq!(facts(&image, &object), [seen(1, 204)], "{too_close}");
+    }
 }
 
 #[test]

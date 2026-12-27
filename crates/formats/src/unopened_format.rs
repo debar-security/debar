@@ -8,10 +8,11 @@ debar_image::listed_enum! {
         Lha,
         AppleDiskImage,
         EncryptedAppleDiskImage,
+        AutoIt,
     }
 }
 
-const FIRST_BYTES: [(&[u8], UnopenedFormat); 4] = [
+const FIRST_BYTES: [(&[u8], UnopenedFormat); 5] = [
     (
         b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
         UnopenedFormat::OneNote,
@@ -22,6 +23,10 @@ const FIRST_BYTES: [(&[u8], UnopenedFormat); 4] = [
         b"encrcdsa\0\0\0\x02",
         UnopenedFormat::EncryptedAppleDiskImage,
     ),
+    (
+        b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA0",
+        UnopenedFormat::AutoIt,
+    ),
 ];
 
 #[must_use]
@@ -29,7 +34,7 @@ pub fn unopened_format(first_bytes: &[u8]) -> Option<UnopenedFormat> {
     let start = first_bytes.get(..START_TESTED)?;
     FIRST_BYTES
         .iter()
-        .find(|(bytes, _)| start.starts_with(bytes))
+        .find(|(bytes, _)| first_bytes.starts_with(bytes))
         .map(|(_, format)| *format)
         .or_else(|| holds_an_lha_method(start).then_some(UnopenedFormat::Lha))
 }
@@ -69,6 +74,11 @@ mod tests {
                 b"encrcdsa\0\0\0\x02",
                 Some(UnopenedFormat::EncryptedAppleDiskImage),
             ),
+            (
+                b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA06",
+                Some(UnopenedFormat::AutoIt),
+            ),
+            (b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c", None),
         ] {
             assert_eq!(format_of(start), format, "{start:?}");
         }

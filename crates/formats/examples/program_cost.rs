@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HookRules, HostCall, Indicator,
-    NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
+    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
@@ -17,6 +18,9 @@ use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
+const FACTS: i32 = 5;
+const CONTENT_KINDS_FROM: u32 = 500;
+const CONTENT_KINDS_UP_TO: u32 = 588;
 const STATE_BYTES: u64 = 1 << 20;
 const OBJECT_BYTES: usize = 1_109;
 const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
@@ -36,7 +40,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -64,6 +68,9 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "object-bytes" => object_byte_loop(),
         "search" => search_loop(),
         "instruction-decoding" => instruction_decoding_loop(),
+        "input-switching" => input_switching_loop(),
+        "content-kinds" => content_kind_loop(),
+        "written-bytes" => written_byte_loop(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
         other => return Err(format!("no kind of program work named {other}").into()),
@@ -116,7 +123,15 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            content_kinds: ContentKinds {
+                by_ascending_number: (CONTENT_KINDS_FROM..CONTENT_KINDS_UP_TO)
+                    .map(|number| (number, ContentScannedAs::WhatItIsRecognisedAs))
+                    .collect(),
+                last_number: CONTENT_KINDS_UP_TO,
+            },
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,
@@ -124,7 +139,17 @@ fn rules() -> ProgramRules {
             frame_step: -1,
             renumbered_on_return: true,
         },
-        facts: Vec::new(),
+        facts: vec![FactRegion {
+            number: FACTS,
+            bytes: 4,
+            fields: vec![FactField {
+                fact: Fact::ObjectLength,
+                offset: 0,
+                width: Width::Word,
+                count: 1,
+                absent: 0,
+            }],
+        }],
         section_record: SectionRecord::default(),
         instruction_record: form(),
         largest_buffer: 1 << 30,
@@ -403,6 +428,78 @@ fn object_byte_loop() -> SignatureProgram {
             ],
             arguments: vec![word_argument(Operand::Frame(0), 0)],
         }],
+    )
+}
+
+fn asking_again_and_again(once: &[HostCall], then: &[(HostCall, u32)]) -> SignatureProgram {
+    const FIRST_VALUE: u32 = 2;
+    let word = Width::Word;
+    let host = |call, first, count| Instruction::Host {
+        call,
+        width: word,
+        destination: 0,
+        arguments: ArgumentRange { first, count },
+    };
+    let mut constants = vec![u64::from(GLOBALS.cast_unsigned()) << 32, 1_024];
+    let mut arguments = vec![
+        Argument {
+            value: Operand::Frame(16),
+            width: Width::Double,
+            to: 0,
+        },
+        word_argument(Operand::Frame(24), 0),
+    ];
+    let mut instructions: Vec<Instruction> = once.iter().map(|call| host(*call, 0, 2)).collect();
+    let again = u32::try_from(instructions.len()).unwrap_or(0);
+    for ((call, value), at) in then.iter().zip(FIRST_VALUE..) {
+        constants.push(u64::from(*value));
+        let held = Operand::Frame(at.saturating_mul(8).saturating_add(16));
+        arguments.push(word_argument(held, 0));
+        instructions.push(host(*call, at, 1));
+    }
+    instructions.push(Instruction::Jump { to: again });
+    let held = u32::try_from(constants.len()).unwrap_or(0);
+    program(
+        ProgramGlobals {
+            length: 1_024,
+            spans: Vec::new(),
+        },
+        vec![ProgramFunction {
+            frame_bytes: held.saturating_mul(8).saturating_add(16),
+            constants_at: 16,
+            constants,
+            instructions,
+            arguments,
+        }],
+    )
+}
+
+fn input_switching_loop() -> SignatureProgram {
+    asking_again_and_again(
+        &[HostCall::WriteContent],
+        &[(HostCall::SwitchInput, 1), (HostCall::SwitchInput, 0)],
+    )
+}
+
+fn content_kind_loop() -> SignatureProgram {
+    asking_again_and_again(
+        &[],
+        &[
+            (HostCall::ChooseContentKind, 500),
+            (HostCall::ChooseContentKind, 587),
+        ],
+    )
+}
+
+fn written_byte_loop() -> SignatureProgram {
+    asking_again_and_again(
+        &[HostCall::WriteContent],
+        &[
+            (HostCall::SwitchInput, 1),
+            (HostCall::ObjectByteAt, 7),
+            (HostCall::ObjectByteAt, 500),
+            (HostCall::ObjectByteAt, 1_000),
+        ],
     )
 }
 

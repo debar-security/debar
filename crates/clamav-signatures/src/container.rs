@@ -2,9 +2,10 @@ use std::fmt;
 use std::io::Read;
 
 use debar_clamav_update_rules::{
-    CertificateDatesRule, DetachedSignatureInvalid, HEADER_LENGTH, HeaderError,
-    OutOfDateCertificate, SignatureForm, SignatureRefused, TAR_BLOCK, TarBlock, TarHeaderError,
-    VerifiedSignature, index_signature_holds, read_header, tar_block, verify_signature,
+    CertificateDatesRule, DetachedSignatureFile, DetachedSignatureInvalid, HEADER_LENGTH,
+    HeaderError, OutOfDateCertificate, SignatureForm, SignatureRefused, TAR_BLOCK, TarBlock,
+    TarHeaderError, VerifiedSignature, index_signature_holds, read_header, tar_block,
+    verify_signature,
 };
 use debar_image::Provenance;
 use flate2::read::GzDecoder;
@@ -187,7 +188,7 @@ pub fn header_version(contents: &[u8]) -> Result<u32, ContainerError> {
 pub fn open(
     contents: &[u8],
     kind: ContainerKind,
-    detached_signature: Option<&[u8]>,
+    detached_signature: Option<DetachedSignatureFile<'_>>,
     dates: CertificateDatesRule,
 ) -> Result<Container, ContainerError> {
     let payload = contents

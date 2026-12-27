@@ -1028,6 +1028,8 @@ mod tests {
         for (call, arguments) in [
             ("write", 2),
             ("extract_new", 1),
+            ("extract_set_container", 1),
+            ("input_switch", 1),
             ("pdf_set_flags", 1),
             ("pdf_setobjflags", 2),
         ] {

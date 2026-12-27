@@ -10,12 +10,12 @@ use debar_formats::{
     run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HookRules, HostAnswers, HostCall, Indicator, NameClasses, NumbersRecognised,
-    Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce,
-    SettingsAnswer, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
+    DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall,
+    Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use x86_instruction_form::form;
@@ -53,7 +53,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 25] = [
+const HOST_CALLS: [HostCall; 27] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -79,6 +79,8 @@ const HOST_CALLS: [HostCall; 25] = [
     HostCall::DescribeDatabaseSettings,
     HostCall::DescribeOrigin,
     HostCall::DocumentObjectBytes,
+    HostCall::ChooseContentKind,
+    HostCall::SwitchInput,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -302,6 +304,14 @@ fn rules() -> ProgramRules {
     ProgramRules {
         hooks: HookRules {
             host_answers: host_answers(),
+            content_kinds: ContentKinds {
+                by_ascending_number: vec![
+                    (0, ContentScannedAs::WhatItIsRecognisedAs),
+                    (1, ContentScannedAs::Nothing),
+                    (2, ContentScannedAs::Given(ObjectKind::Elf)),
+                ],
+                last_number: 3,
+            },
             ..HookRules::default()
         },
         pointers: PointerNumbering {
