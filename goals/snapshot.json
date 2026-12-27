@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T12:27:07Z",
+ "generatedAt": "2026-12-27T12:28:56Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -525,7 +525,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -3200,9 +3200,9 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 203,
+    "open": 204,
     "closed14d": 1,
-    "active": 14,
+    "active": 15,
     "waiting": 0
    },
    "measurement": null,
@@ -5285,9 +5285,20 @@
      "url": "https://github.com/debar-security/debar/issues/1168",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1153,
+      "title": "One scan at the default settings fits a function of 1 GiB",
+      "url": "https://github.com/debar-security/debar/pull/1153",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1180,
@@ -5333,6 +5344,16 @@
      "number": 1193,
      "title": "Mail nested to the recursion limit is opened one level less deep than by the reference",
      "url": "https://github.com/debar-security/debar/issues/1193",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1196,
+     "title": "Test the last branches of a program's version information that no test holds",
+     "url": "https://github.com/debar-security/debar/issues/1196",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -5396,7 +5417,7 @@
    "title": "Say in the RAR decoders what a stream means, and decode it faster",
    "url": "https://github.com/debar-security/debar/pull/1179",
    "draft": true,
-   "conflicts": true,
+   "conflicts": false,
    "gates": {
     "ci": "pending",
     "review": "none",
