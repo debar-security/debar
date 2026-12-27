@@ -403,7 +403,7 @@ Not settings: the kept bound, computed from the limits; the module constants `T`
 | the fixed state: the scan's and its one worker's own state, the stack's two top chunks, the live producer under `temp-file`, the matching passes' buffers and every decoder's working state that is not history | 8 MiB, above the largest measured |
 | the accounts of which bytes of each object its parts and conclusions cover, one room for the whole scan | 1 MiB |
 | what is remembered of the macros matched before that hold nothing | 224 × 1,024 |
-| the larger of what matching one object holds and of a picture's decoding or a web page script's normalising, no two of them ever at once | max(what matching one object holds, below; `memory.picture-or-script`) |
+| decoder history, with the larger of what matching one object holds and of a picture's decoding or a web page script's normalising, no two of them ever at once | max(`memory.decoder` + what matching one object holds, below; min(`memory.decoder`, 64 MiB) + `memory.picture-or-script`) |
 | produced content: the stack's units, auxiliary content and walk state, and under `memory-only` a regenerated chain's producers and histories | `memory.produced-bytes` |
 | the byte store's working chunks, and the pages it keeps open from the spill with their bookkeeping | 384.5 KiB + `memory.read-ahead` × (1 + 256 ÷ 4 KiB) |
 | the chunk table, for each chunk one scan can keep | 16 × min(⌈kept bound ÷ 128 KiB⌉, chunks `spill.space` and `memory.produced-bytes` hold) |
@@ -412,7 +412,6 @@ Not settings: the kept bound, computed from the limits; the module constants `T`
 | what each level holds while the objects it extracts are scanned, for the object and each level down to `limits.depth` | (`limits.depth` + 1) × (104 × (`limits.objects` + `limits.extra-content-objects`) + 48 and one rescan for each kind of object + 2 × 16 KiB) |
 | the finds past the count of objects acted on that the objects open together keep, one allowance for the whole scan | 24 × `memory.type-finds` |
 | extra content waiting to be scanned | `limits.extra-content-objects` × what one waits with, about 600 bytes at the default `limits.depth` |
-| decoder history | `memory.decoder` |
 | content decoded again instead of kept, and what containers and their decoders keep between the parts they hand on | `memory.container-reading` |
 | judging a signature's trust | `memory.certificate-trust` |
 | a signature program's run | `memory.program-state` |
@@ -433,7 +432,9 @@ What matching one object holds, all of it let go before a picture of that object
 | a backtracking search's stack | 32 × `limits.regular-expression-stack` |
 | the types found at offsets | 96 × (`memory.type-finds` + `limits.objects` + `limits.extra-content-objects`) |
 
-At the defaults that is 191,753,220 bytes, so `memory.picture-or-script` decides the peak while it is above that.
+At the defaults that is 191,753,220 bytes, 468,577,284 with `memory.decoder`, so `memory.picture-or-script` decides the peak while it and 64 MiB are above that.
+
+**Decoders and a picture or script share one room.** A decoder keeps its history while the files it gives are scanned, so a picture or a script inside an archive is held beside it. What the decoders hold past 64 MiB is taken from what the picture or script may hold, but never below what matching one object holds, which the peak counts beside all of `memory.decoder`; and while it is held no decoder may take more than they held then, or 64 MiB if that is more. `DecoderHistoryHeld`, the one account of decoder memory, gives both answers, so the two together never pass the larger of the two sums. A web page made again instead of kept keeps its scripts' room for as long as it can be made again, since each making must give the same bytes.
 
 Nesting multiplies one term, what a level holds while what it extracts is scanned; every other is held once. Each cap is one ledger for the whole scan at every depth: the decoders of nested containers draw their histories, and a 7z folder decoded as its files need it its LZMA probability tables, and a 7z archive its header, read, decoded and parsed, from the one `memory.decoder`, regenerated readings from the one `memory.container-reading`, runs from the one `memory.program-state`, so an object's depth never multiplies a cap. Any other state a decoder holds that is not history, such as a bzip2 block's buffers, is held only while that decoder decodes and is let go before what it produced is scanned, so it lies in the fixed state once, not once per level: a bzip2 file holding the same file compressed again peaked 320 bytes above it.
 

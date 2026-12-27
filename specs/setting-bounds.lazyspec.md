@@ -243,7 +243,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A script that needs more memory than `memory.picture-or-script` to be normalised, what decoding or unpacking it takes included, is left out of the page's scripts; the page's other views and its other scripts are still matched.
 - Scripts of one page held at the same time share it.
 - `script` is then named among the limits reached and the scan is not wholly scanned.
-- One scan never holds memory for a picture and for a script at once, nor for either while an object is matched, so its peak counts the larger of `memory.picture-or-script` and what matching one object holds.
+- One scan never holds memory for a picture and for a script at once, nor for either while an object is matched, so its peak counts the larger of what matching one object holds with the whole of `memory.decoder`, and `memory.picture-or-script` with at most 64 MiB of `memory.decoder`.
+- What the decoders around a script or a picture hold past 64 MiB is taken from what it may hold: inside a 7z archive whose PPMd model takes 256 MiB, about 192 MiB less than `memory.picture-or-script`, and one that needs more is left out and named as without the archive. Neither ever gets less than what matching one object may hold, or `memory.picture-or-script` where that is less.
 - Its default is 576 MiB.
 
 ## memory.container-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept

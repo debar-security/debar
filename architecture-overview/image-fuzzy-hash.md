@@ -145,7 +145,7 @@ Every value a person might want to change, under the names the settings table us
 - **The fingerprint's shape** (32 × 32, the 8 × 8 coefficients, the filter, the bit order), **the JPEG decoder's 100-scan limit** and the decoders' own refusals: what the signatures observe (Constitution §2), so fixed.
 - **The charge's shares per byte, pixel and scan**: constants of the charge, like its other rates (ARCHITECTURE.md, "Settings and memory": "Not settings").
 - **The number of rows held while shrinking**: a consequence of the arithmetic, at most 8, not a choice.
-- **`memory.decoder`**: not used. The decoded picture, the rows being shrunk and what the decoders hold are bounded by `memory.picture-or-script` alone, so the byte store's retirement of `memory.decoder` (ROADMAP.md, the byte store's step 2) leaves pictures bounded as they are.
+- **`memory.decoder`**: not used. The decoded picture, the rows being shrunk and what the decoders hold are bounded by `memory.picture-or-script`, less what the decoders of the archives around the picture hold past 64 MiB, so the byte store's retirement of `memory.decoder` (ROADMAP.md, the byte store's step 2) leaves pictures bounded as they are.
 
 ## Reports
 

@@ -67,15 +67,14 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
 - **Settings counted as they are set:**
   - `memory.produced-bytes` (16 MiB);
   - `memory.read-ahead`, with 256 bytes more for each of its 4 KiB pages;
-  - `memory.decoder` (64 MiB);
   - `memory.container-reading` (40 MiB);
   - `memory.certificate-trust`;
   - `memory.program-state`;
   - `memory.extra-content` (4 MiB);
   - `memory.results` (16 MiB), for the detections and findings a scan lists and what its signatures still ask for.
 - **The larger of two amounts, since a scan never holds both at once:**
-  - `memory.picture-or-script` (576 MiB), while a picture is decoded or a script normalised;
-  - what matching one object holds, 191,753,220 bytes at the defaults: `memory.matching-state` (128 MiB); `memory.whole-object-bytes`, or 128 KiB if that is larger; 320 bytes for each of `memory.waiting-candidates`; the second pass's index for `memory.second-pass-programs`; 352 bytes for each of the 65,536 hits one matching pass holds, and for each of `memory.second-pass-programs`; 32 bytes for each entry of `limits.regular-expression-stack`; and 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`.
+  - `memory.picture-or-script` (576 MiB), while a picture is decoded or a script normalised, and `memory.decoder` up to 64 MiB: what the decoders around the picture or script hold past 64 MiB is taken from its room, down to what matching one object holds;
+  - the whole of `memory.decoder` (264 MiB) and what matching one object holds, 191,753,220 bytes at the defaults: `memory.matching-state` (128 MiB); `memory.whole-object-bytes`, or 128 KiB if that is larger; 320 bytes for each of `memory.waiting-candidates`; the second pass's index for `memory.second-pass-programs`; 352 bytes for each of the 65,536 hits one matching pass holds, and for each of `memory.second-pass-programs`; 32 bytes for each entry of `limits.regular-expression-stack`; and 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`.
 - **Bookkeeping, per unit of a setting:**
   - 16 bytes for each 128 KiB chunk one scan can keep;
   - 32 bytes for each 4 KiB page of `limits.program-buffers`, and 64 KiB beside them;
@@ -91,10 +90,11 @@ The biggest terms at the defaults, from `debar settings --describe`:
 | Change from the defaults | Peak memory | Change |
 | --- | --- | --- |
 | none | 842,193,984 | |
-| `memory.picture-or-script=64MiB` | 429,967,428 | −412,226,556: what matching one object holds then decides, so any value up to 182 MiB gives this peak |
+| `memory.picture-or-script=64MiB` | 639,682,628 | −202,511,356: `memory.decoder` and what matching one object holds then decide, so any value up to 382 MiB gives this peak |
+| `memory.picture-or-script=64MiB` and `memory.decoder=64MiB` | 429,967,428 | −412,226,556: any `memory.picture-or-script` up to 182 MiB gives this peak |
 | `memory.picture-or-script=1GiB` | 1,311,956,032 | +469,762,048 |
 | `memory.picture-or-script=2GiB` | 2,385,697,856 | +1,543,503,872 |
-| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 412,344,900 | −17,181,184, that is 2,147,648 a level |
+| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 622,060,100 | −17,181,184, that is 2,147,648 a level |
 | the lowered limits (below) | 369,360,308 | |
 | `memory.produced-bytes=10GiB` | 11,562,835,008 | the spill is then 0 bytes: everything is held in memory |
 
@@ -152,7 +152,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.scan-work`** stops a scan that has spent its time. At the default of 300 s, scanning with the official databases, one 7z archive of Windows programs reaches it from about 200 MiB of unpacked programs compressed by PPMd, about 260 MiB by BCJ2, and about 250 MiB as 7-Zip packs programs by itself (LZMA2 behind the x86 filter). These sizes are projected from scans on either side of them; other programs and databases move them. What lies past that point is not matched: with nothing found, the file is reported `incomplete`, naming `scan-work`. A higher `limits.scan-work` scans more of it.
 - **`limits.all-programs-work`**, once spent, leaves the signature programs of a scan a reserve of one eighth more, of which each program may take a small share. A run that has taken its share ends; the scan goes on, and other programs still run in what is left. With its reserve, 180 s at the default of 160 s, its work comes on top of `limits.scan-work`: with the 50 s of `limits.certificate-trust-work`, a scan does at most 530 s of work at the defaults, up to `limits.extra-content-work` more when it has extra content, and up to 30 s more when it reads an Office document's macros: 18.75 s, a sixteenth of `limits.scan-work`, to find and match them, and 11.25 s, a sixteenth of the 180 s, for signature programs that run on them.
 - **`limits.decoded-solid-archive-size`** stops a solid folder that does not fit.
-- **`memory.picture-or-script`** leaves an oversized picture without a fingerprint.
+- **`memory.picture-or-script`** leaves an oversized picture without a fingerprint, at a smaller size inside an archive whose decoder holds more than 64 MiB.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.
 
 ## Worst case by input size
@@ -167,7 +167,7 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 | 100 MB | 842,193,984 / 4,193,845,248 | not scanned, `limits.file-size` named |
 | `limits.file-size` (defaults 100 MiB, lowered 50 MiB) | 842,193,984 / 4,193,845,248 | 369,360,308 / 1,010,565,120 |
 
-The lowered limits are an example of settings that need less of both: `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.objects=1000`, which `limits.extra-content-objects` follows, `limits.decoded-solid-archive-size=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`.
+The lowered limits are an example of settings that need less of both: `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.objects=1000`, which `limits.extra-content-objects` follows, `limits.decoded-solid-archive-size=128MiB`, `memory.decoder=64MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`.
 
 ## Pictures
 
@@ -189,6 +189,8 @@ A picture whose decoding needs more than `memory.picture-or-script` gets no fing
 
 **An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,956,032 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
 
+**Inside an archive whose decoder holds more than 64 MiB, a picture has less room**, since what the decoders around it hold past 64 MiB is taken from `memory.picture-or-script`. A 7z archive packed with PPMd at 7-Zip's highest level holds a model of 256 MiB, which leaves 384 MiB at the default: a progressive JPEG at 4:4:4 of 60 megapixels is fingerprinted there and one of 90 is not, and the A4 page above ends `incomplete` at 4:2:0 too, naming `picture`. A script of a web page there has the same room. However much `memory.decoder` is raised, 182 MiB are always left at the defaults. A 7z archive packed with LZMA2, 7-Zip's default, holds no such memory.
+
 ## Sizing for your uploads
 
 Take a site that accepts uploads up to 10 MiB, archives included, and assumes that what it accepts decodes to at most 10 times its size. Size the limits from the upload cap U and the assumed ratio r:
@@ -196,18 +198,18 @@ Take a site that accepts uploads up to 10 MiB, archives included, and assumes th
 - **`limits.scan-size` = U × r**: everything decoded from one upload that is scanned.
 - **`limits.file-size` = U × r**: the largest single decoded object scanned whole, such as one member. Set it to U instead to save disk, but a member decoding to more than U is then not scanned whole.
 - **`limits.decoded-solid-archive-size` = U × r**: a solid archive folder is at most what the upload decodes to.
-- **`memory.picture-or-script`**: the largest term of the memory peak at its default of 576 MiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts inside a web page that need more to normalise, up to about six times their size with what they unpack, or fifteen where they are nearly all declarations, unmatched as normalised script. Either makes a file with nothing detected `incomplete`. 182 MiB gives the same peak and leaves fewer; [Pictures](#pictures) gives what each value holds.
+- **`memory.picture-or-script`**: the largest term of the memory peak at its default of 576 MiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts inside a web page that need more to normalise, up to about six times their size with what they unpack, or fifteen where they are nearly all declarations, unmatched as normalised script. Either makes a file with nothing detected `incomplete`. 382 MiB gives the same peak and leaves fewer; [Pictures](#pictures) gives what each value holds.
 
 From `debar settings --describe` (memory / temporary space, in bytes):
 
 | Upload cap U | All three limits at U × 10 | `scan-size` and `decoded-solid-archive-size` at U × 10, `file-size` at U, `memory.picture-or-script=64MiB` |
 | --- | --- | --- |
-| 1 MiB | 841,718,080 / 286,326,784 | 429,480,004 / 185,270,272 |
-| 10 MiB | 841,867,840 / 1,515,847,680 | 429,526,084 / 572,653,568 |
-| 50 MiB | 842,533,440 / 6,989,742,080 | 429,730,884 / 2,256,928,768 |
-| 100 MiB | 843,365,440 / 13,827,899,392 | 429,986,884 / 4,362,272,768 |
+| 1 MiB | 841,718,080 / 286,326,784 | 639,195,204 / 185,270,272 |
+| 10 MiB | 841,867,840 / 1,515,847,680 | 639,241,284 / 572,653,568 |
+| 50 MiB | 842,533,440 / 6,989,742,080 | 639,446,084 / 2,256,928,768 |
+| 100 MiB | 843,365,440 / 13,827,899,392 | 639,702,084 / 4,362,272,768 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.4 GB of memory and 1.5 GB of temporary space for each scan running at once (429,641,284 and 1,515,847,680 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 1.9 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.57 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 522,125,312 bytes and the memory to 412,344,900, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.6 GB of memory and 1.5 GB of temporary space for each scan running at once (639,356,484 and 1,515,847,680 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.57 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 522,125,312 bytes and the memory to 622,060,100, at the cost of nesting deeper than 8 levels.
 
 `limits.file-size` weighs most on disk, because the views and a macro multiply it by ⌊`limits.depth` ÷ 2⌋ + 2. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 

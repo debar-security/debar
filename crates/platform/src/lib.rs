@@ -25,4 +25,5 @@ pub mod standard_streams;
 pub mod stopwatch;
 pub mod terminal;
 pub mod threads;
+pub mod untouched_memory;
 pub mod walk;

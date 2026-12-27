@@ -168,7 +168,10 @@ pub use context::{
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoder_history::{
+    DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT, DecoderHistoryHeld, DecoderMemory, RoomAsked,
+    RoomLent,
+};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};

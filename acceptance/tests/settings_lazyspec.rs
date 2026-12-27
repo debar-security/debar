@@ -935,8 +935,8 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         bytes_of(&one_scans_room(&[setting.as_str()])[PEAK])
     };
     assert_eq!(
-        bytes_of(&defaults[PEAK]) - peak_at_a_picture_of(320),
-        256 << 20,
+        bytes_of(&defaults[PEAK]) - peak_at_a_picture_of(448),
+        128 << 20,
         "{REQUIREMENT}: above what matching holds"
     );
     assert_eq!(

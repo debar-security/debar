@@ -159,6 +159,7 @@ fn scripts_normalised() -> PageReading {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound::NONE,
         },
+        _room_lent_to_scripts: None,
     }
 }
 

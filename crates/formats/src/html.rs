@@ -36,6 +36,7 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 use crate::accounts::AccountsForItself;
 use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
 use crate::context::{ModuleContext, PageScripts, PartOutcome, ViewSizeBound};
+use crate::decoder_history::RoomLent;
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::formats::Format;
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
@@ -161,13 +162,15 @@ fn style_images_of<'o>(
             Err(refused) => {
                 drop(kept);
                 let later = later.no_longer_held();
+                let room = context.room_lent_to_scripts();
                 let reading = PageReading {
                     references: context.content_switches().character_references,
                     content: context.content_being_scanned(),
-                    scripts: later.scripts.read_with_the_other_views(context),
+                    scripts: later.scripts.read_with_the_other_views(context, &room),
                     script_tags: ScriptTagMemory::the_same_each_time_within(
                         context.regenerated_reading(),
                     ),
+                    _room_lent_to_scripts: Some(Rc::new(room)),
                 };
                 let mut facts = PageFacts::default();
                 let made_again =
@@ -344,10 +347,14 @@ impl Scripts<'_> {
         }
     }
 
-    const fn read_with_the_other_views(&self, context: &ModuleContext) -> ScriptsOfThePage {
+    const fn read_with_the_other_views(
+        &self,
+        context: &ModuleContext,
+        room: &RoomLent,
+    ) -> ScriptsOfThePage {
         match self {
             Self::Whole(_) => ScriptsOfThePage::Normalised {
-                bounds: context.script_bounds(),
+                bounds: context.script_bounds_within(room),
                 unpacking: UnpackingBound::NONE,
             },
             Self::UnpackedInPart(_) => ScriptsOfThePage::PassedOver,
@@ -615,14 +622,16 @@ fn kept_first_view<'o>(
     let mut production = context.produce()?;
     let mut units_spent_before = page.work().spent();
     let unpacking = unpacking_in_the_first_pass(page);
+    let room = context.room_lent_to_scripts();
     let reading = PageReading {
         references: context.content_switches().character_references,
         content: context.content_being_scanned(),
         scripts: ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
+            bounds: context.script_bounds_within(&room),
             unpacking,
         },
         script_tags: ScriptTagMemory::within(context.regenerated_reading()),
+        _room_lent_to_scripts: Some(Rc::new(room)),
     };
     let produced = produce_a_view(
         page,
@@ -937,14 +946,16 @@ fn scripts_unpacked_again_within<'o>(
 ) -> Result<Option<ViewBytes<'o>>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
+    let room = context.room_lent_to_scripts();
     let reading = PageReading {
         references: context.content_switches().character_references,
         content: context.content_being_scanned(),
         scripts: ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
+            bounds: context.script_bounds_within(&room),
             unpacking,
         },
         script_tags: ScriptTagMemory::NONE,
+        _room_lent_to_scripts: Some(Rc::new(room)),
     };
     let produced = produce_a_view(
         page,
@@ -986,17 +997,19 @@ fn kept_later_view<'o>(
     }
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
+    let room = context.room_lent_to_scripts();
     let reading = PageReading {
         references: context.content_switches().character_references,
         content: context.content_being_scanned(),
         scripts: match view {
             View::Scripts => ScriptsOfThePage::Normalised {
-                bounds: context.script_bounds(),
+                bounds: context.script_bounds_within(&room),
                 unpacking: UnpackingBound::NONE,
             },
             View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
         },
         script_tags: ScriptTagMemory::NONE,
+        _room_lent_to_scripts: Some(Rc::new(room)),
     };
     let written = match later.residence {
         LaterViewResidence::Held(held) => held
@@ -1233,6 +1246,7 @@ mod tests {
             script_tags: ScriptTagMemory::within(&BoundedMemory::default()),
             content: ContentBeingScanned::Required,
             scripts,
+            _room_lent_to_scripts: None,
         }
     }
 

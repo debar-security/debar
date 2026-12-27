@@ -4297,6 +4297,7 @@ const GZIP_LENGTH_BYTES: usize = 4;
 const GZIP_PADDING_BYTES: usize = 512;
 const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
 const BZIP2_END_BYTES: usize = 6;
+const DECODER_HISTORY_OF_64_MEBIBYTES: &str = "--memory.decoder=64MiB";
 const NEXT_HEADER_PAST_THE_DECODER_HISTORY: u64 = (64 << 20) + 1;
 const START_HEADER_CHECK_THAT_FAILS: [u8; 4] = [0; 4];
 const TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES: usize = 1024;
@@ -5574,6 +5575,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     ));
     let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
+    command.arg(DECODER_HISTORY_OF_64_MEBIBYTES);
     for (name, contents) in damaged
         .iter()
         .chain(&whole)

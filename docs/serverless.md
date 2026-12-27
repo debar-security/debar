@@ -55,15 +55,18 @@ A 512 MiB `/tmp` keeps 27 spill steps and `memory.produced-bytes`, 448 MiB of pr
 
 **Where `/tmp` is memory**, what it holds counts against the function's memory too, and the start check does not add the two: with a `/tmp` of 512 MiB give the function 1.5 GiB. That is the 64 MiB of the ready process, one scan's peak and the whole of `/tmp`, 1,446,173,760 bytes, and leaves room for the image pages a scan touches. Each 512 MiB more of `/tmp` needs 512 MiB more of memory.
 
-**A function of 512 MiB** needs two settings lowered:
+**A function of 512 MiB** needs three settings lowered:
 
 ```toml
 [memory]
+decoder = "64MiB"
 picture-or-script = "160MiB"
 matching-state = "96MiB"
 ```
 
-One scan's peak is then 405,986,368 bytes, within the 411,041,792 that `memory.budget` takes at `auto` in 512 MiB. Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB. What is lost is named, never silent: a picture or a script inside a web page that needs more leaves its file `incomplete`, naming `memory.picture-or-script`. A script needs up to about six times its size, with what it unpacks, or fifteen where it is nearly all declarations, so 160 MiB is enough for a script of 26 MiB of ordinary code, and for any of 10 MiB. Lowering `memory.matching-state` changes no result: an image that needs more than it is refused at start, and the official databases need 61,476,859 bytes.
+One scan's peak is then 405,986,368 bytes, within the 411,041,792 that `memory.budget` takes at `auto` in 512 MiB. Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB. What is lost is named, never silent: a picture or a script inside a web page that needs more leaves its file `incomplete`, naming `memory.picture-or-script`. A script needs up to about six times its size, with what it unpacks, or fifteen where it is nearly all declarations, so 160 MiB is enough for a script of 26 MiB of ordinary code, and for any of 10 MiB. An archive whose decoder needs more than 64 MiB, such as a 7z archive packed with PPMd at 7-Zip's levels 7 to 9, is `incomplete` too, naming `memory.decoder`. Lowering `memory.matching-state` changes no result: an image that needs more than it is refused at start, and the official databases need 61,476,859 bytes.
+
+**A picture inside an archive that takes much to decode has less room.** What the decoders around it hold past 64 MiB is taken from `memory.picture-or-script`: inside a 7z archive packed with PPMd at 7-Zip's levels 8 and 9, whose model is 256 MiB at the most, 384 MiB are left. The A4 page below, saved at 4:2:0, needs more than that, so in such an archive it ends `incomplete`, naming `picture`, where alone it fits.
 
 **Larger pictures need more than the defaults.** The default `memory.picture-or-script`, 576 MiB, fingerprints every PNG, GIF, BMP and baseline JPEG of one scan that the signatures can test, and every progressive JPEG at 4:2:0. A progressive JPEG at 4:4:4 fits up to about 94 megapixels, one at 4:2:2 up to about 141, and a colour JPEG whose components arrive in separate scans up to about 66. A larger one leaves its file `incomplete`, naming `picture`. The case to know is **an A4 page scanned at 1200 dpi**, about 139 megapixels, that scanner software saved as a progressive JPEG: it fits at 4:2:0, and at 4:4:4 it ends `incomplete` until the setting is raised:
 

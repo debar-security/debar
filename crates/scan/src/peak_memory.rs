@@ -1,4 +1,6 @@
-use debar_formats::{ObjectWindow, PDF_STREAM_DECODING_HELD_BYTES};
+use debar_formats::{
+    DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT, ObjectWindow, PDF_STREAM_DECODING_HELD_BYTES,
+};
 use debar_image::ObjectKind;
 use debar_matching::{
     BYTES_FOR_A_WAITING_CANDIDATE, ONE_RESCAN_OF_EACH_KIND_BYTES, TypeFound,
@@ -60,7 +62,7 @@ impl ScanSettings<'_> {
             Some(SCAN_FIXED_STATE_BYTES),
             Some(ROOM_FOR_THE_ACCOUNTS),
             Some(BYTES_HOLDING_NOTHING_REMEMBERED_BYTES),
-            self.matching_or_a_picture_or_a_script(),
+            self.decoders_beside_matching_or_a_picture_or_a_script(),
             limits.most_produced_bytes_held,
             Some(self.byte_store_working_bytes()),
             self.chunk_table_bytes(),
@@ -75,7 +77,6 @@ impl ScanSettings<'_> {
                 .and_then(|objects| objects.checked_mul(HASH_TRUST_GRANTED_BYTES)),
             limits.most_held_for_results,
             Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
-            Some(limits.largest_decoder_history),
             limits.most_regenerated_reading_memory,
             limits.most_signature_trust_memory,
             limits.largest_program_state,
@@ -85,16 +86,21 @@ impl ScanSettings<'_> {
         .try_fold(0u64, |sum, term| sum.checked_add(term?))
     }
 
-    fn matching_or_a_picture_or_a_script(&self) -> Option<u64> {
+    fn decoders_beside_matching_or_a_picture_or_a_script(&self) -> Option<u64> {
+        let decoders = self.limits.largest_decoder_history;
         let picture_or_script = self
             .limits
             .largest_picture?
             .max(self.limits.most_held_for_a_script?);
-        self.held_while_one_object_is_matched()
-            .map(|matching| matching.max(picture_or_script))
+        let beside_a_picture_or_script = decoders
+            .min(DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT)
+            .checked_add(picture_or_script)?;
+        self.held_while_one_object_is_matched()?
+            .checked_add(decoders)
+            .map(|beside_matching| beside_matching.max(beside_a_picture_or_script))
     }
 
-    fn held_while_one_object_is_matched(&self) -> Option<u64> {
+    pub(crate) fn held_while_one_object_is_matched(&self) -> Option<u64> {
         let matching = &self.limits.matching;
         [
             self.limits.largest_matching_state,

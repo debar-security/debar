@@ -33,6 +33,7 @@ const RECIPE: &str = "docs/serverless.md";
 const RECIPE_PAGE: &str = include_str!("../../docs/serverless.md");
 const SETTINGS_OF_THE_RECIPE: &str = "\n## Settings\n";
 const SMALLER_FUNCTION_OF_THE_RECIPE: &str = "**A function of 512 MiB**";
+const DECODER_OF_A_SMALLER_FUNCTION: &str = "--memory.decoder=64MiB";
 const LARGEST_PICTURE_OF_A_SMALLER_FUNCTION: &str = "--memory.picture-or-script=160MiB";
 const MATCHING_STATE_OF_A_SMALLER_FUNCTION: &str = "--memory.matching-state=96MiB";
 const SEVEN_ZIP_FILE_TYPE: &str = "0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n";
@@ -67,6 +68,7 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     CHECK_AT_START,
     "--threads.scans=1",
     "--spill.space=64MiB",
+    DECODER_OF_A_SMALLER_FUNCTION,
     LARGEST_PICTURE_OF_A_SMALLER_FUNCTION,
     MATCHING_STATE_OF_A_SMALLER_FUNCTION,
 ];
@@ -442,6 +444,7 @@ fn the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_e
         &[
             "--settings-file",
             recipe,
+            DECODER_OF_A_SMALLER_FUNCTION,
             LARGEST_PICTURE_OF_A_SMALLER_FUNCTION,
             MATCHING_STATE_OF_A_SMALLER_FUNCTION,
         ][..],
@@ -745,7 +748,7 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
     );
     let smaller = settings_given_after(SMALLER_FUNCTION_OF_THE_RECIPE);
     assert!(
-        smaller.contains("[memory]\npicture-or-script = \"160MiB\"\nmatching-state = \"96MiB\""),
+        smaller.contains("[memory]\ndecoder = \"64MiB\"\npicture-or-script = \"160MiB\"\nmatching-state = \"96MiB\""),
         "{REQUIREMENT}: the page lowers {smaller}"
     );
     for (what, bytes, function, function_holding_its_temporary_space) in [
@@ -758,6 +761,7 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
         (
             "what the page lowers",
             ready_and_scanning_with(&[
+                DECODER_OF_A_SMALLER_FUNCTION,
                 LARGEST_PICTURE_OF_A_SMALLER_FUNCTION,
                 MATCHING_STATE_OF_A_SMALLER_FUNCTION,
             ]),
