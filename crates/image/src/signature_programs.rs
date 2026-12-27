@@ -480,6 +480,7 @@ pub struct HandBackAnswers {
     pub scanned: u32,
     pub too_deep: u32,
     pub passed_over: u32,
+    pub passed_over_from: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1555,6 +1556,7 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
         .u32(answers.scanned)
         .u32(answers.too_deep)
         .u32(answers.passed_over)
+        .u32(answers.passed_over_from)
         .bytes(&rules.hooks.host_description)?;
     let kinds = &rules.hooks.content_kinds;
     fields
@@ -1975,6 +1977,7 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             scanned: fields.u32()?,
             too_deep: fields.u32()?,
             passed_over: fields.u32()?,
+            passed_over_from: fields.u32()?,
         },
         host_description: fields.bytes()?.to_vec(),
         content_kinds: content_kinds_of(fields)?,

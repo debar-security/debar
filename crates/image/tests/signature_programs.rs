@@ -25,6 +25,7 @@ fn rules() -> ProgramRules {
                 scanned: 1,
                 too_deep: 2,
                 passed_over: 3,
+                passed_over_from: 4,
             },
             host_description: b"a host".to_vec(),
             content_kinds: ContentKinds {

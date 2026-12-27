@@ -205,8 +205,17 @@ impl Place {
     }
 }
 
+pub fn room_in(bytes: &mut Vec<u8>, length: usize) -> Result<&mut [u8], RunStop> {
+    if bytes.len() < length {
+        bytes.resize(length, 0);
+    }
+    bytes.get_mut(..length).ok_or_else(malformed)
+}
+
 pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
+    moved: Vec<u8>,
+    compared: Vec<u8>,
     buffers: Vec<HeldBuffer>,
     most_visited_per_lookup: Cell<u32>,
     numbering: PointerNumbering,
@@ -232,6 +241,8 @@ impl<'b> Memory<'b> {
     pub fn unheld(numbering: PointerNumbering, store: &'b dyn ProgramBuffers) -> Self {
         Self {
             store,
+            moved: Vec::new(),
+            compared: Vec::new(),
             buffers: Vec::new(),
             most_visited_per_lookup: Cell::new(0),
             numbering,
@@ -490,6 +501,10 @@ impl<'b> Memory<'b> {
         self.store
     }
 
+    pub fn is_a_buffer(&self, pointer: Pointer) -> bool {
+        self.buffer_numbered(pointer.region()).is_some()
+    }
+
     pub fn first_buffer(&self) -> Option<ProgramBuffer> {
         self.buffers.first().map(|held| held.buffer)
     }
@@ -552,7 +567,10 @@ impl<'b> Memory<'b> {
                 Ok(())
             }
             (Place::Buffer(_), _) => {
-                let filled = [byte; BOUNCE_BYTES];
+                let longest = usize::try_from(length)
+                    .unwrap_or(usize::MAX)
+                    .min(BOUNCE_BYTES);
+                let filled = vec![byte; longest];
                 for (at, piece) in Pieces::of(length).forwards() {
                     let bytes = filled.get(..piece).ok_or_else(outside)?;
                     self.write(pointer.moved_within_region(at), bytes)?;
@@ -579,20 +597,27 @@ impl<'b> Memory<'b> {
             return Ok(());
         }
         let pieces = Pieces::of(length);
-        let mut bounce = [0u8; BOUNCE_BYTES];
+        let mut moved = std::mem::take(&mut self.moved);
         let mut move_one = |(at, piece): (i32, usize)| {
-            let held = bounce.get_mut(..piece).ok_or_else(outside)?;
+            let held = room_in(&mut moved, piece)?;
             self.read(from.moved_within_region(at), held)?;
             self.write(to.moved_within_region(at), held)
         };
-        if to.region() == from.region() && target_offset > source_offset {
+        let done = if to.region() == from.region() && target_offset > source_offset {
             pieces.backwards().try_for_each(&mut move_one)
         } else {
             pieces.forwards().try_for_each(&mut move_one)
-        }
+        };
+        self.moved = moved;
+        done
     }
 
-    pub fn compare(&self, left: Pointer, right: Pointer, length: u32) -> Result<Ordering, RunStop> {
+    pub fn compare(
+        &mut self,
+        left: Pointer,
+        right: Pointer,
+        length: u32,
+    ) -> Result<Ordering, RunStop> {
         let (left_place, left_offset) = self.located(left, length)?;
         let (right_place, right_offset) = self.located(right, length)?;
         if let (Place::Held(left_span), Place::Held(right_span)) = (left_place, right_place) {
@@ -603,11 +628,27 @@ impl<'b> Memory<'b> {
             };
             return Ok(held(left_span, left_offset)?.cmp(held(right_span, right_offset)?));
         }
-        let (mut left_bytes, mut right_bytes) = ([0u8; BOUNCE_BYTES], [0u8; BOUNCE_BYTES]);
-        for (at, piece) in Pieces::of(length).forwards() {
-            let held_left = left_bytes.get_mut(..piece).ok_or_else(outside)?;
+        let mut left_bytes = std::mem::take(&mut self.moved);
+        let mut right_bytes = std::mem::take(&mut self.compared);
+        let order = self.compared_by_pieces(
+            (left, &mut left_bytes),
+            (right, &mut right_bytes),
+            &Pieces::of(length),
+        );
+        (self.moved, self.compared) = (left_bytes, right_bytes);
+        order
+    }
+
+    fn compared_by_pieces(
+        &self,
+        (left, left_bytes): (Pointer, &mut Vec<u8>),
+        (right, right_bytes): (Pointer, &mut Vec<u8>),
+        pieces: &Pieces,
+    ) -> Result<Ordering, RunStop> {
+        for (at, piece) in pieces.forwards() {
+            let held_left = room_in(left_bytes, piece)?;
             self.read(left.moved_within_region(at), held_left)?;
-            let held_right = right_bytes.get_mut(..piece).ok_or_else(outside)?;
+            let held_right = room_in(right_bytes, piece)?;
             self.read(right.moved_within_region(at), held_right)?;
             let order = (*held_left).cmp(&*held_right);
             if order != Ordering::Equal {
@@ -703,7 +744,7 @@ impl<'b> Memory<'b> {
             .checked_add(usize::try_from(offset).ok()?)?;
         let held = self
             .held_regions
-            .get(start..)?
+            .get(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk::<WIDEST_VALUE_BYTES>()?;
         Some(u64::from_le_bytes(*held) & value_mask(width))
     }
@@ -716,7 +757,7 @@ impl<'b> Memory<'b> {
             .checked_add(usize::try_from(offset).ok()?)?;
         let into = self
             .held_regions
-            .get_mut(start..)?
+            .get_mut(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk_mut::<WIDEST_VALUE_BYTES>()?;
         merge_into(into, width, value);
         Some(())
@@ -768,7 +809,7 @@ impl<'b> Memory<'b> {
         let start = span.start_of(offset, width, alignment)?;
         let held = self
             .held_regions
-            .get(start..)?
+            .get(start..start.checked_add(WIDEST_VALUE_BYTES)?)?
             .first_chunk::<WIDEST_VALUE_BYTES>()?;
         Some(u64::from_le_bytes(*held) & value_mask(width))
     }

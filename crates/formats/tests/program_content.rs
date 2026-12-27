@@ -10,8 +10,9 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramRun,
-    RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
+    ContentCollected, ExecutableFacts, ExecutableSectionFacts, ProgramBounds,
+    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramRun, RunEnd, ScanTimeCharge,
+    TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, ContentKinds, ContentScannedAs, Fact, FactField, FactRegion,
@@ -24,9 +25,11 @@ use debar_matching::WorkMeter;
 use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
+const FIRST_BUFFER: i32 = 8;
 const FACTS: i32 = 5;
 const FAILED: u32 = u32::MAX;
 const PASSED_OVER: u32 = 12;
+const PASSED_OVER_FROM: u32 = 6;
 const READ_INTO: u32 = 0;
 const READ_INTO_BYTES: u32 = 4_096;
 const CONSTANTS_AT: u32 = 80;
@@ -42,6 +45,7 @@ const TEXT_KIND: u32 = 9;
 const PAST_THE_LAST_KIND: u32 = 10;
 const OBJECT: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const OBJECT_LENGTH: u32 = 36;
+const HEADER_BYTES: u32 = 64;
 
 fn rules() -> ProgramRules {
     ProgramRules {
@@ -50,6 +54,7 @@ fn rules() -> ProgramRules {
                 scanned: 0,
                 too_deep: 23,
                 passed_over: PASSED_OVER,
+                passed_over_from: PASSED_OVER_FROM,
             },
             content_kinds: ContentKinds {
                 by_ascending_number: vec![
@@ -63,7 +68,7 @@ fn rules() -> ProgramRules {
         },
         pointers: PointerNumbering {
             globals: GLOBALS,
-            first_buffer: 8,
+            first_buffer: FIRST_BUFFER,
             first_frame: -1,
             frame_step: -1,
             renumbered_on_return: true,
@@ -79,7 +84,16 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
-        section_record: SectionRecord::default(),
+        section_record: SectionRecord {
+            bytes: 4,
+            fields: vec![FactField {
+                fact: Fact::ObjectLength,
+                offset: 0,
+                width: Width::Word,
+                count: 1,
+                absent: 0,
+            }],
+        },
         instruction_record: form(),
         largest_buffer: 1 << 30,
         most_active_frames: 100,
@@ -104,6 +118,10 @@ enum Step {
     HandBack,
     ChooseKind(u32),
     Name(&'static [u8]),
+    OffsetOf(u32),
+    LengthInASectionRecord,
+    ReadThroughABuffer(u32),
+    LastWordOfTheBuffer(u32),
     Fault,
 }
 
@@ -218,6 +236,31 @@ impl Script {
             Step::HandBack => self.host(HostCall::HandBackContent, &[]),
             Step::ChooseKind(number) => self.words(HostCall::ChooseContentKind, &[number]),
             Step::Name(name) => self.bytes(HostCall::ReportDetection, name, None),
+            Step::OffsetOf(address) => {
+                self.words(HostCall::ExecutableOffsetOfAnAddress, &[address]);
+            }
+            Step::LengthInASectionRecord => {
+                let record = self.pointer(GLOBALS, READ_INTO);
+                let number = self.constant(0);
+                self.host(
+                    HostCall::ExecutableSection,
+                    &[(record, Width::Double), (number, Width::Word)],
+                );
+                self.loading(record);
+            }
+            Step::ReadThroughABuffer(size) => {
+                self.words(HostCall::AllocateBuffer, &[size]);
+                let into = self.pointer(FIRST_BUFFER, 0);
+                let size = self.constant(u64::from(size));
+                self.host(
+                    HostCall::ReadObject,
+                    &[(into, Width::Double), (size, Width::Word)],
+                );
+            }
+            Step::LastWordOfTheBuffer(size) => {
+                let last = self.pointer(FIRST_BUFFER, size - 4);
+                self.loading(last);
+            }
             Step::Fault => self.instructions.push(I::Abort),
         }
     }
@@ -284,7 +327,14 @@ fn run_over(object: &[u8], steps: &[Step], content: &mut ContentCollected) -> Pr
             units_for_program_work: 1,
         },
         ProgramHost {
-            place: &WhereAProgramRuns::ANYWHERE,
+            place: &WhereAProgramRuns {
+                executable: Some(&ExecutableFacts {
+                    header_bytes: HEADER_BYTES,
+                    sections: vec![ExecutableSectionFacts::default()],
+                    ..ExecutableFacts::default()
+                }),
+                ..WhereAProgramRuns::ANYWHERE
+            },
             buffers: &ProgramBuffersInMemory::bounded_by(None),
             content,
         },
@@ -461,7 +511,7 @@ fn content_passed_over_while_it_is_read_can_no_longer_be_read() {
         answers(
             &[
                 ChooseKind(PASSED_OVER_KIND),
-                Write(b"first"),
+                Write(b"first!"),
                 Switch(1),
                 Read(1),
             ],
@@ -584,4 +634,133 @@ fn a_run_that_faults_tells_the_name_it_had_given() {
         &mut ContentCollected::default(),
     );
     assert_eq!(finished.named_before_its_fault, None);
+}
+
+const NO_OPERATION: u8 = 0x90;
+const TAKES_FOUR_BYTES_MORE: u8 = 0xb8;
+const PAST_A_PIECE: u32 = 5_000;
+
+fn leaked(bytes: Vec<u8>) -> &'static [u8] {
+    Box::leak(bytes.into_boxed_slice())
+}
+
+#[test]
+fn while_it_is_turned_each_call_reads_what_was_written_as_far_as_that_goes() {
+    use Step::{
+        Decode, LastWordOfTheBuffer, LengthInASectionRecord, Number, OffsetOf, ReadThroughABuffer,
+        Seek, Switch, Write,
+    };
+    let shorter = leaked([&[NO_OPERATION; 20][..], &[TAKES_FOUR_BYTES_MORE]].concat());
+    let longer = leaked([&[b'.'; 30][..], b"77", &[NO_OPERATION; 14]].concat());
+    let ending_in_digits = leaked([&[b'.'; 24][..], b"0000000000000077"].concat());
+    let past_a_piece = leaked([&vec![b'.'; 4_996][..], b"LAST"].concat());
+    for (case, written, asked, answer) in [
+        ("an instruction's bytes", shorter, vec![Decode], 1),
+        (
+            "an instruction cut at the end of a shorter content",
+            shorter,
+            vec![Seek(20, FROM_THE_START), Decode],
+            FAILED,
+        ),
+        (
+            "an instruction past the object's end",
+            longer,
+            vec![Seek(40, FROM_THE_START), Decode],
+            41,
+        ),
+        (
+            "a number and the bytes looked through for it",
+            longer,
+            vec![Number],
+            77,
+        ),
+        (
+            "a number whose digits end with a longer content",
+            ending_in_digits,
+            vec![Number],
+            77,
+        ),
+        (
+            "a number with less than a window left in a shorter content",
+            shorter,
+            vec![Seek(6, FROM_THE_START), Number],
+            FAILED,
+        ),
+        (
+            "an address of the header past the object's end",
+            longer,
+            vec![OffsetOf(45)],
+            45,
+        ),
+        (
+            "an address of the header past the end of what was written",
+            longer,
+            vec![OffsetOf(46)],
+            FAILED,
+        ),
+        (
+            "the length a section's record gives",
+            longer,
+            vec![LengthInASectionRecord],
+            46,
+        ),
+        (
+            "a read into a buffer, piece by piece",
+            past_a_piece,
+            vec![ReadThroughABuffer(PAST_A_PIECE)],
+            PAST_A_PIECE,
+        ),
+        (
+            "the last piece read into a buffer",
+            past_a_piece,
+            vec![
+                ReadThroughABuffer(PAST_A_PIECE),
+                LastWordOfTheBuffer(PAST_A_PIECE),
+            ],
+            u32::from_le_bytes(*b"LAST"),
+        ),
+    ] {
+        let turned = [&[Write(written), Switch(1)][..], &asked].concat();
+        assert_eq!(last_answer(&turned), answer, "{case}");
+        let turned_back = [&[Write(written), Switch(1), Switch(0)][..], &asked].concat();
+        let never_turned = [&[Write(written)][..], &asked].concat();
+        assert_eq!(
+            last_answer(&turned_back),
+            last_answer(&never_turned),
+            "{case}, of the object"
+        );
+    }
+}
+
+#[test]
+fn turning_is_charged_beside_the_call_that_asks_for_it() {
+    use Step::{ChooseKind, Switch, Write};
+    const TURNING: u64 = 4;
+    let work = |asked: [Step; 2]| {
+        let steps = [&[Write(b"written")][..], &asked].concat();
+        run_over(OBJECT, &steps, &mut ContentCollected::default()).work
+    };
+    assert_eq!(
+        work([Switch(1), Switch(0)]) - work([ChooseKind(1), ChooseKind(0)]),
+        2 * TURNING
+    );
+}
+
+#[test]
+fn content_too_short_to_be_scanned_is_not_told_as_passed_over() {
+    use Step::{ChooseKind, HandBack, Write};
+    for (content, answer) in [
+        (&b""[..], 0),
+        (b"1", 0),
+        (b"12345", 0),
+        (b"123456", PASSED_OVER),
+        (b"1234567", PASSED_OVER),
+    ] {
+        assert_eq!(
+            last_answer(&[ChooseKind(PASSED_OVER_KIND), Write(content), HandBack]),
+            answer,
+            "{} bytes",
+            content.len()
+        );
+    }
 }

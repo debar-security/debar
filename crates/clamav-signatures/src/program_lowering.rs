@@ -70,6 +70,7 @@ const HAND_BACK_ANSWERS: HandBackAnswers = HandBackAnswers {
     scanned: 0,
     too_deep: 23,
     passed_over: 12,
+    passed_over_from: 6,
 };
 const HOST_DESCRIPTION_BYTES: usize = 492;
 const HOST_DESCRIPTION: [(usize, &[u8]); 13] = [
@@ -1713,6 +1714,7 @@ mod tests {
         assert_eq!(hooks.hand_back_answers.scanned, 0);
         assert_eq!(hooks.hand_back_answers.too_deep, 23);
         assert_eq!(hooks.hand_back_answers.passed_over, 12);
+        assert_eq!(hooks.hand_back_answers.passed_over_from, 6);
     }
 
     #[test]

@@ -2593,3 +2593,282 @@ fn writing_content_is_paid_for_by_its_length_and_once_more_for_each_write() {
     assert!(one_block > nothing + 1, "a write costs more than its bytes");
     assert_eq!(work_of_writing(HELD) - one_block, 99);
 }
+
+struct ChosenBytes(u64);
+
+impl ChosenBytes {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0.checked_rem(u64::try_from(bound).unwrap()).unwrap()).unwrap()
+    }
+
+    fn of(&mut self, alphabet: &[u8], length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|_| alphabet[self.below(alphabet.len())])
+            .collect()
+    }
+}
+
+fn searching_buffers(haystack: &[u8], needle: &[u8]) -> (Program, Vec<u8>) {
+    let host = |call, width, destination, first, count| I::Host {
+        call,
+        width,
+        destination,
+        arguments: ArgumentRange { first, count },
+    };
+    let (word, double) = (Width::Word, Width::Double);
+    let (haystack_at, needle_at) = (Operand::Frame(0), Operand::Frame(8));
+    let (haystack_length, needle_length) = (Program::constant(0), Program::constant(1));
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![
+            u64::try_from(haystack.len()).unwrap(),
+            u64::try_from(needle.len()).unwrap(),
+            0,
+        ],
+        instructions: vec![
+            host(HostCall::AllocateBuffer, double, 0, 0, 1),
+            host(HostCall::AllocateBuffer, double, 8, 1, 1),
+            host(HostCall::ReadObject, word, 32, 2, 2),
+            host(HostCall::ReadObject, word, 32, 4, 2),
+            host(HostCall::FindInMemory, word, 0, 2, 4),
+            I::Return {
+                width: word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: vec![
+            argument(haystack_length, word),
+            argument(needle_length, word),
+            argument(haystack_at, double),
+            argument(haystack_length, word),
+            argument(needle_at, double),
+            argument(needle_length, word),
+        ],
+    };
+    (program, [haystack, needle].concat())
+}
+
+fn searching_globals(haystack: &[u8], needle: &[u8]) -> (Program, Vec<u8>) {
+    let program = Program {
+        globals: starting_with([haystack, needle].concat()),
+        frame_bytes: 0,
+        constants: vec![
+            pointer_to_global(0),
+            u64::try_from(haystack.len()).unwrap(),
+            pointer_to_global(u32::try_from(haystack.len()).unwrap()),
+            u64::try_from(needle.len()).unwrap(),
+        ],
+        ..host_then_return(
+            HostCall::FindInMemory,
+            vec![
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(1), Width::Word),
+                argument(Program::constant(2), Width::Double),
+                argument(Program::constant(3), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    (program, Vec::new())
+}
+
+fn first_place_of(needle: &[u8], haystack: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[test]
+fn every_search_finds_the_first_place_of_its_needle_however_alike_the_bytes_are() {
+    const CHUNK: usize = 4_096;
+    let mut chosen = ChosenBytes(0x9e37_79b9_7f4a_7c15);
+    let mut found = 0;
+    for round in 0..1_500 {
+        let alphabet: &[u8] = [
+            &b"\0\x01"[..],
+            b"ab",
+            b"\0\0\0\0\0\0\0\0\0\0\xffz",
+            b"aaaaaab",
+        ][round % 4];
+        let length = [17, 300, 4_095, 4_096, 4_097, 9_000][chosen.below(6)];
+        let haystack = chosen.of(alphabet, length);
+        let longest = [2, 6, 40, 300, 1_024][chosen.below(5)].min(length);
+        let needle_length = 1 + chosen.below(longest);
+        let needle = if chosen.below(3) == 0 {
+            chosen.of(alphabet, needle_length)
+        } else {
+            let at = chosen.below(length - needle_length + 1);
+            let mut taken = haystack[at..at + needle_length].to_vec();
+            if chosen.below(2) == 0 {
+                taken[needle_length - 1] ^= 3;
+            }
+            taken
+        };
+        let within_a_chunk = haystack
+            .chunks(CHUNK)
+            .enumerate()
+            .take_while(|(_, chunk)| chunk.len() >= needle.len())
+            .find_map(|(number, chunk)| Some(number * CHUNK + first_place_of(&needle, chunk)?));
+        let answer = |place: Option<usize>| place.map_or(u32::MAX, |at| u32::try_from(at).unwrap());
+        found += usize::from(within_a_chunk.is_some());
+        assert_eq!(
+            find_from(0, &haystack, &needle),
+            answer(within_a_chunk),
+            "round {round}, the object"
+        );
+        let anywhere = answer(first_place_of(&needle, &haystack));
+        for (place, (program, object)) in [
+            ("globals", searching_globals(&haystack, &needle)),
+            ("buffers", searching_buffers(&haystack, &needle)),
+        ] {
+            assert_eq!(
+                returning(program.run_over(&object, SEARCH_ALLOWANCE)),
+                anywhere,
+                "round {round}, the {place}"
+            );
+        }
+    }
+    assert!(found > 500, "{found} needles found");
+}
+
+#[test]
+fn a_search_among_bytes_like_its_needles_is_charged_for_what_it_compares() {
+    const LENGTH: usize = 65_536;
+    const BYTES_COMPARED_PER_UNIT: u64 = 4;
+    const PREPARING_THE_SEARCH: u64 = 2;
+    let least = u64::try_from(LENGTH).unwrap() / BYTES_COMPARED_PER_UNIT;
+    let work_of = |program: &Program, object: &[u8]| {
+        let run = program
+            .run_with(
+                &object,
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert_eq!(returning(run.end), u32::MAX);
+        run.work
+    };
+    let haystack = vec![b'Q'; LENGTH];
+    for length in [3, 32, 33, 600, 1_024] {
+        for (name, marked) in [
+            ("first", 0),
+            ("in the middle", length / 2),
+            ("last", length - 1),
+        ] {
+            let mut needle = vec![b'Q'; length];
+            needle[marked] = b'R';
+            let ordinary = vec![b'~'; length];
+            for (place, alike, unlike) in [
+                (
+                    "the object",
+                    (finding(0, &needle), haystack.clone()),
+                    (finding(0, &ordinary), haystack.clone()),
+                ),
+                (
+                    "globals",
+                    searching_globals(&haystack, &needle),
+                    searching_globals(&haystack, &ordinary),
+                ),
+                (
+                    "buffers",
+                    searching_buffers(&haystack, &needle),
+                    searching_buffers(&haystack, &ordinary),
+                ),
+            ] {
+                let (alike, unlike) = (work_of(&alike.0, &alike.1), work_of(&unlike.0, &unlike.1));
+                let reads_past_most_starts = length > 32 && marked > 32;
+                assert!(
+                    alike - unlike <= PREPARING_THE_SEARCH || alike - unlike >= least,
+                    "{length} bytes, the odd one {name}, in {place}: {alike} against {unlike}"
+                );
+                assert!(
+                    alike - unlike >= least || !reads_past_most_starts,
+                    "{length} bytes, the odd one {name}, in {place}: {alike}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_and_comparing_bytes_of_a_buffer_costs_more_than_bytes_of_the_globals() {
+    const LENGTH: u32 = 1_590;
+    const BYTES_REACHED_PER_UNIT: u64 = 159;
+    let once_a_buffer = 2 + u64::from(LENGTH) / BYTES_REACHED_PER_UNIT;
+    let globals = Program::constant(1);
+    let buffer = Operand::Frame(0);
+    let length = Program::constant(2);
+    let work_of = |instruction: I| {
+        let program = Program {
+            globals: starting_with(vec![7; usize::try_from(LENGTH).unwrap()]),
+            frame_bytes: 0,
+            constants: vec![u64::from(LENGTH), pointer_to_global(0), u64::from(LENGTH)],
+            instructions: vec![
+                I::Host {
+                    call: HostCall::AllocateBuffer,
+                    width: Width::Double,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                instruction,
+                I::ReturnNothing,
+            ],
+            arguments: vec![argument(Program::constant(0), Width::Word)],
+        };
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert!(matches!(run.end, RunEnd::Finished { .. }), "{run:?}");
+        run.work
+    };
+    let filling = |destination| {
+        work_of(I::FillMemory {
+            address: destination,
+            value: length,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    let copying = |destination, source| {
+        work_of(I::CopyMemory {
+            to: destination,
+            from: source,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    let comparing = |left, right| {
+        work_of(I::CompareMemory {
+            width: Width::Word,
+            destination: 8,
+            left,
+            right,
+            length,
+            length_width: Width::Word,
+        })
+    };
+    assert_eq!(filling(buffer) - filling(globals), once_a_buffer);
+    let works: [&dyn Fn(Operand, Operand) -> u64; 2] = [&copying, &comparing];
+    for work in works {
+        let of_the_globals = work(globals, globals);
+        assert_eq!(work(buffer, globals) - of_the_globals, once_a_buffer);
+        assert_eq!(work(globals, buffer) - of_the_globals, once_a_buffer);
+        assert_eq!(work(buffer, buffer) - of_the_globals, 2 * once_a_buffer);
+    }
+}
