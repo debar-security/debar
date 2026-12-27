@@ -2959,6 +2959,22 @@ fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
     );
 }
 
+fn a_search_without_the_byte_every_match_needs_names_no_bound(image: &[u8], requirement: &str) {
+    let without_the_needed_byte = marked(&[&[b'a'; 18], b"c aa"]);
+    for tightened in [
+        Vec::new(),
+        vec![("limits.regular-expression-choices", "4".to_owned())],
+        vec![("limits.regular-expression-stack", "4".to_owned())],
+    ] {
+        let nothing_to_find = backtracked(image, &without_the_needed_byte, &tightened);
+        assert!(
+            !nothing_to_find.found && nothing_to_find.limits.is_empty() && nothing_to_find.complete,
+            "{requirement}: {tightened:?}: without the byte every match needs, no limit is named: {:?}",
+            nothing_to_find.limits
+        );
+    }
+}
+
 #[test]
 fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expression_takes_from_one_position()
  {
@@ -3003,19 +3019,7 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
     a_run_that_what_follows_cannot_begin_with_takes_no_steps(REQUIREMENT);
-    let without_the_needed_byte = marked(&[&[b'a'; 18], b"c aa"]);
-    for tightened in [
-        Vec::new(),
-        vec![("limits.regular-expression-choices", "4".to_owned())],
-        vec![("limits.regular-expression-stack", "4".to_owned())],
-    ] {
-        let nothing_to_find = backtracked(&image, &without_the_needed_byte, &tightened);
-        assert!(
-            !nothing_to_find.found && nothing_to_find.limits.is_empty() && nothing_to_find.complete,
-            "{REQUIREMENT}: {tightened:?}: without the byte every match needs, no limit is named: {:?}",
-            nothing_to_find.limits
-        );
-    }
+    a_search_without_the_byte_every_match_needs_names_no_bound(&image, REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
     let (found, limits, completion) =
