@@ -20,7 +20,10 @@ What a scan reports for a file whose content a logical signature describes.
 ## A Body In Several Parts Is Counted Once For Each Match Of Its Last Part
 
 - One match counts once where the last part holds alternatives of several lengths, also when the byte after them repeats.
-- A match of the last part is placed by the first three fixed bytes that stand together in it, or by the longest run of them where no three do. A run that begins with two zero bytes places it only where no other run of two or more does, or where the part begins with it and its third byte is not zero.
+- A match of the last part is placed by the first three fixed bytes that stand together in it or, where no three do, by the longest run of them, the last of those equally long.
+- Three bytes that begin with two zero bytes place it as others do only where the part begins with them and the third is not zero. Where such a run is the longest, the first run of two other bytes before it places the part, if there is one.
+- A lone byte or a boundary asked for before the part's first bytes does not change what the part begins with.
+- With the modifier `i`, zero bytes place the part as any other bytes do.
 - Matches placed at one point count once, whichever alternatives fit before and after it.
 - Matches placed at two points count twice, also where they share their start or their end.
 

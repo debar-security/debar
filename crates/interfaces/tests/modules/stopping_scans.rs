@@ -176,6 +176,7 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
                 count: None,
             },
             subsignatures: &[Subsignature::Content(ContentSubsignature {
+                in_either_case: false,
                 placement: Placement::Anywhere,
                 patterns: vec![exact(ENDLESS_PROGRAM_MARK)],
             })],
@@ -235,6 +236,7 @@ fn add_an_expression_after_its_mark(
             },
             subsignatures: &[
                 Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: Placement::Anywhere,
                     patterns: vec![exact(mark)],
                 }),

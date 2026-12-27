@@ -728,6 +728,7 @@ fn read_content_subsignature(
     }
     Ok(ReadSubsignature::Compiled {
         subsignature: Subsignature::Content(ContentSubsignature {
+            in_either_case: modifiers.case_insensitive,
             placement,
             patterns,
         }),

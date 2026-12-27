@@ -44,6 +44,7 @@ fn content(text: &[u8]) -> Subsignature {
 
 fn alternatives(texts: &[&[u8]]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: texts.iter().map(|text| pattern(bytes(text))).collect(),
     })
@@ -57,6 +58,7 @@ fn in_parts(first: &[u8], minimum: u32, maximum: u32, second: &[u8]) -> Subsigna
     });
     elements.extend(bytes(second));
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     })
@@ -291,6 +293,7 @@ fn a_first_part_of_varying_length_starts_at_its_first_byte() {
     });
     elements.extend(bytes(b"xy"));
     let subsignature = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     });
@@ -343,6 +346,7 @@ fn a_subsignature_in_three_parts_starts_at_the_first_part_a_second_part_last_bro
     });
     elements.extend(bytes(b"CC"));
     let subsignature = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     });
@@ -520,6 +524,7 @@ fn ending_in_two_lengths() -> Subsignature {
     ]));
     body.elements.extend(bytes(b"]]]]]]"));
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![body],
     })

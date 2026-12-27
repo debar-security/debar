@@ -1025,12 +1025,15 @@ fn segmented_contents(
         };
         let mut patterns = Vec::with_capacity(content.patterns.len());
         for pattern in &content.patterns {
-            patterns.push(
-                segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
-                    name: signature.name.to_owned(),
-                    reason,
-                })?,
-            );
+            let segments = segments_of(pattern, matched).map_err(|reason| BuildError::Pattern {
+                name: signature.name.to_owned(),
+                reason,
+            })?;
+            patterns.push(if content.in_either_case {
+                segments.into_iter().map(Segment::in_either_case).collect()
+            } else {
+                segments
+            });
         }
         segmented.push(Some(patterns));
     }

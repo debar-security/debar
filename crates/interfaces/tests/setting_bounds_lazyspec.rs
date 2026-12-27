@@ -2677,6 +2677,7 @@ fn leaf(index: u16) -> Expression {
 
 fn content(body: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![exact(body)],
     })
@@ -6009,6 +6010,7 @@ const LOST_NOTHING: &str = "Test.LostNothing";
 
 fn a_given_up_subsignature_is_not_counted_as_absent(requirement: &str) {
     let waits_for_the_end = Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::FromStart {
             distance: 0,
             shift: WAITED_ACROSS_BYTES,

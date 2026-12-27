@@ -478,6 +478,7 @@ pub struct MacroSubsignature {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentSubsignature {
     pub placement: Placement,
+    pub in_either_case: bool,
     pub patterns: Vec<Pattern>,
 }
 

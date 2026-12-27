@@ -285,6 +285,7 @@ fn image_of_a_marker_and_a_trigger_with_a_variable_width_first_part() -> Vec<u8>
                 count: None,
             },
             subsignatures: &[Subsignature::Content(ContentSubsignature {
+                in_either_case: false,
                 placement: Placement::Anywhere,
                 patterns: vec![variable_width_first_part_then_a_second()],
             })],

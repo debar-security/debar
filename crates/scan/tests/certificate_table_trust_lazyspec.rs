@@ -683,6 +683,7 @@ fn add_a_program_triggered_by_the_tables_icon(builder: &mut ImageBuilder) {
                 count: None,
             },
             subsignatures: &[Subsignature::Content(ContentSubsignature {
+                in_either_case: false,
                 placement: Placement::Anywhere,
                 patterns: vec![exact(b"MZ")],
             })],

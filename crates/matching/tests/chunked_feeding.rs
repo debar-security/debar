@@ -1425,6 +1425,7 @@ fn varied_image(random: &mut Random, marks: TypeMarks) -> (Vec<u8>, Vec<Vec<Patt
 
 fn anywhere(elements: Vec<PatternElement>) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
+        in_either_case: false,
         placement: Placement::Anywhere,
         patterns: vec![pattern(elements)],
     })

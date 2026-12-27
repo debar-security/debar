@@ -213,6 +213,7 @@ fn builder_of(database: &Database) -> ImageBuilder {
             .iter()
             .map(|sub| match sub {
                 Sub::Body(body) => Subsignature::Content(ContentSubsignature {
+                    in_either_case: false,
                     placement: body.placement(),
                     patterns: vec![body.pattern()],
                 }),
@@ -869,6 +870,7 @@ fn a_body_that_another_subsignature_holds_back_reaches_the_part_before_a_later_p
     };
     let content = |pattern| {
         Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
             placement: Placement::Anywhere,
             patterns: vec![pattern],
         })
@@ -987,6 +989,7 @@ fn a_signature_whose_macro_was_never_answered_for_want_of_waiting_room_is_not_ju
                 expression: &not_followed,
                 subsignatures: &[
                     Subsignature::Content(ContentSubsignature {
+                        in_either_case: false,
                         placement: Placement::Anywhere,
                         patterns: vec![before_the_macro],
                     }),
@@ -1047,6 +1050,7 @@ fn a_group_met_in_another_signature_group_answers_no_macro() {
                 ),
                 subsignatures: &[
                     Subsignature::Content(ContentSubsignature {
+                        in_either_case: false,
                         placement: Placement::Anywhere,
                         patterns: vec![plain(b"abc")],
                     }),

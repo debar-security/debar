@@ -29,6 +29,7 @@ fn image_with_a_regular_expression() -> Vec<u8> {
     };
     let subsignatures = [
         Subsignature::Content(ContentSubsignature {
+            in_either_case: false,
             placement: Placement::Anywhere,
             patterns: vec![Pattern {
                 before: None,
