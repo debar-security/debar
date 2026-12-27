@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T14:51:58Z",
+ "generatedAt": "2026-12-27T14:53:45Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -59,7 +59,7 @@
       "title": "Decode what Microsoft's Script Encoder wrote, in files and web pages",
       "url": "https://github.com/debar-security/debar/pull/1156",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -166,46 +166,27 @@
     "HWP 5 text, scripts, embedded items and distribution copies",
     "Office Open XML members",
     "OLE2 streams and VBA project text",
+    "Office documents under the default password, AES-128 with SHA-1",
     "RTF embedded objects"
    ],
    "gaps": [
     "Hangul XML documents",
     "OneNote documents",
-    "Password-protected documents",
+    "Documents under any other password or encryption method",
+    "A complete result for a document the default password opens",
     "Word and Excel 2003 XML documents",
     "XDP packages"
    ],
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 4,
-    "closed14d": 6,
-    "active": 3,
-    "waiting": 1
+    "open": 2,
+    "closed14d": 7,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1034,
-     "title": "Office documents encrypted with the program's default password are not decrypted",
-     "url": "https://github.com/debar-security/debar/issues/1034",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1035,
      "title": "VBA modules the reference reads through the project's compiled stream are not matched",
@@ -219,7 +200,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -240,7 +221,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -307,22 +288,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1034,
+     "title": "Office documents encrypted with the program's default password are not decrypted",
+     "url": "https://github.com/debar-security/debar/issues/1034",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:11Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1068,
-     "title": "Scan Office documents encrypted with the default password decrypted",
-     "url": "https://github.com/debar-security/debar/pull/1068",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pdf",
@@ -418,6 +396,7 @@
     "EGG, solid ones too: every method decoded but AZO",
     "Files packed by COMPRESS.EXE (SZDD)",
     "HFS+ volumes in disk images: forks, extended attributes, every method of a compressed file but LZBITMAP",
+    "Files in NSIS installers",
     "InstallShield installers and cabinets",
     "ISO 9660 images, with Joliet and El Torito",
     "LHA and LZH: every publicly described method decoded",
@@ -433,7 +412,8 @@
     "Encoded scripts and CryptFF files",
     "Encrypted and sparse Apple disk images",
     "File systems: APFS, FAT, exFAT, NTFS, ext and others",
-    "Installers: NSIS, InstallShield, Inno Setup",
+    "Uninstallers NSIS installers put together",
+    "Installers: InstallShield, Inno Setup",
     "KWAJ and QuickBASIC SZ files",
     "Password-protected ZIP, 7z, RAR and ARJ content",
     "xz: the ARM64 and RISC-V branch filters and the other filters",
@@ -442,55 +422,13 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 8,
-    "closed14d": 17,
-    "active": 6,
-    "waiting": 2
+    "open": 5,
+    "closed14d": 19,
+    "active": 5,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 820,
-     "title": "The files inside NSIS installers are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/820",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 991,
-     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
-     "url": "https://github.com/debar-security/debar/issues/991",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1038,
      "title": "Uuencoded files outside mail, and CryptFF files, are not opened",
@@ -574,6 +512,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 820,
+     "title": "The files inside NSIS installers are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/820",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:13Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 882,
@@ -744,21 +692,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 991,
+     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
+     "url": "https://github.com/debar-security/debar/issues/991",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 1100,
-     "title": "Scan the files inside NSIS installers",
-     "url": "https://github.com/debar-security/debar/pull/1100",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1145,
      "title": "Decode bzip2 blocks marked as randomised wherever bzip2 is read",
@@ -809,7 +755,7 @@
       "title": "Report the marks of old file infectors and misshapen animated cursors",
       "url": "https://github.com/debar-security/debar/pull/1192",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -887,7 +833,7 @@
      "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
      "url": "https://github.com/debar-security/debar/pull/744",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -992,10 +938,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 18,
-    "closed14d": 14,
-    "active": 10,
-    "waiting": 3
+    "open": 10,
+    "closed14d": 17,
+    "active": 5,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1051,27 +997,6 @@
      "pr": null
     },
     {
-     "number": 1118,
-     "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
-     "url": "https://github.com/debar-security/debar/issues/1118",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1127,
      "title": "Four rare forms of signatures are counted or accepted differently from the reference",
      "url": "https://github.com/debar-security/debar/issues/1127",
@@ -1080,48 +1005,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1149,
-     "title": "A hash listed more than once as unwanted can go undetected",
-     "url": "https://github.com/debar-security/debar/issues/1149",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1151,
-     "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
-     "url": "https://github.com/debar-security/debar/issues/1151",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1184,
@@ -1136,7 +1019,7 @@
       "title": "Test container signatures on the attachments of a mail message",
       "url": "https://github.com/debar-security/debar/pull/1191",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1314,6 +1197,36 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1118,
+     "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
+     "url": "https://github.com/debar-security/debar/issues/1118",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:13Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1149,
+     "title": "A hash listed more than once as unwanted can go undetected",
+     "url": "https://github.com/debar-security/debar/issues/1149",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1151,
+     "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
+     "url": "https://github.com/debar-security/debar/issues/1151",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:13Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1326,66 +1239,6 @@
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1097,
-     "title": "Detect Windows programs by the hash of their import table",
-     "url": "https://github.com/debar-security/debar/pull/1097",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1109,
-     "title": "Detect files by the hashes of OpenIOC documents",
-     "url": "https://github.com/debar-security/debar/pull/1109",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1136,
-     "title": "Finish the regular expression searches that cannot give a run back",
-     "url": "https://github.com/debar-security/debar/pull/1136",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1150,
-     "title": "Detect a hash that unwanted signature files list more than once",
-     "url": "https://github.com/debar-security/debar/pull/1150",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1152,
-     "title": "Read .ioc documents in EBCDIC, ISO-2022 and UTF-7",
-     "url": "https://github.com/debar-security/debar/pull/1152",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1415,60 +1268,18 @@
     "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections, ISO 9660 and UDF images, HFS+ volumes, disks by their partition table, Word 2003 XML, HWPML and XDP documents, XAR"
    ],
    "gaps": [
-    "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
+    "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables, NSIS installers"
    ],
    "label": "goal: Nothing unscanned reported clean",
-   "state": "active",
+   "state": "not-started",
    "counts": {
-    "open": 5,
-    "closed14d": 41,
-    "active": 3,
-    "waiting": 2
+    "open": 0,
+    "closed14d": 43,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 796,
-     "title": "Some mail messages are not recognised as mail, and their encoded parts are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/796",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1144,
-     "title": "A file stated to be an attached message can stay unopened and unnamed",
-     "url": "https://github.com/debar-security/debar/issues/1144",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 92,
      "title": "Format modules decide for themselves whether produced bytes are held or dropped",
@@ -1605,6 +1416,16 @@
      "url": "https://github.com/debar-security/debar/issues/793",
      "state": "closed",
      "closedAt": "2026-12-23T12:42:22Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 796,
+     "title": "Some mail messages are not recognised as mail, and their encoded parts are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/796",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:11Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1878,46 +1699,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1144,
+     "title": "A file stated to be an attached message can stay unopened and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/1144",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:11Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 845,
-     "title": "Scan the parts of a mail message whatever its header begins with",
-     "url": "https://github.com/debar-security/debar/pull/845",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1110,
-     "title": "Match files typed as never scanned as data",
-     "url": "https://github.com/debar-security/debar/pull/1110",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1155,
-     "title": "Open a file stated to be an attached message as the file it is",
-     "url": "https://github.com/debar-security/debar/pull/1155",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "bounds",
@@ -2542,10 +2336,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "c1d52ea574de2b8b19fa66d6e298abefeaff2443",
-     "committedAt": "2026-12-27T14:25:16Z",
-     "commitsBehindMain": 0,
-     "mainHead": "c1d52ea574de2b8b19fa66d6e298abefeaff2443"
+     "sha": "611f03e0d30eeb7a747fc1fad2f180367f4d42aa",
+     "committedAt": "2026-12-27T14:25:35Z",
+     "commitsBehindMain": 1,
+     "mainHead": "6380e9489ba220ee0c64e2d37a348588300d6c19"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2611,7 +2405,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2707,34 +2501,13 @@
    "label": "goal: Updates and live swap",
    "state": "active",
    "counts": {
-    "open": 4,
-    "closed14d": 5,
-    "active": 3,
-    "waiting": 1
+    "open": 2,
+    "closed14d": 6,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 1141,
-     "title": "Compiling databases that repeat an entry takes time that grows with the square of their size",
-     "url": "https://github.com/debar-security/debar/issues/1141",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1194,
-      "title": "Scan what NSIS installers, more mail and encrypted Office documents hold, detect by import tables and OpenIOC hashes, and finish long expression searches",
-      "url": "https://github.com/debar-security/debar/pull/1194",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1170,
      "title": "A mirror's retry-later answer taken while the clock ran ahead stops updates until that far date",
@@ -2826,22 +2599,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1141,
+     "title": "Compiling databases that repeat an entry takes time that grows with the square of their size",
+     "url": "https://github.com/debar-security/debar/issues/1141",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:12Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1142,
-     "title": "Compile databases that repeat an entry in time that grows with their number of lines",
-     "url": "https://github.com/debar-security/debar/pull/1142",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "docs",
@@ -3264,8 +3034,8 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 205,
-    "closed14d": 1,
+    "open": 204,
+    "closed14d": 2,
     "active": 15,
     "waiting": 0
    },
@@ -3782,16 +3552,6 @@
      "pr": null
     },
     {
-     "number": 269,
-     "title": "Content a claiming module skips, and the typing paths, keep their not-scanned records",
-     "url": "https://github.com/debar-security/debar/issues/269",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 274,
      "title": "Budget and ratchet the speed of scanning CAB archives",
      "url": "https://github.com/debar-security/debar/issues/274",
@@ -4292,7 +4052,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4433,7 +4193,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4497,7 +4257,7 @@
       "title": "Scan the compressed pictures of Excel workbooks and Word documents",
       "url": "https://github.com/debar-security/debar/pull/1128",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4538,7 +4298,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4609,7 +4369,7 @@
       "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
       "url": "https://github.com/debar-security/debar/pull/1084",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -4923,7 +4683,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5225,7 +4985,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5435,6 +5195,16 @@
      "pr": null
     },
     {
+     "number": 269,
+     "title": "Content a claiming module skips, and the typing paths, keep their not-scanned records",
+     "url": "https://github.com/debar-security/debar/issues/269",
+     "state": "closed",
+     "closedAt": "2026-12-27T14:53:20Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1169,
      "title": "Damage in a slice of a universal binary is named once more when fewer bytes are held",
      "url": "https://github.com/debar-security/debar/issues/1169",
@@ -5451,7 +5221,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
