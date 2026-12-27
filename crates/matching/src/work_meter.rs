@@ -12,6 +12,7 @@ mod lzfse_work;
 mod matching_work;
 mod page_work;
 mod picture_work;
+mod program_resource_work;
 mod rich_text_work;
 mod setup_work;
 mod seven_zip_header_work;
@@ -22,6 +23,7 @@ pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
+pub use program_resource_work::ProgramResourceWork;
 pub use rich_text_work::RichTextWork;
 pub use setup_work::SetupWork;
 pub use seven_zip_header_work::SevenZipHeaderWork;
@@ -366,6 +368,14 @@ impl WorkMeter {
     pub fn charge_seven_zip_header_within_the_budget(
         &self,
         walked: SevenZipHeaderWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(walked.parts())
+    }
+
+    #[inline]
+    pub fn charge_program_resources_within_the_budget(
+        &self,
+        walked: ProgramResourceWork,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(walked.parts())
     }

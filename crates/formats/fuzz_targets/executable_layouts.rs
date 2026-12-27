@@ -21,6 +21,7 @@ const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
 const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
 const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
+const UNITS_FOR_A_BYTE_STEPPED_OVER_AGAIN: u64 = 512;
 const RESOURCES_AT: usize = 0x400;
 const RESOURCES_POINTER: u32 = 0x400;
 const RESOURCES_ADDRESS: u32 = 0x2000;
@@ -225,7 +226,10 @@ fn fuzzed(input: &[u8]) {
                 .saturating_add(work.spent().saturating_mul(DECODED_BYTES_PER_WORK_UNIT))
     );
     assert!(
-        work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
+        work.spent()
+            <= length
+                .saturating_mul(UNITS_FOR_A_BYTE_STEPPED_OVER_AGAIN)
+                .saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
     );
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);

@@ -5778,12 +5778,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let EventsHeld { events, _room } = held;
         let bytes = self.current().bytes.clone();
         let mut icons = None;
+        let mut room_for_icons = self.regenerated_reading.growing_room();
         let mut a_rescan_was_refused = false;
         for event in events {
             if self.compares_icons_for_nothing(&event)? {
                 continue;
             }
-            let event = match self.with_its_icons_compared(event, &mut icons, &bytes)? {
+            let event = match self.with_its_icons_compared(
+                event,
+                &mut icons,
+                &mut room_for_icons,
+                &bytes,
+            )? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
                 IconsSettled::Aborted => return Ok(EventsSettled::Aborted),
@@ -5854,6 +5860,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         event: LogicalEvent,
         icons: &mut Option<IconLikeness>,
+        room_for_icons: &mut GrowingRoom,
         bytes: &dyn ObjectBytes,
     ) -> Result<IconsSettled, ScanFailure> {
         let LogicalEvent::IfIconsMatch { asked_by, then } = event else {
@@ -5871,7 +5878,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.ledger.scan_time_spent() {
                 return self.icons_out_of_time();
             }
-            let measured = match self.measured_icons(bytes) {
+            let measured = match self.measured_icons(bytes, room_for_icons) {
                 Ok(measured) => measured,
                 Err(InputError::WorkSpent) => return self.icons_out_of_time(),
                 Err(failure) => return Err(failure.into()),
@@ -5905,14 +5912,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn measured_icons(&mut self, bytes: &dyn ObjectBytes) -> Result<Vec<MeasuredIcon>, InputError> {
+    fn measured_icons(
+        &mut self,
+        bytes: &dyn ObjectBytes,
+        room: &mut GrowingRoom,
+    ) -> Result<Vec<MeasuredIcon>, InputError> {
         let work = self.ledger.shared_work();
-        let measured =
-            executable_icons(bytes, &work, self.settings.limits.most_icon_group_entries)?;
+        let measured = executable_icons(
+            bytes,
+            &work,
+            self.settings.limits.most_icon_group_entries,
+            &self.regenerated_reading,
+        )?;
+        let held = room.grown_by(measured.held_bytes());
+        if measured.some_resources_left_out || !held {
+            self.limit_reached_silently(Limit::RegeneratedReadingMemory);
+        }
         if measured.icon_entry_limit_reached {
             self.limit_reached_silently(Limit::IconGroupEntries);
         }
-        Ok(measured.icons)
+        Ok(if held { measured.icons } else { Vec::new() })
     }
 
     fn unconfirmed_after_matching(

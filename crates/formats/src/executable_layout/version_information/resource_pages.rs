@@ -1,13 +1,11 @@
 use std::collections::VecDeque;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ProgramResourceWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::version_information::AddressMap;
 
 const PAGE_BYTES: u64 = 4096;
-const ADDRESS_LOOKUP_BYTES: u64 = 16;
-const KEY_RECORD_BYTES: u64 = 8;
 const PAGES_KEPT: usize = 32;
 
 pub struct ResourcePages<'o> {
@@ -31,43 +29,32 @@ impl<'o> ResourcePages<'o> {
         self.object.length()
     }
 
+    pub fn charge(&self, walked: ProgramResourceWork) -> Result<(), InputError> {
+        self.work.charge_program_resources_within_the_budget(walked)
+    }
+
     pub fn bytes(&mut self, at: u64, length: u64) -> Result<Option<Vec<u8>>, InputError> {
-        let Some(end) = at.checked_add(length) else {
-            return Ok(None);
-        };
-        if end > self.length() {
+        if !self.holds(at, length) {
             return Ok(None);
         }
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
-        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
-        let mut position = at;
-        while position < end {
-            let page_start = position
-                .checked_div(PAGE_BYTES)
-                .unwrap_or(0)
-                .saturating_mul(PAGE_BYTES);
-            let Some(page) = self.page(page_start)? else {
-                let read = bytes.len();
-                bytes.resize(usize::try_from(length).unwrap_or(read), 0);
-                let unread = bytes.get_mut(read..).unwrap_or_default();
-                self.object.read_at(position, unread)?;
-                return Ok(Some(bytes));
-            };
-            let page_end = page_start.saturating_add(u64::try_from(page.len()).unwrap_or(0));
-            let wanted_end = end.min(page_end);
-            let from = usize::try_from(position.saturating_sub(page_start)).unwrap_or(0);
-            let to = usize::try_from(wanted_end.saturating_sub(page_start)).unwrap_or(0);
-            let Some(piece) = page.get(from..to) else {
-                return Ok(None);
-            };
-            if piece.is_empty() {
-                return Ok(None);
-            }
-            bytes.extend_from_slice(piece);
-            position = wanted_end;
-        }
-        Ok(Some(bytes))
+        let mut bytes = vec![0; usize::try_from(length).unwrap_or(0)];
+        Ok(self.fills(at, &mut bytes)?.then_some(bytes))
+    }
+
+    pub fn array_at<const BYTES: usize>(
+        &mut self,
+        at: u64,
+    ) -> Result<Option<[u8; BYTES]>, InputError> {
+        let mut bytes = [0; BYTES];
+        Ok(self.fills(at, &mut bytes)?.then_some(bytes))
+    }
+
+    pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {
+        Ok(self.array_at(at)?.map(u16::from_le_bytes))
+    }
+
+    pub fn u32_at(&mut self, at: u64) -> Result<Option<u32>, InputError> {
+        Ok(self.array_at(at)?.map(u32::from_le_bytes))
     }
 
     pub fn file_offset(
@@ -75,28 +62,43 @@ impl<'o> ResourcePages<'o> {
         addresses: &dyn AddressMap,
         address: u32,
     ) -> Result<Option<u64>, InputError> {
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Decoded, ADDRESS_LOOKUP_BYTES)?;
+        self.charge(ProgramResourceWork::AddressLookedUp)?;
         Ok(addresses.file_offset(address).map(u64::from))
     }
 
-    pub fn charge_a_key(&self) -> Result<(), InputError> {
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Decoded, KEY_RECORD_BYTES)
+    fn holds(&self, at: u64, length: u64) -> bool {
+        at.checked_add(length)
+            .is_some_and(|end| end <= self.length())
     }
 
-    pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {
-        Ok(self
-            .bytes(at, 2)?
-            .and_then(|bytes| <[u8; 2]>::try_from(bytes.as_slice()).ok())
-            .map(u16::from_le_bytes))
-    }
-
-    pub fn u32_at(&mut self, at: u64) -> Result<Option<u32>, InputError> {
-        Ok(self
-            .bytes(at, 4)?
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_slice()).ok())
-            .map(u32::from_le_bytes))
+    fn fills(&mut self, at: u64, mut unfilled: &mut [u8]) -> Result<bool, InputError> {
+        let length = u64::try_from(unfilled.len()).unwrap_or(u64::MAX);
+        if !self.holds(at, length) {
+            return Ok(false);
+        }
+        self.charge(ProgramResourceWork::Read { bytes: length })?;
+        let mut position = at;
+        while !unfilled.is_empty() {
+            let page_start = position
+                .checked_div(PAGE_BYTES)
+                .unwrap_or(0)
+                .saturating_mul(PAGE_BYTES);
+            let Some(page) = self.page(page_start)? else {
+                self.object.read_at(position, unfilled)?;
+                return Ok(true);
+            };
+            let from = usize::try_from(position.saturating_sub(page_start)).unwrap_or(0);
+            let held = page.get(from..).unwrap_or_default();
+            let taken = held.len().min(unfilled.len());
+            let (filled, rest) = unfilled.split_at_mut(taken);
+            let Some(piece) = held.get(..taken).filter(|piece| !piece.is_empty()) else {
+                return Ok(false);
+            };
+            filled.copy_from_slice(piece);
+            unfilled = rest;
+            position = position.saturating_add(u64::try_from(taken).unwrap_or(0));
+        }
+        Ok(true)
     }
 
     fn page(&mut self, page_start: u64) -> Result<Option<&[u8]>, InputError> {
@@ -104,8 +106,14 @@ impl<'o> ResourcePages<'o> {
             .pages
             .iter()
             .rposition(|(start, _)| *start == page_start);
-        if kept.is_none() && !self.reads_a_page(page_start)? {
-            return Ok(None);
+        self.charge(ProgramResourceWork::PagesLookedAt {
+            pages: self.pages.len().saturating_sub(kept.unwrap_or(0)),
+        })?;
+        if kept.is_none() {
+            self.charge(ProgramResourceWork::ReadPastThePagesKept)?;
+            if !self.reads_a_page(page_start)? {
+                return Ok(None);
+            }
         }
         let page = match kept {
             Some(kept) => self.pages.get(kept),

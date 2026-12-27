@@ -121,6 +121,7 @@ pub struct Meters {
     pub work: WorkMeter,
     pub beyond: WorkMeter,
     pub most_held: Option<u64>,
+    pub facts_wanted: bool,
 }
 
 impl Meters {
@@ -131,6 +132,7 @@ impl Meters {
             work: meter(work),
             beyond: meter(beyond),
             most_held: None,
+            facts_wanted: false,
         }
     }
 
@@ -177,7 +179,7 @@ pub fn each_output_of(
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             largest_decoder_history: LARGEST_DECODER_HISTORY,
             found_inside_another: false,
-            facts_wanted: false,
+            facts_wanted: meters.facts_wanted,
             records_wanted: false,
             current_kind: kind,
             text_normalised_in_pieces_of: None,
