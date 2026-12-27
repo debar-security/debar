@@ -137,6 +137,18 @@ pub struct Walked {
 }
 
 impl Walked {
+    fn nothing_yet() -> Self {
+        Self {
+            most_uncharged: 0,
+            most_charged_to_the_reading: 0,
+            most_charged_to_the_extra: 0,
+            parts: Vec::with_capacity(MOST_PARTS),
+            limits: Vec::with_capacity(MOST_LIMITS),
+            most_state_beyond_what_was_stated: 0,
+            times_the_module_went_back: 0,
+        }
+    }
+
     fn named(&mut self, refusals: Vec<Reached>) {
         for refusal in refusals {
             let limit = match refusal {
@@ -367,15 +379,7 @@ fn walked(
     let stored = file.clone();
     let mut object = as_an_object(file, work.clone());
     object.note_the_mark_it_was_recognised_by(mark);
-    let mut walked = Walked {
-        most_uncharged: 0,
-        most_charged_to_the_reading: 0,
-        most_charged_to_the_extra: 0,
-        parts: Vec::with_capacity(MOST_PARTS),
-        limits: Vec::with_capacity(MOST_LIMITS),
-        most_state_beyond_what_was_stated: 0,
-        times_the_module_went_back: 0,
-    };
+    let mut walked = Walked::nothing_yet();
     let accounted_for = || accounts.map_or(0, |accounts| accounts.memory().held());
     let before = ALLOCATOR.allocated();
     let mut opening = context(None);
