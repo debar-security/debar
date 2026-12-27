@@ -20,7 +20,7 @@ use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
     limit_each_file_this_process_writes, limit_this_process_memory,
 };
-use debar_platform::standard_streams::say_if_anyone_listens;
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
@@ -43,12 +43,16 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.\n\
   --program-proof-database-steps bounds the proofs that signature programs are inert, as\n\
-  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.";
+  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.\n\
+       debar-compiler --version\n\
+  Prints this program's name and version. --help prints this text.";
+const VERSION: &str = concat!("debar-compiler ", env!("CARGO_PKG_VERSION"), "\n");
 
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
 const CONFINEMENT_REFUSED: u8 = 3;
 const LARGER_THAN_ALLOWED: u8 = 4;
+const UNWRITABLE: u8 = 5;
 
 struct Request {
     databases: Vec<PathBuf>,
@@ -88,7 +92,13 @@ enum ConfinementAsked {
 }
 
 fn main() -> ExitCode {
-    let Some(request) = request_from(arguments()) else {
+    let arguments = arguments();
+    match arguments.as_slice() {
+        [option] if option == "--version" => return printed(VERSION),
+        [option] if option == "--help" => return printed(&format!("{USAGE}\n")),
+        _ => {}
+    }
+    let Some(request) = request_from(arguments) else {
         say_if_anyone_listens(USAGE);
         return ExitCode::from(USAGE_REFUSED);
     };
@@ -110,6 +120,16 @@ fn main() -> ExitCode {
         }) => {
             end_without_compiling(outputs, when_unfinished);
             code
+        }
+    }
+}
+
+fn printed(text: &str) -> ExitCode {
+    match standard_output().write(text) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            say(&format!("cannot write the results: {reason}"));
+            ExitCode::from(UNWRITABLE)
         }
     }
 }

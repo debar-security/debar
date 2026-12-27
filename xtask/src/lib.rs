@@ -23,6 +23,7 @@ pub mod github_responses;
 pub mod issue_brief;
 pub mod layers;
 pub mod library_interface;
+pub mod linked_notices;
 pub mod lint_tables;
 pub mod published_crash_inputs;
 pub mod pull_request_size;

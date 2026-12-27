@@ -6,7 +6,14 @@
 
 # Command output
 
-What Debar's commands do when their messages, their results or their output files cannot be written.
+What Debar's programs say of themselves, and what they do when their messages, their results or their output files cannot be written.
+
+## Debar's Programs Print Their Version
+
+- `debar --version` and `debar-compiler --version` print one line on standard output, the program's name and its version, and exit 0.
+- `debar --help` and `debar-compiler --help` print what the program takes, `--version` among it, on standard output, and exit 0. `debar -h` and `debar help` print the same as `debar --help`.
+- `debar` without a command says the same on standard error, and exits 2.
+- So does `debar` with a command it does not have, after a line that names it.
 
 ## A Message That Cannot Be Written Changes No Result And No Exit Code
 
@@ -15,7 +22,7 @@ What Debar's commands do when their messages, their results or their output file
 
 ## A Command That Cannot Write Its Results To Standard Output Exits 5
 
-- `debar settings`, its `--help` and those of `debar scan` and `debar update`, `debar measure-scan` and `debar matched-content` exit 5, saying so on standard error, when standard output is a pipe its reader has closed or is open only for reading.
+- `debar settings`, its `--help` and those of `debar scan` and `debar update`, `debar measure-scan` and `debar matched-content` exit 5, as do `--version` and `--help` of `debar` and `debar-compiler`, saying so on standard error, when standard output is a pipe its reader has closed or is open only for reading.
 - `debar scan` does so too, but for a detection, which exits 1.
 
 ## An Output Path That Is Not A Regular File Is Refused, And Left As It Was

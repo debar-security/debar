@@ -1,0 +1,65 @@
+# The crates linked into a release whose published package lacks a licence text. `reason` says which
+# and where the text comes from: the files of another linked crate of the same project, named by
+# `as-in`, or `text`. `text-beside-its-own` is for a crate that has its own licence text and lacks
+# that of code it took from elsewhere. `cargo xtask release-archive` puts them in the archive's
+# THIRD-PARTY-NOTICES, and refuses an entry no linked crate needs.
+
+[[crate]]
+name = "cms"
+version = "0.2.3"
+reason = "its package holds no licence text; the RustCrypto project publishes x509-cert, from the same repository, with the texts of the same two licences"
+as-in = "x509-cert"
+
+[[crate]]
+name = "fax"
+version = "0.2.6"
+reason = "its package holds no licence text; this is the LICENSE of its repository, https://github.com/pdf-rs/fax"
+text = """
+Copyright © 2021 The pdf-rs contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+[[crate]]
+name = "polyval"
+version = "0.7.3"
+reason = "its files mul32.rs and mul64.rs are adapted from BearSSL, https://bearssl.org, and its package leaves out BearSSL's licence text, which stands beside its own here"
+text-beside-its-own = """
+Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+
+[[crate]]
+name = "zune-core"
+version = "0.4.12"
+reason = "its package holds no licence text; the same project publishes later versions with the texts of the same three licences"
+as-in = "zune-core"
+
+[[crate]]
+name = "zune-jpeg"
+version = "0.4.21"
+reason = "its package holds no licence text; the same project publishes later versions with the texts of the same three licences"
+as-in = "zune-jpeg"

@@ -63,7 +63,7 @@ The first release waits on:
 - **Nothing unscanned reported as nothing found:** the byte store's steps 2 to 6, its records step among them (#92, #95, #103, #444), and the content still matched or reported short of what PRODUCT.md promises (#144's findings beside the verdict, #170, #269, #323, #325).
 - **`debar update`:** updater.md's build steps 3 to 5, fetching from a mirror among them (#436), but for step 5's daemon recipes, and the decision on who may write the image's folder (#732).
 - **The library and `debar scan`:** native-interfaces.md's slices L, with the library's stable interface (#403, #410, #430), K (self-confinement, #408), W, S (streamed input, `debar scan -`) and F (the serverless deployment, #163), and native step 8, the documentation site for what the release contains.
-- **The release itself:** `cargo xtask release-check`, #99, no open `security` issue, a deep security review of every piece the release contains and a full audit, but for the C and assembly of `ring` 0.17.14, which the owner accepts unread for the first release (`dependency-audits.md`, "ring's C and assembly").
+- **The release itself:** `cargo xtask release-check`, #99, no open `security` issue labelled for the release (one with the goal of a piece of it, not `goal: After the first release`), a deep security review of every piece the release contains and a full audit, but for the C and assembly of `ring` 0.17.14, which the owner accepts unread for the first release (`dependency-audits.md`, "ring's C and assembly"). Whoever keeps a `security` issue for later, with `goal: After the first release`, adds its entry to [docs/known-limits.md](../docs/known-limits.md), where users read what it means for them; the entry goes when the issue closes.
 
 ## Three tracks
 
@@ -149,4 +149,4 @@ Rules that are written down but not yet enforced by a machine. Each is removed f
 - The audit of the C and assembly in `ring`, by the plan in `dependency-audits.md` (#1030); the first release does not wait for it. Every other crate linked into a release is audited, or exempted there with a reason.
 - Mutation testing with cargo-mutants and coverage with cargo-llvm-cov, weekly. Both tools are in the toolchain image.
 - Resource budgets (Constitution §12) gated on allocation counts and proportional set size. Start time and throughput are gated on instruction counts and memory on private and resident bytes read from `/proc`.
-- A piece is marked done only after a deep security review of it against the security model in `PRODUCT.md`. A release also waits for #99, no open `security` issue and the full audit that "First release" describes.
+- A piece is marked done only after a deep security review of it against the security model in `PRODUCT.md`. A release also waits for #99, no open `security` issue labelled for it and the full audit that "First release" describes.

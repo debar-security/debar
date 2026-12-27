@@ -42,7 +42,7 @@ build() {
     done > "$context/databases/serverless.hdb"
     ./in-toolchain target/release/debar-compiler --databases "$context/databases" \
         --image "$context/debar.image" --account "$context/account"
-    cp target/release/debar serverless-recipe/handler "$context/"
+    cp target/release/debar serverless-recipe/handler COPYING "$context/"
     settings_of_the_page linux > "$context/debar.toml"
     chmod go-w "$context/debar.toml"
     docker build --quiet --tag "$image:linux" --file serverless-recipe/Dockerfile "$context"
