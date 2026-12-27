@@ -410,7 +410,7 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
             CABINET_LENGTH_AT,
             length_without_room_for_the_header,
         );
-        let declared = too_short[..length_without_room_for_the_header as usize].to_vec();
+        let declared = too_short[..length_without_room_for_the_header].to_vec();
         let host = [stub(4096), too_short, stub(3000)].concat();
         let its_case = format!(
             "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
