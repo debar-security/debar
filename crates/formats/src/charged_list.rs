@@ -35,6 +35,11 @@ impl<T> ChargedList<T> {
         if self.items.len() < self.items.capacity() {
             return true;
         }
+        self.grown()
+    }
+
+    #[must_use]
+    pub fn grown(&mut self) -> bool {
         let more = self.items.capacity().max(FIRST_CAPACITY);
         let bytes = u64::try_from(more)
             .unwrap_or(u64::MAX)
@@ -42,7 +47,8 @@ impl<T> ChargedList<T> {
         if !self.room.grown_by(bytes) {
             return false;
         }
-        self.items.reserve_exact(more);
+        let free = self.items.capacity().saturating_sub(self.items.len());
+        self.items.reserve_exact(more.saturating_add(free));
         true
     }
 
@@ -62,8 +68,28 @@ impl<T> ChargedList<T> {
         &self.items
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.items.capacity()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.items.len() == self.items.capacity()
+    }
+
+    pub fn for_each_mut(&mut self, each: impl FnMut(&mut T)) {
+        self.items.iter_mut().for_each(each);
+    }
+
+    pub fn join_neighbours(&mut self, mut joined: impl FnMut(&mut T, &T) -> bool) {
+        self.items.dedup_by(|next, before| joined(before, next));
     }
 
     pub fn clear(&mut self) {
@@ -76,8 +102,27 @@ impl<T> ChargedList<T> {
         }
     }
 
+    pub fn sort_unstable(&mut self)
+    where
+        T: Ord,
+    {
+        self.items.sort_unstable();
+    }
+
     pub fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
         sort_stably_in_place(&mut self.items, &key);
+    }
+
+    pub fn sort_from_by_key<K: Ord>(&mut self, start: usize, key: impl Fn(&T) -> K) {
+        if let Some(items) = self.items.get_mut(start..) {
+            sort_stably_in_place(items, &key);
+        }
+    }
+
+    pub fn reverse_from(&mut self, start: usize) {
+        if let Some(items) = self.items.get_mut(start..) {
+            items.reverse();
+        }
     }
 
     pub fn into_items(self) -> ChargedItems<T> {

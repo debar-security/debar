@@ -1,20 +1,27 @@
 #![forbid(unsafe_code)]
 
+mod awake_programs;
 mod backtracking_search;
 mod byte_values;
 mod certificate_rules;
+mod compiled_text_search;
 mod container_entries;
 mod digests;
 mod executable_icons;
 mod executable_layout;
+mod expression_search;
+mod expression_threads;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
 mod kept_in_order;
+mod link_addresses;
+mod link_check;
+mod link_digests;
 mod logical_state;
 mod matching_bounds;
 mod matching_state_bound;
-mod paged_expression_search;
+mod measured_cache;
 mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
@@ -23,9 +30,18 @@ mod scan_stop;
 mod searched_work;
 mod second_pass_search;
 mod settled_bytes;
+mod starts_around_texts;
+mod starts_before_text;
+mod starts_tried;
+mod steps_met;
+mod text_finder;
+mod text_present;
+mod texts_ahead;
 mod types_found;
 
 mod verification;
+mod wanted_bytes;
+mod ways_in_turn;
 mod whole_object;
 mod work_meter;
 
@@ -37,7 +53,9 @@ pub use certificate_rules::{
     BlockedCertificates, BlockingRules, CertificateDetection, CertificateUses, EmbeddedCertificate,
     TrustingRule, TrustingRules,
 };
-pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
+pub use container_entries::{
+    ContainerEntry, ContainerEntryError, ContainerSignatureTests, EntryTested,
+};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
@@ -47,11 +65,15 @@ pub use hash_lookup::{
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
+pub use link_check::{Link, LinkCheckError, LinkFinding, LinkFoundIn, LinkRules};
 pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
     SubsignatureFacts, UnwantedCategories,
 };
-pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
+pub use matching_bounds::{
+    BYTES_FOR_A_WAITING_CANDIDATE, DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES,
+    MatchingBounds,
+};
 pub use matching_state_bound::{
     DEFAULT_MATCHING_STATE_BYTES, MatchingStateUnreadable, largest_matching_state_bytes,
     one_pass_hits_bytes,
@@ -68,6 +90,8 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, PageStep, PictureCounts, SetupWork, TOUCH_MODEL_BYTES,
+    ByteWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
+    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork, PageStep, PictureCounts, RarFilter,
+    RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
     UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter, WorkSetAside,
 };

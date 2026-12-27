@@ -1,0 +1,7 @@
+# An executable Debar would have to decode again is never trusted
+
+- **Debar reports**: in native mode, the detections of a signed Windows executable nested in another file, such as a stream of a PDF document, when Debar does not hold its decoded content and would have to decode it again to read it once more. Such an executable is scanned exactly as with `matching.certificate-trust` off, even when its Authenticode signature verifies through a trusting certificate rule.
+- **The reference scanner reports**: `OK` for that executable's content when its signature verifies through a trusting certificate rule.
+- **Settings that matter**: `memory.produced-bytes`, when it leaves no room to hold the decoded executable; trusting certificate rules (`.crb`); `matching.certificate-trust`.
+- **Proved by**: the tests `an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust` in `crates/scan/tests/signature_trust.rs` and `an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off` in `acceptance/tests/executable_signatures_lazyspec.rs`; no requirement of its own.
+- **Never a false positive because**: the detections are of signatures matching the executable's content as written, and the reference scanner makes them for the same content without a trusting rule. With a `memory.produced-bytes` large enough to hold the executable, Debar trusts it as the reference does. The proof of each such detection with the same trust and context (Constitution §1) is outstanding, as for the other trust kinds on this page.

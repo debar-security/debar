@@ -45,7 +45,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A folder that is empty, or holds only files that are no database, fails the compile.
 - So does a folder whose databases load nothing that detects: comments, signatures outside the functionality level, for an unknown target or dropped by an ignore list, and lists of false positives, ignored names, file types or engine switches.
 - So does a folder holding only hashes that a false positive of the same hash cancels, or only signature programs proven to report nothing.
-- A folder whose every signature needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
+- A folder whose every signature that can detect needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
 - The refusal names the folder and what was found in it.
 - No image is written.
 
@@ -66,7 +66,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
-- A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
 - The refusal names each such file, what it holds and how many lines are concerned.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
@@ -83,7 +83,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - A field that holds a whole number may start with zeros, and an empty one is 0.
 - Such a field takes digits alone: a sign, a space or any other character in it fails the compile, naming the file and line.
-- A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
+- A number too large for 32 bits keeps its lowest 32 bits. One that takes digits alone reads as 4,294,967,295 when it is too large for 63 bits, and one that may carry a sign when it is too large for 64.
 - A signature's offset, a size or a position of 4,294,967,295 stands for any; a file magic's offset of 4,294,967,295 is that offset.
 - The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
 - A number in a logical expression ends at the first character that is no digit, spaces included, and what follows it up to the next operator is not read.
@@ -116,6 +116,38 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A line with fewer than 10 or more than 12 fields, an unknown container type, a malformed size, position, encrypted flag, functionality level or entry name expression fails the compile, naming the file and line.
 - No image is written.
 
+## A Basic Signature Detects Its Body Anywhere In An Object Of Any Kind
+
+- Each line of a `.db` file is a name, an equals sign and a body, which may hold every wildcard the body of an extended signature may hold.
+- The name ends at the first equals sign, so it may hold colons and spaces.
+- A line whose body starts with an equals sign never detects, does not fail the compile, and is counted in the account as not loaded.
+
+## The Signatures Of An .sdb File Are Extended Signatures And Beside One Web Pages Are Matched As They Are Written Too
+
+- A `.sdb` file holds lines of the form of an `.ndb` file, and they detect as those do.
+- With one of its signatures loaded, every signature for an object of any kind and for a web page is matched against a page's own bytes, comments and capitals included, as well as against its normalised forms.
+- A page that starts late in a long text is then matched as normalised text too.
+- A `.sdb` file that loads no signature changes nothing.
+
+## Beside An .sdb File What Is Found Inside Another File Is Still Scanned
+
+- With a signature of a `.sdb` file loaded, a ZIP behind plain text is opened and its member scanned, as it is without the file.
+
+## An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States
+
+- Each line of a `.zmd` file is tested against each entry of a ZIP, and each line of a `.rmd` file against each entry of a RAR, by the entry's name, original and compressed size, encryption, position and stated CRC-32.
+- A line matches when every condition it states holds; `*` stands for any.
+- For a RAR 5 file that states a BLAKE2sp digest, the first four bytes of the digest stand for the CRC-32; one that states neither is compared by the value the latest file before it stated.
+- The compression method and the depth a line gives are checked for their form and decide nothing.
+- A line with a size above 2147483647 or an encryption flag above 2 never detects, does not fail the compile, and is counted in the account as never reporting.
+
+## A Malformed Basic Or Archive Entry Signature Line Fails The Compile
+
+- A basic signature line without an equals sign, a name or a body, and one with a malformed body, fails the compile, naming the file and line.
+- An archive entry signature line with other than nine fields, no name, a size, position, encrypted flag, method or depth that is not a number, a malformed CRC-32 or a malformed entry name expression fails the compile, naming the file and line.
+- An empty file of these kinds fails the compile, naming the file.
+- No image is written.
+
 ## Every Certificate Rule, Icon Signature And URL Rule In The Pinned Databases Is Compiled Into The Image
 
 - All 30 certificate rules compile, 8 trusting and 22 blocking a certificate.
@@ -136,17 +168,16 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
-- 68 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
+- 79 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names each of the other 12 with what it waits for: a hook point, a host call or an operation.
+- The account names the other, `3986188.cbc`, with what it waits for: a host call that compares icons.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 
-- The compiler's proof that a program is inert holds at most `update.program-proof-values` known values at once, 65,536 by default.
-- It takes at most `update.program-proof-steps` steps for each instruction of the program, 256 by default.
-- The proofs of all the programs of one database file take at most `update.program-proof-database-steps` steps together, 67,108,864 by default.
-- `debar-compiler` takes them as `--program-proof-values`, `--program-proof-steps` and `--program-proof-database-steps`, each the setting's default when not given.
+- The proofs that the programs of one database file are inert take at most `update.program-proof-database-steps` steps together, 67,108,864 by default.
+- One program's proof takes at most 1/64 of them, and 1/262,144 of them for each instruction of the program, so no program takes what the others need; it holds at most 1/1,024 as many known values at once.
+- `debar-compiler` takes them as `--program-proof-database-steps`, the setting's default when not given.
 - A program whose proof would pass any of them is not proven inert, so the account does not list it as inert.
 - A hook program with no trigger that is not proven inert is named in a `not-scanned` finding when the scan of an object reaches its hook, so a PDF on which nothing is detected is `incomplete`.
 
@@ -154,12 +185,19 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - Each pinned database is recorded as verified by its detached signature.
 - Each member it loads matches the size and SHA-256 its signed index lists.
-- Whether a database verifies never depends on the clock: certificate validity dates are not checked.
 
 ## A Database Whose Digital Signature Does Not Verify Is Refused
 
 - A signed container changed after signing fails the compile, naming the file, whether or not its detached signature is beside it.
 - No image is written.
+
+## A Database Signed With An Expired Certificate Fails The Compile Unless --allow-expired-database-certificates Is Given
+
+- A database is refused when the certificate that signed it, or any above it up to the publisher's root, has expired or is not valid yet at the moment of the compile. The message names the file, the certificate's dates, the time the clock gave, the option, and the setting of `debar update`. No image is written.
+- The signature in such a database's header does not stand in for the certificate.
+- With `--allow-expired-database-certificates` it compiles, and the compiler and its account name it, its certificate's dates and the time the clock gave. The image is the one compiled while the certificates were valid, byte for byte, so a scan knows nothing of the dates.
+- With the option, a database whose signature does not verify is refused all the same.
+- A database with no certificate, signed only in its header, compiles at any moment.
 
 ## A Malformed Certificate, Icon, URL-Rule Or Switch Line, Or A Malformed Signature Program, Fails The Compile
 

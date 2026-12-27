@@ -53,8 +53,8 @@ const REPORTED_IN_THE_NSPACK_IMAGE: &str = "Test.InTheNspackImage.UNOFFICIAL";
 const REPORTED_IN_THE_UPX_IMAGE: &str = "Test.InTheUpxImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const UPX_ONLY_MARKER: &[u8] = b"DEBARUPXONLYMARKER";
-const PESPIN_UNPACKING_OFF: &[u8] = b"PE:0xFFDFF\n";
-const PESPIN_AND_NSPACK_UNPACKING_OFF: &[u8] = b"PE:0xFEDFF\n";
+const PESPIN_UNPACKING_OFF: &[u8] = b"PE:0xFFD7F\n";
+const PESPIN_AND_NSPACK_UNPACKING_OFF: &[u8] = b"PE:0xFED7F\n";
 const NSPACK_UNPACKED_LENGTH: u32 = 0x1000;
 const NSPACK_STUB_ADDRESS: u32 = 0x2100;
 const LOADER_ADDRESS_BEHIND_A_JUMP: u32 = 0x1780_6000;
@@ -555,7 +555,7 @@ fn unpacked_beside_a_upx_image_only_debar_unpacks(
         scanned_without_extra_content(image, &directory.join("input")),
         (
             vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
-            vec!["extra-files".to_owned()]
+            vec!["extra-content-objects".to_owned()]
         ),
         "{requirement}: {case}: UPX's image is extra content, PESpin's is not"
     );
@@ -568,7 +568,7 @@ fn scanned_without_extra_content(image: &Path, input: &Path) -> (Vec<String>, Ve
         .arg("--image")
         .arg(image)
         .arg("--matching.every-match=true")
-        .arg("--limits.extra-files=0")
+        .arg("--limits.extra-content-objects=0")
         .arg(input)
         .output()
         .unwrap();

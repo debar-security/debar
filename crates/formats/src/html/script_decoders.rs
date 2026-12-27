@@ -3,12 +3,13 @@ use std::ops::Range;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::Unescaping;
-use crate::html::script_memory::{held_reading, most_held_to_read};
+use crate::html::script_memory::{held_reading, most_held_to_read, widened};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
 use crate::html::script_tokens::{NameId, ScriptText, Token};
-use crate::html::view_work::ViewWork;
+use crate::html::script_writer::{most_to_write_the_tags, to_write};
+use crate::html::view_work::{MostToWrite, ViewWork};
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -34,7 +35,7 @@ struct Replacement {
 
 impl Script {
     pub fn decode(&mut self) {
-        if self.work.unpacking_was_stopped() || !self.may_hold_a_call_to_decode() {
+        if self.work.unpacking_was_stopped() {
             return;
         }
         let work = self.work.clone();
@@ -107,7 +108,7 @@ impl Script {
         self.tokens = tokens;
     }
 
-    fn may_hold_a_call_to_decode(&self) -> bool {
+    pub fn may_hold_a_call_to_decode(&self) -> bool {
         let holds = |name: &&[u8]| self.text.holds_the_name(name);
         DECODING_CALLS.iter().any(holds) || PACKED_PARAMETERS.iter().all(holds)
     }
@@ -139,18 +140,30 @@ impl Script {
         }
         let decoded = self.within_the_decoding_allowance(decoded);
         let declared = self.scopes.declared_so_far();
+        let to_number_a_name = self.scopes.most_to_number_a_name();
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
-        let fresh = self.tokenise_unpacked(&decoded, held_beside);
+        let start = range.start.min(end);
+        let mut share = self.work.share_moving_from(
+            (start..end)
+                .map_while(|at| tokens.get(at))
+                .map(|token| to_write(token, &self.text, &self.scopes)),
+        );
+        let fresh = self.tokenise_unpacked(&decoded, held_beside, &mut share);
         if self.left_out_for_its_memory {
             return;
         }
+        share.cover_what_is_declared(self.scopes.declared_so_far().since(declared));
+        let more_for_a_name = self.scopes.most_to_number_a_name().beyond(to_number_a_name);
+        share.cover_beside_its_tokens(
+            more_for_a_name.for_every_one_of(widened(tokens.len().saturating_add(fresh.len()))),
+        );
         if self.work.ran_out() {
             self.scopes.forget_what_was_declared_since(declared);
             return;
         }
-        let start = range.start.min(end);
+        share.give_back_what_the_replaced_text_still_has();
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
             Placement::Appending => tokens.remove_and_append(start..end, fresh),
@@ -159,6 +172,14 @@ impl Script {
 }
 
 impl Script {
+    pub fn most_to_write_its_own_tokens(&self) -> MostToWrite {
+        let mut most = most_to_write_the_tags().and_what_is_declared(self.scopes.declared_so_far());
+        self.tokens.visit_every(&mut |token| {
+            most = most.and(to_write(token, &self.text, &self.scopes));
+        });
+        most
+    }
+
     fn within_the_decoding_allowance(&mut self, mut decoded: Vec<u8>) -> Vec<u8> {
         let Some(left) = self.decoding_allowance else {
             return decoded;

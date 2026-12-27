@@ -23,10 +23,12 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own
 
 - A `message/rfc822` part whose body names a transfer encoding other than 7bit is an object typed as mail, and its own parts are objects below it.
+- The parts of one whose body names none are scanned as extra content, as objects one level below the message it is attached to.
+- One sent in base64 or quoted-printable is typed as mail whatever header it starts with.
 
 ## A Message Without A Content Header Or Sender Yields No Parts
 
-- A message whose headers hold no `Content-Type`, `Content-Transfer-Encoding`, `Content-Disposition`, `From`, `Received` or `De` header is matched on its own bytes only.
+- A message whose headers hold no `Content-Type`, `Content-Transfer-Encoding`, `Content-Disposition`, `From`, `Received` or `De` header is matched on its own bytes only, except that a uuencoded or yEnc block in it is scanned as extra content.
 
 ## Each Message Of A Mailbox Is Opened
 
@@ -46,6 +48,34 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## Text Found To Be Mail Is Matched As Mail
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
+
+## Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean
+
+- Each part a mail reader finds in a message, attached messages and every message of a mailbox included, is scanned as the bytes its stated encoding decodes to, whatever its content type or disposition.
+- Each yEnc, uuencoded and base64 block is scanned as its decoded bytes in any text of the message, whatever else the lines it stands in are read as: a body, headers, the text before a section's first delimiter and after its last, and the text a part or another block decodes to.
+- A block behind the opening line of another, or inside its data, is scanned too.
+- Base64 that goes on after its padding, in a part or a block, is scanned in each way decoders read it.
+- `multipart` stated without a subtype is read as a section.
+- Text around the parts of a section that states an encoding is decoded as that encoding, and searched for blocks.
+- A part the supported signature format's scanner does not scan is scanned as extra content (`specs/extra-content.lazyspec.md`).
+- A message found as extra content whose first content header and all after it are those of a message already opened is matched on its own bytes and not opened again, since its parts are the same.
+- Lines longer than Debar reads at once decode as if read whole.
+- Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator that no message follows, and a header block that breaks off or holds two lines that are no header.
+- Content that cannot be scanned leaves the message `incomplete`, naming why (`specs/scan-results.lazyspec.md`): a section whose boundary is missing, empty or never appears, an encoded block with a line that does not decode or that never ends, a BinHex file that starts below other text or is not one although a header says so, yEnc, uuencoded or base64 text that is quoted, one fragment of a `message/partial`, an S/MIME message, and an encrypted part, or PGP text, quoted or not. A limit reached in any message of a mailbox is named.
+- Reading a message again for this takes time proportional to its length, charged to `limits.extra-content-work`, and what it keeps meanwhile, the boundaries its headers state included, is held within `memory.extra-content`, never within what the message's other parts need; what does not fit is named.
+- Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it, and the message is `incomplete`, naming `damaged-structure`.
+- A line dropped from what a part was scanned as does not count as scanned: the part is scanned as extra content too.
+- Damage, uuencoded data and content that does not fit `memory.extra-content` are named unless another reading of the same lines answers for them: the quoted-printable decoding their headers state, when every escape in it is well formed, or, for uuencoded data, its block decoded whole. Either answers only once what it decoded to has been scanned.
+- That decoding answers for a part, and for what was made of the part, only when it holds a part read the same way from the same place to the same end, and for a block only when it holds one announced there. A part the text as written reads on past a delimiter it already knew ends at that delimiter. Base64 data is not answered when an escape changes more of it than its end.
+- What the supported signature format's scanner scans in the message is still scanned.
+
+## An Ordinary Mail Message With Nothing Detected Is Clean
+
+- A message signed with S/MIME or PGP, one with another message attached, a calendar invitation, a bounce, a read receipt, a newsletter and a message with attachments and pictures are each `clean` with nothing detected.
+- So is a mailbox whose separators, `From ` with an address and a date, follow no blank line, and text whose first line only starts with `From `.
+- So is a mailbox holding a message whose section never closes before the next message begins.
+- So is a message holding an uuencoded file, forwarded as an attached message in quoted-printable any number of times.
+- So is a message of a text and several documents attached in base64, and one whose first header is its content type, forwarded as an attached message in quoted-printable.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

@@ -87,6 +87,68 @@ pub struct EntrySeen {
 pub(crate) struct ReadsWatched<'b> {
     bytes: &'b dyn ChargedObjectBytes,
     runs: Option<RefCell<Vec<ReadRun>>>,
+    mark: Option<RefCell<MarkSought>>,
+}
+
+const MARK_LENGTH: usize = 4;
+const BYTES_A_MARK_MAY_HAVE_BEGUN_IN: usize = MARK_LENGTH - 1;
+
+struct MarkSought {
+    mark: [u8; MARK_LENGTH],
+    searched_to: u64,
+    before: Vec<u8>,
+    is_found: bool,
+}
+
+impl MarkSought {
+    const fn of(mark: [u8; MARK_LENGTH]) -> Self {
+        Self {
+            mark,
+            searched_to: 0,
+            before: Vec::new(),
+            is_found: false,
+        }
+    }
+
+    fn look_in(&mut self, offset: u64, read: &[u8]) {
+        if self.is_found {
+            return;
+        }
+        let Some(new) = self
+            .searched_to
+            .checked_sub(offset)
+            .and_then(|known| read.get(usize::try_from(known).ok()?..))
+        else {
+            return;
+        };
+        let begins = new.len().min(BYTES_A_MARK_MAY_HAVE_BEGUN_IN);
+        self.before
+            .extend_from_slice(new.get(..begins).unwrap_or_default());
+        self.is_found = holds(&self.before, self.mark) || holds(new, self.mark);
+        if new.len() > BYTES_A_MARK_MAY_HAVE_BEGUN_IN {
+            self.before.clear();
+            self.before
+                .extend_from_slice(last_bytes_of(new, BYTES_A_MARK_MAY_HAVE_BEGUN_IN));
+        } else {
+            let kept = last_bytes_of(&self.before, BYTES_A_MARK_MAY_HAVE_BEGUN_IN).to_vec();
+            self.before = kept;
+        }
+        self.searched_to = self.searched_to.saturating_add(new.length());
+    }
+
+    fn is_known_to_be_missing_from(&self, length: u64) -> Option<bool> {
+        (self.searched_to == length).then_some(false)
+    }
+}
+
+fn last_bytes_of(bytes: &[u8], length: usize) -> &[u8] {
+    bytes
+        .get(bytes.len().saturating_sub(length)..)
+        .unwrap_or_default()
+}
+
+fn holds(bytes: &[u8], mark: [u8; MARK_LENGTH]) -> bool {
+    memchr::memmem::find(bytes, &mark).is_some()
 }
 
 struct ReadRun {
@@ -96,10 +158,32 @@ struct ReadRun {
 }
 
 impl<'b> ReadsWatched<'b> {
-    pub(crate) fn new(bytes: &'b dyn ChargedObjectBytes, watching: bool) -> Self {
+    pub(crate) fn new(
+        bytes: &'b dyn ChargedObjectBytes,
+        watching: bool,
+        mark: Option<[u8; MARK_LENGTH]>,
+    ) -> Self {
         Self {
             bytes,
             runs: watching.then(|| RefCell::new(Vec::new())),
+            mark: mark.map(|mark| RefCell::new(MarkSought::of(mark))),
+        }
+    }
+
+    pub(crate) fn holds_the_mark(&self) -> Option<bool> {
+        let sought = self.mark.as_ref()?.borrow();
+        if sought.is_found {
+            return Some(true);
+        }
+        if let Some(in_memory) = self.bytes.bytes_in_memory() {
+            return Some(holds(in_memory, sought.mark));
+        }
+        sought.is_known_to_be_missing_from(self.length())
+    }
+
+    fn look_for_the_mark_in(&self, offset: u64, read: &[u8]) {
+        if let Some(mark) = &self.mark {
+            mark.borrow_mut().look_in(offset, read);
         }
     }
 
@@ -154,11 +238,13 @@ impl ObjectBytes for ReadsWatched<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_at(offset, into)?;
+        self.look_for_the_mark_in(offset, into);
         self.watched(offset, into)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
+        self.look_for_the_mark_in(offset, into);
         self.watched(offset, into)
     }
 
@@ -187,5 +273,47 @@ impl EntrySeen {
             encrypted: entry.encrypted,
             position: entry.position,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sought_in_reads_of(bytes: &[u8], at_once: usize) -> MarkSought {
+        let mut sought = MarkSought::of(*b"MARK");
+        let mut offset = 0;
+        for read in bytes.chunks(at_once) {
+            sought.look_in(offset, read);
+            offset = offset.saturating_add(read.length());
+        }
+        sought
+    }
+
+    #[test]
+    fn a_mark_is_found_however_the_reads_cut_it() {
+        for before in 0..9 {
+            let bytes = [&b"MAMARMAR."[..before], b"MARK", b"after"].concat();
+            for at_once in 1..=bytes.len() {
+                assert!(sought_in_reads_of(&bytes, at_once).is_found, "{at_once}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mark_is_missing_only_where_every_byte_was_read() {
+        let bytes = b"MAR and no other letter of it";
+        let length = bytes.as_slice().length();
+        for at_once in 1..=bytes.len() {
+            let sought = sought_in_reads_of(bytes, at_once);
+            assert!(!sought.is_found);
+            assert_eq!(sought.is_known_to_be_missing_from(length), Some(false));
+        }
+        let mut skipped = MarkSought::of(*b"MARK");
+        skipped.look_in(0, b"MA");
+        skipped.look_in(4, b" more");
+        assert_eq!(skipped.is_known_to_be_missing_from(9), None);
+        skipped.look_in(1, b"ARK, read again");
+        assert!(skipped.is_found);
     }
 }

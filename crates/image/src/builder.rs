@@ -49,6 +49,8 @@ use crate::plug_in_subsignatures::{
 use crate::selection_filters::{self, GroupAnchors};
 use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::switched_off::{self, SwitchedOffByALine};
+use crate::top_level_domains::{self, TopLevelDomain};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -250,10 +252,12 @@ pub struct ImageBuilder {
     certificate_rules: Vec<CertificateRule>,
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
+    top_level_domains: Vec<Section>,
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
     signatures_left_out: Vec<SignaturesLeftOut>,
+    switched_off: Vec<SwitchedOffByALine>,
 }
 
 struct PendingContainer {
@@ -552,6 +556,10 @@ impl ImageBuilder {
         Ok(())
     }
 
+    pub fn record_switched_off(&mut self, switched_off: Vec<SwitchedOffByALine>) {
+        self.switched_off = switched_off;
+    }
+
     pub fn record_signatures_left_out(&mut self, left_out: Vec<SignaturesLeftOut>) {
         self.signatures_left_out = left_out;
     }
@@ -566,6 +574,17 @@ impl ImageBuilder {
 
     pub fn add_url_rule(&mut self, rule: UrlRule) {
         self.url_rules.push(rule);
+    }
+
+    pub fn set_top_level_domains(
+        &mut self,
+        domains: &[TopLevelDomain<'_>],
+    ) -> Result<(), BuildError> {
+        let kind = SectionKind::TopLevelDomains;
+        let entries =
+            top_level_domains::build(domains).map_err(|_| BuildError::CarriedSection(kind))?;
+        self.top_level_domains = vec![carried_section(kind, domains.len(), entries)?];
+        Ok(())
     }
 
     pub fn set_program_rules(&mut self, rules: ProgramRules) {
@@ -597,6 +616,7 @@ impl ImageBuilder {
                 real_size: signature.real_size,
                 encrypted: signature.encrypted,
                 position: signature.position,
+                stated_check: signature.stated_check,
             },
         });
         Ok(())
@@ -767,7 +787,7 @@ impl ImageBuilder {
             partitions,
             hash_count: _,
             withdrawn_hashes,
-            groups,
+            mut groups,
             kinds,
             typing,
             text_normalisation,
@@ -779,16 +799,21 @@ impl ImageBuilder {
             certificate_rules,
             icon_groups,
             url_rules,
+            top_level_domains,
             programs,
             program_rules,
             normalised_text_groups,
             signatures_left_out,
+            switched_off,
         } = self;
         kinds_found_have_distinct_priorities(&kinds, &groups)?;
         types_found_only_in_recognition(typing, &kinds, &groups)?;
         let (sorted_names, name_ids) = distinct_sorted_names(&name_text, &name_spans)?;
         let categories_section = categories_section(&unwanted_categories, &sorted_names)?;
         let hash_sections = hash_sections(partitions, &withdrawn_hashes, &name_ids)?;
+        if let Some(enabled) = &engine_features {
+            follow_the_switches(&mut groups, enabled)?;
+        }
         let (pattern_sections, logical_sections, anchors) =
             pattern_sections(groups, &name_ids, &normalised_text_groups)?;
         let selections_section = selections_section(&kinds, typing, &anchors)?;
@@ -829,6 +854,7 @@ impl ImageBuilder {
             program_rules.as_ref(),
             &programs,
         )?);
+        sections.extend(top_level_domains);
         if !engine_alerts.is_empty() {
             let named = engine_alerts
                 .iter()
@@ -840,14 +866,7 @@ impl ImageBuilder {
                 engine_alerts::build(&named),
             )?);
         }
-        if !signatures_left_out.is_empty() {
-            sections.push(carried_section(
-                SectionKind::SignaturesLeftOut,
-                signatures_left_out.len(),
-                signatures_left_out::build(&signatures_left_out)
-                    .map_err(|_| BuildError::SignaturesLeftOutTooLarge)?,
-            )?);
-        }
+        sections.extend(what_scans_leave_out(&switched_off, &signatures_left_out)?);
         sections.extend(categories_section);
         sections.extend(hash_sections);
         sections.push(Section {
@@ -930,6 +949,22 @@ fn plug_in_aware_ceilings(expression: &Expression, subsignatures: &[Subsignature
     ceilings
 }
 
+fn follow_the_switches(
+    groups: &mut BTreeMap<SignatureGroup, PendingGroup>,
+    enabled: &[EngineFeature],
+) -> Result<(), BuildError> {
+    for (group, pending) in groups {
+        pending
+            .plug_ins
+            .follow_the_switches(enabled)
+            .map_err(|reason| BuildError::PlugIns {
+                group: *group,
+                reason,
+            })?;
+    }
+    Ok(())
+}
+
 fn add_plug_in(
     plug_ins: &mut PendingPlugIns,
     signature: LogicalSignatureId,
@@ -958,6 +993,30 @@ fn add_plug_in(
         }),
         Subsignature::Content(_) => {}
     }
+}
+
+fn what_scans_leave_out(
+    switched_off: &[SwitchedOffByALine],
+    signatures_left_out: &[SignaturesLeftOut],
+) -> Result<Vec<Section>, BuildError> {
+    let mut sections = Vec::new();
+    if !switched_off.is_empty() {
+        sections.push(carried_section(
+            SectionKind::SwitchedOff,
+            switched_off.len(),
+            switched_off::build(switched_off)
+                .map_err(|_| BuildError::CarriedSection(SectionKind::SwitchedOff))?,
+        )?);
+    }
+    if !signatures_left_out.is_empty() {
+        sections.push(carried_section(
+            SectionKind::SignaturesLeftOut,
+            signatures_left_out.len(),
+            signatures_left_out::build(signatures_left_out)
+                .map_err(|_| BuildError::SignaturesLeftOutTooLarge)?,
+        )?);
+    }
+    Ok(sections)
 }
 
 fn carried_section(

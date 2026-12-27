@@ -1,5 +1,3 @@
-use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
@@ -7,10 +5,15 @@ use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::comment_text::CommentTextOfAStream;
+use crate::rar::comment_text::{CommentTextOfAStream, ContentExtent};
+use crate::rar::content_check::CheckBeingMade;
 use crate::rar::declared_size::DeclaredSize;
-use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produced};
+use crate::rar::entry_production::{
+    CommentWanted, Decoded, DecodedComment, DecodingDone, Reading, Wanted, WholeCommentBeingKept,
+    not_negative, produced,
+};
 use crate::rar::headers::{EntryData, Rar4Compression, Rar4Method};
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
 use crate::rar::rar3_decoder::{EntryEnd, Ppmd, Rar3Decoder};
 use crate::rar::rar3_ppmd::PpmdModelHeld;
@@ -24,6 +27,7 @@ struct Ending {
     end: Option<EntryEnd>,
     incomplete: bool,
     last_write: LastWrite,
+    read: Reading,
 }
 
 impl Ending {
@@ -54,6 +58,16 @@ impl Ending {
             None if self.incomplete => Some(Limit::DamagedStructure),
             named => named,
         }
+    }
+}
+
+const LONGEST_TAIL_AN_ENCODER_LEAVES: u64 = 16;
+
+const fn read_with_the_tail(read: u64, packed_length: u64) -> u64 {
+    if packed_length.saturating_sub(read) <= LONGEST_TAIL_AN_ENCODER_LEAVES {
+        packed_length
+    } else {
+        read
     }
 }
 
@@ -93,25 +107,19 @@ impl Rar3ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar4Compression,
-        most_kept: Option<u64>,
-        found_by: FoundBy,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
         let (packed, limits) =
             match self.packed_for_the_decoder(archive, data, compression, context)? {
                 Ok(ready) => ready,
                 Err(limits) => {
-                    return Ok(Decoded {
-                        bytes: None,
-                        limits,
-                        digest: None,
-                        larger_than_its_room: None,
-                    });
+                    return Ok(Decoded::left_out_under(limits));
                 }
             };
         let mut lost_to = None;
         let memory = context.decoder_memory();
-        let decoded = produced(&packed, limits, most_kept, found_by, context, |sink| {
+        let decoded = produced(&packed, limits, wanted, context, |sink| {
             let ending = self.decoded_into(
                 &packed,
                 data,
@@ -121,7 +129,10 @@ impl Rar3ArchiveDecoder {
                 &memory,
             )?;
             lost_to = ending.solid_chain_lost_to();
-            Ok(ending.named_for_a_file())
+            Ok(DecodingDone {
+                named: ending.named_for_a_file().filter(|_| !data.is_empty()),
+                read: ending.read,
+            })
         })?;
         self.solid_chain_lost = lost_to;
         Ok(decoded)
@@ -133,41 +144,38 @@ impl Rar3ArchiveDecoder {
         data: &EntryData,
         compression: Rar4Compression,
         kept: CommentKept,
-        digested: bool,
+        wanted: CommentWanted,
         context: &mut ModuleContext,
     ) -> Result<DecodedComment, ModuleError> {
         let (packed, mut limits) =
             match self.packed_for_the_decoder(archive, data, compression, context)? {
                 Ok(ready) => ready,
                 Err(limits) => {
-                    return Ok(DecodedComment {
-                        text: None,
-                        crc: None,
-                        limits,
-                        dropped_by_the_reference: false,
-                    });
+                    return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut crc = flate2::Crc::new();
-        let mut text = CommentTextOfAStream::new();
+        let mut text = CommentTextOfAStream::new(wanted.characters);
+        let mut extent = ContentExtent::new();
+        let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
+        let mut check = wanted
+            .listed_check
+            .map(|listed| CheckBeingMade::against(listed, &work))
+            .transpose()?;
         let last_write_only = matches!(kept, CommentKept::LastWrite);
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-            if digested {
-                work.charge_bytes_within_the_budget(
-                    ByteWork::Digested,
-                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                )?;
-                crc.update(bytes);
+            if let Some(check) = &mut check {
+                check.take(bytes, &work)?;
             }
             if !last_write_only {
-                text.take(bytes);
+                text.take(bytes, &work)?;
             }
-            Ok(())
+            extent.take(bytes);
+            whole.take(bytes)
         };
         let memory = context.decoder_memory();
         let ending = self.decoded_into(&packed, data, compression, &mut sink, kept, &memory)?;
-        limits.extend(if digested {
+        limits.extend(if check.is_some() {
             ending.named_for_a_comment()
         } else {
             ending.named_for_a_file()
@@ -175,17 +183,20 @@ impl Rar3ArchiveDecoder {
         let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
         let text = match ending.last_write.bytes {
             Some(last) => {
-                let mut text = CommentTextOfAStream::new();
-                text.take(&last);
+                let mut text = CommentTextOfAStream::new(wanted.characters);
+                text.take(&last, &work)?;
                 Some(text.text())
             }
             None => Some(text.text()),
         };
         Ok(DecodedComment {
             text,
-            crc: digested.then(|| crc.sum()),
+            check_holds: check.is_none_or(CheckBeingMade::holds),
             limits,
             dropped_by_the_reference,
+            extent,
+            whole: whole.finished(),
+            read: ending.read,
         })
     }
 
@@ -237,6 +248,7 @@ impl Rar3ArchiveDecoder {
                     bytes: None,
                     empty: false,
                 },
+                read: Reading::default(),
             });
         };
         let output = EntryOutput::new(DeclaredSize::of(data), sink);
@@ -244,15 +256,20 @@ impl Rar3ArchiveDecoder {
             CommentKept::EveryWrite => output,
             CommentKept::LastWrite => output.keeping_the_last_write(),
         };
+        let mut bits = PackedBits::new(packed.clone());
         let end = match compression.method {
-            Rar4Method::Rar15 => decoder.rar15_entry(packed, compression.solid, &mut output)?,
-            Rar4Method::Rar20 => decoder.rar20_entry(packed, compression.solid, &mut output)?,
+            Rar4Method::Rar15 => {
+                decoder.rar15_entry(&mut bits, packed, compression.solid, &mut output)?
+            }
+            Rar4Method::Rar20 => {
+                decoder.rar20_entry(&mut bits, packed, compression.solid, &mut output)?
+            }
             Rar4Method::Rar29 => {
                 let mut ppmd = Ppmd {
                     model: &mut self.ppmd,
                     memory,
                 };
-                decoder.entry(packed, compression.solid, &mut output, &mut ppmd)?
+                decoder.entry(&mut bits, packed, compression.solid, &mut output, &mut ppmd)?
             }
         };
         let incomplete = output.short_of_the_declared_size()
@@ -261,6 +278,10 @@ impl Rar3ArchiveDecoder {
         Ok(Ending {
             end: Some(end),
             incomplete,
+            read: Reading {
+                packed_bytes: read_with_the_tail(bits.bytes_consumed(), packed.length()),
+                more_than_declared: output.held_more_than_declared(),
+            },
             last_write: output.last_write(),
         })
     }

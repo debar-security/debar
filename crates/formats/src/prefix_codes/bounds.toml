@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/prefix_codes.rs"
+name = "LONGEST_CODE"
+format = "the longest code of any format using the shared prefix-code table is bzip2's 20 bits"

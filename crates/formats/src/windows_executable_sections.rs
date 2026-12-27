@@ -1,12 +1,13 @@
 use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::ExecutableSection;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
-use crate::executable_layout::{hashed_sections, holds_its_headers};
+use crate::executable_layout::{HeadersHeld, hashed_sections, headers_held};
 use crate::limits::Limit;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ModuleOutput, PartSource, Stage, nothing_left_unopened,
+    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, LeftOutOfAFind,
+    ModuleError, ModuleOutput, PartSource, Stage, nothing_left_unopened,
 };
 use crate::object::Object;
 
@@ -23,6 +24,12 @@ impl FormatModule for WindowsExecutableSections {
 
     fn stage(&self) -> Stage {
         Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "Windows executable sections",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -49,10 +56,12 @@ impl FormatModule for WindowsExecutableSections {
         from: &Object<'_>,
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
-        Ok(if holds_its_headers(from)? {
-            HeaderCheck::HoldsToTheEnd
-        } else {
-            HeaderCheck::Fails
+        Ok(match headers_held(from)? {
+            HeadersHeld::Whole => HeaderCheck::HoldsToTheEnd,
+            HeadersHeld::Damaged => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
+            HeadersHeld::NoProgram => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "two letters with no Windows program header where they point",
+            },
         })
     }
 }

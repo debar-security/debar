@@ -75,7 +75,11 @@ impl<'o> DecodedStream<'o> for Decompressed<'o> {
         self.damaged_at
     }
 
-    fn padding_from(&self) -> Option<u64> {
+    fn read_to(&self) -> u64 {
+        self.input.taken()
+    }
+
+    fn ended_before(&self) -> Option<u64> {
         self.padding_from
     }
 }

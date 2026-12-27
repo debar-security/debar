@@ -1,0 +1,29 @@
+name: Cost search
+
+on:
+  schedule:
+    - cron: "41 3 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  search:
+    name: search for files that cost more than they are charged
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Search every format, each run from its own random seed
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: ./in-toolchain cargo xtask cost-search --seconds 180 --random-seed "$RUN_NUMBER" --public-log

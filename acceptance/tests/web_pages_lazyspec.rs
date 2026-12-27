@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const TYPED_FROM_FIRST_BYTES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
+const MAIL_TYPED_FROM_FIRST_BYTES: &str = "0:0:46726f6d20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n";
 const FOUND_WHILE_MATCHED: &str = "1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
 const EVERY_MATCH: &[&str] = &["--every-match"];
 const FIRST_MATCH: &[&str] = &[];
@@ -234,6 +235,61 @@ fn bytes_at_or_above_0x80_reach_the_page_without_tags_as_the_supported_format_wr
         unofficial(&["Test.WithoutTags", "Test.WithoutComments"]),
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn a_pages_odd_spellings_are_read_as_the_supported_format_reads_them() {
+    const REQUIREMENT: &str = "A Page's Odd Spellings Are Read As The Supported Format Reads Them";
+    let spellings: [(&str, &[u8], &[u8]); 8] = [
+        ("Test.AfterATagOpening", b"b<'-->", b"<html><style>B<'-->"),
+        (
+            "Test.ZerosBeforeTheRadix",
+            b"<p>oddone",
+            b"<html><p>&#0x6f;dd&#x6f;&#00X6E;e",
+        ),
+        (
+            "Test.CaseOfALetterByNumber",
+            b" ODD.example ",
+            b"<html><a href=\"&#79;&#x44;&#68;.example\">x",
+        ),
+        (
+            "Test.FullStopInALink",
+            b" odd.example/two ",
+            b"<html><a href=\"odd\xa1Cexample/two\">x",
+        ),
+        (
+            "Test.QuoteInALink",
+            b" odd\"three ",
+            b"<html><a href=\"odd'three\">x",
+        ),
+        (
+            "Test.SchemeByNumber",
+            b"Hello data",
+            b"<html><a href=\"data&#58;text/plain;base64,SGVsbG8gZGF0YQ==\">x",
+        ),
+        (
+            "Test.SchemeInLetters",
+            b"Second data",
+            b"<html><a href=d&#97;ta:text/plain;base64,U2Vjb25kIGRhdGE=>x",
+        ),
+        (
+            "Test.WhitespaceAfterAnEndTag",
+            b"</script> \"</script>",
+            b"<html><script>'</script> x",
+        ),
+    ];
+    let signatures = spellings.map(|(name, bytes, _)| signature(name, 0, "*", bytes));
+    let (directory, compiled) =
+        pattern_databases("web-pages-odd-spellings", TYPED_WITH_MAIL, &signatures);
+    for (name, _, page) in spellings {
+        let scanned = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, page);
+        assert_eq!(
+            scanned.detections,
+            unofficial(&[name]),
+            "{REQUIREMENT}: {}",
+            page.escape_ascii()
+        );
+    }
 }
 
 #[test]
@@ -1022,7 +1078,7 @@ fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
     const REQUIREMENT: &str = "An Image In A Web Page's Style Is Matched As An Object Of Its Own";
     let (directory, compiled) = pattern_databases(
         "web-pages-style-images",
-        TYPED_FROM_FIRST_BYTES,
+        &format!("{TYPED_FROM_FIRST_BYTES}{MAIL_TYPED_FROM_FIRST_BYTES}"),
         &[
             signature("Test.StyleImageOne", 0, "*", b"style image one"),
             signature("Test.StyleImageTwo", 0, "*", b"style image two"),
@@ -1085,6 +1141,41 @@ fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
         REQUIREMENT,
     );
     style_images_beyond_reach_are_named(&directory, &compiled.image, REQUIREMENT);
+    a_page_only_debar_finds_is_read_past_its_style_end(&directory, &compiled.image, REQUIREMENT);
+}
+
+fn a_page_only_debar_finds_is_read_past_its_style_end(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    const MAIL_HEADERS: &str = "From a@b.example Thu Jan  1 00:00:00 2026\nSubject: one\n\
+Content-Type: multipart/html; boundary=b\n\n--b\n\
+Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n";
+    const PAGE_BEGINS: &str = "<html>first";
+    let head = [
+        PAGE_BEGINS,
+        "<style>a{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}",
+    ]
+    .concat();
+    let page = [
+        page_stopped_at_its_style_end(head.as_bytes()),
+        b" <i>visible</i>".to_vec(),
+    ]
+    .concat();
+    let rest = String::from_utf8(page[PAGE_BEGINS.len()..].to_vec()).unwrap();
+    let message = format!("{MAIL_HEADERS}{PAGE_BEGINS}=\n{rest}\n");
+
+    let scanned = native_result(directory, image, NATIVE_EVERY_MATCH, message.as_bytes());
+
+    assert_eq!(
+        (scanned.detections, not_scanned_whats(&scanned.not_scanned)),
+        (
+            unofficial(&["Test.InTheView", "Test.StyleImageOne"]),
+            Vec::new()
+        ),
+        "{requirement}: a page only Debar finds"
+    );
 }
 
 fn style_text_is_read_and_searched_as_the_supported_format_does(
@@ -1173,7 +1264,7 @@ q{b:url(data:;base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x";
     let beyond_the_files_limit = native_result(
         directory,
         image,
-        &["--matching.every-match=true", "--limits.files=2"],
+        &["--matching.every-match=true", "--limits.objects=2"],
         two_images,
     );
     assert_eq!(
@@ -1186,14 +1277,14 @@ q{b:url(data:;base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x";
         ),
         (
             unofficial(&["Test.StyleImageOne"]),
-            Some(Value::from("files"))
+            Some(Value::from("objects"))
         ),
         "{requirement}: the page and its first image are admitted, the second is not"
     );
     let within_the_files_limit = native_result(
         directory,
         image,
-        &["--matching.every-match=true", "--limits.files=3"],
+        &["--matching.every-match=true", "--limits.objects=3"],
         two_images,
     );
     assert_eq!(
@@ -1386,7 +1477,7 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
 }
 
 const LONG_SCRIPTS_REQUIREMENT: &str =
-    "Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else";
+    "Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else";
 
 fn padding(name: &str, bytes: usize) -> String {
     let page = HOSTILE_PAGES
@@ -1398,7 +1489,7 @@ fn padding(name: &str, bytes: usize) -> String {
 }
 
 #[test]
-fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
+fn scripts_that_take_longer_than_the_scan_work_limit_hide_nothing_else() {
     const FAR_APART: usize = 9_000;
     let (directory, compiled) = pattern_databases(
         "web-pages-stopped",
@@ -1413,7 +1504,7 @@ fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
         native_result(
             &directory,
             &compiled.image,
-            &["--limits.scan-time=1s", "--matching.every-match=true"],
+            &["--limits.scan-work=1s", "--matching.every-match=true"],
             page.as_bytes(),
         )
     };
@@ -1441,7 +1532,7 @@ fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
         );
         assert_eq!(
             alone.not_scanned,
-            [json!({"kind": "not-scanned", "limit": "scan-time", "setting": "limits.scan-time"})],
+            [json!({"kind": "not-scanned", "limit": "scan-work", "setting": "limits.scan-work"})],
             "{LONG_SCRIPTS_REQUIREMENT}: {name}"
         );
         for (detected, content) in &held {
@@ -1459,7 +1550,7 @@ fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
                 );
                 assert_eq!(
                     not_scanned_limits(&result),
-                    ["scan-time"],
+                    ["scan-work"],
                     "{LONG_SCRIPTS_REQUIREMENT}: {name}, {bytes} bytes"
                 );
             }
@@ -1493,32 +1584,32 @@ fn scripts_that_take_long_to_unpack_are_matched_whatever_the_data_files_before_t
             "costly files",
             long_file.repeat(3),
             vec![],
-            vec!["scan-time"],
+            vec!["scan-work"],
         ),
         (
             "costly files in a file",
             long_files_within,
             vec![],
-            vec!["scan-time"],
+            vec!["scan-work"],
         ),
         (
             "many small files",
             "<a href=\"data:,x\">".repeat(MOST_FILES * 2),
-            vec![format!("--limits.files={MOST_FILES}")],
-            vec!["files", "scan-time"],
+            vec![format!("--limits.objects={MOST_FILES}")],
+            vec!["objects", "scan-work"],
         ),
         (
             "files of the whole scan size",
             file.repeat(MOST_FILES),
             vec!["--limits.scan-size=800KiB".to_owned()],
-            vec!["scan-size", "scan-time"],
+            vec!["scan-size", "scan-work"],
         ),
     ] {
         let page =
             format!("<html><script>x=\"debar_\"+\"folded\"</script>{apart}{files}{apart}{stopped}");
         for every_match in [true, false] {
             let every_match_option = format!("--matching.every-match={every_match}");
-            let mut arguments = vec!["--limits.scan-time=1s", every_match_option.as_str()];
+            let mut arguments = vec!["--limits.scan-work=1s", every_match_option.as_str()];
             arguments.extend(options.iter().map(String::as_str));
             let result = native_result(&directory, &compiled.image, &arguments, page.as_bytes());
             assert_eq!(
@@ -1544,6 +1635,77 @@ fn scripts_that_take_long_to_unpack_are_matched_whatever_the_data_files_before_t
 }
 
 #[test]
+fn scripts_are_matched_whole_where_what_they_unpack_to_is_shorter_than_they_stood() {
+    const SHRINKING: usize = 8;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-scripts-that-shrink",
+        TYPED_WITH_MAIL,
+        &[signature("Test.InAScript", 0, "*", b"debar_folded")],
+    );
+    let words_never_used = "w".repeat(100_000);
+    let comment = "c".repeat(100_000);
+    let long = padding("scripts packed with fractions", 24 * 1024);
+    for (name, shrinking) in [
+        (
+            "words never used",
+            format!("eval(function(p,a,c,k){{}}('b',10,1,'{words_never_used}',0,0));"),
+        ),
+        (
+            "a comment that is unpacked",
+            format!(";eval('/*{comment}*/b');"),
+        ),
+    ] {
+        let page = format!(
+            "<html><script>{}</script>{long}<script>x=\"debar_\"+\"folded\"</script>",
+            shrinking.repeat(SHRINKING)
+        );
+        for scan_work in ["500ms", "1s", "2s", "3s"] {
+            let result = native_result(
+                &directory,
+                &compiled.image,
+                &[&format!("--limits.scan-work={scan_work}")],
+                page.as_bytes(),
+            );
+            assert_eq!(
+                result.detections,
+                ["Test.InAScript.UNOFFICIAL"],
+                "{LONG_SCRIPTS_REQUIREMENT}: {name} within {scan_work}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scripts_are_matched_whole_where_unpacking_leaves_a_function_open_among_the_pages_own() {
+    const DECLARED: usize = 10_000;
+    const TURNS: usize = 5_000;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-functions-taking-turns",
+        TYPED_WITH_MAIL,
+        &[signature("Test.InAScript", 0, "*", b"debar_folded")],
+    );
+    let declared: Vec<String> = (0..DECLARED).map(|at| format!("v{at}")).collect();
+    let page = format!(
+        "<html><script>x=\"debar_\"+\"folded\"</script><script>eval('function f({}){{');{}</script>",
+        declared.join(","),
+        "eval(';function(){};;');function(){};;".repeat(TURNS)
+    );
+    for scan_work in ["500ms", "1s", "2s", "3s", "4s", "6s"] {
+        let result = native_result(
+            &directory,
+            &compiled.image,
+            &[&format!("--limits.scan-work={scan_work}")],
+            page.as_bytes(),
+        );
+        assert_eq!(
+            result.detections,
+            ["Test.InAScript.UNOFFICIAL"],
+            "{LONG_SCRIPTS_REQUIREMENT}: within {scan_work}"
+        );
+    }
+}
+
+#[test]
 fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_unpack() {
     let (directory, compiled) = pattern_databases(
         "web-pages-long-and-cut",
@@ -1562,7 +1724,7 @@ fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_
             "no further than in the first pass",
             8,
             "5s",
-            vec!["decoded-script-size", "scan-time"],
+            vec!["decoded-script-size", "scan-work"],
         ),
     ] {
         let result = native_result(
@@ -1570,7 +1732,7 @@ fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_
             &compiled.image,
             &[
                 "--limits.decoded-script-size=1MiB",
-                &format!("--limits.scan-time={scan_time}"),
+                &format!("--limits.scan-work={scan_time}"),
             ],
             format!("<html>{}", cut.repeat(scripts)).as_bytes(),
         );
@@ -1611,11 +1773,12 @@ fn what_was_detected_before_scripts_that_take_long_to_match_is_kept() {
         signature("Test.FirstScript", 0, "*", b"debar_first"),
         signature("Test.LastScript", 0, "*", b"debar_last"),
     ];
-    for number in 0..ALIKE {
+    for apart in 1..=ALIKE {
         signatures.push(format!(
-            "Test.Alike{number}:0:*:{}*{}\n",
+            "Test.Alike{apart}:0:*:{}{}{}\n",
             lowercase_hex(b"zzzzzzzzzzzzzzzz"),
-            lowercase_hex(format!("ends-in-{number:04}").as_bytes())
+            "??".repeat(apart),
+            lowercase_hex(b"!")
         ));
     }
     let (directory, compiled) = pattern_databases(
@@ -1632,7 +1795,7 @@ fn what_was_detected_before_scripts_that_take_long_to_match_is_kept() {
     let result = native_result(
         &directory,
         &compiled.image,
-        &["--limits.scan-time=1s", "--matching.every-match=true"],
+        &["--limits.scan-work=1s", "--matching.every-match=true"],
         page.as_bytes(),
     );
     assert_eq!(
@@ -1642,7 +1805,7 @@ fn what_was_detected_before_scripts_that_take_long_to_match_is_kept() {
     );
     assert_eq!(
         not_scanned_limits(&result),
-        ["scan-time"],
+        ["scan-work"],
         "{LONG_SCRIPTS_REQUIREMENT}"
     );
 }

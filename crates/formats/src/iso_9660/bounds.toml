@@ -1,0 +1,59 @@
+[[bound]]
+path = "crates/formats/src/iso_9660/directory_records.rs"
+name = "LONGEST_NAME"
+format = "a directory record stores the length of its name in one byte"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/beside_the_files.rs"
+name = "LARGEST_PARTITION_ENTRIES"
+format = "writers of partition tables make 128 entries of 128 bytes; a longer table is not handed on and so named"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/directory_records.rs"
+name = "LONGEST_RECORD_READ"
+format = "a directory record is 33 bytes and a name whose length is stored in one byte"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/placement.rs"
+name = "MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE"
+observed = "knowledge/format-modules-disk-images.md"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/reference_reading.rs"
+name = "MOST_DIRECTORY_BLOCKS_THE_REFERENCE_READS"
+observed = "knowledge/format-modules-disk-images.md"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/reference_reading.rs"
+name = "NEXT_DESCRIPTOR_WITHIN"
+observed = "knowledge/format-modules-disk-images.md"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/path_tables.rs"
+name = "LONGEST_ENTRY"
+format = "ISO 9660 gives an entry of a path table 8 bytes, a name of up to 255 bytes, whose length is stated in one byte, and a byte of padding"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/rock_ridge.rs"
+name = "LONGEST_NAME"
+format = "Rock Ridge states POSIX file names, whose longest X/Open gives as 255 bytes"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/rock_ridge.rs"
+name = "LONGEST_TARGET"
+format = "Rock Ridge states POSIX links, whose longest path X/Open gives as 1,024 bytes"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/structures_used.rs"
+name = "LONGEST_HEADER_OF_A_FIELD"
+format = "the System Use Sharing Protocol begins each field with four bytes: two of a signature, a length and a version"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/structures_used.rs"
+name = "LONGEST_PADDING_OF_A_FIELD"
+format = "ISO 9660 pads a directory record to an even length, so with one byte at most"
+
+[[bound]]
+path = "crates/formats/src/iso_9660/structures_used.rs"
+name = "LONGEST_LEFT_IN_A_STRUCTURE"
+format = "the longest stretch between two fields Debar uses in a structure written once for each file is the 72 bytes of a UDF extended file entry that hold the size of the object, its blocks and its times"

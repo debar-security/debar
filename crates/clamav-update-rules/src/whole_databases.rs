@@ -1,14 +1,16 @@
 use std::fmt;
 
+use crate::certificate_dates::{CertificateDatesRule, OutOfDateCertificate};
 use crate::database_names::is_a_database_name;
 use crate::header::{
-    ContainerHeader, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused, read_header,
-    verify_signature,
+    ContainerHeader, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused,
+    VerifiedSignature, read_header, verify_signature,
 };
 use crate::signed_index::{SignedIndexError, SignedIndexLine, signed_index_line};
 
 pub(crate) const WHOLE_DATABASE_SUFFIX: &str = ".cvd";
-const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
+const WHOLE_DATABASE_EXTENSION: &str = "cvd";
+pub const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
 const PATCH_SUFFIX: &str = ".cdiff";
 const PATCH_SIGNATURE_SUFFIX: &str = ".cdiff.sign";
 
@@ -69,6 +71,10 @@ pub enum VerificationError {
         file: String,
         reason: SignatureRefused,
     },
+    CertificateOutOfDate {
+        file: String,
+        certificate: Box<OutOfDateCertificate>,
+    },
     SignedIndex {
         file: String,
         reason: SignedIndexError,
@@ -93,6 +99,10 @@ impl fmt::Display for VerificationError {
             Self::Header { file, reason } => write!(formatter, "{file}: {reason}"),
             Self::NotSigned { file, reason } => {
                 write!(formatter, "{file} is not signed by its publisher: {reason}")
+            }
+            Self::CertificateOutOfDate { file, certificate } => {
+                write!(formatter, "{file}: ")?;
+                certificate.write_refusal(formatter)
             }
             Self::SignedIndex { file, reason } => write!(formatter, "{file}: {reason}"),
             Self::VersionNotSigned {
@@ -137,19 +147,11 @@ pub fn verify_whole_database(
     file_name: &str,
     contents: &[u8],
     detached_signature: Option<&[u8]>,
+    dates: CertificateDatesRule,
 ) -> Result<VerifiedDatabase, VerificationError> {
     let name = whole_database_name(file_name)?;
-    let (header, form) =
-        verify_signature(contents, detached_signature).map_err(|reason| match reason {
-            SignatureRefused::Header(reason) => VerificationError::Header {
-                file: file_name.to_owned(),
-                reason,
-            },
-            reason => VerificationError::NotSigned {
-                file: file_name.to_owned(),
-                reason,
-            },
-        })?;
+    let VerifiedSignature { header, form, .. } =
+        verified_signature(file_name, contents, detached_signature, dates)?;
     let index = signed_index(file_name, contents, &header)?;
     if index.database != name {
         return Err(VerificationError::NameNotSigned {
@@ -167,6 +169,47 @@ pub fn verify_whole_database(
         signed_seconds,
         form,
     })
+}
+
+pub fn allowed_out_of_date(
+    file_name: &str,
+    contents: &[u8],
+    detached_signature: &[u8],
+    dates: CertificateDatesRule,
+) -> Result<Option<OutOfDateCertificate>, VerificationError> {
+    verified_signature(file_name, contents, Some(detached_signature), dates)
+        .map(|verified| verified.allowed_out_of_date)
+}
+
+fn verified_signature(
+    file_name: &str,
+    contents: &[u8],
+    detached_signature: Option<&[u8]>,
+    dates: CertificateDatesRule,
+) -> Result<VerifiedSignature, VerificationError> {
+    let file = file_name.to_owned();
+    verify_signature(contents, detached_signature, dates).map_err(|reason| match reason {
+        SignatureRefused::Header(reason) => VerificationError::Header { file, reason },
+        SignatureRefused::CertificateOutOfDate(certificate) => {
+            VerificationError::CertificateOutOfDate { file, certificate }
+        }
+        reason => VerificationError::NotSigned { file, reason },
+    })
+}
+
+#[must_use]
+pub fn container_signed_by_its_header(file_name: &str) -> bool {
+    file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(WHOLE_DATABASE_EXTENSION))
+}
+
+#[must_use]
+pub fn detached_signature_beside(file_name: &str, version: u32) -> String {
+    let stem = file_name
+        .split_once(['-', '.'])
+        .map_or(file_name, |(stem, _)| stem);
+    format!("{stem}-{version}{DETACHED_SIGNATURE_SUFFIX}")
 }
 
 fn whole_database_name(file_name: &str) -> Result<String, VerificationError> {

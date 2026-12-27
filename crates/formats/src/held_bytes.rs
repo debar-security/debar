@@ -67,6 +67,14 @@ impl BoundedMemory {
         }
     }
 
+    pub(crate) const fn counts(&self) -> &ProducedBytesHeld {
+        &self.held
+    }
+
+    pub(crate) const fn most(&self) -> Option<u64> {
+        self.most
+    }
+
     #[must_use]
     pub fn held(&self) -> u64 {
         self.held.bytes()
@@ -106,6 +114,12 @@ impl GrowingRoom {
         self.memory.held.charge(bytes);
         self.charged = self.charged.saturating_add(bytes);
         true
+    }
+
+    pub fn shrunk_to(&mut self, bytes: u64) {
+        let given_back = self.charged.saturating_sub(bytes);
+        self.memory.held.release(given_back);
+        self.charged = self.charged.saturating_sub(given_back);
     }
 
     #[must_use]

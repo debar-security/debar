@@ -40,6 +40,7 @@ const EVERY_PINNED_FILE: [&str; 6] = [
     "main-63.cvd.sign",
 ];
 const SMALLEST_SIGNED_SET: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];
+const EVERY_DATABASE_IS_OPTIONAL: &str = "--update.optional-databases=bytecode,daily,main";
 const REFUSED: i32 = 1;
 const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -58,6 +59,7 @@ struct Deployment {
     image_path: PathBuf,
     directory: PathBuf,
     debar: PathBuf,
+    given_part_of_the_set: bool,
 }
 
 impl Deployment {
@@ -118,6 +120,7 @@ impl Deployment {
             image_path: published.join("image"),
             directory,
             debar: release_binaries().unwrap().debar.clone(),
+            given_part_of_the_set: !EVERY_PINNED_FILE.iter().all(|file| files.contains(file)),
         }
     }
 
@@ -133,8 +136,12 @@ impl Deployment {
             .arg(&self.source)
             .arg(format!("--image.path={}", self.image_path.display()))
             .arg(format!("--update.directory={}", self.directory.display()))
-            .arg("--update.max-age=unbounded");
-        command.args(settings);
+            .arg("--update.max-age=unbounded")
+            .args(
+                self.given_part_of_the_set
+                    .then_some(EVERY_DATABASE_IS_OPTIONAL),
+            )
+            .args(settings);
         command
     }
 
@@ -228,7 +235,7 @@ fn compiler_that_remembers(compiler: &Path, remembered: &Path) -> String {
          --account) account=$argument ;;\n\
          --most-memory|--most-file-bytes|--program-proof-*) settings=\"$settings $previous=$argument\" ;;\n\
          esac\n\
-         case \"$argument\" in --confinement-required|--skip-unsupported-signatures) settings=\"$settings $argument\" ;; esac\n\
+         case \"$argument\" in --confinement-required|--skip-unsupported-signatures|--allow-expired-database-certificates) settings=\"$settings $argument\" ;; esac\n\
          previous=$argument\n\
          done\n\
          key=$({{\n\
@@ -710,6 +717,162 @@ fn an_update_refuses_a_database_below_its_floor() {
 }
 
 #[test]
+fn an_update_refuses_a_set_without_one_of_the_publisher_s_databases_unless_the_setting_names_it() {
+    const REQUIREMENT: &str = "An Update Refuses A Set Without One Of The Publisher's Databases Unless update.optional-databases Names It";
+    let deployment = Deployment::new("part-of-the-set", &EVERY_PINNED_FILE);
+    for file in [
+        "daily.cvd",
+        "daily-28165.cvd.sign",
+        "main.cvd",
+        "main-63.cvd.sign",
+    ] {
+        fs::remove_file(deployment.source.join(file)).unwrap();
+    }
+    let served = || {
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect::<Vec<_>>()
+    };
+    let part = mirror_serving(served());
+    let refused_naming = |output: &Output, before, missing: &str| {
+        assert_refused_and_unchanged(&deployment, output, before, REQUIREMENT);
+        let said = text(&output.stderr);
+        assert!(
+            said.contains(&format!("without {missing}, "))
+                && said.contains("update.optional-databases"),
+            "{REQUIREMENT}: {output:?}"
+        );
+    };
+    let from_the_mirror = deployment.update_from_mirrors(&[&part.address], &[]);
+    refused_naming(&from_the_mirror, None, "daily, main");
+    assert!(
+        text(&from_the_mirror.stderr).contains(&part.address),
+        "{REQUIREMENT}: {from_the_mirror:?}"
+    );
+    refused_naming(&deployment.update(&[]), None, "daily, main");
+    refused_naming(
+        &deployment.update(&["--update.optional-databases=daily"]),
+        None,
+        "main",
+    );
+
+    let doing_without = EVERY_DATABASE_IS_OPTIONAL;
+    let published = deployment.update(&[doing_without]);
+    assert!(
+        published.status.success() && text(&published.stdout).contains("bytecode 339"),
+        "{REQUIREMENT}: a database the setting names is taken where it is offered: {published:?}"
+    );
+    let held = deployment.published();
+    refused_naming(&deployment.update(&[]), held, "daily, main");
+    refused_naming(
+        &deployment.update_from_mirrors(&[&part.address], &[]),
+        held,
+        "daily, main",
+    );
+    let nothing_new = deployment.update_from_mirrors(&[&part.address], &[doing_without]);
+    assert!(
+        nothing_new.status.success() && text(&nothing_new.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {nothing_new:?}"
+    );
+
+    let whole = mirror_serving(
+        EVERY_PINNED_FILE
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect(),
+    );
+    let passed_over = deployment.update_from_mirrors(&[&part.address, &whole.address], &[]);
+    assert_eq!(
+        passed_over.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {passed_over:?}"
+    );
+    assert!(
+        text(&passed_over.stderr).lines().any(|line| {
+            line.starts_with("debar: warning:")
+                && line.contains(&part.address)
+                && line.contains("without daily, main, ")
+        }),
+        "{REQUIREMENT}: {passed_over:?}"
+    );
+    let every_database_held = deployment.update(&[]);
+    assert!(
+        every_database_held.status.success()
+            && text(&every_database_held.stdout).contains("nothing new")
+            && text(&every_database_held.stdout).contains("main 63"),
+        "{REQUIREMENT}: a database the current generation holds is not missing: {every_database_held:?}"
+    );
+
+    a_folder_lacking_one_database_alone_is_refused(REQUIREMENT);
+    a_mirror_lacking_a_held_database_is_judged_by_the_setting(REQUIREMENT);
+}
+
+fn a_folder_lacking_one_database_alone_is_refused(requirement: &str) {
+    for missing in ["bytecode", "daily", "main"] {
+        let others: Vec<&str> = EVERY_PINNED_FILE
+            .into_iter()
+            .filter(|file| !file.starts_with(missing))
+            .collect();
+        let mut deployment = Deployment::new(&format!("lacking-{missing}"), &others);
+        deployment.given_part_of_the_set = false;
+        let output = deployment.update(&[]);
+        assert_refused_and_unchanged(&deployment, &output, None, requirement);
+        assert!(
+            text(&output.stderr).contains(&format!("without {missing}, ")),
+            "{requirement}: {output:?}"
+        );
+    }
+}
+
+fn a_mirror_lacking_a_held_database_is_judged_by_the_setting(requirement: &str) {
+    let (mut deployment, held) = deployment_holding_main("held-and-not-served");
+    deployment.given_part_of_the_set = false;
+    let bytecode = || {
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect::<Vec<_>>()
+    };
+    let without_main = mirror_serving(bytecode());
+
+    let not_named = deployment.update_from_mirrors(
+        &[&without_main.address],
+        &["--update.optional-databases=daily"],
+    );
+    assert_refused_and_unchanged(&deployment, &not_named, held, requirement);
+    let said = text(&not_named.stderr);
+    assert!(
+        said.contains("main.cvd was not found") && said.contains("update.optional-databases"),
+        "{requirement}: {not_named:?}"
+    );
+
+    let mut failing = bytecode();
+    failing.push(("main.cvd", Served::Forbidden));
+    let failing = mirror_serving(failing);
+    let failed = deployment.update_from_mirrors(
+        &[&failing.address],
+        &[EVERY_DATABASE_IS_OPTIONAL, "--update.attempts=1"],
+    );
+    assert_refused_and_unchanged(&deployment, &failed, held, requirement);
+    assert!(
+        text(&failed.stderr).contains("main.cvd refuses Debar (status 403)"),
+        "{requirement}: {failed:?}"
+    );
+
+    let named =
+        deployment.update_from_mirrors(&[&without_main.address], &[EVERY_DATABASE_IS_OPTIONAL]);
+    let published = text(&named.stdout);
+    assert!(
+        named.status.success()
+            && published.contains("published generation")
+            && published.contains("bytecode 339")
+            && published.contains("main 63"),
+        "{requirement}: a held database the setting names is kept: {named:?}"
+    );
+}
+
+#[test]
 fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age() {
     const REQUIREMENT: &str =
         "An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age";
@@ -721,21 +884,20 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         "{REQUIREMENT}: {output:?}"
     );
 
-    let no_pinned_database_is_fresher_than_daily =
-        Command::new(option_env!("CARGO").unwrap_or("cargo"))
-            .args([
-                "test",
-                "--locked",
-                "--package",
-                "debar-updater",
-                "--lib",
-                "--",
-                "--exact",
-                "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
+    let no_pinned_database_is_fresher_than_daily = acceptance::cargo()
+        .args([
+            "test",
+            "--locked",
+            "--package",
+            "debar-updater",
+            "--lib",
+            "--",
+            "--exact",
+            "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
     assert!(
         no_pinned_database_is_fresher_than_daily.status.success()
             && text(&no_pinned_database_is_fresher_than_daily.stdout).contains("1 passed"),
@@ -978,7 +1140,7 @@ fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting
         );
         assert!(
             text(&scanned.stdout)
-                .contains(r#""first":[{"file":"own.yara","holds":"YARA rules","lines":1}]"#),
+                .contains(r#""first":[{"cause":"not-supported","file":"own.yara","holds":"YARA rules","lines":1}]"#),
             "{REQUIREMENT}: {scanned:?}"
         );
     }
@@ -1008,6 +1170,280 @@ fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting
         text(&refused.stderr).contains("own.yara (YARA rules, 1 line)"),
         "{REQUIREMENT}: {refused:?}"
     );
+}
+
+const EXPIRED: &str = "4102444800";
+const NOT_VALID_YET: &str = "1750000000";
+const WHILE_VALID: &str = "1800000000";
+const ALLOW_EXPIRED: &str = "--update.allow-expired-database-certificates=true";
+
+fn update_at(deployment: &Deployment, moment: &str, settings: &[&str]) -> Output {
+    let program = deployment
+        .debar
+        .parent()
+        .unwrap()
+        .join("update-at-a-stated-moment");
+    if !program.exists() {
+        fs::copy(
+            &release_binaries().unwrap().update_at_a_stated_moment,
+            &program,
+        )
+        .unwrap();
+    }
+    Command::new(program)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg(moment)
+        .arg(&deployment.source)
+        .arg(format!("--image.path={}", deployment.image_path.display()))
+        .arg(format!(
+            "--update.directory={}",
+            deployment.directory.display()
+        ))
+        .arg("--update.max-age=unbounded")
+        .args(
+            deployment
+                .given_part_of_the_set
+                .then_some(EVERY_DATABASE_IS_OPTIONAL),
+        )
+        .args(settings)
+        .output()
+        .unwrap()
+}
+
+fn assert_refused_for_its_certificate(
+    output: &Output,
+    file: &str,
+    because: &str,
+    requirement: &str,
+) {
+    assert!(!output.status.success(), "{requirement}: {output:?}");
+    let message = text(&output.stderr);
+    for named in [
+        file,
+        because,
+        "valid from 2025-07-24T16:12:00Z until 2099-01-24T18:45:23Z",
+        "this machine's clock says",
+        "update.allow-expired-database-certificates",
+    ] {
+        assert!(message.contains(named), "{requirement}: {message}");
+    }
+}
+
+#[test]
+fn an_update_refuses_a_database_signed_with_an_expired_certificate_unless_the_setting_is_on() {
+    const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";
+    const EXPIRED_NAMED: &str = "bytecode.cvd is used all the same, though it is signed with a certificate that has expired";
+    let deployment = Deployment::new("expired-certificate", &SMALLEST_SIGNED_SET);
+
+    for (moment, because) in [
+        (EXPIRED, "has expired"),
+        (NOT_VALID_YET, "is not valid yet"),
+    ] {
+        let refused = update_at(&deployment, moment, &[]);
+        assert_refused_for_its_certificate(&refused, "bytecode.cvd", because, REQUIREMENT);
+        assert_eq!(deployment.published(), None, "{REQUIREMENT}");
+    }
+
+    let published = update_at(&deployment, EXPIRED, &[ALLOW_EXPIRED]);
+    let said = text(&published.stdout);
+    assert!(
+        published.status.success()
+            && said.starts_with("Published(")
+            && said.contains(EXPIRED_NAMED),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let image = deployment.published();
+    assert!(image.is_some(), "{REQUIREMENT}");
+
+    let again = update_at(&deployment, EXPIRED, &[ALLOW_EXPIRED]);
+    let said = text(&again.stdout);
+    assert!(
+        again.status.success() && said.starts_with("NothingNew") && said.contains(EXPIRED_NAMED),
+        "{REQUIREMENT}: {again:?}"
+    );
+
+    let while_valid = update_at(&deployment, WHILE_VALID, &[ALLOW_EXPIRED]);
+    let said = text(&while_valid.stdout);
+    assert!(
+        while_valid.status.success()
+            && said.starts_with("NothingNew")
+            && !said.contains("bytecode.cvd is used all the same"),
+        "{REQUIREMENT}: {while_valid:?}"
+    );
+
+    let refused = update_at(&deployment, EXPIRED, &[]);
+    assert_refused_for_its_certificate(&refused, "bytecode.cvd", "has expired", REQUIREMENT);
+    for file in SMALLEST_SIGNED_SET {
+        fs::remove_file(deployment.source.join(file)).unwrap();
+    }
+    let refused = update_at(&deployment, EXPIRED, &[]);
+    assert_refused_for_its_certificate(&refused, "bytecode.cvd", "has expired", REQUIREMENT);
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
+}
+
+#[test]
+fn an_update_judges_the_certificates_of_the_operator_s_own_databases_as_the_publisher_s() {
+    const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";
+    let deployment = Deployment::new("own-expired-certificate", &["bytecode.cvd"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::copy(
+        pinned_databases().unwrap().join("bytecode-339.cvd.sign"),
+        own.join("bytecode-339.cvd.sign"),
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+
+    let published = update_at(&deployment, WHILE_VALID, &[&own_setting]);
+    assert!(published.status.success(), "{REQUIREMENT}: {published:?}");
+    let image = deployment.published();
+
+    let refused = update_at(&deployment, EXPIRED, &[&own_setting]);
+    assert_refused_for_its_certificate(&refused, "bytecode.cvd", "has expired", REQUIREMENT);
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
+}
+
+const THE_CLOCK_SAYS_2100: &str = r"#define _GNU_SOURCE
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+int clock_gettime(clockid_t clock, struct timespec *moment) {
+    int ended = syscall(SYS_clock_gettime, clock, moment);
+    if (ended == 0 && clock == CLOCK_REALTIME) moment->tv_sec = 4102444800;
+    return ended;
+}
+";
+
+#[test]
+fn debar_update_and_debar_compiler_judge_certificates_by_the_clock_and_say_which_they_allow() {
+    const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";
+    let deployment = Deployment::new("clock-of-2100", &SMALLEST_SIGNED_SET);
+    let source = deployment.root.join("clock.c");
+    fs::write(&source, THE_CLOCK_SAYS_2100).unwrap();
+    let clock = deployment.root.join("clock.so");
+    let built = Command::new("g++")
+        .args(["-x", "c", "-shared", "-fPIC", "-o"])
+        .args([&clock, &source])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{REQUIREMENT}: {built:?}");
+    let in_2100 = |mut command: Command| command.env("LD_PRELOAD", &clock).output().unwrap();
+    let says_which = |stream: &[u8]| {
+        text(stream).lines().any(|line| {
+            line.contains("bytecode.cvd is used all the same")
+                && line.ends_with("clock says 2100-01-01T00:00:00Z")
+        })
+    };
+    let mirror = mirror_serving(
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect(),
+    );
+    let mirrors = [mirror.address.as_str()];
+    let compile = |settings: &[&str]| {
+        let mut command = Command::new(&release_binaries().unwrap().compiler);
+        command
+            .args(settings)
+            .arg("--databases")
+            .arg(&deployment.source)
+            .arg("--image")
+            .arg(deployment.root.join("compiled.image"))
+            .arg("--account")
+            .arg(deployment.root.join("compiled.json"));
+        in_2100(command)
+    };
+
+    for refused in [
+        in_2100(deployment.command(&[])),
+        in_2100(deployment.command_from_mirrors(&mirrors, &["--update.attempts=1"])),
+        compile(&[]),
+    ] {
+        assert_refused_for_its_certificate(&refused, "bytecode.cvd", "has expired", REQUIREMENT);
+        assert!(
+            text(&refused.stderr).contains("clock says 2100-01-01T00:00:00Z"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+    assert_eq!(deployment.published(), None, "{REQUIREMENT}");
+
+    let compiled = compile(&["--allow-expired-database-certificates"]);
+    assert!(
+        compiled.status.success() && says_which(&compiled.stderr),
+        "{REQUIREMENT}: {compiled:?}"
+    );
+    for (finds, allowed) in [
+        ("published", in_2100(deployment.command(&[ALLOW_EXPIRED]))),
+        ("nothing new", in_2100(deployment.command(&[ALLOW_EXPIRED]))),
+        (
+            "nothing new",
+            in_2100(deployment.command_from_mirrors(&mirrors, &[ALLOW_EXPIRED])),
+        ),
+    ] {
+        assert!(
+            allowed.status.success()
+                && text(&allowed.stdout).contains(finds)
+                && says_which(&allowed.stdout),
+            "{REQUIREMENT}: {allowed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
+    const REQUIREMENT: &str =
+        "A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused";
+    let deployment = Deployment::new("signature-length", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    let genuine = String::from_utf8(pinned("bytecode-339.cvd.sign")).unwrap();
+    let too_long = format!("{genuine}#{}\n", "a".repeat(65_536));
+    let cut_short = genuine.trim_end().get(..5_000).unwrap().to_owned();
+    for (signature, named) in [
+        (too_long, "LongerThan { most_bytes: 65536 }"),
+        (cut_short, "SignatureOrCertificateDateUnreadable"),
+    ] {
+        fs::write(deployment.source.join("bytecode-339.cvd.sign"), &signature).unwrap();
+        let refused = deployment.update(&[ALLOW_EXPIRED]);
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        let compiled = Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&deployment.source)
+            .arg("--image")
+            .arg(deployment.root.join("compiled.image"))
+            .arg("--account")
+            .arg(deployment.root.join("compiled.json"))
+            .output()
+            .unwrap();
+        assert!(!compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+        for output in [refused, compiled] {
+            let message = text(&output.stderr);
+            assert!(
+                message.contains("bytecode.cvd") && message.contains(named),
+                "{REQUIREMENT}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_expired_certificate_is_allowed_only_on_a_database_that_verifies() {
+    const REQUIREMENT: &str = "An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On";
+    let deployment = Deployment::new("expired-and-changed", &SMALLEST_SIGNED_SET);
+    let database = deployment.source.join("bytecode.cvd");
+    let mut contents = fs::read(&database).unwrap();
+    *contents.last_mut().unwrap() ^= 1;
+    fs::remove_file(&database).unwrap();
+    fs::write(&database, contents).unwrap();
+
+    let refused = update_at(&deployment, EXPIRED, &[ALLOW_EXPIRED]);
+
+    assert!(!refused.status.success(), "{REQUIREMENT}: {refused:?}");
+    assert_eq!(deployment.published(), None, "{REQUIREMENT}");
 }
 
 #[test]
@@ -1047,6 +1483,45 @@ fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_lef
             "{REQUIREMENT}: {refused:?}"
         );
     }
+}
+
+#[test]
+fn an_update_whose_own_databases_turn_switches_off_says_which() {
+    const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-switching-off",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    fs::write(
+        own.join("own.ldb"),
+        "Own.Expression;Engine:81-255,Target:0;0&1;41424344;0/word/\n",
+    )
+    .unwrap();
+    fs::write(own.join("own.cfg"), "ARCHIVE:0x3ffffffe\nPCRE:0x6\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    for line in [
+        "debar: own.cfg line 1 turns off archive-rar, so Debar scans less\n",
+        "debar: own.cfg line 2 turns off regular-expression-support, so Debar scans less\n",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{REQUIREMENT}: {said}");
+    }
+
+    let kept = deployment.published();
+    let again = deployment.update(&[&own_setting]);
+    assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+    assert!(
+        text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    assert_eq!(deployment.published(), kept, "{REQUIREMENT}");
 }
 
 #[test]
@@ -1596,13 +2071,42 @@ fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
     assert_no_compile_is_left(deployment);
 }
 
+const NO_SUCH_PROCESS: i32 = 3;
+
+fn is_a_process(entry: &Path) -> bool {
+    entry
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.parse::<u32>().is_ok())
+}
+
+fn command_line(process: &Path) -> Vec<u8> {
+    match fs::read(process.join("cmdline")) {
+        Ok(command) => command,
+        Err(error) => {
+            assert!(
+                error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(NO_SUCH_PROCESS),
+                "cannot tell whether {} is a compile: {error}",
+                process.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
 fn assert_no_compile_is_left(deployment: &Deployment) {
     let root = deployment.root.as_os_str().as_encoded_bytes();
     let left_running = || {
         fs::read_dir("/proc")
             .unwrap()
-            .filter_map(|process| fs::read(process.ok()?.path().join("cmdline")).ok())
-            .any(|command| command.windows(root.len()).any(|bytes| bytes == root))
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| is_a_process(entry))
+            .any(|process| {
+                command_line(&process)
+                    .windows(root.len())
+                    .any(|bytes| bytes == root)
+            })
     };
     let killed = Instant::now();
     while left_running() {
@@ -1644,6 +2148,110 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
         "{REQUIREMENT}: {replaced:?}"
     );
     assert_ne!(first.published(), published, "{REQUIREMENT}");
+
+    let onto_a_fifo = Deployment::new("fifo-in-the-way", &SMALLEST_SIGNED_SET);
+    let made = Command::new("mkfifo")
+        .arg(&onto_a_fifo.image_path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let before = onto_a_fifo.published();
+    let refused = onto_a_fifo.update(&["--replace-unaccounted-image"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert_eq!(onto_a_fifo.published(), before, "{REQUIREMENT}");
+
+    let onto_a_link = Deployment::new("link-in-the-way", &SMALLEST_SIGNED_SET);
+    let pointed_to = onto_a_link.root.join("pointed-to");
+    for leads_to_a_file in [false, true] {
+        if leads_to_a_file {
+            fs::write(&pointed_to, b"kept").unwrap();
+        } else {
+            std::os::unix::fs::symlink(&pointed_to, &onto_a_link.image_path).unwrap();
+        }
+        let refused = onto_a_link.update(&["--replace-unaccounted-image"]);
+        assert_eq!(
+            refused.status.code(),
+            Some(REFUSED),
+            "{REQUIREMENT}: {refused:?}"
+        );
+        assert!(
+            text(&refused.stderr).contains("name the file itself"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+        assert_eq!(
+            fs::read_link(&onto_a_link.image_path).unwrap(),
+            pointed_to,
+            "{REQUIREMENT}"
+        );
+        assert_eq!(
+            fs::read(&pointed_to).ok(),
+            leads_to_a_file.then(|| b"kept".to_vec()),
+            "{REQUIREMENT}"
+        );
+        assert_eq!(
+            fs::read_dir(&onto_a_link.directory).unwrap().count(),
+            0,
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+#[test]
+fn an_update_whose_report_cannot_be_written_exits_5_and_its_work_stands() {
+    const REQUIREMENT: &str =
+        "An Update Whose Report Cannot Be Written Exits 5, And Its Work Stands";
+    const RESULTS_UNWRITABLE: i32 = 5;
+    fn closed_pipe() -> std::io::PipeWriter {
+        std::io::pipe().unwrap().1
+    }
+    let deployment = Deployment::new("report-unwritable", &SMALLEST_SIGNED_SET);
+
+    let published = deployment
+        .command(&[])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        published.status.code(),
+        Some(RESULTS_UNWRITABLE),
+        "{REQUIREMENT}: {published:?}"
+    );
+    assert!(
+        text(&published.stderr).contains("cannot write the results"),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let image = deployment.published();
+    assert!(
+        deployment.generation_of_the_published_image().is_some(),
+        "{REQUIREMENT}"
+    );
+
+    let nothing_new = deployment
+        .command(&[])
+        .stdout(closed_pipe())
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(
+        nothing_new.code(),
+        Some(RESULTS_UNWRITABLE),
+        "{REQUIREMENT}"
+    );
+    let warned = deployment
+        .command(&["--spill.space=17MiB"])
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(warned.status.code(), Some(0), "{REQUIREMENT}: {warned:?}");
+    assert!(
+        text(&warned.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {warned:?}"
+    );
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
 }
 
 #[test]
@@ -1877,11 +2485,22 @@ fn folder_of_length(root: &Path, letter: char, length: usize) -> PathBuf {
 #[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &SMALLEST_SIGNED_SET);
-    fs::create_dir(&deployment.image_path).unwrap();
-    fs::write(deployment.image_path.join("in-the-way"), b"").unwrap();
-    let before = deployment.published();
-    let output = deployment.update(&["--replace-unaccounted-image"]);
-    assert_refused_and_unchanged(&deployment, &output, before, "publication refused");
+    let database = deployment.source.join("bytecode.cvd");
+    fs::remove_file(&database).unwrap();
+    run(Command::new("mkfifo").arg(&database)).unwrap();
+    let once_the_update_reads_it = r#"exec 3> "$1"; mkdir "$2"; cat "$3" >&3"#;
+    let mut writer = Command::new("sh")
+        .args(["-c", once_the_update_reads_it, "sh"])
+        .args([&database, &deployment.image_path])
+        .arg(pinned_databases().unwrap().join("bytecode.cvd"))
+        .spawn()
+        .unwrap();
+    let output = deployment.update(&[]);
+    let _ = writer.kill();
+    let _ = writer.wait();
+    assert!(deployment.image_path.is_dir(), "{output:?}");
+    let in_the_way = deployment.published();
+    assert_refused_and_unchanged(&deployment, &output, in_the_way, "publication refused");
     assert!(
         text(&output.stderr).contains("move into place"),
         "the refusal comes from the publishing rename: {output:?}"
@@ -2018,8 +2637,12 @@ impl Deployment {
             .arg(format!("--image.path={}", self.image_path.display()))
             .arg(format!("--update.directory={}", self.directory.display()))
             .arg("--update.max-age=unbounded")
-            .arg(format!("--update.mirrors={}", mirrors.join(",")));
-        command.args(settings);
+            .arg(format!("--update.mirrors={}", mirrors.join(",")))
+            .args(
+                self.given_part_of_the_set
+                    .then_some(EVERY_DATABASE_IS_OPTIONAL),
+            )
+            .args(settings);
         command
     }
 }
@@ -2225,7 +2848,9 @@ fn a_mirror_s_database_below_its_floor_is_refused_and_the_current_generation_sta
 fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
     const REQUIREMENT: &str =
         "A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It";
-    let (deployment, published) = deployment_holding_main("mirror-passed-over");
+    const DOING_WITHOUT_BYTECODE: &str = "--update.optional-databases=bytecode";
+    let (mut deployment, published) = deployment_holding_main("mirror-passed-over");
+    deployment.given_part_of_the_set = false;
     let mut tampered_daily = pinned("daily.cvd");
     let last = tampered_daily.len() - 1;
     tampered_daily[last] ^= 1;
@@ -2258,7 +2883,7 @@ fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
         .map(|mirror| mirror.address.as_str())
         .collect();
 
-    let output = deployment.update_from_mirrors(&addresses, &[]);
+    let output = deployment.update_from_mirrors(&addresses, &[DOING_WITHOUT_BYTECODE]);
     assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
     for address in &addresses {
         assert!(
@@ -2277,7 +2902,7 @@ fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
     ]);
     let mut in_order = addresses.clone();
     in_order.push(&good.address);
-    let output = deployment.update_from_mirrors(&in_order, &[]);
+    let output = deployment.update_from_mirrors(&in_order, &[DOING_WITHOUT_BYTECODE]);
     assert_eq!(
         output.status.code(),
         Some(FINISHED_WITH_WARNINGS),

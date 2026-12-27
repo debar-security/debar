@@ -1,0 +1,7 @@
+# A UPX-packed 64-bit executable is named as not wholly scanned
+
+- **Debar reports**: in native mode, a 64-bit Windows executable carrying UPX's pack header for a 64-bit executable, its checksum right, beside its packed data is not wholly scanned: `debar scan` reports an `extra-not-scanned` finding naming `not-built`, and no detection from what it unpacks to. Only `debar comparison-report --unproved-extra-content` unpacks it, as extra content, to the program as UPX's loader holds it in memory, its code's calls and jumps restored, and scans that image one level below the executable.
+- **The reference scanner reports**: only what the executable's packed bytes match; it unpacks no 64-bit executable.
+- **Settings that matter**: UPX unpacking switched on, and `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work` for the comparison report's unpacking. With the switch line turning UPX unpacking off, `upx-packed-image` is named instead.
+- **Proved by**: `specs/packed-executables.lazyspec.md`, "A UPX-Packed 64-Bit Windows Executable Is Unpacked Only As Unproved Extra Content".
+- **Never a false positive because**: no detection in the unpacked image is reported until a comparison proves it. The proof owed is the comparison harness's issue 94: `upx -d`, an extractor independent of Debar, restores the same program, whose sections hold the same bytes as Debar's image but for those UPX rewrites for imports and relocations, and the reference scanner must make each detection on that program under the carrier's trust and context.

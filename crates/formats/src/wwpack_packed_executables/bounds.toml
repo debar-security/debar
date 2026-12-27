@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/wwpack_packed_executables.rs"
+name = "LARGEST_ALLOCATION"
+observed = "knowledge/wwpack.md"

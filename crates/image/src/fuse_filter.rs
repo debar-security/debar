@@ -34,6 +34,7 @@ pub fn build(mut keys: Vec<u64>) -> Result<Vec<u8>, FilterNotBuilt> {
     Err(FilterNotBuilt)
 }
 
+#[derive(Clone, Copy)]
 pub struct FilterView<'m> {
     header: &'m FilterHeader,
     fingerprints: &'m [u8],

@@ -1,5 +1,6 @@
 [alias]
 xtask = "run --locked --quiet --package xtask --"
+release-binaries = "build --release --locked --bin debar --bin debar-compiler --bin swap-cost --bin process-gate-probe --bin update-at-a-stated-moment --example compile-at-a-stated-moment"
 
 [registry]
 global-min-publish-age = "14 days"

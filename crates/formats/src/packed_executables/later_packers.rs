@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::aspack_packed_executables::{AspackAttempt, aspack_attempt, aspack_recognised};
 use crate::context::{ModuleContext, UnpackersSwitchedOn};
 use crate::executable_layout::PackingLayout;
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::module::{ModuleError, ModuleOutput};
 use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
@@ -36,13 +36,14 @@ const IN_THE_REFERENCE_ORDER: [LaterPacker; 6] = [
 pub enum LaterOutcome<'o> {
     Unpacked(ModuleOutput<'o>),
     Left { not_unpacked: bool },
+    ScanEnds { not_unpacked: bool },
 }
 
 enum Tried<'o> {
     Unpacked(ModuleOutput<'o>),
     ScanEnds,
     DamagedEndsTheScan,
-    SwitchedOff(Unsupported),
+    SwitchedOff(LeftByASwitch),
     NotUnpacked,
     Passed,
 }
@@ -78,11 +79,13 @@ pub fn later_packers<'o>(
         match tried(packer, object, layout, switched_on, context)? {
             Tried::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
             Tried::ScanEnds => {
-                return Ok(LaterOutcome::Left {
+                return Ok(LaterOutcome::ScanEnds {
                     not_unpacked: false,
                 });
             }
-            Tried::DamagedEndsTheScan => return Ok(LaterOutcome::Left { not_unpacked: true }),
+            Tried::DamagedEndsTheScan => {
+                return Ok(LaterOutcome::ScanEnds { not_unpacked: true });
+            }
             Tried::SwitchedOff(unopened) => {
                 if context.records_wanted() {
                     outputs.push(ModuleOutput::SwitchedOff(unopened));
@@ -133,7 +136,7 @@ impl<'o> From<PetiteAttempt<'o>> for Tried<'o> {
             PetiteAttempt::Unpacked(child) => Self::Unpacked(child),
             PetiteAttempt::ScanEnds => Self::ScanEnds,
             PetiteAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
-            PetiteAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::PetitePackedImage),
+            PetiteAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::PetitePackedImage),
             PetiteAttempt::NotUnpacked => Self::NotUnpacked,
             PetiteAttempt::NotPetite | PetiteAttempt::RefusedAtALimit => Self::Passed,
         }
@@ -146,7 +149,7 @@ impl<'o> From<PespinAttempt<'o>> for Tried<'o> {
             PespinAttempt::Unpacked(child) => Self::Unpacked(child),
             PespinAttempt::ScanEnds => Self::ScanEnds,
             PespinAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
-            PespinAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::PespinPackedImage),
+            PespinAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::PespinPackedImage),
             PespinAttempt::NotUnpacked => Self::NotUnpacked,
             PespinAttempt::NotPespin | PespinAttempt::RefusedAtALimit => Self::Passed,
         }
@@ -158,7 +161,7 @@ impl<'o> From<YcAttempt<'o>> for Tried<'o> {
         match attempt {
             YcAttempt::Unpacked(child) => Self::Unpacked(child),
             YcAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
-            YcAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::YcPackedImage),
+            YcAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::YcPackedImage),
             YcAttempt::NotUnpacked => Self::NotUnpacked,
             YcAttempt::NotYc | YcAttempt::RefusedAtALimit => Self::Passed,
         }
@@ -171,7 +174,7 @@ impl<'o> From<WwpackAttempt<'o>> for Tried<'o> {
             WwpackAttempt::Unpacked(child) => Self::Unpacked(child),
             WwpackAttempt::ScanEnds => Self::ScanEnds,
             WwpackAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
-            WwpackAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::WwpackPackedImage),
+            WwpackAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::WwpackPackedImage),
             WwpackAttempt::NotUnpacked => Self::NotUnpacked,
             WwpackAttempt::NotWwpack | WwpackAttempt::RefusedAtALimit => Self::Passed,
         }
@@ -184,7 +187,7 @@ impl<'o> From<AspackAttempt<'o>> for Tried<'o> {
             AspackAttempt::Unpacked(child) => Self::Unpacked(child),
             AspackAttempt::ScanEnds => Self::ScanEnds,
             AspackAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
-            AspackAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::AspackPackedImage),
+            AspackAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::AspackPackedImage),
             AspackAttempt::NotUnpacked => Self::NotUnpacked,
             AspackAttempt::NotAspack | AspackAttempt::RefusedAtALimit => Self::Passed,
         }
@@ -195,7 +198,7 @@ impl<'o> From<NspackAttempt<'o>> for Tried<'o> {
     fn from(attempt: NspackAttempt<'o>) -> Self {
         match attempt {
             NspackAttempt::Unpacked(child) => Self::Unpacked(child),
-            NspackAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::NspackPackedImage),
+            NspackAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::NspackPackedImage),
             NspackAttempt::NotUnpacked => Self::NotUnpacked,
             NspackAttempt::NotNspack | NspackAttempt::RefusedAtALimit | NspackAttempt::ScanEnds => {
                 Self::Passed

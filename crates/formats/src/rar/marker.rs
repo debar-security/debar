@@ -1,6 +1,5 @@
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::Format;
 use crate::rar::present::bytes_present;
@@ -59,7 +58,7 @@ impl Marker {
     }
 }
 
-pub fn search(object: &Object<'_>) -> Result<Search, ModuleError> {
+pub fn search(object: &Object<'_>) -> Result<Search, InputError> {
     let start = bytes_present(object, 0, MARKER_LENGTH)?;
     if let Some(marker) = marker_at_the_start(&start) {
         return finished(object, marker, 0);
@@ -119,7 +118,7 @@ fn whole_marker(bytes: &[u8]) -> Option<Marker> {
     }
 }
 
-fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleError> {
+fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, InputError> {
     let mark = bytes_present(
         object,
         RAR14_SELF_EXTRACTOR_MARK_AT,
@@ -128,14 +127,14 @@ fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleE
     Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
 }
 
-pub fn begins_with_a_rar14_self_extractor_mark(object: &Object<'_>) -> Result<bool, ModuleError> {
+pub fn begins_with_a_rar14_self_extractor_mark(object: &Object<'_>) -> Result<bool, InputError> {
     let mark = bytes_present(object, 0, ObjectBytes::length(RAR14_SELF_EXTRACTOR_MARK))?;
     Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
 }
 
 pub fn rar14_marker_after_a_self_extractor_mark(
     object: &Object<'_>,
-) -> Result<Option<u64>, ModuleError> {
+) -> Result<Option<u64>, InputError> {
     let marker_length = ObjectBytes::length(RAR14_MARKER);
     let mut piece_at = ObjectBytes::length(RAR14_SELF_EXTRACTOR_MARK);
     while piece_at < object.length() {
@@ -157,7 +156,7 @@ pub fn rar14_marker_after_a_self_extractor_mark(
     Ok(None)
 }
 
-fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, ModuleError> {
+fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, InputError> {
     Ok(match marker {
         Marker::Archive(format) if at > LAST_REQUIRED_MARKER_START => {
             Search::PastTheReferenceSearch(ArchiveMarker { format, at })
@@ -173,7 +172,7 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, Modu
     })
 }
 
-pub fn archive_opening(object: &Object<'_>, marker: ArchiveMarker) -> Result<Opening, ModuleError> {
+pub fn archive_opening(object: &Object<'_>, marker: ArchiveMarker) -> Result<Opening, InputError> {
     let ArchiveMarker { format, at } = marker;
     let after_the_marker = at.saturating_add(MARKER_LENGTH);
     Ok(match format {

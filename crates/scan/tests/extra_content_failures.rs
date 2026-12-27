@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    FeatureSwitch, FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage, StoreError,
-    StoreFault,
+    AccountsForItself, FeatureSwitch, FormatModule, ModuleContext, ModuleError, Object, PartSource,
+    Stage, StoreError, StoreFault,
 };
 use debar_image::{
     Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, ObjectKind, OwnBytes,
@@ -35,6 +35,12 @@ impl FormatModule for FaultingStore {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

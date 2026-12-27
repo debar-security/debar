@@ -49,7 +49,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - An executable laid out as a UPX-packed one whose room in memory and packed data need more than that is not unpacked, whatever its size, whatever its entry point holds and however few bytes follow it, so long as its entry point lies in the file; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - Packed data under 26 bytes, or no smaller than the room in memory, is refused before that bound: a named decompressor there names `damaged-structure`, not `decoder`.
 - An executable whose entry point lies in no byte of the file is not unpacked and names no limit, even past that bound: without the code at its entry point no decompressor can be recognised, and the reference scanner unpacks none either.
-- Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.
+- Decoding counts against the scan work limit; a scan whose decoding reaches it stops there and names `scan-work`.
 
 ## A UPX-Packed 64-Bit Windows Executable Is Unpacked Only As Unproved Extra Content
 

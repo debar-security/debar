@@ -62,6 +62,10 @@ enum Step {
 }
 
 impl<'o> Imploded<'o> {
+    pub fn bytes_taken(&self) -> u64 {
+        self.bits.bytes_taken()
+    }
+
     pub fn new(compressed: Object<'o>, shape: ImplodedShape, declared_size: u64) -> Self {
         let window_bytes = if shape.large_window {
             LARGE_WINDOW_BYTES

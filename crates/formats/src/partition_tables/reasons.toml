@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/partition_tables.rs"
+found-by-its-mark-and-holding-nothing = "the mark of an MBR whose partitions do not check out"

@@ -6,9 +6,9 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
-    ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS,
-    executable_layout,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact, FormatModule,
+    INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
+    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
@@ -63,7 +63,7 @@ fn fresh_context() -> ModuleContext<'static> {
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             found_inside_another: false,
             facts_wanted: false,
-            records_wanted: false,
+            records_wanted: true,
             current_kind: ObjectKind::WindowsExecutable,
             text_normalised_in_pieces_of: None,
         },
@@ -97,6 +97,24 @@ fn hashed_sections_stay_inside(object: &[u8]) {
         assert!(end <= ObjectBytes::length(object));
     }
     assert!(sections.next(&mut context).unwrap().is_none());
+}
+
+#[expect(clippy::panic, clippy::unwrap_used)]
+fn at_most_one_installer_is_named(object: &[u8]) {
+    let mut context = fresh_context();
+    let mut payloads = INSTALLER_PAYLOADS
+        .open(
+            Object::borrowed(&object, WorkMeter::unlimited()),
+            &mut context,
+        )
+        .unwrap();
+    match payloads.next(&mut context).unwrap() {
+        None => {}
+        Some(ModuleOutput::Fact(Fact::Unsupported(_))) => {
+            assert!(payloads.next(&mut context).unwrap().is_none());
+        }
+        Some(_) => panic!("only an installer's name is given"),
+    }
 }
 
 fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
@@ -203,6 +221,7 @@ fn fuzzed(input: &[u8]) {
     );
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);
+        at_most_one_installer_is_named(object);
     }
     set_memory_limit(usize::MAX);
     if let Some(layout) = layout {

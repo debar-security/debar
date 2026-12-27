@@ -2,17 +2,25 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
+
+#[path = "builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    comparison_report, comparison_report_with, compile, detections, lowercase_hex,
-    members_of_pinned_databases, official_image, pinned_databases, release_binaries,
+    comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
+    lowercase_hex, members_of_pinned_databases, official_image, pinned_databases, release_binaries,
     scratch_directory, target_directory, write_file,
 };
+use flate2::Crc;
+use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -397,7 +405,7 @@ fn databases_that_hold_no_signature_fail_the_compile() {
             )],
             "own.ftm",
         ),
-        ("switches", &[("daily.cfg", b"PE:0xffffffff:1:255\n")], "daily.cfg"),
+        ("switches", &[("daily.cfg", b"PE:0xfff7f:1:255\n")], "daily.cfg"),
         (
             "cancelled-hash",
             &[
@@ -427,7 +435,12 @@ fn databases_that_hold_no_signature_fail_the_compile() {
     let unwanted = folder_of(
         &directory,
         "only-unwanted",
-        &[("own.ndu", OWN_MARKER_SIGNATURE.as_bytes())],
+        &[
+            ("own.ndu", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.hdb", b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n"),
+            ("own.fp", b"44d88612fea8a8f36de82e1278abb02f:68:Fine\n"),
+            ("own.cbc", inert_program.as_bytes()),
+        ],
     );
     let compiled = compiled_with(&[], &unwanted, &directory, "only-unwanted");
     assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
@@ -588,22 +601,7 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     for (case, file, contents, holds, lines) in [
         ("yara", "own.yara", RULES, "YARA rules", 1),
         ("yar", "own.yar", RULES, "YARA rules", 1),
-        ("sdb", "own.sdb", PLAIN, "script signatures", 1),
         ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
-        (
-            "db",
-            "own.db",
-            b"Own.Old=41424344\n",
-            "signatures of the oldest form",
-            1,
-        ),
-        (
-            "monitored-urls",
-            "own.pdb",
-            b"H:example.com\n",
-            "monitored URL rules",
-            1,
-        ),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
         let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
@@ -635,7 +633,12 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
                 serde_json::json!({
                     "files": 1,
                     "lines": lines,
-                    "first": [{ "file": file, "holds": holds, "lines": lines }],
+                    "first": [{
+                        "file": file,
+                        "holds": holds,
+                        "lines": lines,
+                        "cause": "not-supported"
+                    }],
                     "every_file_is_listed_in": "the account written when the image was compiled",
                 }),
                 "{REQUIREMENT}: {case}: {record}"
@@ -841,6 +844,43 @@ const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
     ),
 ];
 
+const NUMBERS_READ_AS_ONES_THAT_DETECT: [(&str, &str); 10] = [
+    ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
+    (
+        "own.ndb",
+        "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:9223372036854775815:4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0>9223372036854775808;4f574e2d4d41524b4552",
+    ),
+    ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+    ),
+];
+
 fn names_detected_with(
     directory: &std::path::Path,
     file: &str,
@@ -918,40 +958,21 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
         );
     }
 
-    for (file, line) in [
-        ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
-        (
-            "own.ndb",
-            "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
-        ),
-        ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
-        ),
-    ] {
+    for (file, line) in NUMBERS_READ_AS_ONES_THAT_DETECT {
         assert_eq!(
             names_detected_with(&directory, file, line),
             Ok(names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
             "{REQUIREMENT}: {line}"
         );
     }
+
+    let past_64_bits =
+        "Own.Number;Engine:81-255,Target:0;0>18446744073709551616;4f574e2d4d41524b4552";
+    assert_eq!(
+        names_detected_with(&directory, "own.ldb", past_64_bits),
+        Ok(names(&["Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}: {past_64_bits}"
+    );
 
     let magic = |offset: &str| {
         let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");
@@ -964,7 +985,7 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
         "{REQUIREMENT}: a file magic at the offset that stands for any elsewhere"
     );
 
-    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+    for value in ["0x0", "0x+0", "0x 0", "0x-41"] {
         assert_eq!(
             names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
             Ok(names(&["Own.Tail.UNOFFICIAL"])),
@@ -1255,6 +1276,309 @@ fn a_malformed_container_signature_line_fails_the_compile() {
     }
 }
 
+fn names_found_by(
+    directory: &std::path::Path,
+    case: &str,
+    databases: &[(&str, &[u8])],
+    scanned: &[u8],
+) -> Vec<String> {
+    let databases = folder_of(directory, case, databases);
+    let compiled = compile(&databases, directory, case).unwrap();
+    let file = directory.join(format!("{case}.scanned"));
+    write_file(&file, scanned).unwrap();
+    let found: BTreeSet<String> =
+        comparison_report_objects(&compiled.image, &["--every-match"], &file, directory)
+            .unwrap()
+            .iter()
+            .flat_map(detections)
+            .collect();
+    found.into_iter().collect()
+}
+
+#[test]
+fn a_basic_signature_detects_its_body_anywhere_in_an_object_of_any_kind() {
+    const REQUIREMENT: &str =
+        "A Basic Signature Detects Its Body Anywhere In An Object Of Any Kind";
+    let directory = scratch_directory("basic-signatures").unwrap();
+    let basic: &[u8] = b"\
+#Own.Comment=4f574e2d4d41524b4552
+Own:Name of 3=4f574e2d4d41524b4552
+Own.Gap=4f574e{1-3}4152??(45|46)52
+Own.Trailer (Clam)=4d41524b4552
+Own.Absent=6162736e74
+Own.Twice==4f574e2d4d41524b4552
+";
+    let databases: [(&str, &[u8]); 1] = [("own.db", basic)];
+    let expected = [
+        "Own.Gap.UNOFFICIAL",
+        "Own.Trailer.UNOFFICIAL",
+        "Own:Name of 3.UNOFFICIAL",
+    ];
+    let text = [&[b'.'; 9][..], b"OWN-MARKER"].concat();
+
+    for (case, scanned) in [
+        ("text", text.clone()),
+        ("binary", [&[0u8, 0xff, 7][..], &text].concat()),
+        (
+            "in-an-archive",
+            zip_archive(&[Member::deflated("a", &text)]),
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, &scanned),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let compiled = compile(&directory.join("text"), &directory, "accounted").unwrap();
+    assert_eq!(
+        compiled.account["files"][0]["kind"], "basic signatures",
+        "{REQUIREMENT}"
+    );
+    for (outcome, lines) in [("comment", 1), ("compiled", 4), ("not_loaded", 1)] {
+        assert_eq!(
+            compiled.account["line_totals"][outcome], lines,
+            "{REQUIREMENT}: {outcome}"
+        );
+    }
+}
+
+#[test]
+fn the_signatures_of_an_sdb_file_are_extended_signatures_and_beside_one_web_pages_are_matched_as_they_are_written_too()
+ {
+    const REQUIREMENT: &str = "The Signatures Of An .sdb File Are Extended Signatures And Beside One Web Pages Are Matched As They Are Written Too";
+    const VIEWS: &[u8] = b"\
+Own.Written:0:*:4c6f6f6b2d4d61726b6572
+Own.WrittenPage:3:*:4c6f6f6b2d4d61726b6572
+Own.NormalisedText:7:*:6c61746520776f726473
+";
+    let directory = scratch_directory("extended-signatures-of-an-sdb-file").unwrap();
+    let page = b"<html><!-- Look-Marker --><body>words</body></html>\n";
+    let late_page = [
+        "plain words. ".repeat(100).as_bytes(),
+        b"<html><title>Late Words</title></html>\n",
+    ]
+    .concat();
+    let own: &[u8] = b"Own.Sdb:0:0,2:3c68746d6c3e\n";
+    let nothing_loaded: &[u8] = b"# a comment\nOwn.Later:0:*:41424344:255\n";
+    let written = ["Own.Written.UNOFFICIAL", "Own.WrittenPage.UNOFFICIAL"];
+
+    for (case, sdb, scanned, expected) in [
+        (
+            "page",
+            Some(own),
+            &page[..],
+            [&["Own.Sdb.UNOFFICIAL"], &written[..]].concat(),
+        ),
+        (
+            "page-nothing-loaded",
+            Some(nothing_loaded),
+            &page[..],
+            vec![],
+        ),
+        ("page-alone", None, &page[..], vec![]),
+        (
+            "late",
+            Some(own),
+            &late_page,
+            vec!["Own.NormalisedText.UNOFFICIAL"],
+        ),
+        ("late-alone", None, &late_page, vec![]),
+    ] {
+        let mut databases = vec![("views.ndb", VIEWS)];
+        databases.extend(sdb.map(|lines| ("own.sdb", lines)));
+        assert_eq!(
+            names_found_by(&directory, case, &databases, scanned),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn beside_an_sdb_file_what_is_found_inside_another_file_is_still_scanned() {
+    const REQUIREMENT: &str =
+        "Beside An .sdb File What Is Found Inside Another File Is Still Scanned";
+    let directory = scratch_directory("found-inside-beside-an-sdb-file").unwrap();
+    let marker = OWN_MARKER_SIGNATURE.as_bytes();
+    let archive = zip_archive(&[Member::deflated("a.txt", OWN_TEXT)]);
+    let scanned = ["plain words. ".repeat(4).as_bytes(), &archive].concat();
+    for (case, databases) in [
+        ("without", vec![("own.ndb", marker)]),
+        (
+            "beside",
+            vec![("own.ndb", marker), ("own.sdb", b"Own.Sdb:0:*:41424344\n")],
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, &scanned),
+            ["Own.Marker.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+#[test]
+fn an_archive_entry_signature_detects_a_zip_or_rar_entry_by_what_its_header_states() {
+    const REQUIREMENT: &str =
+        "An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States";
+    const FIRST: &[u8] = b"the first of the two entries\n";
+    const SECOND: &[u8] = b"and the second\n";
+    let directory = scratch_directory("archive-entry-signatures").unwrap();
+    let (first, second) = (crc32(FIRST), crc32(SECOND));
+    let size = FIRST.len();
+    let lines = format!(
+        "\
+# name:encrypted:entry name:original size:compressed size:crc32:method:position:depth
+Own.Any:*:*:*:*:*:*:*:*
+Own.Check:0:^first\\.txt$:{size}:{size}:{first:08X}:*:1:*
+Own.CheckTurned:*:*:*:*:{:08x}:*:*:*
+Own.Encrypted:1:*:*:*:*:*:*:*
+Own.EncryptedOrNot:2:*:*:*:*:*:*:*
+Own.EncryptedNoEntryIs:3:*:*:*:*:*:*:*
+Own.MethodAndDepth:*:*:*:*:*:77:*:0
+Own.Name:*:SECOND:*:*:*:*:*:*
+Own.Position:*:^second:*:*:{second:08x}:*:2:*
+Own.PositionTwoIsNotFirst:*:^first:*:*:*:*:2:*
+Own.Size:*:*:{}:*:*:*:*:*
+Own.SizeNoEntryHas:*:*:4294967295:*:*:*:*:*
+",
+        first.swap_bytes(),
+        size + 1,
+    );
+    let expected = [
+        "Own.Any.UNOFFICIAL",
+        "Own.Check.UNOFFICIAL",
+        "Own.EncryptedOrNot.UNOFFICIAL",
+        "Own.MethodAndDepth.UNOFFICIAL",
+        "Own.Position.UNOFFICIAL",
+    ];
+    let zip = zip_archive(&[
+        Member::stored("first.txt", FIRST),
+        Member::stored("second.txt", SECOND),
+    ]);
+    let entries = [
+        Entry::file("first.txt", FIRST),
+        Entry::file("second.txt", SECOND),
+    ];
+    for (case, database, archive) in [
+        ("zip", "own.zmd", &zip),
+        ("rar4", "own.rmd", &rar_archive(Format::Rar4, &entries)),
+        ("rar5", "own.rmd", &rar_archive(Format::Rar5, &entries)),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &[(database, lines.as_bytes())], archive),
+            expected,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    assert_eq!(
+        names_found_by(
+            &directory,
+            "zip-by-rmd",
+            &[("own.rmd", lines.as_bytes())],
+            &zip
+        ),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a ZIP under signatures for RAR entries"
+    );
+    let compiled = compile(&directory.join("zip"), &directory, "accounted").unwrap();
+    assert_eq!(
+        compiled.account["line_totals"]["never_reports"], 2,
+        "{REQUIREMENT}"
+    );
+
+    let digest: [u8; 32] = std::array::from_fn(|at| u8::try_from(at + 1).unwrap());
+    let checked_otherwise = rar_archive(
+        Format::Rar5,
+        &[
+            Entry::file("first.txt", FIRST),
+            Entry {
+                checksum: Checksum::Absent,
+                ..Entry::file("unchecked.txt", SECOND)
+            },
+            Entry {
+                checksum: Checksum::Blake2sp(digest),
+                ..Entry::file("digested.txt", SECOND)
+            },
+        ],
+    );
+    let lines = format!(
+        "Own.Before:*:^unchecked:*:*:{first:08x}:*:*:*\nOwn.Digest:*:^digested:*:*:04030201:*:*:*\nOwn.Itself:*:^unchecked:*:*:{second:08x}:*:*:*\n"
+    );
+    assert_eq!(
+        names_found_by(
+            &directory,
+            "checked-otherwise",
+            &[("own.rmd", lines.as_bytes())],
+            &checked_otherwise
+        ),
+        ["Own.Before.UNOFFICIAL", "Own.Digest.UNOFFICIAL"],
+        "{REQUIREMENT}: entries that state no CRC-32"
+    );
+}
+
+#[test]
+fn a_malformed_basic_or_archive_entry_signature_line_fails_the_compile() {
+    const REQUIREMENT: &str = "A Malformed Basic Or Archive Entry Signature Line Fails The Compile";
+    let directory = scratch_directory("malformed-basic-and-archive-entry").unwrap();
+    let basic = [
+        ("no-equals-sign", "Own.Line"),
+        ("no-name", "=41424344"),
+        ("no-body", "Own.Line="),
+        ("body", "Own.Line=4142zz"),
+    ]
+    .map(|(case, line)| ("own.db", case, "Own.Good=41424344", line));
+    let entries = [
+        ("few", "Own.Line:*:*:*:*:*:*:*"),
+        ("many", "Own.Line:*:*:*:*:*:*:*:*:1"),
+        ("nameless", ":*:*:*:*:*:*:*:*"),
+        ("size", "Own.Line:*:*:1-2:*:*:*:*:*"),
+        ("position", "Own.Line:*:*:*:*:*:*:-1:*"),
+        ("encrypted", "Own.Line:x:*:*:*:*:*:*:*"),
+        ("method", "Own.Line:*:*:*:*:*:x:*:*"),
+        ("depth", "Own.Line:*:*:*:*:*:*:*:x"),
+        ("check", "Own.Line:*:*:*:*:123:*:*:*"),
+        ("expression", "Own.Line:*:a(b:*:*:*:*:*:*"),
+    ];
+    let good = "Own.Good:*:*:*:*:*:*:*:*";
+    let cases = basic.into_iter().chain(
+        ["own.zmd", "own.rmd"]
+            .into_iter()
+            .flat_map(|file| entries.map(|(case, line)| (file, case, good, line))),
+    );
+    for (file, case, good, line) in cases {
+        let case = format!("{file}-{case}");
+        let databases = folder_of(
+            &directory,
+            &case,
+            &[(file, format!("{good}\n{line}\n").as_bytes())],
+        );
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+        assert!(
+            refused.contains(&format!("{file} line 2")),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for file in ["own.db", "own.sdb", "own.zmd", "own.rmd"] {
+        let case = format!("{file}-empty");
+        let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+        let databases = folder_of(&directory, &case, &[good, (file, b"")]);
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+        assert!(refused.contains(file), "{REQUIREMENT}: {case}: {refused}");
+    }
+}
+
 fn files_of_kind<'a>(account: &'a Value, kind: &str) -> Vec<&'a Value> {
     account["files"]
         .as_array()
@@ -1386,7 +1710,7 @@ fn every_engine_switch_in_the_pinned_databases_is_evaluated_at_the_functionality
     assert_eq!(
         count(
             &files_of_kind(&turned_off.account, "monitored URL rules")[0]["outcomes"],
-            "not_loaded"
+            "switched_off"
         ),
         1,
         "{REQUIREMENT}: a switch that takes effect turns its feature off"
@@ -1462,8 +1786,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 68, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 12, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 79, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -1506,11 +1830,26 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             .collect()
     };
     assert_eq!(
-        awaits("3986321.cbc"),
-        ["host call: disasm_x86"],
+        awaits("3986188.cbc"),
+        ["host call: matchicon"],
         "{REQUIREMENT}"
     );
-    for runnable in ["4306157.cbc", "5999914.cbc", "5999936.cbc"] {
+    for runnable in [
+        "3986249.cbc",
+        "3986321.cbc",
+        "4306157.cbc",
+        "4526683.cbc",
+        "5044126.cbc",
+        "5588995.cbc",
+        "5999914.cbc",
+        "5999936.cbc",
+        "6300337.cbc",
+        "6428556.cbc",
+        "6539706.cbc",
+        "6754169.cbc",
+        "6754171.cbc",
+        "7001009.cbc",
+    ] {
         assert_eq!(
             state_of(runnable)["state"],
             "runnable",
@@ -1628,18 +1967,12 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         .output()
         .unwrap();
     let listing = String::from_utf8(settings.stdout).unwrap();
-    for (setting, default) in [
-        ("update.program-proof-values", "65536"),
-        ("update.program-proof-steps", "256"),
-        ("update.program-proof-database-steps", "67108864"),
-    ] {
-        assert!(
-            listing
-                .lines()
-                .any(|line| line.starts_with(&format!("{setting} = {default} #"))),
-            "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
-        );
-    }
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("update.program-proof-database-steps = 67108864 #")),
+        "{REQUIREMENT}: the default: {listing}"
+    );
     let directory = scratch_directory("proof-past-its-bound").unwrap();
     for (case, blocks, options, inert) in [
         ("within", 8, &[][..], true),
@@ -1647,7 +1980,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         (
             "past a lowered bound",
             8,
-            &["--program-proof-values", "4"][..],
+            &["--program-proof-database-steps", "4096"][..],
             false,
         ),
     ] {
@@ -1786,6 +2119,111 @@ fn a_database_whose_digital_signature_does_not_verify_is_refused() {
     }
 }
 
+const EXPIRED: &str = "4102444800";
+const NOT_VALID_YET: &str = "1750000000";
+const WHILE_VALID: &str = "1800000000";
+const CERTIFICATE_DATES: &str =
+    "valid from 2025-07-24T16:12:00Z until 2099-01-24T18:45:23Z, while this machine's clock says ";
+
+fn compiled_at(moment: &str, databases: &std::path::Path, expired: &str) -> (bool, String) {
+    let output =
+        std::process::Command::new(&release_binaries().unwrap().compile_at_a_stated_moment)
+            .arg(moment)
+            .arg(databases)
+            .arg(expired)
+            .output()
+            .unwrap();
+    let said = if output.status.success() {
+        output.stdout
+    } else {
+        output.stderr
+    };
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn a_database_signed_with_an_expired_certificate_fails_the_compile_unless_the_option_is_given() {
+    const REQUIREMENT: &str = "A Database Signed With An Expired Certificate Fails The Compile Unless --allow-expired-database-certificates Is Given";
+    let pinned = pinned_databases().unwrap();
+    let directory = scratch_directory("expired-certificate").unwrap();
+    let folder = |case: &str, files: &[&str]| {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        for file in files {
+            std::fs::copy(pinned.join(file), databases.join(file)).unwrap();
+        }
+        databases
+    };
+    let with_certificate = folder("signed", &["bytecode.cvd", "bytecode-339.cvd.sign"]);
+    let header_only = folder("header-only", &["bytecode.cvd"]);
+    let changed = folder("changed", &["bytecode-339.cvd.sign"]);
+    let mut contents = std::fs::read(pinned.join("bytecode.cvd")).unwrap();
+    *contents.last_mut().unwrap() ^= 1;
+    write_file(&changed.join("bytecode.cvd"), &contents).unwrap();
+    let (compiled, account) = compiled_at(WHILE_VALID, &with_certificate, "refuse");
+    assert!(compiled, "{REQUIREMENT}: {account}");
+    let valid: serde_json::Value = serde_json::from_str(&account).unwrap();
+    assert_eq!(
+        valid["allowed_with_an_expired_certificate"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
+
+    for (moment, because, clock) in [
+        (EXPIRED, "has expired", "2100-01-01T00:00:00Z"),
+        (NOT_VALID_YET, "is not valid yet", "2025-06-15T15:06:40Z"),
+    ] {
+        let (compiled, message) = compiled_at(moment, &with_certificate, "refuse");
+        assert!(!compiled, "{REQUIREMENT}: {message}");
+        for named in [
+            "bytecode.cvd",
+            because,
+            CERTIFICATE_DATES,
+            clock,
+            "--allow-expired-database-certificates",
+            "update.allow-expired-database-certificates",
+        ] {
+            assert!(message.contains(named), "{REQUIREMENT}: {message}");
+        }
+
+        let (compiled, account) = compiled_at(moment, &with_certificate, "allow");
+        assert!(compiled, "{REQUIREMENT}: {account}");
+        let account: serde_json::Value = serde_json::from_str(&account).unwrap();
+        let allowed = account["allowed_with_an_expired_certificate"]
+            .as_array()
+            .unwrap();
+        assert_eq!(allowed.len(), 1, "{REQUIREMENT}: {allowed:?}");
+        assert_eq!(allowed[0]["file"], "bytecode.cvd", "{REQUIREMENT}");
+        let why = allowed[0]["why"].as_str().unwrap();
+        assert!(
+            why.contains(because) && why.contains(&format!("{CERTIFICATE_DATES}{clock}")),
+            "{REQUIREMENT}: {why}"
+        );
+        assert_eq!(
+            account["image"], valid["image"],
+            "{REQUIREMENT}: the image differs from the one compiled while the certificates were valid"
+        );
+
+        let (compiled, message) = compiled_at(moment, &changed, "allow");
+        assert!(!compiled, "{REQUIREMENT}: {message}");
+
+        let (compiled, message) = compiled_at(moment, &header_only, "refuse");
+        assert!(compiled, "{REQUIREMENT}: {message}");
+    }
+
+    let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--allow-expired-database-certificates")
+        .arg("--databases")
+        .arg(&with_certificate)
+        .arg("--image")
+        .arg(directory.join("by-the-compiler.image"))
+        .arg("--account")
+        .arg(directory.join("by-the-compiler.json"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{REQUIREMENT}: {output:?}");
+}
+
 #[test]
 fn a_malformed_certificate_icon_url_rule_or_switch_line_or_a_malformed_signature_program_fails_the_compile()
  {
@@ -1891,38 +2329,63 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
     left_by_the_refusal.sort();
     assert_eq!(left_by_the_refusal, ["databases", "image"], "{REQUIREMENT}");
 
-    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
-        .arg("--databases")
-        .arg(&databases)
-        .arg("--image")
-        .arg(&image)
-        .arg("--account")
-        .arg(in_the_way.join("account.json"))
+    a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(REQUIREMENT);
+}
+
+fn a_compile_that_ends_without_an_image_accounts_for_its_unfinished_files(requirement: &str) {
+    let malformed = scratch_directory("malformed-database").unwrap();
+    let databases = malformed.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("one.hdb"),
+        b"not a hash:68:Debar.Test.Malformed\n",
+    )
+    .unwrap();
+    let compile_of_the_malformed = || {
+        let mut command = std::process::Command::new(&release_binaries().unwrap().compiler);
+        command
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(malformed.join("image"))
+            .arg("--account")
+            .arg(malformed.join("account.json"));
+        command
+    };
+    let refused = compile_of_the_malformed().output().unwrap();
+    assert!(!refused.status.success(), "{requirement}: {refused:?}");
+    let left: Vec<_> = std::fs::read_dir(&malformed)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["databases"], "{requirement}");
+
+    let refused = compile_of_the_malformed()
         .arg("--confine")
         .output()
         .unwrap();
     assert!(
         refused.status.code().is_some_and(|code| code != 0),
-        "{REQUIREMENT}: ends, not killed: {refused:?}"
+        "{requirement}: ends, not killed: {refused:?}"
     );
     let message = String::from_utf8_lossy(&refused.stderr).into_owned();
-    let unfinished: Vec<String> = std::fs::read_dir(&in_the_way)
+    let unfinished: Vec<String> = std::fs::read_dir(&malformed)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".partial"))
         .collect();
     if message.contains("unconfined, missing") && message.contains("a system call filter") {
-        assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}: {message}");
+        assert_eq!(unfinished, Vec::<String>::new(), "{requirement}: {message}");
     } else {
         assert!(
             message.contains("left for whoever ran it to remove"),
-            "{REQUIREMENT}: {message}"
+            "{requirement}: {message}"
         );
-        assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
+        assert_eq!(unfinished.len(), 2, "{requirement}: {unfinished:?}");
         for name in unfinished {
             assert!(
                 message.contains(&name),
-                "{REQUIREMENT}: {name} named in {message}"
+                "{requirement}: {name} named in {message}"
             );
         }
     }

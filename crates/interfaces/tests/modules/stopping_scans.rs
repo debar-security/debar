@@ -8,13 +8,13 @@ use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
     Argument, ArgumentRange, ByteSet, Category, ContentSubsignature, EngineAlert, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, HostCall, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
-    MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, HookRules, HostCall, Image,
+    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
-    TypingRules, Width,
+    TypingRules, Width, WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
@@ -50,6 +50,7 @@ pub const WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES: [(&str, &str); 1] =
     [("memory.whole-object-bytes", "64MiB")];
 const LINES_OF_A_LARGE_FILE: u32 = 100_000;
 const LINES_OF_A_SMALL_FILE: u32 = 1_000;
+const LINES_OF_A_FILE_TOO_SHORT_FOR_A_DISK: u32 = 8;
 
 pub fn image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
@@ -110,6 +111,7 @@ pub fn image() -> Vec<u8> {
 
 fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -119,6 +121,7 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -245,6 +248,7 @@ fn add_an_expression_after_its_mark(
                     anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
                     matches,
                     bounded_by_shift: false,
+                    with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
                 }),
             ],
             conditions: &LogicalConditions::default(),
@@ -280,7 +284,11 @@ pub fn detected_file() -> Vec<u8> {
 }
 
 pub fn file_running_an_endless_program() -> Vec<u8> {
-    [&lines(LINES_OF_A_SMALL_FILE)[..], ENDLESS_PROGRAM_MARK].concat()
+    [
+        &lines(LINES_OF_A_FILE_TOO_SHORT_FOR_A_DISK)[..],
+        ENDLESS_PROGRAM_MARK,
+    ]
+    .concat()
 }
 
 pub fn file_searched_whole_by_an_expression_never_found() -> Vec<u8> {

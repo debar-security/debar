@@ -10,15 +10,18 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::ole2_document::{
-    Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
+    LARGE_SECTOR_BYTES, Layout, Node, directory_entry_offset, ole2_document,
+    ole2_document_in_sectors_of, ole2_document_with_layout, sector_offset,
 };
 use acceptance::produced_bytes::{
     hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
 };
+use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
-    Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
-    dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
+    Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
+    dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
+    dir_stream_naming_streams_at, dir_stream_naming_streams_in, minimal_vba_project_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -38,9 +41,14 @@ Test.Inner:0:*:494e4e4552424f445954455854
 ";
 const MAX_RECURSION: &str = "Heuristics.Limits.Exceeded.MaxRecursion";
 const DIRECTORY_START_FIELD: usize = 116;
+const DIRECTORY_NAME_LENGTH_FIELD: usize = 64;
+const DIRECTORY_TYPE_FIELD: usize = 66;
 const DIRECTORY_RIGHT_FIELD: usize = 72;
+const DIRECTORY_CHILD_FIELD: usize = 76;
+const DIRECTORY_SIZE_FIELD: usize = 120;
 const SECTOR_SHIFT_FIELD: usize = 0x1e;
 const FIRST_FAT_SECTOR_OFFSET: usize = 512;
+const FIRST_FLAG_BYTE: usize = 3;
 
 fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, &[])
@@ -493,6 +501,87 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
     assert_eq!(streams.len(), 6, "{REQUIREMENT}");
 }
 
+#[test]
+fn a_condition_on_what_holds_a_match_finds_the_ole2_document_around_its_macro_text() {
+    const REQUIREMENT: &str =
+        "A Condition On What Holds A Match Finds The OLE2 Document Around Its Macro Text";
+    const CONDITIONS: [(&str, &str); 5] = [
+        ("HeldByTheDocument", "Container:CL_TYPE_MSOLE2"),
+        ("HeldByNothing", "Container:CL_TYPE_ANY"),
+        ("HeldByAZip", "Container:CL_TYPE_ZIP"),
+        (
+            "HeldByADocumentInAZip",
+            "Intermediates:CL_TYPE_ZIP>CL_TYPE_MSOLE2",
+        ),
+        ("HeldByAZipAlone", "Intermediates:CL_TYPE_ZIP"),
+    ];
+    let (workbook, _) = workbook_and_listing(&macro_sheet_records(&[b"XLMSTRINGMARK\0".to_vec()]));
+    let project_text = b"msgbox \"Hello World\"".as_slice();
+    for (directory, document, text) in [
+        (
+            "ole2-vba-conditions",
+            ole2_document(&[project_storage(MODULE_SOURCE)]),
+            project_text,
+        ),
+        (
+            "ole2-xlm-conditions",
+            ole2_document(&[Node::stream("Workbook", &workbook)]),
+            LISTING_HEADER,
+        ),
+    ] {
+        let signatures = CONDITIONS
+            .map(|(name, condition)| {
+                format!(
+                    "Test.{name};Engine:81-255,{condition},Target:0;0;{}\n",
+                    lowercase_hex(text)
+                )
+            })
+            .concat();
+        let (directory, compiled) = databases_with(
+            directory,
+            &[
+                ("zip.ftm", "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+                ("conditions.ldb", signatures.as_str()),
+            ],
+        );
+        let in_a_zip = zip_of_one_member(&document);
+        for (file, expected) in [
+            (document, &["Test.HeldByTheDocument.UNOFFICIAL"][..]),
+            (
+                in_a_zip,
+                &[
+                    "Test.HeldByADocumentInAZip.UNOFFICIAL",
+                    "Test.HeldByTheDocument.UNOFFICIAL",
+                ],
+            ),
+        ] {
+            let found = objects(&directory, &compiled.image, &file, &[]);
+            let matched = run(Command::new(&release_binaries().unwrap().debar)
+                .arg("matched-content")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(directory.join("input")))
+            .unwrap();
+            let reported_on: std::collections::BTreeSet<String> = std::str::from_utf8(&matched)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["sight"] == "alert")
+                .map(|line| line["within"].to_string())
+                .collect();
+            assert_eq!(
+                reported_on,
+                ["\"Ole2\"".to_owned()].into(),
+                "{REQUIREMENT}: detections are reported on the document"
+            );
+            let mut names: Vec<String> = found.iter().flat_map(detections).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names, expected, "{REQUIREMENT}");
+        }
+    }
+}
+
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const EXPANDING_SPACES: usize = 8 << 20;
@@ -892,9 +981,338 @@ fn stream_named_at_many_offsets() -> Vec<u8> {
     )])
 }
 
+const RECORD_OF_THE_SECOND_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module2";
+const RECORD_OF_THE_FIRST_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module1";
+const RECORD_OF_TWO_MODULES: &[u8] = b"\x0f\0\x02\0\0\0\x02\0";
+const TERMINATOR_RECORD: &[u8] = b"\x10\0\0\0\0\0";
+
+fn project_of_two_modules(directory: &[u8], streams: Vec<Node>) -> Vec<u8> {
+    let mut children = vec![
+        Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+        Node::stream("dir", &compressed(directory)),
+    ];
+    children.extend(streams);
+    ole2_document(&[Node::storage("VBA", children)])
+}
+
+const HARMLESS_SOURCE: &[u8] = b"Sub Other()\r\nEnd Sub\r\n";
+
+struct NotWhole {
+    case: &'static str,
+    document: Vec<u8>,
+    holds_the_first_module: bool,
+}
+
+fn not_whole(case: &'static str, document: Vec<u8>) -> NotWhole {
+    NotWhole {
+        case,
+        document,
+        holds_the_first_module: true,
+    }
+}
+
+fn place_of(record: &[u8], directory: &[u8]) -> usize {
+    directory
+        .windows(record.len())
+        .position(|window| window == record)
+        .unwrap()
+}
+
+fn ended_before(record: &[u8], directory: &[u8]) -> Vec<u8> {
+    [&directory[..place_of(record, directory)], TERMINATOR_RECORD].concat()
+}
+
+fn declaring_one_module(directory: &[u8]) -> Vec<u8> {
+    let mut lowered = directory.to_vec();
+    let count = place_of(RECORD_OF_TWO_MODULES, directory) + RECORD_OF_TWO_MODULES.len() - 2;
+    lowered[count] = 1;
+    lowered
+}
+
+fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 6] {
+    let whole = dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]);
+    let mut second_unrecognised = whole.clone();
+    second_unrecognised[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)] = 0x18;
+    let with = |directory: &[u8]| {
+        project_of_two_modules(
+            directory,
+            vec![
+                Node::stream("Module1", &compressed(first_source)),
+                Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+            ],
+        )
+    };
+    [
+        not_whole(
+            "a module record of another kind",
+            with(&second_unrecognised),
+        ),
+        not_whole(
+            "a list of modules that ends early",
+            with(&ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)),
+        ),
+        not_whole(
+            "a module record of another kind in a project declaring one module fewer",
+            with(&declaring_one_module(&second_unrecognised)),
+        ),
+        not_whole(
+            "a module after the list's end in a project declaring one module fewer",
+            with(&declaring_one_module(
+                &[
+                    &ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)[..],
+                    &whole[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)..],
+                ]
+                .concat(),
+            )),
+        ),
+        not_whole(
+            "a list of modules with no end",
+            with(&whole[..whole.len() - TERMINATOR_RECORD.len()]),
+        ),
+        NotWhole {
+            holds_the_first_module: false,
+            ..not_whole(
+                "a list of modules that ends before the first",
+                with(&ended_before(RECORD_OF_THE_FIRST_MODULES_NAME, &whole)),
+            )
+        },
+    ]
+}
+
+fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 9] {
+    let mut not_decompressing = packed(
+        &(0..8)
+            .map(|_| Item::CopyOfThePrevious(3))
+            .collect::<Vec<_>>(),
+    );
+    not_decompressing.push(0x01);
+    let copying_from_before_its_beginning = packed(&[
+        Item::Literal(b'a'),
+        Item::CopyFromBack {
+            length: 3,
+            distance: 9,
+        },
+    ]);
+    let with = |second_offset: u32, second_streams: &[&[u8]]| {
+        let mut streams = vec![Node::stream("Module1", &compressed(first_source))];
+        streams.extend(
+            second_streams
+                .iter()
+                .map(|stream| Node::stream("Module2", stream)),
+        );
+        project_of_two_modules(
+            &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", second_offset)]),
+            streams,
+        )
+    };
+    let harmless = compressed(HARMLESS_SOURCE);
+    let its_end = u32::try_from(harmless.len()).unwrap();
+    [
+        not_whole("a source at its stream's end", with(its_end, &[&harmless])),
+        not_whole(
+            "a source one byte before its stream's end",
+            with(its_end - 1, &[&harmless]),
+        ),
+        not_whole(
+            "a source three bytes before its stream's end",
+            with(its_end - 3, &[&harmless]),
+        ),
+        not_whole("a stream of one byte", with(0, &[&harmless[..1]])),
+        not_whole(
+            "a source cut short between two tokens",
+            with(0, &[&harmless[..harmless.len() - 4]]),
+        ),
+        not_whole("a source past its stream's end", with(9_999, &[&harmless])),
+        not_whole(
+            "a source copying from before its beginning",
+            with(0, &[&copying_from_before_its_beginning]),
+        ),
+        not_whole(
+            "a stream that does not decompress before one that does",
+            with(0, &[&not_decompressing, &harmless]),
+        ),
+        not_whole(
+            "a stream that does not decompress after one that does",
+            with(0, &[&harmless, &not_decompressing]),
+        ),
+    ]
+}
+
 #[test]
-fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
-    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
+fn a_vba_project_that_is_not_read_whole_names_what_is_missing() {
+    const REQUIREMENT: &str = "A VBA Project That Is Not Read Whole Names What Is Missing";
+    let (directory, compiled) =
+        databases_with("ole2-vba-not-whole", &[("module.ndb", MODULE_PATTERNS)]);
+    let verdict_and_limits = |document: &[u8]| {
+        let input = directory.join("project");
+        write_file(&input, document).unwrap();
+        let record = native_scan(&compiled.image, &input, &[]);
+        let mut limits: Vec<String> = limits_named(&record["findings"])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        limits.dedup();
+        (record["verdict"].as_str().unwrap().to_owned(), limits)
+    };
+    let detected_in_a_report =
+        |document: &[u8]| detections(&objects(&directory, &compiled.image, document, &[])[0]);
+    let not_whole = |first_source: &[u8]| {
+        projects_whose_directory_loses_a_module(first_source)
+            .into_iter()
+            .chain(projects_whose_second_source_is_not_read(first_source))
+    };
+
+    let whole = project_of_two_modules(
+        &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&whole),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project"
+    );
+    let padded = project_of_two_modules(
+        &[
+            dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+            vec![0; 4],
+        ]
+        .concat(),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&padded),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project with padding after its closing record"
+    );
+    for NotWhole { case, document, .. } in not_whole(HARMLESS_SOURCE) {
+        assert_eq!(
+            verdict_and_limits(&document),
+            (
+                "incomplete".to_owned(),
+                vec!["damaged-structure".to_owned()]
+            ),
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            detected_in_a_report(&document).is_empty(),
+            "{REQUIREMENT}: {case} in a comparison report"
+        );
+    }
+    for project in not_whole(HELLO_SOURCE) {
+        assert_eq!(
+            detected_in_a_report(&project.document).contains(&HELLO.to_owned()),
+            project.holds_the_first_module,
+            "{REQUIREMENT}: the first module's source beside {}",
+            project.case
+        );
+    }
+}
+
+const EBCDIC: u16 = 37;
+const WINDOWS_CONVERTED: usize = 2_048;
+const MODULES_OF_ONE_STREAM: usize = 1_000;
+
+fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    for window in 0..windows {
+        if window > 0 {
+            items.push(Item::NextWindow);
+        }
+        letters_window(&mut items);
+    }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
+    let stream = packed(&items);
+    let bytes_of_a_window = (stream.len() - 5) / windows;
+    let named: Vec<(&str, u32)> = (0..modules)
+        .map(|module| {
+            (
+                "Module1",
+                u32::try_from(module * bytes_of_a_window).unwrap(),
+            )
+        })
+        .collect();
+    project_of_two_modules(
+        &dir_stream_naming_streams_in(codepage, &named),
+        vec![Node::stream("Module1", &stream)],
+    )
+}
+
+fn looking_for_a_source_is_charged_for_each_place_it_is_looked_for(
+    requirement: &str,
+    image: &Path,
+) {
+    const MODULES: u32 = 100;
+    const UNITS_FOR_A_PLACE: u64 = 270;
+    let directory = scratch_directory("ole2-vba-places-charged").unwrap();
+    let source = compressed(HARMLESS_SOURCE);
+    let units_with_sources_at = |place: &dyn Fn(u32) -> u32| {
+        let named: Vec<(&str, u32)> = (0..MODULES)
+            .map(|module| ("Module1", 10_000 + place(module)))
+            .collect();
+        let input = directory.join("project");
+        write_file(
+            &input,
+            &project_of_two_modules(
+                &dir_stream_naming_streams_at(&named),
+                vec![Node::stream("Module1", &source)],
+            ),
+        )
+        .unwrap();
+        work_units_to_scan(image, &input)
+    };
+    let one_place = units_with_sources_at(&|_| 0);
+    let a_place_each = units_with_sources_at(&|module| module);
+    let least = u64::from(MODULES - 1) * UNITS_FOR_A_PLACE;
+    assert!(
+        a_place_each >= one_place + least,
+        "{requirement}: {MODULES} modules whose sources lie at {MODULES} places take {a_place_each} units, at one place {one_place}, and {least} are due for the places"
+    );
+}
+
+fn writing_a_source_out_is_charged_for_converting_and_for_normalising_it(
+    requirement: &str,
+    names_found: impl Fn(&[u8], &[&str]) -> Vec<String>,
+) {
+    for (codepage, milliseconds, what) in [
+        (
+            US_ASCII,
+            "240",
+            "normalised, after a conversion that costs little",
+        ),
+        (
+            EBCDIC,
+            "2400",
+            "converted once to check it and once to write it",
+        ),
+    ] {
+        let found = names_found(
+            &a_stream_of_windows_named_at(codepage, WINDOWS_CONVERTED, 1),
+            &[
+                "--max-scan-time",
+                milliseconds,
+                "--max-file-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        );
+        assert_eq!(
+            found,
+            [MAX_SCAN_TIME],
+            "{requirement}: {WINDOWS_CONVERTED} windows {what} pass the scan work limit before the file size limit refuses their text"
+        );
+    }
+}
+
+#[test]
+fn decompressing_a_vba_project_counts_against_the_scan_work_limit() {
+    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Work Limit";
     let (directory, compiled) =
         databases_with("ole2-vba-scan-time", &[("module.ndb", MODULE_PATTERNS)]);
     let matched = |document: &[u8], options: &[&str]| {
@@ -927,6 +1345,41 @@ fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
         [MAX_SCAN_TIME],
         "{REQUIREMENT}: {DAMAGED_STREAMS} streams of {DAMAGED_STREAM_COPIES} copies ending in a copy with no token, each named at every group"
     );
+    let within_a_second = |document: &[u8]| {
+        !matched(
+            document,
+            &[
+                "--max-scan-time",
+                "1000",
+                "--max-scan-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        )
+        .contains(&MAX_SCAN_TIME.to_owned())
+    };
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            1
+        )),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows of ASCII"
+    );
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            MODULES_OF_ONE_STREAM
+        )),
+        "{REQUIREMENT}: a stream {MODULES_OF_ONE_STREAM} modules name, checked once"
+    );
+    assert!(
+        !within_a_second(&a_stream_of_windows_named_at(EBCDIC, WINDOWS_CONVERTED, 1)),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows converted a character at a time"
+    );
+    writing_a_source_out_is_charged_for_converting_and_for_normalising_it(REQUIREMENT, matched);
+    looking_for_a_source_is_charged_for_each_place_it_is_looked_for(REQUIREMENT, &compiled.image);
     let records = dir_stream(
         "VBAProject",
         &[Module {
@@ -1607,6 +2060,180 @@ fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
     }
 }
 
+fn sheet_beginning_at(at: usize) -> Vec<u8> {
+    let mut data = sheet(b"Macro1", 1, 1);
+    data[..4].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
+    data
+}
+
+struct WorkbookOfOneSheet {
+    bytes: Vec<u8>,
+    ends_its_sheet_at: usize,
+}
+
+fn workbook_of_one_sheet(
+    drawing_group: &[u8],
+    sheet_begins_at: Option<usize>,
+) -> WorkbookOfOneSheet {
+    let beginning = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
+    let end = biff_record(END_OF_FILE, &[]);
+    let globals = beginning.len() + sheet_beginning_at(0).len() + 4 + drawing_group.len() + 4;
+    let named = biff_record(
+        SHEET,
+        &sheet_beginning_at(sheet_begins_at.unwrap_or(globals)),
+    );
+    let chart = [beginning.clone(), end.clone()].concat();
+    let bytes = [
+        &beginning,
+        &named,
+        drawing_group,
+        &end,
+        &beginning,
+        &chart,
+        &end,
+    ]
+    .concat();
+    WorkbookOfOneSheet {
+        ends_its_sheet_at: bytes.len(),
+        bytes,
+    }
+}
+
+fn bytes_that_are_no_records() -> [Vec<u8>; 3] {
+    [
+        biff_record(0x0099, &[0; 20])[..14].to_vec(),
+        [&[0, 0, 0xff, 0xff][..], &[7; 300]].concat(),
+        [
+            biff_record(END_OF_FILE, &[]),
+            vec![0, 0, 0, 0xa0],
+            vec![0; 40],
+        ]
+        .concat(),
+    ]
+}
+
+#[test]
+fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pictures_back() {
+    const REQUIREMENT: &str =
+        "Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back";
+    let store = office_art(0xf, 1, 0xf001, &png_record());
+    let drawing_group = biff_record(DRAWING_GROUP, &office_art(0xf, 0, 0xf000, &store));
+    let whole = workbook_of_one_sheet(&drawing_group, None);
+    let (directory, compiled) = databases_with(
+        "ole2-xlm-bytes-behind-the-last-sheet",
+        &[
+            ("listing.ndb", LISTING_MARKERS),
+            ("picture.hdb", &md5_line(PNG_PICTURE, "Test.Picture")),
+        ],
+    );
+    let both = ["Test.ListingHeader.UNOFFICIAL", "Test.Picture.UNOFFICIAL"];
+
+    for (index, behind) in bytes_that_are_no_records().iter().enumerate() {
+        let document = |workbook: &[u8]| ole2_document(&[Node::stream("Workbook", workbook)]);
+        let with_bytes_behind = document(&[&whole.bytes, &behind[..]].concat());
+
+        for read in [
+            with_bytes_behind.clone(),
+            with_a_letter_behind_the_name("Workbook", &with_bytes_behind),
+        ] {
+            let (names, findings) = detected_natively(&directory, &compiled.image, &read);
+            assert_eq!(names, both, "{REQUIREMENT}: {index}");
+            assert_eq!(limits_named(&findings), [""; 0], "{REQUIREMENT}: {index}");
+        }
+
+        let as_the_reference_reads = objects(&directory, &compiled.image, &with_bytes_behind, &[]);
+        assert!(
+            detections(&as_the_reference_reads[0]).is_empty(),
+            "{REQUIREMENT}: {index}"
+        );
+        assert_eq!(
+            as_the_reference_reads[0]["limits"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {index}"
+        );
+
+        let in_the_last_sheet = whole.ends_its_sheet_at - 8;
+        let cut_into = [&whole.bytes[..in_the_last_sheet], &behind[..]].concat();
+        let names_a_sheet_behind =
+            workbook_of_one_sheet(&drawing_group, Some(whole.ends_its_sheet_at + 4)).bytes;
+        let ends_before_it_begins = [
+            &biff_record(END_OF_FILE, &[])[..],
+            &biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            &biff_record(DRAWING_GROUP, &store)[..8],
+        ]
+        .concat();
+        for damaged in [
+            cut_into,
+            [&names_a_sheet_behind, &behind[..]].concat(),
+            ends_before_it_begins,
+        ] {
+            let (names, findings) =
+                detected_natively(&directory, &compiled.image, &document(&damaged));
+            assert!(names.is_empty(), "{REQUIREMENT}: {index}: {names:?}");
+            assert_eq!(
+                limits_named(&findings),
+                ["damaged-structure"],
+                "{REQUIREMENT}: {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_workbook_with_bytes_behind_its_last_sheet_that_lies_in_two_places_is_named() {
+    const REQUIREMENT: &str =
+        "Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back";
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    let whole = workbook_of_one_sheet(&[], None).bytes;
+    let (directory, compiled) = databases_with(
+        "ole2-xlm-workbook-in-two-places",
+        &[("listing.ndb", LISTING_MARKERS)],
+    );
+    for behind in bytes_that_are_no_records() {
+        let workbook = [&whole, &behind[..]].concat();
+        let mut held = workbook.clone();
+        held.resize(8192, 0);
+        let mut in_the_mini_stream = [
+            biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            biff_record(END_OF_FILE, &[]),
+        ]
+        .concat();
+        in_the_mini_stream.resize(workbook.len(), 0);
+        let mut document = (1..16)
+            .find_map(|mini_sectors_before| {
+                let (document, layout) = ole2_document_with_layout(&[
+                    Node::stream("Before", &vec![0x20; mini_sectors_before * 64]),
+                    Node::stream("Held", &held),
+                    Node::stream("Workbook", &in_the_mini_stream),
+                ]);
+                let [held_at, workbook_at] = [2, 3]
+                    .map(|entry| entry_field(&document, layout, entry, DIRECTORY_START_FIELD));
+                (held_at == workbook_at).then_some(document)
+            })
+            .unwrap();
+        document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+            .copy_from_slice(&64u32.to_le_bytes());
+        let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+        assert_eq!(names, ["Test.ListingHeader.UNOFFICIAL"], "{REQUIREMENT}");
+        assert_eq!(
+            limits_named(&findings),
+            ["damaged-structure"],
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
+    let named: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = document
+        .windows(named.len())
+        .position(|bytes| bytes == named)
+        .unwrap();
+    let mut document = document.to_vec();
+    document[at + named.len()] = b'X';
+    document
+}
+
 const DRAWING_GROUP: u16 = 0x00eb;
 const CONTINUED: u16 = 0x003c;
 const LARGEST_RECORD_PIECE: usize = 8224;
@@ -1790,6 +2417,33 @@ fn limits_leaving_content_out(result: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+fn beside_pictures(streams: Vec<Node>) -> Vec<Node> {
+    let workbook = Node::stream("Workbook", &workbook_with_pictures(&png_record()));
+    [vec![workbook], streams].concat()
+}
+
+fn limits_named(findings: &Value) -> Vec<&str> {
+    findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["limit"].as_str())
+        .collect()
+}
+
+fn times_scanned(directory: &Path, image: &Path, document: &[u8], contents: &[u8]) -> usize {
+    objects(directory, image, document, &["--unproved-extra-content"])
+        .iter()
+        .filter(|object| object["sha256"] == sha256(contents))
+        .count()
+}
+
+fn limits_named_under(directory: &Path, image: &Path, document: &[u8], setting: &str) -> Value {
+    let input = directory.join("document");
+    write_file(&input, document).unwrap();
+    native_scan(image, &input, &[setting])["findings"].clone()
+}
+
 #[test]
 fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_holds() {
     const REQUIREMENT: &str =
@@ -1823,11 +2477,14 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     let unmatched = native_scan(&clean.image, &input, &[]);
     assert_eq!(unmatched["verdict"], "clean", "{REQUIREMENT}: {unmatched}");
 
-    let left_out = native_scan(&clean.image, &input, &["--limits.extra-files=0"]);
+    let left_out = native_scan(&clean.image, &input, &["--limits.extra-content-objects=0"]);
     assert_eq!(left_out["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(
         limits_leaving_content_out(&left_out),
-        [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
+        [(
+            "extra-not-scanned".to_owned(),
+            "extra-content-objects".to_owned()
+        )],
         "{REQUIREMENT}"
     );
 
@@ -1841,7 +2498,7 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     );
     assert_eq!(
         limits_leaving_content_out(&inside),
-        [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+        [("extra-not-scanned".to_owned(), "extra-content".to_owned())],
         "{REQUIREMENT}: a stream not read from the scanned file is held to be scanned"
     );
 
@@ -1946,7 +2603,7 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     };
 
     assert_eq!(
-        detected(&["--memory.regenerated-reading=64KiB"]),
+        detected(&["--memory.container-reading=64KiB"]),
         (true, Vec::new()),
         "{requirement}: {} streams wait",
         waiting.streams
@@ -1955,15 +2612,15 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     let (mut too_little, mut enough) = (0u32, 2_000u32);
     while enough - too_little > 1 {
         let tried = too_little.midpoint(enough);
-        let scan_time = format!("--limits.scan-time={tried}ms");
-        if detected(&[&scan_time, "--limits.extra-files=0"]).0 {
+        let scan_time = format!("--limits.scan-work={tried}ms");
+        if detected(&[&scan_time, "--limits.extra-content-objects=0"]).0 {
             enough = tried;
         } else {
             too_little = tried;
         }
     }
     assert!(
-        detected(&[&format!("--limits.scan-time={enough}ms")]).0,
+        detected(&[&format!("--limits.scan-work={enough}ms")]).0,
         "{requirement}: found in {enough}ms when no stream waits"
     );
 }
@@ -2007,8 +2664,14 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
         .collect();
     let numbers = numbers.join(" ");
     let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
-    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
-    *damaged_at_its_end.last_mut().unwrap() ^= 1;
+    let mut failing_only_its_check = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *failing_only_its_check.last_mut().unwrap() ^= 1;
+    let mut flushing = ZlibEncoder::new(Vec::new(), Compression::default());
+    flushing
+        .write_all(&[numbers.as_bytes(), MEMBER_BODY].concat())
+        .unwrap();
+    flushing.flush().unwrap();
+    let damaged_at_its_end = [flushing.get_ref().as_slice(), &[0x07]].concat();
     let cut_part_way = &whole[..whole.len() / 2];
     let mut damaged_at_its_start = whole.clone();
     damaged_at_its_start[2] = 0x07;
@@ -2024,6 +2687,12 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
             "detected",
             ["Test.Member.UNOFFICIAL"].as_slice(),
             [].as_slice(),
+        ),
+        (
+            &failing_only_its_check,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
         ),
         (
             cut_part_way,
@@ -2089,7 +2758,11 @@ fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
             Node::stream("Stream", &stream),
         ]);
         write_file(&input, &document).unwrap();
-        let result = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        let result = native_scan(
+            &compiled.image,
+            &input,
+            &["--limits.extra-content-objects=0"],
+        );
         assert_eq!(
             sorted_native_detections(&result),
             ["Test.Stream.UNOFFICIAL"],
@@ -2104,4 +2777,1959 @@ fn zip_of_one_member(contents: &[u8]) -> Vec<u8> {
         "workbook.xls",
         contents,
     )])
+}
+
+fn numbered_streams(count: usize, length: usize) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|number| {
+            let name = format!("stream {number}");
+            text_holding(name.as_bytes(), &name, length)
+        })
+        .collect()
+}
+
+fn nodes(streams: &[Vec<u8>]) -> Vec<Node> {
+    streams
+        .iter()
+        .enumerate()
+        .map(|(number, contents)| Node::stream(&format!("Stream {number}"), contents))
+        .collect()
+}
+
+fn hash_databases(
+    test: &str,
+    streams: &[Vec<u8>],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
+    let hashes: String = streams
+        .iter()
+        .enumerate()
+        .map(|(number, contents)| md5_line(contents, &format!("Test.Stream{number}")))
+        .collect();
+    databases_with(test, &[("streams.hdb", hashes.as_str())])
+}
+
+fn names_of_the_streams(numbers: impl IntoIterator<Item = usize>) -> Vec<String> {
+    let mut names: Vec<String> = numbers
+        .into_iter()
+        .map(|number| format!("Test.Stream{number}.UNOFFICIAL"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn detected_natively(directory: &Path, image: &Path, document: &[u8]) -> (Vec<String>, Value) {
+    let input = directory.join("document");
+    write_file(&input, document).unwrap();
+    let mut result = native_scan(image, &input, &["--matching.every-match=true"]);
+    (sorted_native_detections(&result), result["findings"].take())
+}
+
+#[test]
+fn every_stream_of_a_document_with_4096_byte_sectors_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str =
+        "Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode";
+    const STREAMS: usize = 40;
+    const PAST_THE_FIRST_PIECE_OF_THE_TABLE: usize = 200 * LARGE_SECTOR_BYTES;
+    let mut streams = numbered_streams(STREAMS, 700);
+    streams[1] = (0..PAST_THE_FIRST_PIECE_OF_THE_TABLE)
+        .map(|at| u8::try_from((at / 251 + at) % 256).unwrap())
+        .collect();
+    let (document, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &nodes(&streams));
+    let (directory, compiled) = hash_databases("ole2-large-sectors", &streams);
+
+    let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+    assert_eq!(names, names_of_the_streams(0..STREAMS), "{REQUIREMENT}");
+    assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}");
+
+    let reported = objects(&directory, &compiled.image, &document, &[]);
+    let hashes = sorted_hashes(&children_of(&reported, &reported[0]["id"]));
+    assert_eq!(hashes.len(), 4, "{REQUIREMENT}: what the reference reaches");
+    for (number, stream) in streams.iter().enumerate() {
+        assert_eq!(
+            hashes.contains(&sha256(stream)),
+            [0, 2].contains(&number),
+            "{REQUIREMENT}: stream {number} whole in the comparison report"
+        );
+    }
+    assert_eq!(
+        reported[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
+}
+
+struct DamagedDirectory {
+    name: &'static str,
+    document: Vec<u8>,
+    scanned: Vec<usize>,
+    names_damage: bool,
+}
+
+fn damaged_directories(streams: &[Vec<u8>]) -> Vec<DamagedDirectory> {
+    let (whole, layout) = ole2_document_with_layout(&nodes(streams));
+    let damaged = |damage: &dyn Fn(&mut Vec<u8>)| {
+        let mut document = whole.clone();
+        damage(&mut document);
+        document
+    };
+    let set_type = |document: &mut Vec<u8>, index: usize, kind: u8| {
+        document[directory_entry_offset(layout, index) + DIRECTORY_TYPE_FIELD] = kind;
+    };
+    vec![
+        DamagedDirectory {
+            name: "an entry of no known type",
+            document: damaged(&|document| set_type(document, 2, 3)),
+            scanned: vec![0, 2, 3, 4, 5],
+            names_damage: true,
+        },
+        DamagedDirectory {
+            name: "an entry marked empty",
+            document: damaged(&|document| set_type(document, 2, 0)),
+            scanned: vec![0, 2, 3, 4, 5],
+            names_damage: false,
+        },
+        DamagedDirectory {
+            name: "a second root",
+            document: damaged(&|document| set_type(document, 2, 5)),
+            scanned: vec![0, 2, 3, 4, 5],
+            names_damage: true,
+        },
+        DamagedDirectory {
+            name: "a name longer than its field",
+            document: damaged(&|document| {
+                document[directory_entry_offset(layout, 2) + DIRECTORY_NAME_LENGTH_FIELD] = 7;
+            }),
+            scanned: vec![0, 1, 2, 3, 4, 5],
+            names_damage: false,
+        },
+        DamagedDirectory {
+            name: "an entry linked to twice",
+            document: damaged(&|document| {
+                set_entry_field(document, layout, 2, DIRECTORY_RIGHT_FIELD, 1);
+            }),
+            scanned: vec![0, 1, 2, 3, 4, 5],
+            names_damage: true,
+        },
+        DamagedDirectory {
+            name: "a link past the directory",
+            document: damaged(&|document| {
+                set_entry_field(document, layout, 2, DIRECTORY_RIGHT_FIELD, 900);
+            }),
+            scanned: vec![0, 1, 2, 3, 4, 5],
+            names_damage: true,
+        },
+        DamagedDirectory {
+            name: "a chain that ends early",
+            document: damaged(&|document| {
+                let start = entry_field(document, layout, 6, DIRECTORY_START_FIELD);
+                set_fat_entry(document, start + 3, u32::MAX);
+            }),
+            scanned: vec![0, 1, 2, 3, 4],
+            names_damage: true,
+        },
+    ]
+}
+
+#[test]
+fn a_stream_or_directory_entry_that_cannot_be_followed_takes_no_other_stream_with_it_and_is_named()
+{
+    const REQUIREMENT: &str = "A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named";
+    let mut streams = numbered_streams(5, 700);
+    streams.extend(numbered_streams(6, 9000).pop());
+    let (directory, compiled) = hash_databases("ole2-damaged-directory", &streams);
+
+    for damaged in damaged_directories(&streams) {
+        let (names, findings) = detected_natively(&directory, &compiled.image, &damaged.document);
+        let case = damaged.name;
+        assert_eq!(
+            names,
+            names_of_the_streams(damaged.scanned),
+            "{REQUIREMENT}: {case}"
+        );
+        let damage_is_named = findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["limit"] == "damaged-structure");
+        assert_eq!(
+            damage_is_named, damaged.names_damage,
+            "{REQUIREMENT}: {case}: {findings}"
+        );
+    }
+
+    assert_streams_sharing_sectors_are_each_read_whole(REQUIREMENT);
+    assert_what_sharing_leaves_out_is_named(REQUIREMENT);
+    assert_what_the_documents_end_cuts_is_named(REQUIREMENT);
+
+    let (cut, layout) = ole2_document_with_layout(&nodes(&streams));
+    let mut cut = cut;
+    let start = entry_field(&cut, layout, 6, DIRECTORY_START_FIELD);
+    set_fat_entry(&mut cut, start + 3, u32::MAX);
+    let reported = objects(&directory, &compiled.image, &cut, &[]);
+    assert_eq!(
+        reported[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}: a comparison report names what the reference names"
+    );
+}
+
+fn assert_streams_sharing_sectors_are_each_read_whole(requirement: &str) {
+    let streams = numbered_streams(3, 9000);
+    let sectors_in = 9;
+    let from_within = streams[1][sectors_in * SMALL_SECTOR_BYTES..].to_vec();
+    let hashes = md5_line(&streams[1], "Test.Whole") + &md5_line(&from_within, "Test.Within");
+    let (directory, compiled) =
+        databases_with("ole2-shared-sectors", &[("local.hdb", hashes.as_str())]);
+    for pointing_within in [2, 4] {
+        for first in ["Workbook", "WordDocument"] {
+            let mut held = vec![
+                Node::stream(first, &workbook_with_pictures(&png_record())),
+                Node::stream("Other", &streams[0]),
+                Node::stream("Payload", &streams[1]),
+                Node::stream("Another", &streams[2]),
+            ];
+            if first == "WordDocument" {
+                held[0] = Node::stream(first, &[0x20; 5000]);
+            }
+            let (mut document, layout) = ole2_document_with_layout(&held);
+            let start = entry_field(&document, layout, 3, DIRECTORY_START_FIELD);
+            let within = start + u32::try_from(sectors_in).unwrap();
+            let length = u32::try_from(from_within.len()).unwrap();
+            set_entry_field(
+                &mut document,
+                layout,
+                pointing_within,
+                DIRECTORY_START_FIELD,
+                within,
+            );
+            set_entry_field(
+                &mut document,
+                layout,
+                pointing_within,
+                DIRECTORY_SIZE_FIELD,
+                length,
+            );
+            let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+            assert_eq!(
+                names,
+                ["Test.Whole.UNOFFICIAL", "Test.Within.UNOFFICIAL"],
+                "{requirement}: entry {pointing_within} points into another's chain beside {first}"
+            );
+            assert!(
+                first == "WordDocument" || limits_named(&findings) == ["damaged-structure"],
+                "{requirement}: {first}: {findings}"
+            );
+        }
+    }
+}
+
+fn assert_what_sharing_leaves_out_is_named(requirement: &str) {
+    const STREAMS: usize = 40;
+    const LENGTH: usize = 20_000;
+    let small = "--memory.extra-content=256KiB";
+    let (directory, compiled) = databases("ole2-streams-sharing-everything");
+    let shared = text_holding(b"nothing", "a stream many entries name", LENGTH);
+    let sharing = |further: u32| {
+        let mut streams = vec![Node::stream("First", &shared)];
+        streams.extend((1..STREAMS).map(|number| Node::stream(&format!("S{number}"), &[])));
+        let (mut document, layout) = ole2_document_with_layout(&beside_pictures(streams));
+        let start = entry_field(&document, layout, 2, DIRECTORY_START_FIELD);
+        for (index, place) in (3..STREAMS + 2).zip(1u32..) {
+            let start = start + place * further;
+            let left = LENGTH - usize::try_from(place * further).unwrap() * SMALL_SECTOR_BYTES;
+            let left = u32::try_from(left).unwrap();
+            set_entry_field(&mut document, layout, index, DIRECTORY_START_FIELD, start);
+            set_entry_field(&mut document, layout, index, DIRECTORY_SIZE_FIELD, left);
+        }
+        document
+    };
+
+    let naming_one_chain = sharing(0);
+    let findings = limits_named_under(&directory, &compiled.image, &naming_one_chain, small);
+    assert_eq!(findings, serde_json::json!([]), "{requirement}: one chain");
+    assert_eq!(
+        times_scanned(&directory, &compiled.image, &naming_one_chain, &shared),
+        1,
+        "{requirement}: one chain is one object"
+    );
+
+    let mut looping = naming_one_chain;
+    let (_, layout) =
+        ole2_document_with_layout(&beside_pictures(vec![Node::stream("First", &shared)]));
+    let start = entry_field(&looping, layout, 2, DIRECTORY_START_FIELD);
+    set_fat_entry(&mut looping, start + 9, start);
+    assert_eq!(
+        times_scanned(
+            &directory,
+            &compiled.image,
+            &looping,
+            &shared[..10 * SMALL_SECTOR_BYTES]
+        ),
+        1,
+        "{requirement}: a chain that comes back to its start holds each sector once"
+    );
+
+    let findings = limits_named_under(&directory, &compiled.image, &sharing(1), small);
+    assert!(
+        limits_named(&findings).contains(&"extra-content"),
+        "{requirement}: more shared than may be read again: {findings}"
+    );
+    let nothing_held = "--memory.extra-content=64B";
+    let findings = limits_named_under(&directory, &compiled.image, &sharing(0), nothing_held);
+    assert_eq!(limits_named(&findings), ["extra-content"], "{requirement}");
+}
+
+fn assert_what_the_documents_end_cuts_is_named(requirement: &str) {
+    let (directory, compiled) = databases("ole2-cut-by-its-end");
+    let streams = beside_pictures(vec![Node::stream("Last", &[0x20; 9000])]);
+    let (whole, layout) = ole2_document_with_layout(&streams);
+    let past_the_last = u32::try_from(whole.len() / SMALL_SECTOR_BYTES - 1).unwrap();
+    let stream_starts = entry_field(&whole, layout, 2, DIRECTORY_START_FIELD);
+    let ending_in_a_part_of_a_sector = |chain_end: u32, bytes: &[u8]| {
+        let mut document = whole.clone();
+        set_fat_entry(&mut document, chain_end, past_the_last);
+        document.extend(bytes);
+        document
+    };
+    let mut stream = ending_in_a_part_of_a_sector(stream_starts + 17, &[0x20; 100]);
+    set_entry_field(&mut stream, layout, 2, DIRECTORY_SIZE_FIELD, 9700);
+    let mut entry = [0u8; 100];
+    entry[DIRECTORY_TYPE_FIELD] = 2;
+    let directory_sector = layout.first_directory_sector;
+    let mut broken = whole.clone();
+    set_fat_entry(&mut broken, directory_sector, u32::MAX);
+    for (case, document) in [
+        ("a stream", stream),
+        (
+            "a directory entry",
+            ending_in_a_part_of_a_sector(directory_sector, &entry),
+        ),
+        ("the directory's chain", broken),
+    ] {
+        let (_, findings) = detected_natively(&directory, &compiled.image, &document);
+        assert_eq!(
+            limits_named(&findings),
+            ["damaged-structure"],
+            "{requirement}: {case}: {findings}"
+        );
+    }
+}
+
+const SMALL_SECTOR_BYTES: usize = 512;
+const STORAGE_ATOM: u16 = 0x1011;
+const PLAIN_ATOM: u16 = 0x0fa0;
+const PERSIST_DIRECTORY_ATOM: u16 = 0x1772;
+const USER_EDIT_ATOM: u16 = 0x0ff5;
+const CURRENT_USER_ATOM: u16 = 0x0ff6;
+const RECORDS_CONTAINER: u16 = 0x03e8;
+const COMPRESSED_STORAGE: u16 = 1;
+const ZLIB_CHECKSUM_BYTES: usize = 4;
+const OFFSET_OF_THE_FIRST_BLOCK: usize = 14;
+const BLOCK_OF_NO_KNOWN_KIND: u8 = 0x07;
+const PLAIN_STORAGE: u16 = 0;
+
+fn compressed_storage(contents: &[u8]) -> Vec<u8> {
+    storage_numbered(COMPRESSED_STORAGE, contents)
+}
+
+fn storage_numbered(instance: u16, contents: &[u8]) -> Vec<u8> {
+    let mut body = u32::try_from(contents.len())
+        .unwrap()
+        .to_le_bytes()
+        .to_vec();
+    body.extend(zlib(contents));
+    office_art(0, instance, STORAGE_ATOM, &body)
+}
+
+fn presentation(records: &[Vec<u8>]) -> Vec<u8> {
+    ole2_document(&presentation_listing_its_storages(records))
+}
+
+fn presentation_listing_its_storages(records: &[Vec<u8>]) -> [Node; 2] {
+    let mut places = Vec::new();
+    let mut at = 0usize;
+    for record in records {
+        if record[2..4] == STORAGE_ATOM.to_le_bytes() {
+            places.push(at);
+        }
+        at += record.len();
+    }
+    presentation_listing(&records.concat(), &places)
+}
+
+fn presentation_listing(slides: &[u8], places: &[usize]) -> [Node; 2] {
+    let word = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let mut listed = word(places.len() << 20 | 1).to_vec();
+    listed.extend(places.iter().flat_map(|place| word(*place)));
+    let mut stream = slides.to_vec();
+    let listed_at = stream.len();
+    stream.extend(office_art(0, 0, PERSIST_DIRECTORY_ATOM, &listed));
+    let edit_at = stream.len();
+    let edit = [[0; 8].as_slice(), &word(0), &word(listed_at), &[0; 12]].concat();
+    stream.extend(office_art(0, 0, USER_EDIT_ATOM, &edit));
+    let user = [
+        [0x14, 0, 0, 0, 0x5f, 0xc0, 0x91, 0xe3].as_slice(),
+        &word(edit_at),
+        &[0; 8],
+    ]
+    .concat();
+    [
+        Node::stream("PowerPoint Document", &stream),
+        Node::stream("Current User", &office_art(0, 0, CURRENT_USER_ATOM, &user)),
+    ]
+}
+
+#[test]
+fn the_storages_a_powerpoint_document_holds_compressed_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str =
+        "The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own";
+    let contents = numbered_streams(3, 6000);
+    let (directory, compiled) = hash_databases("ole2-presentation", &contents);
+    let text = office_art(0, 0, PLAIN_ATOM, b"some text of a slide");
+    let mut without_its_checksum = u32::try_from(contents[0].len())
+        .unwrap()
+        .to_le_bytes()
+        .to_vec();
+    without_its_checksum.extend(zlib(&contents[0]));
+    without_its_checksum.truncate(without_its_checksum.len() - ZLIB_CHECKSUM_BYTES);
+    let whole = presentation(&[
+        text.clone(),
+        office_art(0, COMPRESSED_STORAGE, STORAGE_ATOM, &without_its_checksum),
+        compressed_storage(&contents[1]),
+        text.clone(),
+    ]);
+
+    let reported = objects(&directory, &compiled.image, &whole, &[]);
+    let hashes = sorted_hashes(&children_of(&reported, &reported[0]["id"]));
+    for storage in &contents[..2] {
+        assert!(hashes.contains(&sha256(storage)), "{REQUIREMENT}");
+    }
+    let (names, findings) = detected_natively(&directory, &compiled.image, &whole);
+    assert_eq!(names, names_of_the_streams(0..2), "{REQUIREMENT}");
+    assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}");
+
+    let with_an_empty_record = presentation(&[
+        compressed_storage(&contents[0]),
+        office_art(0, 0, PLAIN_ATOM, &[]),
+        compressed_storage(&contents[1]),
+        office_art(0, PLAIN_STORAGE, STORAGE_ATOM, &contents[2]),
+    ]);
+    let reported = objects(&directory, &compiled.image, &with_an_empty_record, &[]);
+    let hashes = sorted_hashes(&children_of(&reported, &reported[0]["id"]));
+    assert!(
+        contents
+            .iter()
+            .all(|storage| !hashes.contains(&sha256(storage))),
+        "{REQUIREMENT}: the reference reads no storage of such a document"
+    );
+    let (names, findings) = detected_natively(&directory, &compiled.image, &with_an_empty_record);
+    assert_eq!(names, names_of_the_streams(0..3), "{REQUIREMENT}");
+    assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}");
+
+    for instance in [0, 2, 3, 4095] {
+        let numbered_otherwise = presentation(&[
+            text.clone(),
+            storage_numbered(instance, &contents[0]),
+            text.clone(),
+        ]);
+        let reported = objects(&directory, &compiled.image, &numbered_otherwise, &[]);
+        assert!(
+            sorted_hashes(&children_of(&reported, &reported[0]["id"]))
+                .contains(&sha256(&contents[0])),
+            "{REQUIREMENT}: a storage whose record is numbered {instance}"
+        );
+    }
+    storages_after_one_that_does_not_inflate(REQUIREMENT, &directory, &compiled.image, &contents);
+    assert_a_storage_of_nothing_is_damage_only_without_its_compressed_data(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+    storages_after_one_larger_than_a_limit(REQUIREMENT, &directory, &compiled.image, &contents);
+    storages_the_records_do_not_lead_to(REQUIREMENT, &directory, &compiled.image, &contents);
+    storages_that_are_damaged_or_left_out_are_named(REQUIREMENT, &directory, &compiled.image);
+    storages_listed_by_an_earlier_edit(REQUIREMENT, &directory, &compiled.image, &contents);
+}
+
+fn storages_that_are_damaged_or_left_out_are_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let slides = office_art(0, 0, PLAIN_ATOM, &[]);
+    let contents = text_holding(b"nothing", "a storage", 3000);
+    let whole = compressed_storage(&contents);
+    let mut of_another_length = whole.clone();
+    of_another_length[8] ^= 1;
+    let mut of_another_checksum = whole.clone();
+    *of_another_checksum.last_mut().unwrap() ^= 1;
+    let mut past_the_end = office_art(0, PLAIN_STORAGE, STORAGE_ATOM, &[0x20; 700]);
+    past_the_end[4..8].copy_from_slice(&1_000_000u32.to_le_bytes());
+    for (case, storage) in [
+        ("held uncompressed and cut short", past_the_end),
+        ("another length than it declares", of_another_length),
+        ("another checksum", of_another_checksum),
+    ] {
+        let document = presentation(&[slides.clone(), storage]);
+        let (_, findings) = detected_natively(directory, image, &document);
+        assert_eq!(
+            limits_named(&findings),
+            ["damaged-structure"],
+            "{requirement}: {case}: {findings}"
+        );
+    }
+    let whole = presentation(&[slides.clone(), whole]);
+    let left_out = limits_named_under(directory, image, &whole, "--limits.extra-content-objects=0");
+    assert_eq!(
+        limits_named(&left_out),
+        ["extra-content-objects"],
+        "{requirement}"
+    );
+    let whole = presentation(&[compressed_storage(&contents)]);
+    assert_eq!(
+        times_scanned(directory, image, &whole, &contents),
+        1,
+        "{requirement}: a storage the reference reads is scanned once"
+    );
+
+    let slides = office_art(0, 0, PLAIN_ATOM, &[0x20; 700]);
+    let past_the_end = ole2_document(&presentation_listing(&slides, &[1 << 20]));
+    let (_, findings) = detected_natively(directory, image, &past_the_end);
+    assert_eq!(
+        limits_named(&findings),
+        ["damaged-structure"],
+        "{requirement}: a listed place past the stream's end"
+    );
+
+    let before_1997 = [&[3, 0, 0, 0, 0xff, 0xff, 0, 0][..], &[0x20; 6000]].concat();
+    let before_1997 = ole2_document(&[Node::stream("PowerPoint Document", &before_1997)]);
+    let (_, findings) = detected_natively(directory, image, &before_1997);
+    assert_eq!(findings, serde_json::json!([]), "{requirement}");
+
+    let mut each_reaching_the_end = slides;
+    let mut places = Vec::new();
+    for left in (0..60usize).rev() {
+        places.push(each_reaching_the_end.len());
+        let mut record = office_art(0, PLAIN_STORAGE, STORAGE_ATOM, &[0x20; 92]);
+        let reaching = u32::try_from(92 + left * 100).unwrap();
+        record[4..8].copy_from_slice(&reaching.to_le_bytes());
+        each_reaching_the_end.extend(record);
+    }
+    let document = ole2_document(&presentation_listing(&each_reaching_the_end, &places));
+    let (_, findings) = detected_natively(directory, image, &document);
+    assert!(
+        limits_named(&findings).contains(&"extra-content"),
+        "{requirement}: storages each holding the next: {findings}"
+    );
+}
+
+fn contents_of(node: Node) -> Vec<u8> {
+    match node {
+        Node::Stream { contents, .. } => contents,
+        Node::Storage { .. } => Vec::new(),
+    }
+}
+
+fn storages_listed_by_an_earlier_edit(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    contents: &[Vec<u8>],
+) {
+    const EARLIER_EDIT_FIELD: usize = 16;
+    const LAST_EDIT_BYTES: usize = 8 + 28;
+    const FIRST_EDIT_BYTES: usize = LAST_EDIT_BYTES;
+    let container = office_art(0xf, 0, RECORDS_CONTAINER, &compressed_storage(&contents[0]));
+    let [first, _] = presentation_listing(&container, &[8]);
+    let first = contents_of(first);
+    let [both, user] = presentation_listing(&first, &[]);
+    let mut both = contents_of(both);
+    let earlier_at = both.len() - LAST_EDIT_BYTES + EARLIER_EDIT_FIELD;
+    let first_edit_at = u32::try_from(first.len() - FIRST_EDIT_BYTES).unwrap();
+    both[earlier_at..earlier_at + 4].copy_from_slice(&first_edit_at.to_le_bytes());
+    let mut astray = both.clone();
+    let document =
+        |slides: &[u8]| ole2_document(&[Node::stream("PowerPoint Document", slides), user.clone()]);
+    let (names, findings) = detected_natively(directory, image, &document(&both));
+    assert_eq!(
+        names,
+        names_of_the_streams(0..1),
+        "{requirement}: an earlier edit"
+    );
+    assert_eq!(findings, serde_json::json!([]), "{requirement}");
+
+    astray[earlier_at] ^= 1;
+    let (_, findings) = detected_natively(directory, image, &document(&astray));
+    assert_eq!(
+        limits_named(&findings),
+        ["damaged-structure"],
+        "{requirement}: an earlier edit that is not where it should be"
+    );
+}
+
+fn storages_the_records_do_not_lead_to(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    contents: &[Vec<u8>],
+) {
+    const RECORD_HEADER_BYTES: usize = 8;
+    let slides = office_art(0, 0, PLAIN_ATOM, &[0x20; 5000]);
+    let storage = compressed_storage(&contents[0]);
+    let mut longer_than_the_stream = office_art(0, 0, PLAIN_ATOM, b"zz");
+    longer_than_the_stream[4..8].copy_from_slice(&10_000_000u32.to_le_bytes());
+    let container = office_art(0xf, 0, RECORDS_CONTAINER, &storage);
+    for (case, before, holding, at) in [
+        (
+            "a record longer than the stream",
+            longer_than_the_stream,
+            storage.clone(),
+            0,
+        ),
+        ("bytes that are no record", vec![1, 2, 3], storage, 0),
+        (
+            "a record holding the storage",
+            Vec::new(),
+            container,
+            RECORD_HEADER_BYTES,
+        ),
+    ] {
+        let place = slides.len() + before.len() + at;
+        let stream = [slides.clone(), before, holding].concat();
+        let document = ole2_document(&presentation_listing(&stream, &[place]));
+        let (names, findings) = detected_natively(directory, image, &document);
+        assert_eq!(names, names_of_the_streams(0..1), "{requirement}: {case}");
+        assert_eq!(findings, serde_json::json!([]), "{requirement}: {case}");
+        let reported = objects(directory, image, &document, &[]);
+        assert!(
+            !sorted_hashes(&children_of(&reported, &reported[0]["id"]))
+                .contains(&sha256(&contents[0])),
+            "{requirement}: {case}: a comparison report leaves it out"
+        );
+
+        let unlisted = ole2_document(&[Node::stream("PowerPoint Document", &stream)]);
+        let (_, findings) = detected_natively(directory, image, &unlisted);
+        assert_eq!(
+            findings,
+            serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
+            "{requirement}: {case}, and no list of the storages"
+        );
+    }
+}
+
+fn assert_a_storage_of_nothing_is_damage_only_without_its_compressed_data(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let without_data = office_art(0, COMPRESSED_STORAGE, STORAGE_ATOM, &[0; 4]);
+    for (storage, named) in [(without_data, true), (compressed_storage(&[]), false)] {
+        let document = presentation(&[storage, office_art(0, 0, PLAIN_ATOM, &[0x20; 700])]);
+        let (_, findings) = detected_natively(directory, image, &document);
+        let damage_is_named = findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["limit"] == "damaged-structure");
+        assert_eq!(damage_is_named, named, "{requirement}: {findings}");
+    }
+}
+
+fn storages_after_one_larger_than_a_limit(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    contents: &[Vec<u8>],
+) {
+    const LIMIT: usize = 1 << 20;
+    let mut larger_than_the_limit = vec![0u8; 2 * LIMIT];
+    larger_than_the_limit.extend((0..3_000u32).flat_map(|at| Sha256::digest(at.to_le_bytes())));
+    let document = presentation(&[
+        compressed_storage(&larger_than_the_limit),
+        compressed_storage(&contents[1]),
+    ]);
+    assert!(document.len() < LIMIT);
+    let limit = LIMIT.to_string();
+    let reported = objects(
+        directory,
+        image,
+        &document,
+        &["--max-file-size", &limit, "--max-scan-size", "0"],
+    );
+    assert_eq!(
+        reported[0]["limits"],
+        serde_json::json!(["file-size"]),
+        "{requirement}"
+    );
+    let hashes = sorted_hashes(&children_of(&reported, &reported[0]["id"]));
+    assert!(
+        !hashes.contains(&sha256(&larger_than_the_limit)),
+        "{requirement}"
+    );
+    assert!(
+        hashes.contains(&sha256(&contents[1])),
+        "{requirement}: {reported:?}"
+    );
+}
+
+fn storages_after_one_that_does_not_inflate(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    contents: &[Vec<u8>],
+) {
+    let noise: Vec<u8> = (0..1_000u32)
+        .flat_map(|at| Sha256::digest(at.to_le_bytes()))
+        .collect();
+    let mut damaged = compressed_storage(&noise);
+    damaged[OFFSET_OF_THE_FIRST_BLOCK] = BLOCK_OF_NO_KNOWN_KIND;
+    let document = presentation(&[
+        compressed_storage(&contents[0]),
+        damaged,
+        compressed_storage(&contents[1]),
+    ]);
+    let (names, findings) = detected_natively(directory, image, &document);
+    assert_eq!(names, names_of_the_streams(0..2), "{requirement}");
+    assert!(
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["limit"] == "damaged-structure"),
+        "{requirement}: {findings}"
+    );
+    let reported = objects(directory, image, &document, &[]);
+    let hashes = sorted_hashes(&children_of(&reported, &reported[0]["id"]));
+    assert!(hashes.contains(&sha256(&contents[0])), "{requirement}");
+    assert!(
+        !hashes.contains(&sha256(&contents[1])),
+        "{requirement}: the reference loses its place after a storage that does not inflate"
+    );
+}
+
+const LINKS_AND_STREAMS_OF_NO_ROOT: u32 = u32::MAX;
+
+fn work_on(directory: &Path, image: &Path, document: &[u8]) -> f64 {
+    let input = directory.join("hostile");
+    write_file(&input, document).unwrap();
+    let output = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(&input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&output).unwrap();
+    measured["work_units"].as_f64().unwrap()
+}
+
+type Hostile = (&'static str, fn(&mut Vec<u8>, Layout, usize));
+
+fn directories_that_multiply_work() -> [Hostile; 5] {
+    [
+        (
+            "every entry names one chain",
+            |document, layout, entries| {
+                let start = entry_field(document, layout, 1, DIRECTORY_START_FIELD);
+                for index in 1..entries {
+                    set_entry_field(document, layout, index, DIRECTORY_START_FIELD, start);
+                }
+            },
+        ),
+        (
+            "every entry starts one sector further along one chain",
+            |document, layout, entries| {
+                let start = entry_field(document, layout, 1, DIRECTORY_START_FIELD);
+                for index in 1..entries {
+                    let further = start + u32::try_from(index).unwrap() - 1;
+                    set_entry_field(document, layout, index, DIRECTORY_START_FIELD, further);
+                }
+            },
+        ),
+        ("a chain that never ends", |document, layout, entries| {
+            let start = entry_field(document, layout, 1, DIRECTORY_START_FIELD);
+            set_fat_entry(document, start + 7, start);
+            for index in 1..entries {
+                set_entry_field(document, layout, index, DIRECTORY_START_FIELD, start);
+                set_entry_field(document, layout, index, DIRECTORY_SIZE_FIELD, u32::MAX);
+            }
+        }),
+        ("a directory that never ends", |document, layout, _| {
+            let first = layout.first_directory_sector;
+            set_fat_entry(document, first + 1, first);
+        }),
+        ("links to links", |document, layout, entries| {
+            for index in 1..entries {
+                let next = u32::try_from((index * 7) % entries).unwrap();
+                set_entry_field(document, layout, index, DIRECTORY_RIGHT_FIELD, next);
+            }
+        }),
+    ]
+}
+
+type DocumentOf = fn(usize) -> Vec<u8>;
+
+fn directory_streams_and_modules(directories: &[Vec<u8>], modules: usize) -> Vec<u8> {
+    let module = |number: usize| {
+        let source = format!("Attribute VB_Name = \"Module1\"\r\nx = {number}\r\n");
+        Node::stream("Module1", &compressed(source.as_bytes()))
+    };
+    let held = directories
+        .iter()
+        .map(|directory| Node::stream("dir", &compressed(directory)))
+        .chain((0..modules).map(module))
+        .collect();
+    ole2_document(&[Node::storage("VBA", held)])
+}
+
+fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 7] {
+    [
+        ("modules beside as many streams of their name", |streams| {
+            let directory = dir_stream_naming_one_stream_at("Module1", &vec![0; streams]);
+            directory_streams_and_modules(&[directory], streams)
+        }),
+        (
+            "modules at as many offsets as there are streams",
+            |streams| {
+                let offsets: Vec<u32> = (0..u32::try_from(streams).unwrap()).collect();
+                let directory = dir_stream_naming_one_stream_at("Module1", &offsets);
+                directory_streams_and_modules(&[directory], streams)
+            },
+        ),
+        ("projects beside as many streams of one name", |streams| {
+            let directory = dir_stream_naming_one_stream_at("Module1", &[0]);
+            directory_streams_and_modules(&vec![directory; streams], streams)
+        }),
+        ("compressed streams beside pictures", |streams| {
+            let compressed = |number: usize| {
+                let contents = Sha256::digest(number.to_le_bytes());
+                Node::stream(
+                    &format!("S{number}"),
+                    &[&32u32.to_le_bytes()[..], &zlib(&contents), &[0; 1000]].concat(),
+                )
+            };
+            let mut nodes = vec![Node::stream(
+                "Workbook",
+                &workbook_with_pictures(&png_record()),
+            )];
+            nodes.extend((0..streams).map(compressed));
+            ole2_document(&nodes)
+        }),
+        ("compressed streams that fill what may be held", |streams| {
+            let compressed = |number: usize| {
+                let noise: Vec<u8> = (0..115usize)
+                    .flat_map(|part| Sha256::digest((number * 1000 + part).to_le_bytes()))
+                    .collect();
+                let length = u32::try_from(noise.len()).unwrap().to_le_bytes();
+                Node::stream(
+                    &format!("S{number}"),
+                    &[&length[..], &zlib(&noise)].concat(),
+                )
+            };
+            ole2_document(&beside_pictures((0..streams).map(compressed).collect()))
+        }),
+        ("projects whose modules have one name", |streams| {
+            let project = |number: usize| {
+                let held = vec![project_the_reference_reads_nothing_of(MODULE_SOURCE)];
+                Node::storage(&format!("S{number}"), held)
+            };
+            ole2_document(&(0..streams).map(project).collect::<Vec<Node>>())
+        }),
+        ("presentations sharing one stream", |streams| {
+            let records: Vec<Vec<u8>> = (0..streams)
+                .map(|number| compressed_storage(&Sha256::digest(number.to_le_bytes())))
+                .collect();
+            let [slides, user] = presentation_listing_its_storages(&records);
+            let empty = Node::stream("PowerPoint Document", &[]);
+            let mut nodes = vec![slides, user];
+            nodes.extend(std::iter::repeat_n(empty, streams));
+            let (mut document, layout) = ole2_document_with_layout(&nodes);
+            for field in [DIRECTORY_START_FIELD, DIRECTORY_SIZE_FIELD] {
+                let shared = entry_field(&document, layout, 1, field);
+                for index in 3..streams + 3 {
+                    set_entry_field(&mut document, layout, index, field, shared);
+                }
+            }
+            document
+        }),
+    ]
+}
+
+#[test]
+fn work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says() {
+    const REQUIREMENT: &str =
+        "Work On An OLE2 Directory Grows With The File, Whatever The Directory Says";
+    const FEWER: usize = 400;
+    const MOST_GROWTH_WHEN_DOUBLED: f64 = 2.5;
+    let (directory, compiled) = databases("ole2-hostile-directory");
+    for (case, document) in documents_whose_streams_multiply_work() {
+        let work = |streams| work_on(&directory, &compiled.image, &document(streams));
+        let growth = work(4 * FEWER) / work(2 * FEWER);
+        assert!(
+            growth <= MOST_GROWTH_WHEN_DOUBLED,
+            "{REQUIREMENT}: {case}: twice the file took {growth} times the work"
+        );
+    }
+    for (case, damage) in directories_that_multiply_work() {
+        let work = |streams: usize| {
+            let mut contents = numbered_streams(streams, 40);
+            contents[0] = vec![0x5a; streams * 512];
+            let (mut document, layout) = ole2_document_with_layout(&nodes(&contents));
+            damage(&mut document, layout, streams + 1);
+            set_entry_field(
+                &mut document,
+                layout,
+                0,
+                DIRECTORY_CHILD_FIELD,
+                LINKS_AND_STREAMS_OF_NO_ROOT,
+            );
+            for index in 1..=streams {
+                set_entry_field(&mut document, layout, index, DIRECTORY_SIZE_FIELD, 1 << 20);
+            }
+            work_on(&directory, &compiled.image, &document)
+        };
+        let growth = work(4 * FEWER) / work(2 * FEWER);
+        assert!(
+            growth <= MOST_GROWTH_WHEN_DOUBLED,
+            "{REQUIREMENT}: {case}: twice the file took {growth} times the work"
+        );
+    }
+}
+
+#[test]
+fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
+    const REQUIREMENT: &str = "No Compressed OLE2 Stream Goes Unscanned In Native Mode";
+    let plain = text_holding(b"nothing", "a plain stream", 700);
+    let inflated = text_holding(MEMBER_BODY, "a compressed stream", 3000);
+    let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
+    let broken = [&[0u8, 0, 0, 0, 0x78, 0x9c, 0xff, 0xff][..], MEMBER_BODY].concat();
+    let before_other_bytes = [
+        &120u32.to_le_bytes()[..],
+        &zlib(&text_holding(b"nothing", "a compressed text", 120)),
+        &text_holding(MEMBER_BODY, "after the compressed text", 3000),
+    ]
+    .concat();
+    let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
+    let (directory, compiled) = databases("ole2-every-compressed-stream");
+    let nested = |stream: &[u8]| {
+        Node::storage(
+            "Outer",
+            vec![Node::storage("Inner", vec![Node::stream("Held", stream)])],
+        )
+    };
+
+    for (holding, contents, held, beyond_the_reference) in [
+        ("WordDocument", &plain, &compressed, &inflated),
+        ("Workbook", &macro_sheet, &compressed, &inflated),
+        ("Another", &plain, &broken, &broken),
+        ("Another", &plain, &before_other_bytes, &before_other_bytes),
+    ] {
+        let document = ole2_document(&[Node::stream(holding, contents), nested(held)]);
+        let input = directory.join(holding);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &[]);
+        assert_eq!(
+            sorted_native_detections(&result),
+            ["Test.Member.UNOFFICIAL"],
+            "{REQUIREMENT}: {holding}: {result}"
+        );
+        let left_out = native_scan(
+            &compiled.image,
+            &input,
+            &["--limits.extra-content-objects=0"],
+        );
+        assert!(
+            limits_leaving_content_out(&left_out).contains(&(
+                "extra-not-scanned".to_owned(),
+                "extra-content-objects".to_owned()
+            )),
+            "{REQUIREMENT}: {holding}: {left_out}"
+        );
+
+        let times_scanned = |options: &[&str]| {
+            let found = objects(&directory, &compiled.image, &document, options);
+            found
+                .iter()
+                .filter(|object| object["sha256"] == sha256(beyond_the_reference))
+                .count()
+        };
+        assert_eq!(times_scanned(&[]), 0, "{REQUIREMENT}: {holding}");
+        assert_eq!(
+            times_scanned(&["--unproved-extra-content"]),
+            1,
+            "{REQUIREMENT}: {holding}"
+        );
+    }
+}
+
+const NATIVE_STREAM: &str = "\u{1}Ole10Native";
+
+fn native_stream(native: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(native.len()).unwrap();
+    [&length.to_le_bytes()[..], native].concat()
+}
+
+#[test]
+fn a_file_packaged_in_an_ole2_document_is_scanned_as_an_object_of_its_own() {
+    const REQUIREMENT: &str =
+        "A File Packaged In An OLE2 Document Is Scanned As An Object Of Its Own";
+    const BLOCK: usize = 8192;
+    let (directory, compiled) = databases_with("ole2-packaged-files", &[("zip.ftm", ZIP_TYPE)]);
+    let slide = text_holding(b"nothing", "a slide", 700);
+    let holding = |stream: &[u8]| {
+        ole2_document(&[
+            Node::stream("PowerPoint Document", &slide),
+            Node::storage(
+                "ObjectPool",
+                vec![Node::storage(
+                    "Object",
+                    vec![Node::stream(NATIVE_STREAM, stream)],
+                )],
+            ),
+        ])
+    };
+    let scanned = |stream: &[u8]| {
+        let found = objects(&directory, &compiled.image, &holding(stream), &[]);
+        let children: Vec<Value> = children_of(&found, &found[0]["id"])
+            .into_iter()
+            .filter(|child| child["sha256"] != sha256(stream) && child["sha256"] != sha256(&slide))
+            .cloned()
+            .collect();
+        let as_stored = found
+            .iter()
+            .filter(|object| object["sha256"] == sha256(stream))
+            .count();
+        assert_eq!(as_stored, 3, "{REQUIREMENT}: once for each storage");
+        (children, found[0]["limits"].clone(), found)
+    };
+
+    let member = text_holding(MEMBER_BODY, "attached", 3000);
+    let attached = zip_of_one_member(&member);
+    let (children, limits, found) = scanned(&native_stream(&package("a.zip", &attached)));
+    assert_eq!(
+        sorted_hashes(&children.iter().collect::<Vec<_>>()),
+        sorted(&[&attached]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(children[0]["depth"], 1, "{REQUIREMENT}");
+    assert_eq!(children[0]["type"], "CL_TYPE_ZIP", "{REQUIREMENT}");
+    assert_eq!(
+        sorted_hashes(&children_of(&found, &children[0]["id"])),
+        sorted(&[&member]),
+        "{REQUIREMENT}: what the file holds is scanned too"
+    );
+    assert_eq!(limits, serde_json::json!([]), "{REQUIREMENT}");
+
+    let long = text_holding(b"nothing", "cut short", 2 * BLOCK + 100);
+    let declaring_more =
+        package_declaring("long.txt", &long, u32::try_from(long.len() + 1).unwrap());
+    let (children, limits, _) = scanned(&native_stream(&declaring_more));
+    assert_eq!(
+        sorted_hashes(&children.iter().collect::<Vec<_>>()),
+        sorted(&[&long[..2 * BLOCK]]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        limits,
+        serde_json::json!(["damaged-structure"]),
+        "{REQUIREMENT}"
+    );
+
+    let whole = package("a.zip", &attached);
+    let without_an_end = whole[..whole.len() - attached.len() - 2].to_vec();
+    let equation = [&[0x1c_u8, 0][..], &[b'e'; 600]].concat();
+    let equation_of_another_version =
+        [&[2u8, 0, 1, 1, 0, 0x0a, 1, 0, 0x12][..], &[0x83; 600]].concat();
+    for (native, named) in [
+        (without_an_end, serde_json::json!(["damaged-structure"])),
+        (equation, serde_json::json!([])),
+        (equation_of_another_version, serde_json::json!([])),
+    ] {
+        let (children, limits, _) = scanned(&native_stream(&native));
+        assert!(children.is_empty(), "{REQUIREMENT}");
+        assert_eq!(limits, named, "{REQUIREMENT}");
+    }
+
+    for package_type in [0u16, 1, 2, 3] {
+        let mut native = whole.clone();
+        native[..2].copy_from_slice(&package_type.to_le_bytes());
+        let mut stream = native_stream(&native);
+        let more_than_it_holds = u32::try_from(native.len() + 3000).unwrap();
+        stream[..4].copy_from_slice(&more_than_it_holds.to_le_bytes());
+        let (_, limits, _) = scanned(&stream);
+        assert_eq!(
+            limits,
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT}: a package of type {package_type} that says it is larger than its stream"
+        );
+    }
+
+    assert_a_package_only_native_mode_reaches_is_unpacked(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &attached,
+    );
+}
+
+fn assert_a_package_only_native_mode_reaches_is_unpacked(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    attached: &[u8],
+) {
+    let noise: Vec<u8> = (0..1_000u32)
+        .flat_map(|at| Sha256::digest(at.to_le_bytes()))
+        .collect();
+    let (installer, _) = ole2_document_in_sectors_of(
+        LARGE_SECTOR_BYTES,
+        &[
+            Node::stream("Noise", &noise),
+            Node::stream(NATIVE_STREAM, &native_stream(&package("a.zip", attached))),
+        ],
+    );
+    let input = directory.join("installer");
+    write_file(&input, &installer).unwrap();
+    let result = native_scan(image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.Member.UNOFFICIAL"],
+        "{requirement}: a stream only native mode reaches: {result}"
+    );
+}
+
+struct ReachedByNativeModeAlone {
+    name: &'static str,
+    held: Node,
+    decoded_to: Vec<u8>,
+}
+
+fn held_by_streams_native_mode_alone_reaches() -> Vec<ReachedByNativeModeAlone> {
+    let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
+    let storage = text_holding(b"nothing", "a storage of a presentation", 3000);
+    let slides = office_art(0, 0, PLAIN_ATOM, &[0x20; 5000]);
+    let slides = [slides, compressed_storage(&storage)].concat();
+    let inflated = text_holding(b"nothing", "a compressed stream", 3000);
+    let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
+    let packaged = text_holding(b"nothing", "a packaged file", 3000);
+    vec![
+        ReachedByNativeModeAlone {
+            name: "a VBA project",
+            held: project_storage(MODULE_SOURCE),
+            decoded_to: PROJECT_TEXT.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a macro sheet",
+            held: Node::stream("Workbook", &macro_sheet),
+            decoded_to: LISTING_HEADER.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a drawing group",
+            held: Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+            decoded_to: PNG_PICTURE.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a presentation",
+            held: Node::stream("PowerPoint Document", &slides),
+            decoded_to: storage,
+        },
+        ReachedByNativeModeAlone {
+            name: "a packaged file",
+            held: Node::stream(NATIVE_STREAM, &native_stream(&package("a.txt", &packaged))),
+            decoded_to: packaged,
+        },
+        ReachedByNativeModeAlone {
+            name: "a compressed stream",
+            held: Node::stream("Compressed", &compressed),
+            decoded_to: inflated,
+        },
+    ]
+}
+
+#[test]
+fn what_native_mode_alone_reaches_in_an_ole2_document_is_decoded_as_what_the_reference_scanner_reaches()
+ {
+    const REQUIREMENT: &str = "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches";
+    const ENTRY_HIDING_THE_NEXT: usize = 2;
+    let cases = held_by_streams_native_mode_alone_reaches();
+    let hashes: String = cases
+        .iter()
+        .map(|case| {
+            md5_line(
+                &case.decoded_to,
+                &format!("Test.{}", case.name.replace(' ', "-")),
+            )
+        })
+        .collect();
+    let (directory, compiled) =
+        databases_with("ole2-decoded-alike", &[("decoded.hdb", hashes.as_str())]);
+    let before = numbered_streams(40, 700);
+
+    for case in &cases {
+        let expected = format!("Test.{}.UNOFFICIAL", case.name.replace(' ', "-"));
+        let after_many: Vec<Node> = nodes(&before)
+            .into_iter()
+            .chain([case.held.clone()])
+            .collect();
+        let (large_sectors, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &after_many);
+        let (mut hidden, layout) = ole2_document_with_layout(&[
+            Node::stream("Before", &before[0]),
+            Node::stream("Damaged", &before[1]),
+            case.held.clone(),
+        ]);
+        hidden[directory_entry_offset(layout, ENTRY_HIDING_THE_NEXT) + DIRECTORY_TYPE_FIELD] = 3;
+        for (reached, document) in [
+            ("late in a directory of 4,096-byte sectors", large_sectors),
+            ("behind an entry of an unknown kind", hidden),
+        ] {
+            let input = directory.join("document");
+            write_file(&input, &document).unwrap();
+            let result = native_scan(&compiled.image, &input, &["--matching.every-match=true"]);
+            assert!(
+                sorted_native_detections(&result).contains(&expected),
+                "{REQUIREMENT}: {} {reached}: {result}",
+                case.name
+            );
+            let reported = objects(&directory, &compiled.image, &document, &[]);
+            assert!(
+                reported.iter().all(|object| detections(object).is_empty()),
+                "{REQUIREMENT}: {} {reached}: a comparison report holds none of it",
+                case.name
+            );
+        }
+    }
+    assert_a_late_mark_of_encryption_is_named(REQUIREMENT, &before);
+    assert_a_project_is_read_whatever_lies_beside_it(REQUIREMENT);
+    assert_a_project_is_read_whatever_else_links_to_its_streams(REQUIREMENT);
+    assert_a_stream_a_limit_leaves_undecoded_names_it(REQUIREMENT);
+    assert_each_project_is_read_with_its_own_modules_and_every_one_of_a_name(REQUIREMENT);
+}
+
+fn project_and_a_storage_before_it() -> (Vec<u8>, Layout) {
+    ole2_document_with_layout(&[
+        Node::storage("Aside", vec![Node::stream("Note", &[0x20; 700])]),
+        project_storage(MODULE_SOURCE),
+        Node::stream("WordDocument", &[0x20; 5000]),
+    ])
+}
+
+fn index_of_the_entry(document: &[u8], layout: Layout, name: &str) -> usize {
+    let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    (0..64)
+        .find(|index| {
+            let entry = &document[directory_entry_offset(layout, *index)..];
+            entry.starts_with(&name) && entry[name.len()..name.len() + 2] == [0, 0]
+        })
+        .unwrap()
+}
+
+fn assert_a_project_is_read_whatever_else_links_to_its_streams(requirement: &str) {
+    let hash = md5_line(PROJECT_TEXT, "Test.ProjectText");
+    let (directory, compiled) =
+        databases_with("ole2-project-shared", &[("local.hdb", hash.as_str())]);
+    let input = directory.join("document");
+    let scanned = |document: &[u8]| {
+        write_file(&input, document).unwrap();
+        native_scan(&compiled.image, &input, &[])
+    };
+    let (whole, layout) = project_and_a_storage_before_it();
+    let entry = |name| index_of_the_entry(&whole, layout, name);
+    let (aside, note) = (entry("Aside"), entry("Note"));
+    for (linking, field) in [
+        (aside, DIRECTORY_CHILD_FIELD),
+        (note, DIRECTORY_RIGHT_FIELD),
+        (0, DIRECTORY_CHILD_FIELD),
+    ] {
+        for linked in ["Module1", "dir"] {
+            let mut document = whole.clone();
+            let linked_at = u32::try_from(entry(linked)).unwrap();
+            set_entry_field(&mut document, layout, linking, field, linked_at);
+            let result = scanned(&document);
+            assert_eq!(
+                sorted_native_detections(&result),
+                ["Test.ProjectText.UNOFFICIAL"],
+                "{requirement}: entry {linking} links to {linked}: {result}"
+            );
+        }
+    }
+
+    let mut linked_by_nothing = whole.clone();
+    set_entry_field(
+        &mut linked_by_nothing,
+        layout,
+        entry("dir"),
+        DIRECTORY_RIGHT_FIELD,
+        u32::MAX,
+    );
+    let result = scanned(&linked_by_nothing);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.ProjectText.UNOFFICIAL"],
+        "{requirement}: nothing links to the module: {result}"
+    );
+
+    for most_extra in [1u32, 2, 4, 6, 8, 12, 16, 24, 32, 64, 128] {
+        let setting = format!("--memory.extra-content={most_extra}KiB");
+        let document = &linked_by_nothing;
+        let findings = limits_named_under(&directory, &compiled.image, document, &setting);
+        let found = native_scan(&compiled.image, &input, &[&setting])["verdict"] == "detected";
+        assert!(
+            found || limits_named(&findings).contains(&"extra-content"),
+            "{requirement}: the project neither read nor named within {most_extra} KiB"
+        );
+    }
+
+    let mut without_its_source = whole.clone();
+    let source = compressed(MODULE_SOURCE);
+    let stored_at = without_its_source
+        .windows(source.len())
+        .position(|bytes| bytes == source)
+        .unwrap();
+    without_its_source[stored_at + FIRST_FLAG_BYTE] = 0xff;
+    let result = scanned(&without_its_source);
+    assert_eq!(result["verdict"], "incomplete", "{requirement}: {result}");
+    assert!(
+        limits_named(&result["findings"]).contains(&"damaged-structure"),
+        "{requirement}: a module that does not decompress: {result}"
+    );
+
+    let mut without_its_module = whole.clone();
+    let renamed = directory_entry_offset(layout, entry("Module1"));
+    without_its_module[renamed] = b'N';
+    let result = scanned(&without_its_module);
+    assert_eq!(result["verdict"], "incomplete", "{requirement}: {result}");
+    assert_eq!(
+        limits_leaving_content_out(&result),
+        [(
+            "extra-not-scanned".to_owned(),
+            "damaged-structure".to_owned()
+        )],
+        "{requirement}: a module's stream found nowhere"
+    );
+}
+
+fn with_another_stream(mut storage: Node, stream: Node) -> Node {
+    if let Node::Storage { children, .. } = &mut storage {
+        children.push(stream);
+    }
+    storage
+}
+
+fn assert_each_project_is_read_with_its_own_modules_and_every_one_of_a_name(requirement: &str) {
+    const OTHER_SOURCE: &[u8] =
+        b"Attribute VB_Name = \"Module1\"\r\nSub AutoClose()\r\nEnd Sub\r\n";
+    let hash = md5_line(PROJECT_TEXT, "Test.ProjectText");
+    let patterns = "Test.Opens:0:*:6175746f6f70656e\nTest.Closes:0:*:6175746f636c6f7365\n";
+    let (directory, compiled) = databases_with(
+        "ole2-modules-of-one-name",
+        &[("local.hdb", hash.as_str()), ("local.ndb", patterns)],
+    );
+    let input = directory.join("document");
+    let detected = |document: &[u8]| {
+        write_file(&input, document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--matching.every-match=true"]);
+        sorted_native_detections(&result)
+    };
+    let project = project_the_reference_reads_nothing_of;
+    let two_projects = ole2_document(&[
+        Node::storage("One", vec![project(MODULE_SOURCE)]),
+        Node::storage("Other", vec![project(OTHER_SOURCE)]),
+    ]);
+    assert!(
+        detected(&two_projects).contains(&"Test.ProjectText.UNOFFICIAL".to_owned()),
+        "{requirement}: each project gives the text of its own module"
+    );
+
+    let another = |source| Node::stream("Module1", &compressed(source));
+    let streams = with_another_stream(project(MODULE_SOURCE), another(OTHER_SOURCE));
+    let two_modules = detected(&ole2_document(&[streams]));
+    for name in ["Test.Opens.UNOFFICIAL", "Test.Closes.UNOFFICIAL"] {
+        assert!(
+            two_modules.contains(&name.to_owned()),
+            "{requirement}: two streams of one name: {two_modules:?}"
+        );
+    }
+
+    for (first, second) in [(OTHER_SOURCE, MODULE_SOURCE), (MODULE_SOURCE, OTHER_SOURCE)] {
+        let named_alike = detected(&ole2_document(&[with_another_stream(
+            project_storage(first),
+            another(second),
+        )]));
+        for name in ["Test.Opens.UNOFFICIAL", "Test.Closes.UNOFFICIAL"] {
+            assert!(
+                named_alike.contains(&name.to_owned()),
+                "{requirement}: two streams of one name beside a project the reference reads: {named_alike:?}"
+            );
+        }
+    }
+
+    let directory = |modules| {
+        Node::stream(
+            "dir",
+            &compressed(&dir_stream_naming_one_stream_at("Module1", modules)),
+        )
+    };
+    let many_modules = detected(&ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            directory(&[0; 300]),
+            directory(&[0]),
+            another(OTHER_SOURCE),
+            another(MODULE_SOURCE),
+        ],
+    )]));
+    for name in ["Test.Opens.UNOFFICIAL", "Test.Closes.UNOFFICIAL"] {
+        assert_eq!(
+            many_modules.iter().filter(|found| *found == name).count(),
+            1,
+            "{requirement}: a stream many modules and projects name gives its text once"
+        );
+    }
+
+    let holding_a_decoy =
+        with_another_stream(project_storage(OTHER_SOURCE), another(MODULE_SOURCE));
+    let (mut document, layout) = ole2_document_with_layout(&[
+        Node::storage("Aside", vec![Node::stream("Note", &[0x20; 700])]),
+        holding_a_decoy,
+        Node::stream("WordDocument", &[0x20; 5000]),
+    ]);
+    let aside = index_of_the_entry(&document, layout, "Aside");
+    let after_the_decoy = 1 + index_of_the_entry(&document, layout, "Module1");
+    let linked = u32::try_from(after_the_decoy).unwrap();
+    set_entry_field(&mut document, layout, aside, DIRECTORY_CHILD_FIELD, linked);
+    let found = detected(&document);
+    assert!(
+        found.contains(&"Test.Opens.UNOFFICIAL".to_owned()),
+        "{requirement}: a module another storage links to as well: {found:?}"
+    );
+}
+
+fn assert_a_stream_a_limit_leaves_undecoded_names_it(requirement: &str) {
+    const MOST_EXTRA_BYTES: usize = 1 << 20;
+    let (directory, compiled) = databases("ole2-undecoded-for-a-limit");
+    let inflating_past_it = vec![0x20; 2 * MOST_EXTRA_BYTES];
+    let length = u32::try_from(inflating_past_it.len()).unwrap();
+    let compressed_stream = [&length.to_le_bytes()[..], &zlib(&inflating_past_it)].concat();
+    let macro_source = [MODULE_SOURCE, b"\r\n' ", &vec![b'x'; 2 * MOST_EXTRA_BYTES]].concat();
+    let text = office_art(0, 0, PLAIN_ATOM, &[]);
+    let presentation = [text, compressed_storage(&inflating_past_it)];
+    for (case, nodes) in [
+        (
+            "a compressed stream",
+            beside_pictures(vec![Node::stream("Compressed", &compressed_stream)]),
+        ),
+        (
+            "a storage of a presentation",
+            presentation_listing_its_storages(&presentation).to_vec(),
+        ),
+        (
+            "a VBA project",
+            beside_pictures(vec![project_the_reference_reads_nothing_of(&macro_source)]),
+        ),
+    ] {
+        let input = directory.join("document");
+        write_file(&input, &ole2_document(&nodes)).unwrap();
+        let settings = format!("--memory.extra-content={MOST_EXTRA_BYTES}B");
+        let result = native_scan(&compiled.image, &input, &[&settings]);
+        assert_eq!(result["verdict"], "incomplete", "{requirement}: {case}");
+        assert_eq!(
+            limits_leaving_content_out(&result),
+            [("extra-not-scanned".to_owned(), "extra-content".to_owned())],
+            "{requirement}: {case}: {result}"
+        );
+    }
+}
+
+fn assert_a_late_mark_of_encryption_is_named(requirement: &str, before: &[Vec<u8>]) {
+    let (directory, compiled) = databases("ole2-late-encryption");
+    let after_many: Vec<Node> = nodes(before)
+        .into_iter()
+        .chain([
+            Node::stream("EncryptionInfo", &before[0]),
+            Node::stream("EncryptedPackage", &before[1]),
+        ])
+        .collect();
+    let (document, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &after_many);
+    let input = directory.join("document");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert!(
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["what"] == "encrypted-document"),
+        "{requirement}: {result}"
+    );
+}
+
+fn project_the_reference_reads_nothing_of(source: &[u8]) -> Node {
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: source.to_vec(),
+    };
+    Node::storage(
+        "VBA",
+        vec![
+            Node::stream("dir", &compressed(&dir_stream("VBAProject", &[module]))),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )
+}
+
+fn assert_a_project_is_read_whatever_lies_beside_it(requirement: &str) {
+    let hash = md5_line(PROJECT_TEXT, "Test.ProjectText");
+    let (directory, compiled) =
+        databases_with("ole2-project-alone", &[("local.hdb", hash.as_str())]);
+    let document = ole2_document(&[project_the_reference_reads_nothing_of(MODULE_SOURCE)]);
+    let input = directory.join("document");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.ProjectText.UNOFFICIAL"],
+        "{requirement}: {result}"
+    );
+}
+
+#[test]
+fn a_short_ole2_stream_is_read_from_the_mini_stream_whatever_the_header_says() {
+    const REQUIREMENT: &str =
+        "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says";
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    let mut streams = numbered_streams(3, 700);
+    streams.extend(numbered_streams(4, 9000).pop());
+    let (directory, compiled) = hash_databases("ole2-mini-stream-cutoff", &streams);
+    for cutoff in [0u32, 64, 512, 8192, u32::MAX] {
+        for word_document in [None, Some("WordDocument")] {
+            let mut nodes = nodes(&streams);
+            nodes.extend(word_document.map(|name| Node::stream(name, &[0x20; 5000])));
+            let mut document = ole2_document(&nodes);
+            document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+                .copy_from_slice(&cutoff.to_le_bytes());
+            let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+            assert_eq!(
+                names,
+                names_of_the_streams(0..4),
+                "{REQUIREMENT}: a cutoff of {cutoff} beside {word_document:?}: {findings}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stream_the_header_puts_in_the_mini_stream_is_scanned_whole_though_both_places_start_alike() {
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    const STREAM_SECTOR: u32 = 64;
+    const ROOT: usize = 0;
+    let payload = text_holding(
+        MEMBER_BODY,
+        "past the first mini sector",
+        LARGE_SECTOR_BYTES,
+    );
+    let with_filler_of = |sectors: usize| {
+        ole2_document_in_sectors_of(
+            LARGE_SECTOR_BYTES,
+            &[
+                Node::stream("WordDocument", &vec![0x20; sectors * LARGE_SECTOR_BYTES]),
+                Node::stream("Payload", &payload),
+                Node::stream("Small", &[0x20; 100]),
+            ],
+        )
+    };
+    let (document, layout) = with_filler_of(2);
+    let start = entry_field(&document, layout, 2, DIRECTORY_START_FIELD);
+    let missing = usize::try_from(STREAM_SECTOR - start).unwrap();
+    let (mut document, layout) = with_filler_of(2 + missing);
+    assert_eq!(
+        entry_field(&document, layout, 2, DIRECTORY_START_FIELD),
+        STREAM_SECTOR
+    );
+    let mini_stream = entry_field(&document, layout, ROOT, DIRECTORY_START_FIELD);
+    let next_of_the_mini_stream = LARGE_SECTOR_BYTES + 4 * usize::try_from(mini_stream).unwrap();
+    document[next_of_the_mini_stream..next_of_the_mini_stream + 4]
+        .copy_from_slice(&STREAM_SECTOR.to_le_bytes());
+    document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+        .copy_from_slice(&8192u32.to_le_bytes());
+
+    let hash = md5_line(&payload, "Test.Payload");
+    let (directory, compiled) = databases_with("ole2-two-places", &[("local.hdb", hash.as_str())]);
+    let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+    assert_eq!(
+        names,
+        ["Test.Member.UNOFFICIAL", "Test.Payload.UNOFFICIAL"],
+        "{findings}"
+    );
+}
+
+#[test]
+fn a_cut_stream_of_an_excel_workbook_with_pictures_is_named() {
+    let streams = numbered_streams(1, 9000);
+    let mut nodes = nodes(&streams);
+    nodes.insert(
+        0,
+        Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+    );
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
+    let start = entry_field(&document, layout, 2, DIRECTORY_START_FIELD);
+    set_fat_entry(&mut document, start + 3, u32::MAX);
+    let (directory, compiled) = databases("ole2-cut-stream-beside-pictures");
+    let input = directory.join("workbook");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(result["verdict"], "incomplete", "{result}");
+    assert_eq!(
+        limits_leaving_content_out(&result),
+        [(
+            "extra-not-scanned".to_owned(),
+            "damaged-structure".to_owned()
+        )]
+    );
+}
+
+struct InALanguage {
+    language: &'static str,
+    codepage: u16,
+    module: (&'static [u8], &'static str),
+    greeting: (&'static [u8], &'static str),
+}
+
+const LANGUAGES: [InALanguage; 19] = [
+    InALanguage {
+        language: "Japanese",
+        codepage: 932,
+        module: (
+            b"\x95W\x8f\x80\x83\x82\x83W\x83\x85\x81[\x83\x8b",
+            "標準モジュール",
+        ),
+        greeting: (
+            b"\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd\x90\xa2\x8aE",
+            "こんにちは世界",
+        ),
+    },
+    InALanguage {
+        language: "simplified Chinese",
+        codepage: 936,
+        module: (b"\xc4\xa3\xbf\xe9", "模块"),
+        greeting: (b"\xc4\xe3\xba\xc3\xca\xc0\xbd\xe7", "你好世界"),
+    },
+    InALanguage {
+        language: "traditional Chinese",
+        codepage: 950,
+        module: (b"\xbc\xd2\xb2\xd5", "模組"),
+        greeting: (b"\xb1z\xa6n\xa5@\xac\xc9", "您好世界"),
+    },
+    InALanguage {
+        language: "Korean",
+        codepage: 949,
+        module: (b"\xb8\xf0\xb5\xe2", "모듈"),
+        greeting: (
+            b"\xbe\xc8\xb3\xe7\xc7\xcf\xbc\xbc\xbf\xe4 \xbc\xbc\xb0\xe8",
+            "안녕하세요 세계",
+        ),
+    },
+    InALanguage {
+        language: "Korean of combined letters",
+        codepage: 1361,
+        module: (b"\xa1\xa1\x97I", "모듈"),
+        greeting: (b"\xb4e\x91w\xd0a\xadA\xb6a", "안녕하세요"),
+    },
+    InALanguage {
+        language: "Russian",
+        codepage: 1251,
+        module: (b"\xcc\xee\xe4\xf3\xeb\xfc", "Модуль"),
+        greeting: (b"\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0", "Привет мир"),
+    },
+    InALanguage {
+        language: "Greek",
+        codepage: 1253,
+        module: (
+            b"\xcb\xe5\xe9\xf4\xef\xf5\xf1\xe3\xe9\xea\xde",
+            "Λειτουργική",
+        ),
+        greeting: (
+            b"\xc3\xe5\xe9\xdc \xf3\xef\xf5 \xea\xfc\xf3\xec\xe5",
+            "Γειά σου κόσμε",
+        ),
+    },
+    InALanguage {
+        language: "Polish",
+        codepage: 1250,
+        module: (b"Modu\xb3", "Moduł"),
+        greeting: (
+            b"Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1",
+            "Zażółć gęślą jaźń",
+        ),
+    },
+    InALanguage {
+        language: "Turkish",
+        codepage: 1254,
+        module: (b"Mod\xfcl", "Modül"),
+        greeting: (b"G\xfcnayd\xfdn d\xfcnya", "Günaydın dünya"),
+    },
+    InALanguage {
+        language: "Hebrew",
+        codepage: 1255,
+        module: (b"\xee\xe5\xe3\xe5\xec", "מודול"),
+        greeting: (b"\xf9\xec\xe5\xed \xf2\xe5\xec\xed", "שלום עולם"),
+    },
+    InALanguage {
+        language: "Arabic",
+        codepage: 1256,
+        module: (b"\xe6\xcd\xcf\xc9", "وحدة"),
+        greeting: (
+            b"\xe3\xd1\xcd\xc8\xc7 \xc8\xc7\xe1\xda\xc7\xe1\xe3",
+            "مرحبا بالعالم",
+        ),
+    },
+    InALanguage {
+        language: "Lithuanian",
+        codepage: 1257,
+        module: (b"Modulis_\xeb", "Modulis_ė"),
+        greeting: (b"Labas pasauli \xe0\xe8\xe6", "Labas pasauli ąčę"),
+    },
+    InALanguage {
+        language: "Vietnamese",
+        codepage: 1258,
+        module: (b"M\xf4_\xf0un", "Mô_đun"),
+        greeting: (b"Ch\xe0o th\xea\xec gi\xf5\xeci", "Chào thế giới"),
+    },
+    InALanguage {
+        language: "Thai",
+        codepage: 874,
+        module: (b"\xe2\xc1\xb4\xd9\xc5", "โมดูล"),
+        greeting: (
+            b"\xca\xc7\xd1\xca\xb4\xd5\xaa\xd2\xc7\xe2\xc5\xa1",
+            "สวัสดีชาวโลก",
+        ),
+    },
+    InALanguage {
+        language: "Western",
+        codepage: 10000,
+        module: (b"Mod\x8fle", "Modèle"),
+        greeting: (b"O\x9d \x90tes-vous", "Où êtes-vous"),
+    },
+    InALanguage {
+        language: "Japanese by escapes",
+        codepage: 50220,
+        module: (b"\x1b$BI8=`\x1b(B1", "\u{6a19}\u{6e96}1"),
+        greeting: (
+            b"\x1b$B$3$s$K$A$O\x1b(B",
+            "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}",
+        ),
+    },
+    InALanguage {
+        language: "Japanese and Korean by escapes",
+        codepage: 50221,
+        module: (b"\x1b$(C8p5b\x1b(B", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x1b$B$3\x1b$(C>H3g\x1b(B", "\u{3053}\u{c548}\u{b155}"),
+    },
+    InALanguage {
+        language: "Japanese of two planes by escapes",
+        codepage: 50222,
+        module: (b"\x1b$(QF|K\\\x1b(B", "\u{65e5}\u{672c}"),
+        greeting: (b"\x1b$(P!!\x1b(B", "\u{20089}"),
+    },
+    InALanguage {
+        language: "Korean by shifts",
+        codepage: 50225,
+        module: (b"\x1b$)C\x0e8p5b\x0f", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x0e>H3g\x0f", "\u{c548}\u{b155}"),
+    },
+];
+const ASCII_PATH: &[u8] = b"C:\\Temp\\Report.txt";
+const PATH_FOUND: &str = "Test.Path.UNOFFICIAL";
+const NO_TEXT_FOUND: &str = "Test.Undecodable.UNOFFICIAL";
+
+fn source_greeting(greeting: &[u8]) -> Vec<u8> {
+    [
+        b"Sub AutoOpen()\r\n    MsgBox \"".as_slice(),
+        greeting,
+        b"\"\r\n    Kill \"",
+        ASCII_PATH,
+        b"\"\r\nEnd Sub\r\n",
+    ]
+    .concat()
+}
+
+fn project_with_a_module_named(
+    codepage: u16,
+    (written, unicode): (&[u8], &str),
+    source: &[u8],
+) -> Vec<u8> {
+    let name = NameInACodepage {
+        written: written.to_vec(),
+        unicode: unicode.to_owned(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_a_module_in(codepage, name)),
+            ),
+            Node::stream(unicode, &compressed(source)),
+        ],
+    )])
+}
+
+fn patterns_of_project_texts() -> String {
+    let pattern = |name: &str, text: &[u8]| format!("{name}:0:*:{}\n", lowercase_hex(text));
+    let languages = LANGUAGES.iter().enumerate().map(|(number, language)| {
+        let greeting = format!("msgbox \"{}\"", language.greeting.1);
+        pattern(&format!("Test.Greeting{number}"), greeting.as_bytes())
+    });
+    languages
+        .chain([
+            pattern("Test.Path", ASCII_PATH),
+            pattern("Test.Undecodable", b"<Error decoding module data>"),
+        ])
+        .collect()
+}
+
+#[test]
+fn a_vba_projects_text_is_converted_from_the_code_page_it_names() {
+    const REQUIREMENT: &str = "A VBA Project's Text Is Converted From The Code Page It Names";
+    let patterns = patterns_of_project_texts();
+    let (directory, compiled) =
+        databases_with("ole2-vba-code-pages", &[("text.ndb", patterns.as_str())]);
+    let found_by_the_reference = |document: &[u8]| {
+        let mut names = detections(&objects(&directory, &compiled.image, document, &[])[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let found_natively = |document: &[u8]| {
+        let (mut names, findings) = detected_natively(&directory, &compiled.image, document);
+        names.dedup();
+        (names, findings)
+    };
+    for (number, language) in LANGUAGES.iter().enumerate() {
+        let greeting = format!("Test.Greeting{number}.UNOFFICIAL");
+        let document = project_with_a_module_named(
+            language.codepage,
+            language.module,
+            &source_greeting(language.greeting.0),
+        );
+        let of_the_reference = found_by_the_reference(&document);
+        let (natively, findings) = found_natively(&document);
+        let what = language.language;
+        assert!(
+            of_the_reference.contains(&greeting),
+            "{REQUIREMENT}: {what} in a comparison report: {of_the_reference:?}"
+        );
+        assert_eq!(
+            of_the_reference.iter().any(|name| name == PATH_FOUND),
+            !matches!(language.codepage, 932 | 1361),
+            "{REQUIREMENT}: {what}: a backslash the code page gives another character"
+        );
+        assert_eq!(
+            natively,
+            [greeting, PATH_FOUND.to_owned()],
+            "{REQUIREMENT}: {what} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{REQUIREMENT}: {what} is decoded whole"
+        );
+    }
+    assert_text_a_code_page_does_not_define_is_matched_as_written(
+        REQUIREMENT,
+        &found_by_the_reference,
+        &found_natively,
+    );
+    assert_a_code_page_debar_does_not_decode_is_named(REQUIREMENT, &directory, &compiled.image);
+}
+
+type DetectedAndNamed<'s> = dyn Fn(&[u8]) -> (Vec<String>, Value) + 's;
+
+fn assert_text_a_code_page_does_not_define_is_matched_as_written(
+    requirement: &str,
+    found_by_the_reference: &dyn Fn(&[u8]) -> Vec<String>,
+    found_natively: &DetectedAndNamed<'_>,
+) {
+    for (codepage, undefined) in [
+        (932, b"\x87\x40".as_slice()),
+        (932, b"\x82"),
+        (936, b"\x81\x40"),
+        (949, b"\xff"),
+        (950, b"\xfe\xfe"),
+        (1252, b"\x81"),
+        (1253, b"\xaa"),
+        (1200, b"of an odd length"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(undefined),
+        );
+        assert_eq!(
+            found_by_the_reference(&document),
+            [NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage}"
+        );
+        let (natively, findings) = found_natively(&document);
+        assert_eq!(
+            natively,
+            [PATH_FOUND, NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{requirement}: {undefined:02x?} in {codepage} leaves nothing out"
+        );
+    }
+}
+
+fn assert_a_code_page_debar_does_not_decode_is_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let (clean_directory, clean) = databases("ole2-vba-code-pages-clean");
+    for (codepage, greeting) in [
+        (0, b"\xe9".as_slice()),
+        (999, b"Hello"),
+        (10007, b"\x8f\xf0\xe8\xe2\xe5\xf2"),
+        (u16::MAX, b"Hello"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(greeting),
+        );
+        let (names, _) = detected_natively(directory, image, &document);
+        assert!(
+            names.iter().any(|name| name == PATH_FOUND),
+            "{requirement}: the text in code page {codepage} is matched as written: {names:?}"
+        );
+        let input = clean_directory.join("document");
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&clean.image, &input, &[]);
+        assert_eq!(
+            result["verdict"], "incomplete",
+            "{requirement}: code page {codepage}: {result}"
+        );
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["what"] == "vba-project-code-page"),
+            "{requirement}: code page {codepage}: {result}"
+        );
+    }
+    let input = clean_directory.join("document");
+    write_file(
+        &input,
+        &project_with_a_module_named(0, (b"Module1", "Module1"), &source_greeting(b"Hello")),
+    )
+    .unwrap();
+    let result = native_scan(&clean.image, &input, &[]);
+    assert_eq!(
+        result["verdict"], "clean",
+        "{requirement}: a project of ASCII that names code page 0: {result}"
+    );
 }

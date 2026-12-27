@@ -62,6 +62,8 @@ pub fn fingerprint_picture(
                 kernel_evaluations: picture.kernel_evaluations,
                 profile_bytes_inflated: picture.inflated_bytes,
                 jpeg_blocks_scanned: picture.blocks_scanned,
+                jpeg_segments_read: picture.segments_read,
+                jpeg_huffman_tables_derived: picture.huffman_tables_derived,
                 tiff_reads_handed: picture.reads_handed,
                 tiff_bytes_handed: picture.bytes_handed,
                 tiff_chunks_read: picture.chunks_read,

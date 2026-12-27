@@ -1,0 +1,43 @@
+Content-Type: multipart/mixed; boundary="==seedboundary=="
+MIME-Version: 1.0
+From: alice@example.com
+To: bob@example.org
+Subject: Report attached
+Date: Tue, 01 Dec 2026 10:00:00 +0000
+Message-ID: <seed-multi@example.com>
+
+--==seedboundary==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+Q2Fmw6kgbm90ZXM6IHRoZSB0b3RhbCBpcyDigqwgMTIsNTAgYW5kIHRoZSBsaW5lIGlzIGxvbmcg
+ZW5vdWdoIHRvIG5lZWQgc29mdCB3cmFwcGluZyBpbiBxdW90ZWQgcHJpbnRhYmxlIGVuY29kaW5n
+LCBzZWUgYWJvdmUuCg==
+
+--==seedboundary==
+Content-Type: application/octet-stream
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.bin"
+
+3ARlqh+tHVra5awbHl8TcHls/RD/Ga9gHQSstB0CK0Z4czry31+utwhZ0e45EMtIlbXMiSkR/wa2
+Yi7fPPk1/UuUKMoJfESzAl6WX7PqbazULYFuaa/g5odMnATn0jZdLGDJ6vR59oag65Mm5GIS1Q3L
+s3cVamo6aLqO23QIRp7zzrMK+NDdaLv4X/ok8tL8GIf7XIe6tDgypZsbPRB893jWf+Jt+BGRKX6T
+lcsSxVfOWvHUFhjXGbwEW36ZZfGilHHEKqxqqTg=
+
+--==seedboundary==
+Content-Type: text/plain; charset="us-ascii"
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Disposition: attachment; filename="notes.txt"
+
+Quarterly notes
+
+The team met on Monday to review the plan.
+Action items:
+  - update the schedule
+  - send the report to finance
+  - book the room for Friday
+
+--==seedboundary==--

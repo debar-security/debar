@@ -2,9 +2,9 @@ use std::fmt;
 use std::io::Read;
 
 use debar_clamav_update_rules::{
-    DetachedSignatureInvalid, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused,
-    TAR_BLOCK, TarBlock, TarHeaderError, index_signature_holds, read_header, tar_block,
-    verify_signature,
+    CertificateDatesRule, DetachedSignatureInvalid, HEADER_LENGTH, HeaderError,
+    OutOfDateCertificate, SignatureForm, SignatureRefused, TAR_BLOCK, TarBlock, TarHeaderError,
+    VerifiedSignature, index_signature_holds, read_header, tar_block, verify_signature,
 };
 use debar_image::Provenance;
 use flate2::read::GzDecoder;
@@ -38,6 +38,7 @@ pub enum ContainerError {
     HeaderSignatureMissing,
     HeaderSignatureDoesNotVerify,
     DetachedSignatureInvalid(DetachedSignatureInvalid),
+    CertificateOutOfDate(Box<OutOfDateCertificate>),
     IndexSignatureDoesNotVerify,
     PayloadNotGzip(String),
     PayloadTooLarge,
@@ -83,6 +84,11 @@ impl fmt::Display for ContainerError {
             Self::DetachedSignatureInvalid(reason) => {
                 write!(formatter, "the detached signature is invalid: {reason:?}")
             }
+            Self::CertificateOutOfDate(certificate) => write!(
+                formatter,
+                "{}",
+                SignatureRefused::CertificateOutOfDate(certificate.clone())
+            ),
             Self::IndexSignatureDoesNotVerify => {
                 write!(
                     formatter,
@@ -131,6 +137,7 @@ pub struct Member {
 pub struct Container {
     pub header: ContainerHeader,
     pub provenance: Provenance,
+    pub allowed_out_of_date: Option<OutOfDateCertificate>,
     pub members: Vec<Member>,
     pub index: Index,
 }
@@ -181,21 +188,30 @@ pub fn open(
     contents: &[u8],
     kind: ContainerKind,
     detached_signature: Option<&[u8]>,
+    dates: CertificateDatesRule,
 ) -> Result<Container, ContainerError> {
     let payload = contents
         .get(HEADER_LENGTH..)
         .ok_or(ContainerError::HeaderTooShort)?;
-    let (header, provenance) = match kind {
+    let (header, provenance, allowed_out_of_date) = match kind {
         ContainerKind::HeaderSigned => {
-            let (header, form) = verify_signature(contents, detached_signature)?;
+            let VerifiedSignature {
+                header,
+                form,
+                allowed_out_of_date,
+            } = verify_signature(contents, detached_signature, dates)?;
             let provenance = match form {
                 SignatureForm::Detached => Provenance::DetachedSignatureVerified,
                 SignatureForm::Header => Provenance::HeaderSignatureVerified,
             };
-            (header, provenance)
+            (header, provenance, allowed_out_of_date)
         }
-        ContainerKind::IndexSigned => (read_header(contents)?, Provenance::IndexSignatureVerified),
-        ContainerKind::Unsigned => (read_header(contents)?, Provenance::UnsignedContainer),
+        ContainerKind::IndexSigned => (
+            read_header(contents)?,
+            Provenance::IndexSignatureVerified,
+            None,
+        ),
+        ContainerKind::Unsigned => (read_header(contents)?, Provenance::UnsignedContainer, None),
     };
     let tar = if payload.starts_with(PLAIN_TAR_START) {
         payload.to_vec()
@@ -215,6 +231,7 @@ pub fn open(
     Ok(Container {
         header,
         provenance,
+        allowed_out_of_date,
         members,
         index,
     })
@@ -239,6 +256,9 @@ impl From<SignatureRefused> for ContainerError {
             SignatureRefused::HeaderSignatureDoesNotVerify => Self::HeaderSignatureDoesNotVerify,
             SignatureRefused::DetachedSignatureInvalid(reason) => {
                 Self::DetachedSignatureInvalid(reason)
+            }
+            SignatureRefused::CertificateOutOfDate(certificate) => {
+                Self::CertificateOutOfDate(certificate)
             }
         }
     }

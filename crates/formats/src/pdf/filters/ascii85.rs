@@ -1,7 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Decoder, StageOutcome, step_full};
-use crate::pdf::tokens::is_c_space;
+use crate::pdf::filters::{Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 
 const FIRST_DIGIT: u8 = b'!';
 const LAST_DIGIT: u8 = b'u';
@@ -13,19 +12,45 @@ const LAST_GROUP_PADDING: u64 = 0x00ff_ffff;
 pub struct Ascii85 {
     sum: u64,
     digits: u32,
+    is_white_space: fn(u8) -> bool,
+    ends_with_its_input: bool,
+    is_given_a_digit: bool,
+    leaves_a_group: bool,
+    past_the_mark: Option<PastTheMark>,
     finished: Option<StageOutcome>,
 }
 
 impl Ascii85 {
-    pub const fn new() -> Self {
+    pub const fn passing_over(is_white_space: fn(u8) -> bool) -> Self {
         Self {
             sum: 0,
             digits: 0,
+            is_white_space,
+            ends_with_its_input: false,
+            is_given_a_digit: false,
+            leaves_a_group: false,
+            past_the_mark: None,
             finished: None,
         }
     }
 
+    pub const fn ending_with_its_input(mut self) -> Self {
+        self.ends_with_its_input = true;
+        self
+    }
+
+    fn after_the_mark(&mut self, input: &[u8], from: usize, last: bool) -> usize {
+        let outcome = self.finished.unwrap_or(StageOutcome::Decoded);
+        let past_the_mark = self
+            .past_the_mark
+            .get_or_insert(PastTheMark::of_data_that_was(outcome));
+        past_the_mark.reads(input.get(from..).unwrap_or_default(), last);
+        self.finished = past_the_mark.finished();
+        input.len()
+    }
+
     fn digit(&mut self, byte: u8, output: &mut Vec<u8>) {
+        self.is_given_a_digit = true;
         self.sum = self
             .sum
             .wrapping_mul(BASE)
@@ -68,6 +93,9 @@ fn low_word(sum: u64) -> [u8; 4] {
 
 impl Ascii85 {
     fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+        if self.past_the_mark.is_some() {
+            return self.after_the_mark(input, 0, last);
+        }
         let mut at = 0usize;
         while let Some(byte) = input.get(at).copied() {
             if step_full(output) {
@@ -77,7 +105,7 @@ impl Ascii85 {
                 match input.get(at.saturating_add(1)) {
                     Some(b'>') => {
                         self.end_of_data(output);
-                        return input.len();
+                        return self.after_the_mark(input, at.saturating_add(2), last);
                     }
                     None if !last => return at,
                     _ => {}
@@ -86,19 +114,25 @@ impl Ascii85 {
             at = at.saturating_add(1);
             match byte {
                 FIRST_DIGIT..=LAST_DIGIT => self.digit(byte, output),
-                ZEROS if self.digits == 0 => output.extend_from_slice(&[0; 4]),
+                ZEROS if self.digits == 0 => {
+                    self.is_given_a_digit = true;
+                    output.extend_from_slice(&[0; 4]);
+                }
                 ZEROS => {
                     self.finished = Some(StageOutcome::Failed);
                     return input.len();
                 }
-                _ if is_c_space(byte) => {}
+                _ if (self.is_white_space)(byte) => {}
                 _ => {
                     self.finished = Some(StageOutcome::Failed);
                     return input.len();
                 }
             }
         }
-        if last {
+        if last && self.ends_with_its_input {
+            self.end_of_data(output);
+        } else if last {
+            self.leaves_a_group = self.digits > 0;
             self.finished = Some(StageOutcome::Decoded);
         }
         at
@@ -117,5 +151,14 @@ impl Decoder for Ascii85 {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        match self.past_the_mark {
+            Some(past) => past.ends(),
+            None if self.leaves_a_group => EndOfTheData::BeforeDataLeftUndecoded,
+            None if self.is_given_a_digit => EndOfTheData::WithoutTheMarkItNeeds,
+            None => EndOfTheData::WhereTheInputEnds,
+        }
     }
 }

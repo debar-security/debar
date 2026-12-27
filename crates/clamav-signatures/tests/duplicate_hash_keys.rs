@@ -36,7 +36,6 @@ fn reported(image: &Image<'_>, hex: &str, size: u32) -> String {
             category: Category::Malware,
             algorithm,
         })
-        .unwrap()
         .unwrap();
     let name = partition.lookup_exact_size(size, &digest).unwrap().unwrap();
     image.signature_name(name).unwrap().text

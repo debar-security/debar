@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/lha/members.rs"
+never-of-its-format = "a member of no bytes"

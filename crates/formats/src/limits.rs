@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Limit {
     ScanTime,
     LargestFile,
@@ -41,13 +41,13 @@ pub enum Limit {
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
     WaitingCandidates,
     HeldTypeFinds,
     TypeFindsLeftOut,
     SignatureTrustMemory,
     RegeneratedReadingMemory,
     ProgramWork,
+    ProgramTime,
     ProgramState,
     ProgramBuffers,
     PictureMemory,
@@ -56,6 +56,17 @@ pub enum Limit {
 }
 
 impl Limit {
+    #[must_use]
+    pub const fn of_extra_content(self) -> Self {
+        match self {
+            Self::ScanTime => Self::AddedScanTime,
+            Self::MostFiles => Self::ExtraFiles,
+            Self::MostProducedBytesHeld => Self::ExtraSize,
+            Self::DeepestLevel => Self::ExtraDepth,
+            limit => limit,
+        }
+    }
+
     #[must_use]
     pub const fn bounds_only_extra_content(self) -> bool {
         match self {
@@ -98,7 +109,6 @@ impl Limit {
             | Self::RegularExpressionSteps
             | Self::RegularExpressionChoices
             | Self::RegularExpressionStack
-            | Self::RegularExpressionInstructionsPerStep
             | Self::HeldTypeFinds
             | Self::TypeFindsLeftOut
             | Self::WaitingCandidates
@@ -107,6 +117,7 @@ impl Limit {
             | Self::SignatureTrustMemory
             | Self::RegeneratedReadingMemory
             | Self::ProgramWork
+            | Self::ProgramTime
             | Self::ProgramState
             | Self::PictureMemory
             | Self::ScriptMemory
@@ -120,8 +131,10 @@ impl Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    InTheLinesAt { limit: Limit, place: u64 },
     CuttingShort(Limit),
     BeyondTheReference(Limit),
+    ByTheReferenceAlone(Limit),
     DecliningTrust(Limit),
 }
 

@@ -4,8 +4,8 @@
 use std::io::Write as _;
 
 use debar_clamav_update_rules::{
-    SignedIndexError, SignedIndexLine, TAR_BLOCK, VerificationError, signed_index_line,
-    verify_whole_database,
+    CertificateDatesRule, SignedIndexError, SignedIndexLine, TAR_BLOCK, VerificationError,
+    signed_index_line, verify_whole_database,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -140,7 +140,12 @@ fn a_whole_database_whose_header_carries_no_signature_is_not_taken() {
     header.extend(gzip(&tar(&[("daily.info", &index_contents(INDEX_LINE))])));
 
     assert!(matches!(
-        verify_whole_database("daily.cvd", &header, None),
+        verify_whole_database(
+            "daily.cvd",
+            &header,
+            None,
+            CertificateDatesRule::NO_CERTIFICATE_IS_VALID
+        ),
         Err(VerificationError::NotSigned { .. })
     ));
 }

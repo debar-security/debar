@@ -11,9 +11,11 @@ debar-formats.workspace = true
 debar-image.workspace = true
 debar-matching.workspace = true
 debar-platform.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 cap.workspace = true
+regex-syntax.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,7 @@
+# What follows a tar, CPIO or CAB archive's end is scanned
+
+- **Debar reports**: the detections in what follows the end of a tar, CPIO or CAB archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where a header is in no form ordinary archives have, and in the data of an old binary CPIO entry that is not a regular file.
+- **The reference scanner reports**: only what matches in the archive's own bytes there.
+- **Settings that matter**: native mode only, with archive scanning on (the default), and `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`. The comparison report does not change.
+- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content"; `specs/cabinet-archives.lazyspec.md`, "What Follows A CAB Is Scanned As Extra Content".
+- **Never a false positive because**: the bytes matched are the file's own, uncompressed, from where the archive ends; programs told to read past zeros, such as GNU tar with `--ignore-zeros`, give the same files, cabextract opens every cabinet a file holds, and GNU tar, bsdtar and Python go by the size in the extended header.

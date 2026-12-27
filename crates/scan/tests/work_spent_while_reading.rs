@@ -11,13 +11,17 @@
 mod test_container;
 
 use debar_formats::FormatModule;
-use debar_image::{Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator};
+use debar_image::{
+    Category, ContainerSignature, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator,
+    KindCondition, SizeCondition,
+};
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Limits, Matching, ObjectBytes,
     ObjectObserver, ScanReport, ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
+use regex_syntax::hir::{Dot, Hir, Repetition};
 use test_container::{
     ContainerWriter, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
 };
@@ -198,7 +202,7 @@ fn a_part_whose_bytes_run_out_the_work_keeps_the_detections_found_before() {
 }
 
 #[test]
-fn reading_finished_objects_again_neither_fails_nor_moves_the_scan_time_limit() {
+fn reading_finished_objects_again_neither_fails_nor_moves_the_scan_work_limit() {
     let plain = scanned(&mut Unobserved);
     let mut reading_again = ReadAgainToTheEnd {
         failures: Vec::new(),
@@ -324,7 +328,7 @@ fn a_detection_in_a_part_decoded_again_through_filters_found_before_the_work_ran
 }
 
 #[test]
-fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names_the_scan_time_limit()
+fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names_the_scan_work_limit()
  {
     let report = scanned_matching(
         &container_with_a_stored_part(PART_BODY),
@@ -347,6 +351,72 @@ fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names
         report.limits
     );
     assert_eq!(reported_names(&report), ["Test.Part"]);
+}
+
+#[test]
+fn an_entry_whose_container_signatures_run_out_the_work_keeps_those_found_and_names_the_limit() {
+    const MORE_STATES_THAN_THE_WORK_COMPILES: u32 = 60_000;
+    let rule = |name, entry_name| ContainerSignature {
+        name,
+        indicator: Indicator::Strong,
+        container: KindCondition::AnyKind,
+        container_size: SizeCondition::Any,
+        entry_name,
+        compressed_size: SizeCondition::Any,
+        real_size: SizeCondition::Any,
+        encrypted: None,
+        position: SizeCondition::Any,
+        stated_check: None,
+    };
+    let any_byte = Hir::dot(Dot::AnyByte);
+    let costly = Hir::concat(vec![
+        Hir::literal(*b"a"),
+        Hir::repetition(Repetition {
+            min: 0,
+            max: Some(MORE_STATES_THAN_THE_WORK_COMPILES),
+            greedy: true,
+            sub: Box::new(any_byte),
+        }),
+        Hir::literal(*b"b"),
+    ]);
+    let mut builder = test_container_image_builder().unwrap();
+    builder
+        .add_container_signature(&rule("Test.Costly", Some(costly)))
+        .unwrap();
+    builder
+        .add_container_signature(&rule("Test.Entry", None))
+        .unwrap();
+    let image = builder.finish().unwrap();
+
+    let report = scan_with_modules(
+        &Image::open(&image).unwrap(),
+        &Held(&ContainerWriter::new().entry(b"ab", 1).end().finish()),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(SCAN_TIME_MILLISECONDS)),
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        },
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    );
+
+    assert_eq!(reported_names(&report), ["Test.Entry"]);
+    assert!(
+        matches!(report.completion, Completion::LimitReached),
+        "{:?}",
+        report.completion
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
 }
 
 const WINDOWED_REGION: u64 = 256 * 1024;
@@ -422,5 +492,34 @@ fn an_observer_reading_spilled_pages_changes_no_work_a_charged_read_of_them_spen
     assert_eq!(
         with_the_observer.pages_opened_from_the_spill,
         without_an_observer.pages_opened_from_the_spill
+    );
+}
+
+#[test]
+fn each_part_of_a_container_is_charged_for_being_taken_up_however_small() {
+    const PARTS: u64 = 100;
+    const LEAST_UNITS_FOR_A_PART: u64 = 8_000;
+    let spent_on = |parts: u64| {
+        let mut container = ContainerWriter::new();
+        for _ in 0..parts {
+            container = container.stored(b"a small part");
+        }
+        let image = test_container_image_builder().unwrap().finish().unwrap();
+        let report = scan_with_modules(
+            &Image::open(&image).unwrap(),
+            &Held(&container.end().finish()),
+            &ScanSettings::default(),
+            FormatModules::new(MODULES),
+            &mut Unobserved,
+        );
+        assert!(matches!(report.completion, Completion::Complete));
+        report.work_spent
+    };
+
+    let for_the_parts = spent_on(PARTS + 1) - spent_on(1);
+
+    assert!(
+        for_the_parts >= PARTS * LEAST_UNITS_FOR_A_PART,
+        "{for_the_parts} units for {PARTS} parts"
     );
 }

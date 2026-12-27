@@ -4,45 +4,74 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod apple_disk_image;
 pub mod authenticode_signing;
+pub mod binhex;
+pub mod binhex_hostile;
 pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
+pub mod hangul3_document;
+pub mod hangul_document;
 mod held_bytes_losses;
+pub mod help_file;
+pub mod hfs_plus_volume;
+pub mod hostile_onenote_files;
 pub mod hostile_pages;
+pub mod hostile_xar_archives;
+pub mod hostile_xml_documents;
 pub mod image_swap_cost;
+pub mod install_shield;
+pub mod install_shield_cabinets;
+pub mod install_shield_hostile;
 pub mod largest_file;
+pub mod lzfse_stream;
 pub mod lzx_compression;
+pub mod native_scan;
 pub mod ole2_document;
+pub mod onenote_file;
+pub mod partition_tables;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
+pub mod quantum_compression;
 pub mod read_ahead_memory;
 mod repeated_strings;
 pub mod root_trusted_executable;
 pub mod rtf_document;
 pub mod scan_speed;
+pub mod scan_time_envelope;
 mod scan_time_stop;
 pub mod seven_zip_archive;
 pub mod signed_executable;
 pub mod small_object_cost;
 pub mod speed_records;
 pub mod swap_cost_corpus;
+pub mod symbian;
+pub mod symbian_hostile;
+pub mod szdd_file;
 pub mod tar_archive;
+pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
+pub mod xar_archive;
+pub mod xml_document;
 pub mod xz_files;
 pub mod zip_archive;
 
 pub const PINNED_DATABASES: [&str; 3] = ["bytecode.cvd", "daily.cvd", "main.cvd"];
+const PINNED_DATABASES_SUMS: &[u8] =
+    include_bytes!("../../crates/clamav-signatures/pinned-databases.sha256");
 
 #[derive(Debug)]
 pub struct Failure(pub String);
@@ -72,26 +101,33 @@ pub struct Binaries {
     pub debar: PathBuf,
     pub swap_cost: PathBuf,
     pub process_gate_probe: PathBuf,
+    pub update_at_a_stated_moment: PathBuf,
+    pub compile_at_a_stated_moment: PathBuf,
+}
+
+const OF_THE_PACKAGE_A_PROCESS_BELONGS_TO: [&str; 2] = ["CARGO_PKG_", "CARGO_MANIFEST_"];
+
+#[must_use]
+pub fn cargo() -> Command {
+    let mut cargo = Command::new(option_env!("CARGO").unwrap_or("cargo"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            OF_THE_PACKAGE_A_PROCESS_BELONGS_TO
+                .iter()
+                .any(|of_a_package| name.starts_with(of_a_package))
+        }) {
+            cargo.env_remove(name);
+        }
+    }
+    cargo
 }
 
 pub fn release_binaries() -> Outcome<&'static Binaries> {
     static BUILT: OnceLock<Result<Binaries, String>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let status = Command::new(option_env!("CARGO").unwrap_or("cargo"))
-                .args([
-                    "build",
-                    "--release",
-                    "--locked",
-                    "--bin",
-                    "debar",
-                    "--bin",
-                    "debar-compiler",
-                    "--bin",
-                    "swap-cost",
-                    "--bin",
-                    "process-gate-probe",
-                ])
+            let status = cargo()
+                .arg("release-binaries")
                 .current_dir(workspace_root())
                 .status()
                 .map_err(|error| format!("cannot run cargo: {error}"))?;
@@ -106,6 +142,8 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                 debar: release.join("debar"),
                 swap_cost: release.join("swap-cost"),
                 process_gate_probe: release.join("process-gate-probe"),
+                update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
+                compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
             })
         })
         .as_ref()
@@ -275,12 +313,22 @@ pub fn official_image() -> Outcome<CompiledImage> {
     exclusively_across_processes("official-image", compile_official_image)
 }
 
+fn official_image_directory(compiler: &[u8], databases_sums: &[u8]) -> String {
+    let made_from = Sha256::new()
+        .chain_update(Sha256::digest(compiler))
+        .chain_update(Sha256::digest(databases_sums))
+        .finalize();
+    format!(
+        "official-{}",
+        lowercase_hex(made_from.get(..8).unwrap_or_default())
+    )
+}
+
 fn compile_official_image() -> Outcome<CompiledImage> {
     let compiler = fs::read(&release_binaries()?.compiler)?;
-    let directory = target_directory().join("acceptance").join(format!(
-        "official-{}",
-        lowercase_hex(Sha256::digest(&compiler).get(..8).unwrap_or_default())
-    ));
+    let directory = target_directory()
+        .join("acceptance")
+        .join(official_image_directory(&compiler, PINNED_DATABASES_SUMS));
     let image = directory.join("official.image");
     let account = directory.join("official.account.json");
     if image.is_file() && account.is_file() {
@@ -598,6 +646,19 @@ pub struct NativeScan {
     pub result: Value,
 }
 
+pub fn debar_scan_under_massif(image: &Path, profile: &Path) -> Outcome<Command> {
+    let mut massif = Command::new("valgrind");
+    massif
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE);
+    Ok(massif)
+}
+
 pub fn native_scan_under_massif(
     image: &Path,
     settings: &[String],
@@ -605,14 +666,7 @@ pub fn native_scan_under_massif(
     into: &Path,
 ) -> Outcome<NativeScan> {
     let profile = into.join("massif.out");
-    let output = Command::new("valgrind")
-        .arg("--tool=massif")
-        .arg(format!("--massif-out-file={}", profile.display()))
-        .arg(&release_binaries()?.debar)
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE)
+    let output = debar_scan_under_massif(image, &profile)?
         .args(settings)
         .arg(input)
         .output()?;
@@ -626,6 +680,63 @@ pub fn native_scan_under_massif(
     Ok(NativeScan {
         peak_heap_bytes: peak_heap_of(&profile)?,
         result: serde_json::from_slice(&output.stdout)?,
+    })
+}
+
+const PEAK_MEMORY_POLL: Duration = Duration::from_millis(1);
+
+pub fn ended_with_its_peak_memory(child: &mut Child) -> Outcome<(ExitStatus, Option<u64>)> {
+    let status_file = PathBuf::from(format!("/proc/{}/status", child.id()));
+    let mut peak = None;
+    loop {
+        peak = peak.max(sampled_high_water_mark(&status_file));
+        if let Some(status) = child.try_wait()? {
+            return Ok((status, peak));
+        }
+        thread::sleep(PEAK_MEMORY_POLL);
+    }
+}
+
+fn sampled_high_water_mark(status_file: &Path) -> Option<u64> {
+    fs::read_to_string(status_file).ok().and_then(|status| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+    })
+}
+
+pub struct ScanWithItsPeakMemory {
+    pub peak_kilobytes: u64,
+    pub result: Value,
+}
+
+pub fn native_scan_with_its_peak_memory(
+    image: &Path,
+    settings: &[&str],
+    input: &Path,
+    into: &Path,
+) -> Outcome<ScanWithItsPeakMemory> {
+    let result = into.join("result.json");
+    let mut child = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .stdout(File::create(&result)?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (status, peak) = ended_with_its_peak_memory(&mut child)?;
+    let peak_kilobytes = peak.ok_or_else(|| {
+        Failure(format!(
+            "the scan ended with {status} before its memory could be sampled"
+        ))
+    })?;
+    Ok(ScanWithItsPeakMemory {
+        peak_kilobytes,
+        result: serde_json::from_slice(&fs::read(&result)?)?,
     })
 }
 
@@ -755,7 +866,7 @@ pub fn completed(seen: &[Value]) -> Outcome<()> {
     }
 }
 
-fn peak_heap_of(profile: &Path) -> Outcome<u64> {
+pub fn peak_heap_of(profile: &Path) -> Outcome<u64> {
     let text = fs::read_to_string(profile)?;
     let mut peak = None;
     let mut useful = 0u64;
@@ -856,6 +967,41 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, a_completed_scan, scratch_directory, write_file};
+
+    #[test]
+    fn a_build_a_test_asks_for_is_not_told_the_tests_package_so_it_finds_what_was_built() {
+        let cargo = super::cargo();
+        let removed: Vec<_> = cargo
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION_MAJOR",
+        ] {
+            assert!(removed.contains(&name), "{name}: {removed:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_official_image_is_used_only_for_the_compiler_and_databases_it_was_made_from() {
+        let kept = super::official_image_directory(b"compiler", b"databases");
+
+        assert_eq!(
+            super::official_image_directory(b"compiler", b"databases"),
+            kept
+        );
+        for (compiler, databases) in [
+            (b"compiler".as_slice(), b"newer databases".as_slice()),
+            (b"newer compiler", b"databases"),
+            (b"compilerdata", b"bases"),
+        ] {
+            assert_ne!(super::official_image_directory(compiler, databases), kept);
+        }
+    }
 
     const MASSIF_PROFILE: &[u8] =
         b"snapshot=0\nmem_heap_B=1000\nmem_heap_extra_B=24\nsnapshot=1\nmem_heap_B=4000\nmem_heap_extra_B=96\n";

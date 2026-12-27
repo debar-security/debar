@@ -72,6 +72,11 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A `scan_paths` call asked to stop walks to no further file and ends with an error naming the stop, so a walk cut short never reads as a whole one.
 - A file a `scan_paths` call has walked to and that waits to be admitted when the stop comes gets that record, and nothing of it stays open.
 
+## A scan_paths Call That walk.exclude Leaves No File Ends With An Error
+
+- A `scan_paths` call whose whole walk left an entry out by `walk.exclude` and reached no file ends with an error naming `walk.exclude`, so it never reads as files found clean.
+- One that reached a file ends well, and names each path given under which `walk.exclude` left an entry out and the walk reached no file.
+
 ## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
 
 - Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens a listed entry relative to that directory.

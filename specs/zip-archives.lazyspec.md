@@ -18,7 +18,17 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 - Each such member is an object of the bytes it decodes to.
 - A deflate64 or implode member whose data ends early is the bytes decoded before the end; a bzip2 member is the blocks finished before it.
-- A member whose data is corrupt, or whose bzip2 check values are wrong, is not scanned.
+- A member whose data is corrupt, or whose bzip2 check values are wrong, is scanned only as "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode" says.
+
+## What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode
+
+- In a file nothing else is detected in, or when every match is asked for, `debar scan` scans what a deflated member decodes to before the point where its data is corrupt, as extra content (`specs/extra-content.lazyspec.md`): the extra-content limits bound it, and what they leave out is named.
+- Deflate data is corrupt where zlib refuses it, such as at a copy from before the start of the member or at a block with no code to end it. Data that only ends early is scanned as any member's.
+- What a member compressed with deflate64, bzip2 or implode decodes to before its damage is extra content no comparison has proved (`specs/extra-content.lazyspec.md`), so only `debar comparison-report --unproved-extra-content` scans it.
+- The member's damage is named whether or not what came before it is scanned.
+- Nothing is scanned of such a member flagged as encrypted, or of a stored member, one not compressed, that holds fewer bytes than its size.
+- A member found in an OLE2 document's raw bytes with its data split, because the sectors of the stream holding it lie out of order, is not decoded again when that stream's own scan scanned it.
+- `debar comparison-report` scans none of it, unless it is given `--unproved-extra-content`.
 
 ## An Office Open XML Document Is Typed As Its Kind And Its Members Are Scanned
 
@@ -64,8 +74,52 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 - With no central directory, every complete member is found from its local header.
 - A member cut short by the end of the file is not scanned; the members before it are.
-- A deflated member whose data is corrupt is not scanned.
+- A deflated member whose data is corrupt is scanned only as "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode" says.
 
 ## An Encrypted ZIP Member Is Scanned As The Bytes It Stores
 
 - With no password to try, a stored member flagged as encrypted is scanned as the bytes the archive holds for it.
+
+## A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It
+
+- An archive with nothing detected is `incomplete`, never `clean`, when between its first byte and its end record it holds bytes that no scanned member was read from, that are no header, record or descriptor of its own, and that nothing else names. They name `bytes-in-use` with the cause `not-accounted-for`: data left in a member after its compressed stream ends, data between members, a member whose header is damaged and that the directory does not list, and data of a member said to hold none. This holds as well for an archive that stands behind other bytes, such as a program's, from its first listed member to its directory.
+- An archive whose local header and directory disagree about a member's name, encryption, method or sizes names `damaged-structure`. Sizes kept in ZIP64 fields of the directory are compared as any others, and names that differ only in `/` and `\` agree.
+- So does one that is not settled. An archive is settled when each end record in it that leads to a directory leads to one whole directory, its start, its length, its count and every ZIP64 end record agreeing, and one that tells of its directory in ZIP64 records leading to them and to that directory, and each member that directory lists lies where it says and is read with what it says. A member listed inside the data of another names `damaged-structure` too, and both are scanned. Members only the directory tells of are scanned as "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode" says.
+- ZIP64 records count as told of where any program would follow them: a locator up to 64 bytes further back than its place, records whose marks are lost and whose lengths join up, and a ZIP64 end record without a locator that leads to a directory. An archive with such records is not settled, whatever its end record says.
+- An end record counts wherever it lies in the file: in a comment or an extra field, between members, behind the archive, in a member's data stored or compressed, or in a part scanned on its own. It is passed over only where it and all it tells of, its ZIP64 records, its directory and each member listed there, lie in one copy that is scanned on its own: a part, a stored member, or a stretch that a Deflate or Deflate64 member holds as it stands. So an archive carried inside another is read once, where it is carried, and names nothing.
+- An archive whose first header a program may pass over names `damaged-structure`, with an end record or without: one whose name goes on behind a zero byte, or whose extra field ends in the middle of a field and that has no name, a name longer than 512 bytes, or more than 512 bytes left there. Such a program looks for another place to start and may open a header that nothing else leads to. The members are scanned all the same.
+- An archive whose end record and ZIP64 records, if it has any, agree that it holds no member names nothing.
+- Bytes behind the end record and its comment name nothing, unless another end record there leads to a directory that does not agree, or a format Debar knows stands there (`specs/content-behind-an-end.lazyspec.md`).
+- Padding of one repeated byte, an entry that holds nothing, a data descriptor with or without its mark and with sizes of four or eight bytes, and the block an Android package is signed in name nothing.
+- An intact archive whose members are all scanned names nothing.
+- The comparison report does not change.
+
+## Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode
+
+- In a file nothing else is detected in, or when every match is asked for, `debar scan` scans each member that only the directory of a settled archive tells of, as extra content (`specs/extra-content.lazyspec.md`): one whose sizes follow its data in an archive behind other bytes, as in a Java module file, one whose header no search finds, and one that lies inside another member's extra field.
+- Each such member is an object one level below the file that holds the archive, decoded as the directory says. The archive names nothing for it.
+- An end record in carried data, a member's or a part's, that contradicts itself or the file names `damaged-structure`, but takes nothing from what the archive's own directory lists: those members are scanned as in a settled archive.
+- `debar comparison-report` scans none of it, unless it is given `--unproved-extra-content`.
+
+## What Any Reading Of A ZIP Extracts Is Scanned In Native Mode
+
+- Programs do not agree on where a ZIP's directory and members lie. Some find the directory by the length its end record gives, some where it is said to start, counted from the start of the file or from its first local header, and some search on for the next record. Some take each member's place as it is listed, some move it as far as the directory was moved, and some take an end record before the last. `debar scan` reads every member as each of them does, for each end record and ZIP64 record in the file, wherever it lies.
+- A member read so that was not scanned with the same start, method and length already is scanned as extra content (`specs/extra-content.lazyspec.md`): with the method and sizes its directory lists, and with those its local header gives where a program goes by them.
+- A member read so that is told of as stored in fewer bytes than its size is scanned as those bytes and as what they decode to as Deflate, since that is how the reference scanner reads such a member. Data that does not decode so names nothing for it.
+- A reading whose record, header and data all lie in one copy that is scanned on its own is made there alone, so an archive carried inside another costs one reading and names nothing.
+- What a reading decodes to before its data is damaged is scanned. The archive names `damaged-structure` for that damage where a program that reads so writes content past it, or where the data is not Deflate. Elsewhere data that does not decode there names nothing, since no program extracts it.
+- Where what an archive lists leads to nothing Debar can read, yet a program goes on, the archive names `damaged-structure`: a member the last end record's directory places outside the file, beyond its end or counted from a negative place; a ZIP64 record or directory said to lie outside it; an end record the file cuts short where unzip still takes it; and a first member that 7-Zip passes over for its long name or its method.
+- An encrypted member and one of a method Debar does not decode name that, as any other member does.
+- These readings take up to four times the bytes of the file and 64 KiB of directory records, and as many bytes of members' data. Where more is told of, the archive names `damaged-structure` and is not wholly scanned.
+- `debar comparison-report` makes none of these readings, unless it is given `--unproved-extra-content`.
+
+## An Archive Found Inside Another File And Not Opened Is Named
+
+- Where a ZIP local header, a cabinet or a Windows program is found in a file's own bytes and is not opened, the file is `incomplete` where nothing is detected. It names `damaged-structure`, `encrypted-archive-member` for a masked header and `zip64-member-sizes` for sizes kept in ZIP64 fields.
+- This holds for a member whose sizes follow its data and that no directory of a settled archive lists, one said to hold no data and not to be empty, one whose data reaches past the end of the file, such as the last member in a volume of a split archive, a header cut short, a cabinet whose header does not read whole or that declares less than its header takes, and a program whose headers are damaged.
+- So does a file of any kind holding a ZIP that is not settled, however long the comment and whatever lies behind it; one ending in an end record that lists members and leads to no directory; and the last volume of a split archive that starts inside a member.
+- In the workbook stream of an old spreadsheet, where an archive's directory is not where it is said to be, a member may lie before the place its directory tells of by the header of each record the archive is continued in, four bytes or sixteen, for one record in every 8,208 bytes and one more, if no header lies at that place. In any other file, and for any other distance, the archive is not settled.
+- A mark that no header follows, such as one a program holds as a constant, an entry that holds nothing, and what a part of the file scanned on its own holds name nothing here.
+- Where a part of the file scanned on its own holds the end records of several ZIPs, the archives are settled in the file around it too, so none is left out because the part holds it.
+- A volume of a split archive that holds only the middle of a member cannot be told from other data, and names nothing.
+- The comparison report does not change.

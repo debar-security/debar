@@ -1,32 +1,46 @@
 mod embedded_objects;
+mod end;
 mod groups;
 mod package;
 mod stored_native;
 mod tokens;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
+use debar_matching::{RichTextWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
     Stage,
 };
 use crate::object::Object;
+use crate::ole1_package::whole_blocks_of;
 use crate::rtf::embedded_objects::{FinishedObject, NativeKind, ObjectClass, Progress};
 use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
 use crate::rtf::package::{PackagedFile, packaged_file};
 use crate::rtf::stored_native::{ChildBytes, ProductionBudget, StoredNative};
 use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct RtfDocuments;
 
 pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
 
+pub const FORMAT: Format = Format {
+    name: "rtf",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&RTF_DOCUMENTS],
+    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_a_document),
+    marked_away_from_its_first_byte: None,
+};
+
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
-const COPIED_IN_BLOCKS_OF: u64 = 8192;
 const RTF_SIGNATURE: &[u8; 4] = b"{\\rt";
 pub const DEFAULT_DEEPEST_RTF_OBJECT_DATA: u64 = 65_536;
 
@@ -37,6 +51,10 @@ impl FormatModule for RtfDocuments {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "RTF" }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -140,12 +158,13 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
 
 impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     fn new(source: Object<'o>) -> Self {
+        let tokeniser = Tokeniser::paid_through(source.work());
         Self {
             source,
             window: Vec::new(),
             window_start: 0,
             read_in_window: 0,
-            tokeniser: Tokeniser::default(),
+            tokeniser,
             groups: Groups::default(),
             decoded_run: Vec::new(),
             taken_from_run: 0,
@@ -170,12 +189,12 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             }
             let Some(token) = self
                 .tokeniser
-                .next_token(&self.window, &mut self.read_in_window)
+                .next_token(&self.window, &mut self.read_in_window)?
             else {
                 continue;
             };
             if token == Token::GroupOpened
-                && let Err(limit) = self.open_a_group(context)
+                && let Err(limit) = self.open_a_group(context)?
             {
                 context.reached_silently(limit);
                 self.reading_ended_by_a_limit = true;
@@ -208,7 +227,19 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.source.length()
     }
 
-    fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
+    fn open_a_group(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Result<(), Limit>, InputError> {
+        if self.groups.opening_a_group_keeps_a_record() {
+            self.source
+                .work()
+                .charge_setup_within_the_budget(SetupWork::RichText(RichTextWork::GroupKeptOpen))?;
+        }
+        Ok(self.opened_a_paid_group(context))
+    }
+
+    fn opened_a_paid_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
         let deepest = context.deepest_rtf_object_data();
         if !self.groups.has_depth_for_one_more_group(deepest) {
             return Err(Limit::RtfObjectDataDepth);
@@ -407,8 +438,8 @@ enum ObjectOutcome<'o> {
     },
 }
 
-fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(signed(object)?.then_some(Unsupported::RtfDocument))
+fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(signed(object)?.then_some(LeftByASwitch::RtfDocument))
 }
 
 fn signed(object: &Object<'_>) -> Result<bool, InputError> {
@@ -421,10 +452,7 @@ fn signed(object: &Object<'_>) -> Result<bool, InputError> {
 }
 
 fn in_whole_blocks(bytes: u64, context: &mut ModuleContext) -> u64 {
-    let whole_blocks = bytes
-        .checked_div(COPIED_IN_BLOCKS_OF)
-        .unwrap_or(0)
-        .saturating_mul(COPIED_IN_BLOCKS_OF);
+    let whole_blocks = whole_blocks_of(bytes);
     if whole_blocks < bytes {
         context.reached_silently(Limit::DamagedStructure);
     }

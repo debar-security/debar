@@ -16,7 +16,7 @@ use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::HistoryCharged;
 use crate::executable_layout::{PackingLayout, PackingSection, WidePackingLayout};
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
@@ -214,12 +214,18 @@ fn room_to_unpack(room: u64, packed_length: u32) -> Room {
 pub fn upx_packed_image_left_unopened(
     object: &Object<'_>,
     layout: &PackingLayout,
-) -> Result<Option<Unsupported>, InputError> {
+    context: &mut ModuleContext,
+) -> Result<Option<LeftByASwitch>, ModuleError> {
     if packed_pair(layout).is_none() {
         return Ok(None);
     }
     let names_upx = entry_code_of(object, layout)?.is_some_and(|code| names_a_decompressor(&code));
-    Ok(names_upx.then_some(Unsupported::UpxPackedImage))
+    let would_be_unpacked = names_upx
+        || matches!(
+            unpacked_image(object, layout, context)?,
+            Unpacking::Image(..)
+        );
+    Ok(would_be_unpacked.then_some(LeftByASwitch::UpxPackedImage))
 }
 
 fn work_beyond_the_reference_ran_out(context: &mut ModuleContext) -> Result<(), ModuleError> {

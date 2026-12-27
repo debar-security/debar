@@ -6,6 +6,10 @@ use debar_image::CivilTime;
 use debar_platform::network;
 use debar_platform::walk;
 use debar_scan::DeepestLevel;
+use debar_updater::publishers_databases;
+
+use crate::following::Taken;
+use crate::settings_table::SettingId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -59,30 +63,23 @@ pub enum Kind {
     Depth { default: Level },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
-    SpillMode,
     Threads,
     Directory { default: &'static str },
     File { default: &'static str },
     OptionalDirectory,
     Versions,
+    DatabaseNames,
     Moment,
     WebAddresses,
     OptionalWebAddress,
-    DiskSpace,
     ExcludedPaths,
     MemoryBudget,
+    Follows { followed: SettingId, taken: Taken },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryBudget {
     FromTheEnvironment,
-    Bounded(u64),
-    Unbounded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiskSpace {
-    Reckoned,
     Bounded(u64),
     Unbounded,
 }
@@ -167,18 +164,18 @@ pub enum Value {
     Depth(Level),
     Switch(bool),
     OutputFormat(OutputFormat),
-    SpillMode(SpillMode),
     Threads(Threads),
     SpillSpace(SpillSpace),
     Path(PathBuf),
     Absent,
     Versions(Vec<(String, u32)>),
+    DatabaseNames(Vec<String>),
     Moment(ValidityMoment),
     WebAddresses(Vec<WebAddress>),
     WebAddress(WebAddress),
-    DiskSpace(DiskSpace),
     ExcludedPaths(ExcludedPaths),
     MemoryBudget(MemoryBudget),
+    OfAnotherSetting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,22 +194,6 @@ impl OutputFormat {
             Self::Auto => "auto",
             Self::JsonLines => "json-lines",
             Self::Text => "text",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpillMode {
-    TempFile,
-}
-
-impl SpillMode {
-    const EVERY: [Self; 1] = [Self::TempFile];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TempFile => "temp-file",
         }
     }
 }
@@ -251,6 +232,7 @@ pub enum ValueNotTaken {
     TooLarge { largest: String },
     TooSmall { least: String },
     NotARegularExpression { reason: String },
+    Empty,
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -269,6 +251,10 @@ impl fmt::Display for ValueNotTaken {
             Self::NotARegularExpression { reason } => {
                 write!(formatter, "it is not a regular expression: {reason}")
             }
+            Self::Empty => write!(
+                formatter,
+                "it is empty, and an empty expression matches every path: write {NONE} to leave out none"
+            ),
         }
     }
 }
@@ -299,7 +285,6 @@ impl Kind {
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
-            Self::SpillMode => Value::SpillMode(SpillMode::TempFile),
             Self::Threads => Value::Threads(Threads::Auto),
             Self::Directory { default } | Self::File { default } => {
                 Value::Path(PathBuf::from(default))
@@ -309,10 +294,11 @@ impl Kind {
             }
             Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
             Self::Versions => Value::Versions(Vec::new()),
+            Self::DatabaseNames => Value::DatabaseNames(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
             Self::WebAddresses => Value::WebAddresses(Vec::new()),
-            Self::DiskSpace => Value::DiskSpace(DiskSpace::Reckoned),
             Self::MemoryBudget => Value::MemoryBudget(MemoryBudget::FromTheEnvironment),
+            Self::Follows { .. } => Value::OfAnotherSetting,
         }
     }
 
@@ -323,7 +309,6 @@ impl Kind {
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget => "size",
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -335,14 +320,16 @@ impl Kind {
             | Self::BoundedCountFromOne { .. }
             | Self::Depth { .. } => "count",
             Self::Switch { .. } => "switch",
-            Self::OutputFormat { .. } | Self::SpillMode => "choice",
+            Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
             Self::Directory { .. } | Self::OptionalDirectory => "directory",
             Self::File { .. } => "file",
             Self::Versions => "versions",
+            Self::DatabaseNames => "database names",
             Self::Moment => "moment",
             Self::WebAddresses | Self::OptionalWebAddress => "web address",
             Self::ExcludedPaths => "regular expression",
+            Self::Follows { taken, .. } => taken.kind().type_name(),
         }
     }
 
@@ -354,9 +341,6 @@ impl Kind {
             }
             Self::SpillSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for one scan's worst case"
-            }
-            Self::DiskSpace => {
-                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
             }
             Self::MemoryBudget => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for 7/8 of the memory this process may use beyond 64MiB"
@@ -371,11 +355,12 @@ impl Kind {
             | Self::BoundedCountFromOne { unit, .. } => unit,
             Self::Depth { .. } => "levels",
             Self::Switch { .. } => "none, true or false",
-            Self::OutputFormat { .. } | Self::SpillMode => "none, one of the choices",
+            Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
             Self::OptionalDirectory => "none, an absolute path or none",
             Self::Versions => "none, database:version pairs separated by commas, or none",
+            Self::DatabaseNames => "none, database names separated by commas, or none",
             Self::Moment => {
                 "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
@@ -384,6 +369,7 @@ impl Kind {
             }
             Self::OptionalWebAddress => "none, an http:// or https:// address, or none",
             Self::ExcludedPaths => "none, a regular expression matched anywhere in a path, or none",
+            Self::Follows { taken, .. } => taken.kind().unit(),
         }
     }
 
@@ -468,11 +454,6 @@ impl Kind {
                 "false" => Ok(Value::Switch(false)),
                 _ => Err(not_of_its_kind()),
             },
-            Self::SpillMode => SpillMode::EVERY
-                .into_iter()
-                .find(|mode| mode.name() == text)
-                .map(Value::SpillMode)
-                .ok_or_else(not_of_its_kind),
             Self::OutputFormat { .. } => OutputFormat::EVERY
                 .into_iter()
                 .find(|format| format.name() == text)
@@ -500,10 +481,12 @@ impl Kind {
                     .map(Value::WebAddress)
                     .ok_or_else(not_of_its_kind)
             }
-            Self::DiskSpace => self.disk_space(text),
             Self::ExcludedPaths => {
                 if text == NONE {
                     return Ok(Value::Absent);
+                }
+                if text.is_empty() {
+                    return Err(ValueNotTaken::Empty);
                 }
                 walk::ExcludedPaths::new(text)
                     .map(|excluded| Value::ExcludedPaths(ExcludedPaths(excluded)))
@@ -512,8 +495,18 @@ impl Kind {
                     })
             }
             Self::MemoryBudget => self.memory_budget(text),
+            Self::Follows { taken, .. } => match text {
+                AUTO => Ok(Value::OfAnotherSetting),
+                _ => taken.kind().parse(text).map_err(|refused| match refused {
+                    ValueNotTaken::NotOfItsKind { .. } => not_of_its_kind(),
+                    refused => refused,
+                }),
+            },
             Self::Versions => versions(text)
                 .map(Value::Versions)
+                .ok_or_else(not_of_its_kind),
+            Self::DatabaseNames => database_names(text)
+                .map(Value::DatabaseNames)
                 .ok_or_else(not_of_its_kind),
             Self::Threads => self.threads_from(text),
             Self::Moment => validity_moment(text)
@@ -615,30 +608,13 @@ impl Kind {
         }
     }
 
-    fn disk_space(self, text: &str) -> Result<Value, ValueNotTaken> {
-        match text {
-            AUTO => return Ok(Value::DiskSpace(DiskSpace::Reckoned)),
-            UNBOUNDED => return Ok(Value::DiskSpace(DiskSpace::Unbounded)),
-            _ => {}
-        }
-        match number_with_units(text, &SIZE_UNITS) {
-            Number::Read(space) => Ok(Value::DiskSpace(DiskSpace::Bounded(space))),
-            Number::TooLarge => Err(ValueNotTaken::TooLarge {
-                largest: self.written(Value::Count(u64::MAX)).bare(),
-            }),
-            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
-                expected: self.expected(),
-            }),
-        }
-    }
-
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
+            Self::Follows { taken, .. } => taken.kind().units(),
             Self::Size { .. }
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget => &SIZE_UNITS,
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -651,12 +627,12 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
+            | Self::DatabaseNames
             | Self::Moment
             | Self::WebAddresses
             | Self::OptionalWebAddress
@@ -692,7 +668,7 @@ impl Kind {
                 with_largest_whole_unit(least, &SIZE_UNITS),
                 with_largest_whole_unit(largest, &SIZE_UNITS)
             ),
-            Self::SpillSpace | Self::DiskSpace | Self::MemoryBudget => {
+            Self::SpillSpace | Self::MemoryBudget => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
@@ -703,10 +679,6 @@ impl Kind {
             Self::OutputFormat { .. } => format!(
                 "one of {}",
                 OutputFormat::EVERY.map(OutputFormat::name).join(", ")
-            ),
-            Self::SpillMode => format!(
-                "one of {}",
-                SpillMode::EVERY.map(SpillMode::name).join(", ")
             ),
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
@@ -724,9 +696,15 @@ impl Kind {
                 format!("an http:// or https:// address naming no user or password, or {NONE}")
             }
             Self::ExcludedPaths => format!("a regular expression, or {NONE}"),
+            Self::Follows { taken, .. } => format!("{}, or {AUTO}", taken.kind().expected()),
 
             Self::Versions => format!(
-                "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
+                "database:version pairs separated by commas, such as daily:28200,main:63, for the publisher's databases ({}), or {NONE}",
+                the_publishers_databases()
+            ),
+            Self::DatabaseNames => format!(
+                "names of the publisher's databases ({}) separated by commas, or {NONE} alone",
+                the_publishers_databases()
             ),
             Self::Moment => format!(
                 "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
@@ -742,21 +720,18 @@ impl Kind {
             Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
-            Value::SpillMode(mode) => return WrittenValue::Text(mode.name().to_owned()),
             Value::Threads(Threads::Auto)
             | Value::SpillSpace(SpillSpace::OneScansWorstCase)
-            | Value::DiskSpace(DiskSpace::Reckoned)
-            | Value::MemoryBudget(MemoryBudget::FromTheEnvironment) => {
+            | Value::MemoryBudget(MemoryBudget::FromTheEnvironment)
+            | Value::OfAnotherSetting => {
                 return WrittenValue::Text(AUTO.to_owned());
             }
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
             Value::SpillSpace(SpillSpace::Unbounded)
-            | Value::DiskSpace(DiskSpace::Unbounded)
             | Value::MemoryBudget(MemoryBudget::Unbounded) => {
                 return WrittenValue::Text(UNBOUNDED.to_owned());
             }
             Value::SpillSpace(SpillSpace::Bounded(space))
-            | Value::DiskSpace(DiskSpace::Bounded(space))
             | Value::MemoryBudget(MemoryBudget::Bounded(space)) => space,
             Value::WebAddress(address) => return WrittenValue::Text(address.to_string()),
             Value::WebAddresses(addresses) => {
@@ -786,6 +761,13 @@ impl Kind {
                         .join(",")
                 });
             }
+            Value::DatabaseNames(names) => {
+                return WrittenValue::Text(if names.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    names.join(",")
+                });
+            }
             Value::Moment(ValidityMoment::ScanTime) => {
                 return WrittenValue::Text(SCAN_TIME.to_owned());
             }
@@ -797,11 +779,11 @@ impl Kind {
             }
         };
         match self {
+            Self::Follows { taken, .. } => taken.kind().written(Value::Count(amount)),
             Self::Size { .. }
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget
             | Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -816,12 +798,12 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
+            | Self::DatabaseNames
             | Self::Moment
             | Self::WebAddresses
             | Self::OptionalWebAddress
@@ -1028,13 +1010,9 @@ fn versions(text: &str) -> Option<Vec<(String, u32)>> {
     text.split(',')
         .map(|pair| {
             let (name, version) = pair.split_once(':')?;
-            let name_is_plain = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
             let version_is_digits =
                 !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
-            (name_is_plain && version_is_digits)
+            (is_a_publishers_database(name) && version_is_digits)
                 .then(|| {
                     version
                         .parse()
@@ -1044,6 +1022,23 @@ fn versions(text: &str) -> Option<Vec<(String, u32)>> {
                 .flatten()
         })
         .collect()
+}
+
+fn database_names(text: &str) -> Option<Vec<String>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|name| is_a_publishers_database(name).then(|| name.to_owned()))
+        .collect()
+}
+
+fn is_a_publishers_database(name: &str) -> bool {
+    publishers_databases().any(|database| database == name)
+}
+
+fn the_publishers_databases() -> String {
+    publishers_databases().collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -1064,6 +1059,49 @@ mod tests {
         default: Amount::Bounded(0),
     };
     const MOMENT: Kind = Kind::Moment;
+
+    #[test]
+    fn database_names_are_read_and_written_back_and_anything_else_is_refused() {
+        let kind = Kind::DatabaseNames;
+        for (text, names) in [
+            ("none", vec![]),
+            ("main", vec!["main"]),
+            ("bytecode,main", vec!["bytecode", "main"]),
+        ] {
+            let value = kind.parse(text).unwrap();
+            assert_eq!(
+                value,
+                Value::DatabaseNames(names.into_iter().map(str::to_owned).collect())
+            );
+            assert_eq!(kind.written(value).bare(), text);
+        }
+        for refused in [
+            "",
+            "main,",
+            "main, daily",
+            "main.cvd",
+            "main:63",
+            "Main",
+            "none,main",
+            "main,none",
+            "dayly",
+            "my-own",
+            "my_own",
+        ] {
+            assert!(kind.parse(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_minimum_version_is_taken_only_for_a_database_of_the_publisher_s() {
+        assert_eq!(
+            Kind::Versions.parse("daily:28200,main:63").unwrap(),
+            Value::Versions(vec![("daily".to_owned(), 28_200), ("main".to_owned(), 63)])
+        );
+        for refused in ["dayly:1", "Daily:1", "my-own:1", "my_own:1", "none,main:63"] {
+            assert!(Kind::Versions.parse(refused).is_err(), "{refused:?}");
+        }
+    }
 
     fn too_large(largest: &str) -> Result<Value, ValueNotTaken> {
         Err(ValueNotTaken::TooLarge {

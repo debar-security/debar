@@ -1,0 +1,7 @@
+# Large text and web pages are matched through every view
+
+- **Debar reports**: in native mode, any detection in the normalised text of a text over 20 MiB, in the page without tags of a web page over 8 MiB, and in every view of a web page over 40 MiB, up to `limits.file-size`.
+- **The reference scanner reports**: nothing from those views. At its defaults it does not normalise text over 20 MiB, does not match a page over 8 MiB without its tags, and matches a page over 40 MiB through no view at all.
+- **Settings that matter**: `limits.normalised-text-size`, `limits.page-without-tags-size` and `limits.normalised-page-size`, all `unbounded` by default. At `20MiB`, `8MiB` and `40MiB` native mode stops where the reference scanner does, and names the setting. The comparison report (`debar comparison-report`) always uses those three sizes.
+- **Proved by**: `specs/plain-text.lazyspec.md`, "Text Of Any Size limits.file-size Admits Is Matched Through Its Normalised Text", and `specs/web-pages.lazyspec.md`, "A Page Of Any Size limits.file-size Admits Is Matched Through Every View".
+- **Never a false positive because**: the views are made as for a smaller file, and the reference scanner makes them for the same file once its own options `--max-scriptnormalize`, `--max-htmlnotags` and `--max-htmlnormalize` are raised. Run on a 25 MiB text and on pages of 10 and 45 MiB, it then reports the same names.

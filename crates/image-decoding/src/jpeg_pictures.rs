@@ -8,11 +8,24 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::jpeg_baseline_rows::BaselineFrame;
-use crate::jpeg_segments::Corrupt;
-use crate::pixel_colours::{PixelLayout, grey_in_place, grey_row};
+use crate::jpeg_frames::{JpegFrame, ScansFollowed, Stopped, follow_the_scans};
+use crate::jpeg_segments::{DecoderState, MarksCounted};
+use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
+
+#[cfg(test)]
+mod held_decoder_planes;
+#[cfg(test)]
+mod payment_for_scans;
+#[cfg(test)]
+mod planes_of_built_jpegs;
+#[cfg(test)]
+mod planes_of_random_jpegs;
+#[cfg(test)]
+mod random_jpegs;
+#[cfg(test)]
+mod written_jpegs;
 
 const MOST_COMPONENTS: u64 = 4;
 const BLOCK_SIDE: u64 = 8;
@@ -21,20 +34,19 @@ const COEFFICIENT_BYTES: u64 = 2;
 const ROW_BUFFER_BYTES_PER_PADDED_COLUMN: u64 = 256;
 const HELD_COPIES_OF_THE_OBJECT: u64 = 3;
 const DECODER_FIXED_BYTES: u64 = 256 * 1024;
-const SCAN_MARK: [u8; 2] = [0xff, 0xda];
-const SCAN_MARKER: u8 = 0xda;
-const PROGRESSIVE_FRAME_MARK: [u8; 2] = [0xff, 0xc2];
-const SCAN_HEADER_FIXED_LENGTH: usize = 6;
-const MOST_COMPONENTS_IN_A_SCAN: u8 = 4;
-const RESTART_INTERVAL_MARK: [u8; 4] = [0xff, 0xdd, 0x00, 0x04];
 const MARK_BYTE: u8 = 0xff;
-const RESTART_MARKS: std::ops::RangeInclusive<u8> = 0xd0..=0xd7;
 const FINISHING_PASSES: u64 = 1;
 const MOST_PROGRESSIVE_SCANS_DECODED: u64 = 101;
 const MOST_BLOCK_ROWS_IN_A_UNIT: u64 = 4;
 const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
+const PLACES_WALKED_IN_THE_TIME_OF_A_BLOCK: u64 = 24;
+const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 24;
+const READERS_OF_A_PICTURE_DECODED_WHOLE: u64 = 2;
+const PROGRESSIVE_FRAME_MARKER: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
+const READINGS_OF_THE_HEADERS: u64 = 2;
+const READINGS_BY_THE_WHOLE_DECODER: u64 = 1;
 const SEGMENT_HEAD_LENGTH: usize = 4;
 const FRAME_FIELDS_LENGTH: usize = 10;
 const ARITHMETIC_CONDITIONING_MARKER: u8 = 0xcc;
@@ -58,7 +70,20 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .read_to_end(&mut object)
         .map_err(|_| NoFingerprint::Damaged)?;
 
-    let header = Header::read(&object)?;
+    let marks = MarksCounted::of(&object);
+    paid(&mut pay, marks.read_times(READINGS_OF_THE_HEADERS))?;
+    let first_scan = DecoderState::through_the_first_scan_header(&object).ok();
+    let coefficients = match &first_scan {
+        Some((state, _)) if state.every_component_is_in_the_first_scan() => {
+            CoefficientsHeld::ForOneUnitRow
+        }
+        _ => CoefficientsHeld::ForEveryBlock,
+    };
+    let coding = match &first_scan {
+        Some((state, _)) if !state.progressive => Coding::Sequential,
+        _ => Coding::Progressive,
+    };
+    let header = Header::read(&object, coding, coefficients)?;
     let picture_bytes = header
         .frame
         .size
@@ -69,8 +94,12 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
     }
 
-    if let Some(frame) = BaselineFrame::of(&object).filter(|frame| header.is_read_alike_by(frame)) {
-        return fingerprint_by_mcu_rows(&object, &header, frame, memory, held_object, pay);
+    let frame = first_scan
+        .clone()
+        .and_then(|(state, entropy_start)| JpegFrame::of(state, &object, entropy_start))
+        .filter(|frame| header.is_read_alike_by(frame));
+    if let Some(frame) = frame {
+        return fingerprint_by_mcu_rows(&object, &marks, &header, frame, memory, held_object, pay);
     }
 
     let plan = ShrinkingPlan::new(header.frame.size, false);
@@ -82,7 +111,12 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .saturating_add(shrinking_beyond_the_grey_plane(&plan, header.frame.size))
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
-    paid(&mut pay, header.work(&object, &plan))?;
+    paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+    let blocks_scanned = header.frame.blocks_scanned(&marks, object_length);
+    paid(&mut pay, header.work(blocks_scanned, &plan))?;
+    if matches!(coding, Coding::Progressive) {
+        pay_for_the_places_of_every_scan(&object, &marks, &header.frame, first_scan, &mut pay)?;
+    }
 
     let mut picture = vec![0_u8; usize_of(picture_bytes)];
     let options = decoder_options().jpeg_set_out_colorspace(header.output);
@@ -98,34 +132,81 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
 
 fn fingerprint_by_mcu_rows<E>(
     object: &[u8],
+    marks: &MarksCounted,
     header: &Header,
-    frame: BaselineFrame,
+    frame: JpegFrame,
     memory: Option<u64>,
     held_object: u64,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
     let size = header.frame.size;
     let plan = ShrinkingPlan::new(size, true);
-    let grey_row_bytes = u64::from(size.width);
     let need = frame
         .held_bytes()
-        .saturating_add(grey_row_bytes)
         .saturating_add(held_object)
         .saturating_add(plan.working_bytes())
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
-    paid(&mut pay, header.work(object, &plan))?;
+    let blocks_scanned = header.frame.blocks_scanned(marks, object_length_of(object));
+    paid(&mut pay, header.work(blocks_scanned, &plan))?;
 
-    let layout = frame.output();
-    let mut grey = vec![0_u8; usize_of(grey_row_bytes)];
+    if frame.is_progressive() {
+        paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+    }
+
     let mut shrinking = plan.start();
     frame
-        .decode(object, |row| {
-            grey_row(layout, row, &mut grey);
-            shrinking.take_row(&grey);
-        })
-        .map_err(|Corrupt| refusal_of_a_damaged_picture(object))?;
+        .decode(
+            object,
+            |places| pay(work_of_places_walked(places)),
+            |grey| shrinking.take_row(grey),
+        )
+        .map_err(|stopped| match stopped {
+            Stopped::Corrupt => refusal_of_a_damaged_picture(object),
+            Stopped::Unpaid(error) => NoFingerprint::Unpaid(error),
+        })?;
     Ok(fingerprint_of(&shrinking.finish()))
+}
+
+fn pay_for_the_places_of_every_scan<E>(
+    object: &[u8],
+    marks: &MarksCounted,
+    frame: &Frame,
+    first_scan: Option<(DecoderState, usize)>,
+    mut pay: impl FnMut(PictureWork) -> Result<(), E>,
+) -> Result<(), NoFingerprint<E>> {
+    let followed = match first_scan {
+        Some((state, entropy_start)) => {
+            paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+            let blocks_followed = frame.blocks_scanned(marks, object_length_of(object));
+            paid(&mut pay, work_of_blocks(blocks_followed))?;
+            follow_the_scans(state, object, entropy_start, |places| {
+                pay(work_of_places_walked(
+                    places.saturating_mul(READERS_OF_A_PICTURE_DECODED_WHOLE),
+                ))
+            })
+            .map_err(NoFingerprint::Unpaid)?
+        }
+        None => ScansFollowed::None,
+    };
+    match followed {
+        ScansFollowed::AllThatAreDecoded => Ok(()),
+        ScansFollowed::None => paid(
+            &mut pay,
+            work_of_blocks(frame.blocks_scanned_where_every_symbol_is_made_up(marks.scans)),
+        ),
+    }
+}
+
+const fn work_of_places_walked(places: u64) -> PictureWork {
+    work_of_blocks(places.div_ceil(PLACES_WALKED_IN_THE_TIME_OF_A_BLOCK))
+}
+
+const fn work_of_blocks(blocks_scanned: u64) -> PictureWork {
+    PictureWork {
+        blocks_scanned,
+        ..PictureWork::NONE
+    }
 }
 
 pub(crate) struct FrameBound {
@@ -134,8 +215,11 @@ pub(crate) struct FrameBound {
     pub(crate) blocks_scanned: u64,
 }
 
-pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option<FrameBound> {
-    let scans = ScansDeclared::of(object);
+pub(crate) fn largest_frame_declared(
+    object: &[u8],
+    marks: &MarksCounted,
+    largest_side: u32,
+) -> Option<FrameBound> {
     let frames = object
         .windows(FRAME_FIELDS_LENGTH)
         .filter_map(Frame::declared_in)
@@ -145,7 +229,7 @@ pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option
         held_bytes: frame
             .decoder_bytes()
             .saturating_add(frame.size.pixels().saturating_mul(frame.components)),
-        blocks_scanned: frame.blocks_scanned(&scans),
+        blocks_scanned: frame.blocks_scanned_at_most(marks, object_length_of(object)),
     });
     bounds.reduce(|largest, bound| FrameBound {
         decoded_pixels: largest.decoded_pixels.max(bound.decoded_pixels),
@@ -157,7 +241,14 @@ pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option
 struct Frame {
     size: PictureSize,
     components: u64,
+    coding: Coding,
     coefficients: CoefficientsHeld,
+}
+
+#[derive(Clone, Copy)]
+enum Coding {
+    Sequential,
+    Progressive,
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +287,11 @@ impl Frame {
         decodable.then_some(Self {
             size,
             components: u64::from(components),
+            coding: if marker == PROGRESSIVE_FRAME_MARKER {
+                Coding::Progressive
+            } else {
+                Coding::Sequential
+            },
             coefficients: CoefficientsHeld::ForEveryBlock,
         })
     }
@@ -208,7 +304,11 @@ struct Header {
 }
 
 impl Header {
-    fn read<E>(object: &[u8]) -> Result<Self, NoFingerprint<E>> {
+    fn read<E>(
+        object: &[u8],
+        coding: Coding,
+        coefficients: CoefficientsHeld,
+    ) -> Result<Self, NoFingerprint<E>> {
         let declared = within_the_decoder(|| {
             let mut decoder =
                 JpegDecoder::new_with_options(ZCursor::new(object), decoder_options());
@@ -225,11 +325,6 @@ impl Header {
             return Err(NoFingerprint::Damaged);
         };
         let (output, layout) = output_for(input);
-        let coefficients = if every_component_is_in_the_first_scan(object, components) {
-            CoefficientsHeld::ForOneUnitRow
-        } else {
-            CoefficientsHeld::ForEveryBlock
-        };
         Ok(Self {
             frame: Frame {
                 size: PictureSize {
@@ -237,6 +332,7 @@ impl Header {
                     height: u32::try_from(height).unwrap_or(u32::MAX),
                 },
                 components: u64::from(components).min(MOST_COMPONENTS),
+                coding,
                 coefficients,
             },
             output,
@@ -244,7 +340,7 @@ impl Header {
         })
     }
 
-    fn is_read_alike_by(&self, frame: &BaselineFrame) -> bool {
+    fn is_read_alike_by(&self, frame: &JpegFrame) -> bool {
         frame.output() == self.layout && frame.size() == self.frame.size
     }
 
@@ -252,7 +348,7 @@ impl Header {
         u64::try_from(self.layout.bytes_per_pixel()).unwrap_or(u64::MAX)
     }
 
-    fn work(&self, object: &[u8], plan: &ShrinkingPlan) -> PictureWork {
+    fn work(&self, blocks_scanned: u64, plan: &ShrinkingPlan) -> PictureWork {
         let size = self.frame.size;
         PictureWork {
             decoded_pixels: size.pixels(),
@@ -260,7 +356,7 @@ impl Header {
             rows: u64::from(size.height),
             shrinking_terms: plan.weighted_terms(),
             kernel_evaluations: plan.kernel_evaluations(),
-            blocks_scanned: self.frame.blocks_scanned(&ScansDeclared::of(object)),
+            blocks_scanned,
             ..PictureWork::NONE
         }
     }
@@ -305,103 +401,52 @@ impl Frame {
             .saturating_mul(MOST_BLOCK_ROWS_IN_A_UNIT)
     }
 
-    fn blocks_scanned(&self, scans: &ScansDeclared) -> u64 {
+    fn blocks_scanned_at_most(&self, marks: &MarksCounted, object_length: u64) -> u64 {
+        let scanned = self.blocks_scanned(marks, object_length);
+        match self.coding {
+            Coding::Sequential => scanned,
+            Coding::Progressive => scanned
+                .saturating_add(self.blocks_scanned_where_every_symbol_is_made_up(marks.scans)),
+        }
+    }
+
+    fn blocks_scanned_where_every_symbol_is_made_up(&self, scans: u64) -> u64 {
+        self.blocks()
+            .saturating_mul(scans.min(MOST_PROGRESSIVE_SCANS_DECODED))
+            .saturating_mul(BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE)
+    }
+
+    fn blocks_scanned(&self, marks: &MarksCounted, object_length: u64) -> u64 {
         let finishing = self.blocks().saturating_mul(FINISHING_PASSES);
         let scanned = self
-            .blocks_scanned_as_progressive(scans)
-            .max(self.blocks_scanned_as_sequential(scans));
+            .blocks_scanned_as_progressive(marks)
+            .max(self.blocks_scanned_as_sequential(marks, object_length));
         finishing.saturating_add(scanned)
     }
 
-    fn blocks_scanned_as_progressive(&self, scans: &ScansDeclared) -> u64 {
+    fn blocks_scanned_as_progressive(&self, marks: &MarksCounted) -> u64 {
         self.blocks()
-            .saturating_mul(scans.scan_marks.min(MOST_PROGRESSIVE_SCANS_DECODED))
-            .saturating_add(self.blocks_in_a_unit_row().saturating_mul(scans.scan_marks))
+            .saturating_mul(marks.scans.min(MOST_PROGRESSIVE_SCANS_DECODED))
+            .saturating_add(self.blocks_in_a_unit_row().saturating_mul(marks.scans))
     }
 
-    fn blocks_scanned_as_sequential(&self, scans: &ScansDeclared) -> u64 {
-        let whole_passes = self.blocks().saturating_mul(scans.scan_marks);
+    fn blocks_scanned_as_sequential(&self, marks: &MarksCounted, object_length: u64) -> u64 {
+        let whole_passes = self.blocks().saturating_mul(marks.scans);
         let blocks_in_a_unit = self
             .components
             .saturating_mul(MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT);
-        let restarted = scans
-            .restart_marks
-            .saturating_add(scans.scan_marks)
-            .saturating_mul(scans.longest_restart_interval)
+        let restarted = marks
+            .restarts
+            .saturating_add(marks.scans)
+            .saturating_mul(marks.longest_restart_interval)
             .saturating_mul(blocks_in_a_unit);
-        let unit_rows = self.blocks_in_a_unit_row().saturating_mul(scans.scan_marks);
-        let decoded_from_bytes = scans
-            .object_length
-            .saturating_mul(MOST_BLOCKS_DECODED_FROM_A_BYTE);
+        let unit_rows = self.blocks_in_a_unit_row().saturating_mul(marks.scans);
+        let decoded_from_bytes = object_length.saturating_mul(MOST_BLOCKS_DECODED_FROM_A_BYTE);
         whole_passes.min(
             restarted
                 .saturating_add(unit_rows)
                 .saturating_add(decoded_from_bytes),
         )
-    }
-}
-
-fn every_component_is_in_the_first_scan(object: &[u8], frame_components: u8) -> bool {
-    let Some(headers) = end_of_the_first_scan_header(object).and_then(|end| object.get(..end))
-    else {
-        return false;
-    };
-    let shortened = headers
-        .get(..headers.len().saturating_sub(1))
-        .unwrap_or_default();
-    let the_decoder_reads_exactly_these_headers =
-        the_decoder_reads_headers_from(headers) && !the_decoder_reads_headers_from(shortened);
-    let a_progressive_frame_is_marked = headers
-        .windows(PROGRESSIVE_FRAME_MARK.len())
-        .any(|pair| pair == PROGRESSIVE_FRAME_MARK);
-    the_decoder_reads_exactly_these_headers
-        && !a_progressive_frame_is_marked
-        && components_of_the_scan_header_ending(headers) == Some(frame_components)
-}
-
-fn the_decoder_reads_headers_from(bytes: &[u8]) -> bool {
-    caught(|| {
-        JpegDecoder::new_with_options(ZCursor::new(bytes), decoder_options())
-            .decode_headers()
-            .is_ok()
-    })
-    .unwrap_or(false)
-}
-
-fn end_of_the_first_scan_header(object: &[u8]) -> Option<usize> {
-    let mut position = 2_usize;
-    loop {
-        let [MARK_BYTE, marker, high, low] =
-            *object.get(position..position.saturating_add(SEGMENT_HEAD_LENGTH))?
-        else {
-            return None;
-        };
-        let segment_end = position
-            .saturating_add(2)
-            .saturating_add(usize::from(u16::from_be_bytes([high, low])));
-        match FrameMarker::of(marker) {
-            FrameMarker::EndOfHeaders if marker == SCAN_MARKER => return Some(segment_end),
-            FrameMarker::EndOfHeaders | FrameMarker::WithoutLength => return None,
-            FrameMarker::Read | FrameMarker::NotRead | FrameMarker::Segment => {}
-        }
-        position = segment_end;
-    }
-}
-
-fn components_of_the_scan_header_ending(headers: &[u8]) -> Option<u8> {
-    let mut consistent = (1..=MOST_COMPONENTS_IN_A_SCAN).filter(|components| {
-        let length =
-            SCAN_HEADER_FIXED_LENGTH.saturating_add(usize::from(*components).saturating_mul(2));
-        let declared = u16::try_from(length).unwrap_or(u16::MAX).to_be_bytes();
-        headers
-            .len()
-            .checked_sub(length)
-            .and_then(|start| headers.get(start..start.saturating_add(3)))
-            == Some(&[declared[0], declared[1], *components][..])
-    });
-    match (consistent.next(), consistent.next()) {
-        (Some(components), None) => Some(components),
-        _ => None,
     }
 }
 
@@ -426,45 +471,6 @@ fn output_for(input: ColorSpace) -> (ColorSpace, PixelLayout) {
         ColorSpace::LumaA => (ColorSpace::LumaA, PixelLayout::GreyAlpha8),
         ColorSpace::RGBA => (ColorSpace::RGBA, PixelLayout::Rgba8),
         _ => (ColorSpace::RGB, PixelLayout::Rgb8),
-    }
-}
-
-struct ScansDeclared {
-    scan_marks: u64,
-    restart_marks: u64,
-    longest_restart_interval: u64,
-    object_length: u64,
-}
-
-impl ScansDeclared {
-    fn of(object: &[u8]) -> Self {
-        let mut scan_marks = 0_u64;
-        let mut restart_marks = 0_u64;
-        for pair in object.windows(SCAN_MARK.len()) {
-            if pair == SCAN_MARK {
-                scan_marks = scan_marks.saturating_add(1);
-            } else if let [MARK_BYTE, marker] = pair
-                && RESTART_MARKS.contains(marker)
-            {
-                restart_marks = restart_marks.saturating_add(1);
-            }
-        }
-        let longest_restart_interval = object
-            .windows(RESTART_INTERVAL_MARK.len().saturating_add(2))
-            .filter_map(
-                |segment| match segment.strip_prefix(&RESTART_INTERVAL_MARK) {
-                    Some([high, low]) => Some(u16::from_be_bytes([*high, *low])),
-                    _ => None,
-                },
-            )
-            .max()
-            .map_or(0, u64::from);
-        Self {
-            scan_marks,
-            restart_marks,
-            longest_restart_interval,
-            object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
-        }
     }
 }
 
@@ -550,6 +556,10 @@ impl FrameMarker {
             _ => Self::Segment,
         }
     }
+}
+
+fn object_length_of(object: &[u8]) -> u64 {
+    u64::try_from(object.len()).unwrap_or(u64::MAX)
 }
 
 fn usize_of(value: u64) -> usize {

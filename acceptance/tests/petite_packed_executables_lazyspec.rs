@@ -34,7 +34,7 @@ const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
-const PETITE_UNPACKING_OFF: &[u8] = b"PE:0xFFEFF\n";
+const PETITE_UNPACKING_OFF: &[u8] = b"PE:0xFFE7F\n";
 const IN_THE_PESPIN_IMAGE: &str = "Test.InThePespinImage";
 const REPORTED_IN_THE_PESPIN_IMAGE: &str = "Test.InThePespinImage.UNOFFICIAL";
 const IMAGE_BASE_WHOSE_HIGH_BYTE_IS_A_CALL: u32 = 0xe800_0000;
@@ -540,7 +540,7 @@ fn a_petite_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
 }
 
 #[test]
-fn moving_and_handing_out_a_widened_section_stops_at_the_scan_time_limit() {
+fn moving_and_handing_out_a_widened_section_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("petite-widened-section-scan-time", None);
     let contents = petite_packed::one_section_widened_over(WIDENED_SECTION_BYTES);
     let found = objects(&directory, &compiled.image, &contents, &[]);

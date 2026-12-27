@@ -1,21 +1,26 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+#[path = "modules/x86_instruction_form.rs"]
+mod x86_instruction_form;
+
 use std::cell::Cell;
 
 use debar_formats::{
-    ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, ProgramFault,
-    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge, StoreError,
-    TriggerFacts, run_program, run_program_charged,
+    ContentCollected, ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory,
+    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge,
+    StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
+    SectionRecord, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
+    build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
 const SETUP: u64 = FACT_ENTRIES + STATE_ZEROED;
@@ -25,6 +30,7 @@ const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,
@@ -44,6 +50,7 @@ fn rules() -> ProgramRules {
             }],
         }],
         section_record: SectionRecord::default(),
+        instruction_record: form(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -97,14 +104,14 @@ impl Program {
         object: &dyn ObjectBytes,
         work: u64,
         meter: &WorkMeter,
-        program_work_in_a_unit: u64,
+        units_for_program_work: u64,
     ) -> Result<RunEnd, RunFailure> {
         self.run_with(
             object,
             work,
             ScanTimeCharge {
                 meter,
-                program_work_in_a_unit,
+                units_for_program_work,
             },
             &ProgramBuffersInMemory::bounded_by(None),
         )
@@ -168,6 +175,7 @@ impl Program {
             ProgramHost {
                 executable: None,
                 buffers,
+                content: &mut ContentCollected::default(),
             },
         )
     }
@@ -1183,7 +1191,7 @@ fn a_number_read_is_charged_one_unit_for_every_three_bytes_it_examines() {
 }
 
 #[test]
-fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
+fn a_read_from_the_object_is_charged_two_units_and_one_for_every_123_bytes_it_moves() {
     let program = host_then_return(
         HostCall::ReadObject,
         vec![
@@ -1193,7 +1201,7 @@ fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
         vec![8],
     );
     let entry_frame = 1;
-    let (call, arguments, moved, return_) = (1, 2, 8_u64.div_ceil(123), 1);
+    let (call, arguments, moved, return_) = (3, 2, 8_u64.div_ceil(123), 1);
     let whole_run = SETUP + entry_frame + call + arguments + moved + return_;
     assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
     assert_eq!(
@@ -1371,6 +1379,103 @@ fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
         RunEnd::LimitReached(ProgramLimit::Work)
     );
     assert_eq!(returning(reading(1).run_over(b"a", missing)), u32::MAX);
+}
+
+fn decoding_at(position: u64, field: u32) -> Program {
+    const RECORD_AT: u32 = 40;
+    let word = Width::Word;
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: RECORD_AT + 64,
+        constants: vec![position, 0, 0x5555_5555],
+        instructions: vec![
+            I::Copy {
+                width: word,
+                destination: RECORD_AT,
+                source: Program::constant(2),
+            },
+            I::Copy {
+                width: word,
+                destination: RECORD_AT + 60,
+                source: Program::constant(2),
+            },
+            I::Host {
+                call: HostCall::SeekObject,
+                width: word,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            I::Host {
+                call: HostCall::DecodeInstruction,
+                width: word,
+                destination: 0,
+                arguments: ArgumentRange { first: 2, count: 2 },
+            },
+            I::Return {
+                width: word,
+                value: Operand::Frame(field),
+            },
+        ],
+        arguments: vec![
+            argument(Program::constant(0), word),
+            argument(Program::constant(1), word),
+            argument(Operand::FrameAddress(RECORD_AT), Width::Double),
+            argument(Program::constant(1), word),
+        ],
+    }
+}
+
+#[test]
+fn decoding_an_instruction_answers_where_the_next_one_starts_and_writes_its_record() {
+    const ANSWER: u32 = 0;
+    const RECORD_START: u32 = 40;
+    const RECORD_PADDING: u32 = 40 + 60;
+    const LEFT_AS_IT_WAS: u32 = 0x5555_5555;
+    let after = |object: &[u8], position, field| {
+        returning(decoding_at(position, field).run_over(object, 1_000))
+    };
+    let push_ebp_then_no_instruction = [0x90, 0x55, 0xd6];
+    assert_eq!(after(&push_ebp_then_no_instruction, 1, ANSWER), 2);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 1, RECORD_START),
+        u32::from(form().number_of(X86Operation::Push).unwrap())
+    );
+    assert_eq!(after(&push_ebp_then_no_instruction, 1, RECORD_PADDING), 0);
+
+    let failed = u32::MAX;
+    assert_eq!(after(&push_ebp_then_no_instruction, 2, ANSWER), failed);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 2, RECORD_START),
+        LEFT_AS_IT_WAS
+    );
+    assert_eq!(after(&push_ebp_then_no_instruction, 2, RECORD_PADDING), 0);
+
+    assert_eq!(after(&push_ebp_then_no_instruction, 3, ANSWER), failed);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 3, RECORD_PADDING),
+        LEFT_AS_IT_WAS
+    );
+}
+
+#[test]
+fn decoding_an_instruction_is_charged_eight_units_and_a_miss_nothing() {
+    let decoding = host_then_return(
+        HostCall::DecodeInstruction,
+        vec![
+            argument(Operand::FrameAddress(24), Width::Double),
+            argument(Program::constant(0), Width::Word),
+        ],
+        vec![64; 9],
+    );
+    let (entry_frame, call, arguments, return_) = (1, 1, 2, 1);
+    let missing = SETUP + entry_frame + call + arguments + return_;
+    let decoded = missing + 8;
+    assert_eq!(returning(decoding.run_over(&[0x90], decoded)), 1);
+    assert_eq!(
+        decoding.run_over(&[0x90], decoded - 1),
+        RunEnd::LimitReached(ProgramLimit::Work)
+    );
+    assert_eq!(returning(decoding.run_over(&[], missing)), u32::MAX);
 }
 
 #[test]
@@ -1707,12 +1812,12 @@ fn finishing_after(instructions: u32) -> Program {
 }
 
 #[test]
-fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_unit_past_it_is_refused()
+fn a_run_whose_last_work_lands_exactly_on_the_scan_work_limit_finishes_and_one_unit_past_it_is_refused()
  {
     const RATE: u64 = 3;
     let program = finishing_after(30);
     let work = least_work_to_finish(|work| program.run_over(b"", work));
-    let units = work.div_ceil(RATE);
+    let units = work * RATE;
     assert!(matches!(
         program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units), RATE),
         Ok(RunEnd::Finished { result: 7, .. })
@@ -1890,7 +1995,7 @@ fn a_search_of_memory_works_in_pieces_and_its_work_grows_with_the_haystack_not_t
                 u64::MAX,
                 ScanTimeCharge {
                     meter: &WorkMeter::unlimited(),
-                    program_work_in_a_unit: 1,
+                    units_for_program_work: 1,
                 },
                 &buffers,
             )
@@ -1933,7 +2038,7 @@ fn a_search_of_memory_whose_needle_starts_everywhere_charges_each_comparison_and
             10_000_000,
             ScanTimeCharge {
                 meter: &WorkMeter::unlimited(),
-                program_work_in_a_unit: 1,
+                units_for_program_work: 1,
             },
             &buffers,
         )
@@ -1987,4 +2092,59 @@ fn an_allocation_the_format_refuses_answers_a_null_pointer_and_takes_no_region_n
     assert_eq!(allocating_then_returning_its_region(16), 8);
     assert_eq!(allocating_then_returning_its_region(0), 0);
     assert_eq!(allocating_then_returning_its_region((1 << 30) + 1), 0);
+}
+
+#[test]
+fn writing_content_is_paid_for_by_its_length_and_once_more_for_each_write() {
+    const COPY_BYTES_PER_UNIT: u64 = 235;
+    const HELD: u64 = 100 * COPY_BYTES_PER_UNIT;
+    let work_of_writing = |length: u64| {
+        let program = Program {
+            globals: starting_with(vec![b'w'; usize::try_from(HELD).unwrap()]),
+            frame_bytes: 24,
+            constants: vec![pointer_to_global(0), length],
+            instructions: vec![
+                I::Host {
+                    call: HostCall::WriteContent,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                I::Return {
+                    width: Width::Word,
+                    value: Operand::Frame(0),
+                },
+            ],
+            arguments: vec![
+                Argument {
+                    value: Program::constant(0),
+                    width: Width::Double,
+                    to: 0,
+                },
+                Argument {
+                    value: Program::constant(1),
+                    width: Width::Word,
+                    to: 0,
+                },
+            ],
+        };
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert_eq!(u64::from(returning(run.end)), length);
+        run.work
+    };
+
+    let nothing = work_of_writing(0);
+    let one_block = work_of_writing(COPY_BYTES_PER_UNIT);
+    assert!(one_block > nothing + 1, "a write costs more than its bytes");
+    assert_eq!(work_of_writing(HELD) - one_block, 99);
 }

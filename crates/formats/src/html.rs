@@ -3,15 +3,18 @@ mod data_uris;
 mod entities;
 mod growing;
 mod kept_text;
+mod links;
 mod name_table;
 mod narrowed_page;
 mod output;
 mod page_chunks;
+mod page_made_again;
 mod page_normaliser;
 mod script_decoders;
 mod script_escapes;
 mod script_memory;
 mod script_normaliser;
+mod script_numbered_names;
 mod script_numbers;
 mod script_scopes;
 mod script_token_list;
@@ -26,29 +29,47 @@ mod view_work;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
+use debar_matching::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
-use crate::byte_store::{Production, StoreError, write_within};
-use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
-use crate::facts::{Fact, Unsupported};
+use crate::accounts::AccountsForItself;
+use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
+use crate::context::{ModuleContext, PageScripts, PartOutcome, ViewSizeBound};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
+use crate::formats::Format;
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 pub use crate::html::narrowed_page::{WIDE_HTML_PAGES, WidePages, narrowed_unit};
 use crate::html::output::Ready;
-use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
+use crate::html::page_chunks::{PageInChunks, PageReading, Reread, ScriptsOfThePage};
+use crate::html::page_made_again::{Form, PageMadeAgain};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
-use crate::html::view_work::UnpackingBound;
+use crate::html::view_work::{MostToWrite, UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, ViewOf,
 };
 use crate::object::Object;
+
+pub use crate::html::links::links_in;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct HtmlPages;
 
 pub static HTML_PAGES: HtmlPages = HtmlPages;
+
+pub const FORMAT: Format = Format {
+    name: "html",
+    kinds: &[ObjectKind::Html, ObjectKind::HtmlUtf16],
+    found_inside: &[],
+    opened_by: &[&HTML_PAGES, &WIDE_HTML_PAGES],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
+    marked_away_from_its_first_byte: None,
+};
 
 const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
 
@@ -61,40 +82,52 @@ impl FormatModule for HtmlPages {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "web page",
+        }
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if context
-            .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
-            .is_err()
-        {
-            return Ok(Box::new(PageViews::Finished));
-        }
-        let without_tags = match context
-            .admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, object.length())
-        {
+        Ok(views_of_a_page(object, context))
+    }
+}
+
+fn views_of_a_page<'o>(
+    page: Object<'o>,
+    context: &mut ModuleContext,
+) -> Box<dyn PartSource<'o> + 'o> {
+    if context
+        .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, page.length())
+        .is_err()
+    {
+        return Box::new(PageViews::Finished);
+    }
+    let without_tags =
+        match context.admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, page.length()) {
             Ok(()) => WithoutTags::Matched,
             Err(_) => WithoutTags::BeyondItsBound,
         };
-        Ok(Box::new(PageViews::WithoutCommentsNext(
-            object,
-            without_tags,
-        )))
-    }
+    Box::new(PageViews::WithoutCommentsNext(page, without_tags))
 }
 
 fn next_style_image<'o>(
     page: Object<'o>,
-    kept: Rc<dyn ObjectBytes>,
-    later: LaterViews,
-    images: Option<Box<StyleImages>>,
+    kept: ViewBytes<'o>,
+    later: LaterViews<'o>,
+    images: Option<Box<StyleImages<'o>>>,
     context: &mut ModuleContext,
 ) -> Result<(PageViews<'o>, Option<ModuleOutput<'o>>), ModuleError> {
-    let mut images = match images {
-        Some(images) => images,
-        None => Box::new(StyleImages::of_the_page(&page, context)?),
+    let (kept, later, images) = match images {
+        Some(images) => (kept, later, Some(images)),
+        None => style_images_of(&page, kept, later, context)?,
+    };
+    let Some(mut images) = images else {
+        return Ok((PageViews::WithoutCommentsKept(page, kept, later), None));
     };
     Ok(match images.next_image(context)? {
         StyleSearch::Image(image) => (
@@ -111,6 +144,37 @@ fn next_style_image<'o>(
     })
 }
 
+type ViewsAndStyleImages<'o> = (ViewBytes<'o>, LaterViews<'o>, Option<Box<StyleImages<'o>>>);
+
+fn style_images_of<'o>(
+    page: &Object<'o>,
+    kept: ViewBytes<'o>,
+    later: LaterViews<'o>,
+    context: &mut ModuleContext,
+) -> Result<ViewsAndStyleImages<'o>, ModuleError> {
+    let (made_again, later) = match kept {
+        ViewBytes::MadeAgain(made_again, _) => (made_again, later),
+        ViewBytes::Kept(kept) => match StyleImages::of_the_page(page, context) {
+            Ok(images) => return Ok((ViewBytes::Kept(kept), later, Some(Box::new(images)))),
+            Err(refused) => {
+                drop(kept);
+                let later = later.no_longer_held();
+                let reading = PageReading {
+                    references: context.content_switches().character_references,
+                    content: context.content_being_scanned(),
+                    scripts: later.scripts.read_with_the_other_views(context),
+                };
+                let made_again = page_made_again(page, reading, context, refused, |_| {})?;
+                let later = later.made_again_from(&made_again);
+                (made_again, later)
+            }
+        },
+    };
+    let images = StyleImages::made_again(&made_again, context).map(Box::new);
+    let first = ViewBytes::MadeAgain(made_again, View::WithoutComments);
+    Ok((first, later, images))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WithoutTags {
     Matched,
@@ -121,16 +185,20 @@ enum PageViews<'o> {
     WithoutCommentsNext(Object<'o>, WithoutTags),
     StyleImagesNext(
         Object<'o>,
-        Rc<dyn ObjectBytes>,
-        LaterViews,
-        Option<Box<StyleImages>>,
+        ViewBytes<'o>,
+        LaterViews<'o>,
+        Option<Box<StyleImages<'o>>>,
     ),
-    WithoutCommentsKept(Object<'o>, Rc<dyn ObjectBytes>, LaterViews),
-    WithoutTagsNext(Object<'o>, LaterViews, MatchingFrom),
-    ScriptsAsAPageNext(Object<'o>, Scripts, DataUrisFound, Option<MatchingRate>),
-    ScriptsLeftNext(Object<'o>, ScriptsLeft),
-    ScriptsAsTextNext(Object<'o>, Rc<dyn ObjectBytes>, DataUrisFound),
-    DataUrisNext(Object<'o>, Box<DataUrisOfAPage<'o>>, Option<ScriptsLeft>),
+    WithoutCommentsKept(Object<'o>, ViewBytes<'o>, LaterViews<'o>),
+    WithoutTagsNext(Object<'o>, LaterViews<'o>, MatchingFrom),
+    ScriptsAsAPageNext(Object<'o>, Scripts<'o>, DataUrisFound, Option<MatchingRate>),
+    ScriptsLeftNext(Object<'o>, ScriptsLeft<'o>),
+    ScriptsAsTextNext(Object<'o>, ViewBytes<'o>, DataUrisFound),
+    DataUrisNext(
+        Object<'o>,
+        Box<DataUrisOfAPage<'o>>,
+        Option<ScriptsLeft<'o>>,
+    ),
     Finished,
 }
 
@@ -141,7 +209,7 @@ struct MatchingFrom {
 }
 
 impl MatchingFrom {
-    fn here(page: &Object<'_>, view: &dyn ObjectBytes) -> Self {
+    fn here(page: &Object<'_>, view: &ViewBytes<'_>) -> Self {
         Self {
             units_spent_before: page.work().spent(),
             bytes: view.length(),
@@ -156,9 +224,9 @@ impl MatchingFrom {
     }
 }
 
-struct LaterViews {
-    without_tags: Option<LaterView>,
-    scripts: Scripts,
+struct LaterViews<'o> {
+    without_tags: Option<LaterView<'o>>,
+    scripts: Scripts<'o>,
     data_uris: DataUrisFound,
 }
 
@@ -178,33 +246,109 @@ impl DataUrisFound {
     }
 }
 
-struct LaterView {
+struct LaterView<'o> {
     length: u64,
-    held: Option<HeldPieces>,
+    residence: LaterViewResidence<'o>,
 }
 
-enum Scripts {
-    Whole(LaterView),
-    UnpackedInPart(ScriptsUnpackedInPart),
+enum LaterViewResidence<'o> {
+    Held(HeldPieces),
+    MadeAgain(Rc<PageMadeAgain<'o>>),
+    ProducedWhenMatched,
 }
 
-impl Scripts {
+impl<'o> LaterView<'o> {
+    const fn is_held(&self) -> bool {
+        matches!(self.residence, LaterViewResidence::Held(_))
+    }
+
     fn no_longer_held(self) -> Self {
-        match self {
-            Self::Whole(scripts) => Self::Whole(LaterView {
-                held: None,
-                ..scripts
-            }),
-            Self::UnpackedInPart(scripts) => Self::UnpackedInPart(ScriptsUnpackedInPart {
-                held: None,
-                ..scripts
-            }),
+        match self.residence {
+            LaterViewResidence::Held(_) => Self {
+                residence: LaterViewResidence::ProducedWhenMatched,
+                ..self
+            },
+            LaterViewResidence::MadeAgain(_) | LaterViewResidence::ProducedWhenMatched => self,
+        }
+    }
+
+    fn made_again_from(page: &Rc<PageMadeAgain<'o>>, view: View) -> Self {
+        Self {
+            length: page.length(Form::Normalised(view)),
+            residence: LaterViewResidence::MadeAgain(Rc::clone(page)),
         }
     }
 }
 
-struct ScriptsLeft {
-    unpacked_in_part: ScriptsUnpackedInPart,
+#[derive(Clone)]
+enum ViewBytes<'o> {
+    Kept(Rc<dyn ObjectBytes>),
+    MadeAgain(Rc<PageMadeAgain<'o>>, View),
+}
+
+impl<'o> ViewBytes<'o> {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Kept(kept) => kept.length(),
+            Self::MadeAgain(page, view) => page.length(Form::Normalised(*view)),
+        }
+    }
+
+    fn matched_as(self, matched_as: ObjectKind) -> ModuleOutput<'o> {
+        ModuleOutput::Part(Part {
+            bytes: match self {
+                Self::Kept(kept) => PartBytes::Kept(kept),
+                Self::MadeAgain(page, view) => {
+                    PartBytes::Regenerable(Box::new(page.form(Form::Normalised(view))))
+                }
+            },
+            role: PartRole::View {
+                matched_as,
+                of: ViewOf::TheObject,
+            },
+        })
+    }
+}
+
+enum Scripts<'o> {
+    Whole(LaterView<'o>),
+    UnpackedInPart(ScriptsUnpackedInPart<'o>),
+}
+
+impl Scripts<'_> {
+    const fn length(&self) -> u64 {
+        match self {
+            Self::Whole(LaterView { length, .. })
+            | Self::UnpackedInPart(ScriptsUnpackedInPart {
+                scripts: LaterView { length, .. },
+                ..
+            }) => *length,
+        }
+    }
+
+    fn no_longer_held(self) -> Self {
+        match self {
+            Self::Whole(scripts) => Self::Whole(scripts.no_longer_held()),
+            Self::UnpackedInPart(in_part) => Self::UnpackedInPart(ScriptsUnpackedInPart {
+                scripts: in_part.scripts.no_longer_held(),
+                ..in_part
+            }),
+        }
+    }
+
+    const fn read_with_the_other_views(&self, context: &ModuleContext) -> ScriptsOfThePage {
+        match self {
+            Self::Whole(_) => ScriptsOfThePage::Normalised {
+                bounds: context.script_bounds(),
+                unpacking: UnpackingBound::NONE,
+            },
+            Self::UnpackedInPart(_) => ScriptsOfThePage::PassedOver,
+        }
+    }
+}
+
+struct ScriptsLeft<'o> {
+    unpacked_in_part: ScriptsUnpackedInPart<'o>,
     kept: Option<Rc<dyn ObjectBytes>>,
     rate: MatchingRate,
 }
@@ -242,9 +386,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 }
             }
             PageViews::WithoutCommentsKept(page, kept, later) => {
-                let matching = MatchingFrom::here(&page, kept.as_ref());
+                let matching = MatchingFrom::here(&page, &kept);
                 *self = PageViews::WithoutTagsNext(page, later, matching);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::WithoutTagsNext(page, later, matching) => {
                 let rate = Some(matching.rate(&page));
@@ -260,17 +404,17 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate);
                     return self.next(context);
                 };
-                let scripts = if without_tags.held.is_none() {
-                    scripts.no_longer_held()
-                } else {
+                let scripts = if without_tags.is_held() {
                     scripts
+                } else {
+                    scripts.no_longer_held()
                 };
                 let Some(kept) = kept_later_view(&page, View::WithoutTags, without_tags, context)?
                 else {
                     return Ok(None);
                 };
                 *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate) => {
                 self.scripts_as_a_page(page, scripts, data_uris, rate, context)
@@ -279,15 +423,16 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 let Some(kept) = left.unpacked_further_if_it_can_be(&page, context)? else {
                     return Ok(None);
                 };
-                *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), DataUrisFound::None);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                *self = PageViews::ScriptsAsTextNext(page, kept.clone(), DataUrisFound::None);
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
                 if the_last_view_ended_the_page(context) {
                     return Ok(None);
                 }
-                *self = data_uris_next(page, data_uris);
-                Ok(Some(view_part(kept, ObjectKind::Text)))
+                let reading = passing_over_scripts(context);
+                *self = data_uris_next(page, data_uris, reading);
+                Ok(Some(kept.matched_as(ObjectKind::Text)))
             }
             PageViews::DataUrisNext(page, data_uris, None) => {
                 self.data_uris_after_the_scripts(page, data_uris, context)
@@ -318,7 +463,7 @@ impl<'o> PageViews<'o> {
         &mut self,
         page: Object<'o>,
         mut data_uris: Box<DataUrisOfAPage<'o>>,
-        left: ScriptsLeft,
+        left: ScriptsLeft<'o>,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if context.last_part() != Some(PartOutcome::StoppedByWhatIsSetAside) {
@@ -339,7 +484,7 @@ impl<'o> PageViews<'o> {
     fn scripts_as_a_page(
         &mut self,
         page: Object<'o>,
-        scripts: Scripts,
+        scripts: Scripts<'o>,
         data_uris: DataUrisFound,
         rate: Option<MatchingRate>,
         context: &mut ModuleContext,
@@ -347,9 +492,16 @@ impl<'o> PageViews<'o> {
         if the_last_view_ended_the_page(context) {
             return Ok(None);
         }
+        let reading = passing_over_scripts(context);
+        if scripts.length() > 0 && context.content_switches().page_scripts == PageScripts::LeftOut {
+            *self = data_uris_next(page, data_uris, reading);
+            return Ok(Some(ModuleOutput::SwitchedOff(
+                LeftByASwitch::WebPageScripts,
+            )));
+        }
         let scripts = match scripts {
             Scripts::Whole(scripts) if scripts.length == 0 => {
-                *self = data_uris_next(page, data_uris);
+                *self = data_uris_next(page, data_uris, reading);
                 return self.next(context);
             }
             Scripts::Whole(scripts) => scripts,
@@ -362,7 +514,7 @@ impl<'o> PageViews<'o> {
                 *self = match data_uris {
                     DataUrisFound::Some => {
                         left.keep_while_the_data_files_are_scanned(context)?;
-                        let files = Box::new(DataUrisOfAPage::new(page.clone()));
+                        let files = Box::new(DataUrisOfAPage::new(page.clone(), reading));
                         PageViews::DataUrisNext(page, files, Some(left))
                     }
                     DataUrisFound::None => PageViews::ScriptsLeftNext(page, left),
@@ -373,8 +525,33 @@ impl<'o> PageViews<'o> {
         let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
             return Ok(None);
         };
-        *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
-        Ok(Some(view_part(kept, ObjectKind::Html)))
+        *self = PageViews::ScriptsAsTextNext(page, kept.clone(), data_uris);
+        Ok(Some(kept.matched_as(ObjectKind::Html)))
+    }
+}
+
+impl<'o> LaterViews<'o> {
+    fn no_longer_held(self) -> Self {
+        Self {
+            without_tags: self.without_tags.map(LaterView::no_longer_held),
+            scripts: self.scripts.no_longer_held(),
+            data_uris: self.data_uris,
+        }
+    }
+
+    fn made_again_from(self, page: &Rc<PageMadeAgain<'o>>) -> Self {
+        Self {
+            without_tags: self
+                .without_tags
+                .map(|_| LaterView::made_again_from(page, View::WithoutTags)),
+            scripts: match self.scripts {
+                Scripts::Whole(_) => {
+                    Scripts::Whole(LaterView::made_again_from(page, View::Scripts))
+                }
+                unpacked_in_part @ Scripts::UnpackedInPart(_) => unpacked_in_part,
+            },
+            data_uris: self.data_uris,
+        }
     }
 }
 
@@ -382,26 +559,30 @@ fn the_last_view_ended_the_page(context: &ModuleContext) -> bool {
     context.last_part() != Some(PartOutcome::Scanned)
 }
 
-fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {
+fn passing_over_scripts(context: &ModuleContext) -> PageReading {
+    PageReading::passing_over_scripts(
+        context.content_switches().character_references,
+        context.content_being_scanned(),
+    )
+}
+
+fn data_uris_next(
+    page: Object<'_>,
+    data_uris: DataUrisFound,
+    reading: PageReading,
+) -> PageViews<'_> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
         DataUrisFound::Some => {
-            let files = Box::new(DataUrisOfAPage::new(page.clone()));
+            let files = Box::new(DataUrisOfAPage::new(page.clone(), reading));
             PageViews::DataUrisNext(page, files, None)
         }
     }
 }
 
-fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOutput<'o> {
-    ModuleOutput::Part(Part {
-        bytes: PartBytes::Kept(kept),
-        role: PartRole::View { matched_as },
-    })
-}
-
-struct FirstView {
-    kept: Option<Rc<dyn ObjectBytes>>,
-    later: LaterViews,
+struct FirstView<'o> {
+    kept: Option<ViewBytes<'o>>,
+    later: LaterViews<'o>,
     style: StyleDataUris,
 }
 
@@ -412,63 +593,135 @@ enum StyleDataUris {
     CutShortAtAStyleEnd,
 }
 
-fn kept_first_view(
-    page: &Object<'_>,
+fn kept_first_view<'o>(
+    page: &Object<'o>,
     without_tags_bound: WithoutTags,
     context: &mut ModuleContext,
-) -> Result<FirstView, ModuleError> {
+) -> Result<FirstView<'o>, ModuleError> {
     let mut production = context.produce()?;
-    let units_spent_before = page.work().spent();
+    let mut units_spent_before = page.work().spent();
     let unpacking = unpacking_in_the_first_pass(page);
+    let reading = PageReading {
+        references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
+        scripts: ScriptsOfThePage::Normalised {
+            bounds: context.script_bounds(),
+            unpacking,
+        },
+    };
     let produced = produce_a_view(
         page,
         View::WithoutComments,
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
-            unpacking,
-        },
+        reading,
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
-    )?;
+    );
+    let (kept, facts, without_tags, scripts) = match produced {
+        Ok(produced) => {
+            let kept = admitted(production.finished(), produced.length, context);
+            let [without_tags, scripts] = produced.later.map(|later| LaterView {
+                length: later.length,
+                residence: later
+                    .held
+                    .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok())
+                    .map_or(
+                        LaterViewResidence::ProducedWhenMatched,
+                        LaterViewResidence::Held,
+                    ),
+            });
+            (kept, produced.facts, without_tags, scripts)
+        }
+        Err(refused) => {
+            released_unfinished(production);
+            units_spent_before = page.work().spent();
+            let mut facts = PageFacts::default();
+            let made_again =
+                page_made_again(page, reading, context, refused, |chunks| facts.note(chunks))?;
+            let [without_tags, scripts] =
+                LATER_VIEWS.map(|view| LaterView::made_again_from(&made_again, view));
+            let first = ViewBytes::MadeAgain(made_again, View::WithoutComments);
+            (Some(first), facts, without_tags, scripts)
+        }
+    };
     let instructions_but_for_unpacking =
         instructions(page.work().spent().saturating_sub(units_spent_before))
-            .saturating_sub(produced.spent_on_unpacking);
-    let kept = admitted(production.finished(), produced.length, context);
-    let [without_tags, scripts] = produced.later.map(|later| LaterView {
-        length: later.length,
-        held: later
-            .held
-            .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
-    });
-    let style = produced.style;
-    let scripts = if produced.unpacking_was_stopped {
+            .saturating_sub(facts.spent_on_unpacking);
+    let scripts = if facts.unpacking_was_stopped {
         Scripts::UnpackedInPart(ScriptsUnpackedInPart {
-            length: scripts.length,
-            held: scripts.held,
-            left_out: produced.left_out,
+            scripts,
+            most_to_write_their_own_tokens: facts.most_to_write_the_scripts_own_tokens,
+            left_out: facts.left_out,
             instructions_but_for_unpacking,
             most_spent_on_unpacking: unpacking.instructions,
         })
     } else {
-        produced.left_out.name(context);
+        facts.left_out.name(context);
         Scripts::Whole(scripts)
     };
     Ok(FirstView {
         kept,
+        style: facts.style_data_uris(),
         later: LaterViews {
             without_tags: (without_tags_bound == WithoutTags::Matched).then_some(without_tags),
             scripts,
-            data_uris: DataUrisFound::counted(produced.data_uris),
+            data_uris: DataUrisFound::counted(facts.data_uris),
         },
-        style,
     })
 }
 
-const INSTRUCTIONS_IN_A_UNIT: u64 = 35;
+fn page_made_again<'o>(
+    page: &Object<'o>,
+    reading: PageReading,
+    context: &ModuleContext,
+    refused: ModuleError,
+    each_chunk: impl FnMut(&PageInChunks<'o>),
+) -> Result<Rc<PageMadeAgain<'o>>, ModuleError> {
+    let Some(memory) = context.places_kept_where_extra_content_did_not_fit(&refused) else {
+        return Err(refused);
+    };
+    PageMadeAgain::of(page, reading, &memory, each_chunk)?
+        .map(Rc::new)
+        .ok_or(refused)
+}
+
+#[derive(Default)]
+struct PageFacts {
+    left_out: ScriptsLeftOut,
+    unpacking_was_stopped: bool,
+    spent_on_unpacking: u64,
+    most_to_write_the_scripts_own_tokens: MostToWrite,
+    data_uris: u64,
+    style: StyleDataWatch,
+    stopped_at_a_style_end: bool,
+}
+
+impl PageFacts {
+    fn note(&mut self, chunks: &PageInChunks<'_>) {
+        self.style.watch(chunks.style_text());
+        self.left_out = ScriptsLeftOut {
+            by_the_decoding_allowance: chunks.a_script_was_cut_by_the_decoding_allowance(),
+            for_their_memory: chunks.a_script_was_left_out_for_its_memory(),
+        };
+        self.unpacking_was_stopped = chunks.unpacking_was_stopped();
+        self.spent_on_unpacking = chunks.spent_on_unpacking();
+        self.most_to_write_the_scripts_own_tokens = chunks.most_to_write_the_scripts_own_tokens();
+        self.data_uris = chunks.data_uris_opened();
+        self.stopped_at_a_style_end = chunks.stopped_at_a_style_end();
+    }
+
+    fn style_data_uris(&self) -> StyleDataUris {
+        match (self.stopped_at_a_style_end, self.style.holds_a_data_uri()) {
+            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
+            (false, true) => StyleDataUris::Held,
+            (false, false) => StyleDataUris::NotHeld,
+        }
+    }
+}
+
 const PASSES_OVER_THE_SCRIPTS: u64 = 2;
 const TIMES_THE_RATE_SEEN_SET_ASIDE: u64 = 2;
 const FEWEST_BYTES_A_RATE_IS_SEEN_OVER: u64 = 4 * 1024;
@@ -477,7 +730,7 @@ const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS: u64 = 1_000_000_000;
 const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS_FOR_A_BYTE_OF_THEIR_PAGE: u64 = 1_000;
 
 fn instructions(units: u64) -> u64 {
-    units.saturating_mul(INSTRUCTIONS_IN_A_UNIT)
+    units.saturating_mul(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
 }
 
 fn unpacking_in_the_first_pass(page: &Object<'_>) -> UnpackingBound {
@@ -506,7 +759,7 @@ impl MatchingRate {
     fn instructions_set_aside_a_byte(self) -> u64 {
         let beyond_what_every_byte_costs = instructions(self.units.saturating_sub(self.bytes))
             .div_ceil(self.bytes.max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER));
-        INSTRUCTIONS_IN_A_UNIT.saturating_add(
+        INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS.saturating_add(
             beyond_what_every_byte_costs.saturating_mul(TIMES_THE_RATE_SEEN_SET_ASIDE),
         )
     }
@@ -529,15 +782,15 @@ impl ScriptsLeftOut {
     }
 }
 
-struct ScriptsUnpackedInPart {
-    length: u64,
-    held: Option<HeldPieces>,
+struct ScriptsUnpackedInPart<'o> {
+    scripts: LaterView<'o>,
+    most_to_write_their_own_tokens: MostToWrite,
     left_out: ScriptsLeftOut,
     instructions_but_for_unpacking: u64,
     most_spent_on_unpacking: u64,
 }
 
-impl ScriptsLeft {
+impl<'o> ScriptsLeft<'o> {
     fn instructions_to_match_a_byte(&self) -> u64 {
         self.rate
             .instructions_set_aside_a_byte()
@@ -553,7 +806,12 @@ impl ScriptsLeft {
         UnpackingBound {
             instructions: instructions(left)
                 .saturating_sub(scripts.instructions_but_for_unpacking)
-                .saturating_sub(scripts.length.saturating_mul(to_match_a_byte)),
+                .saturating_add(to_write_and_match(scripts.scripts.length, 0))
+                .saturating_sub(
+                    scripts
+                        .most_to_write_their_own_tokens
+                        .instructions_with_matching(to_match_a_byte),
+                ),
             to_match_a_byte_it_adds: to_match_a_byte,
         }
     }
@@ -563,132 +821,211 @@ impl ScriptsLeft {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         self.keep_what_is_held(context)?;
-        let scripts = &self.unpacked_in_part;
-        let to_make_them_again = match self.kept {
-            Some(_) => 0,
-            None => scripts
-                .instructions_but_for_unpacking
-                .saturating_add(scripts.most_spent_on_unpacking),
-        };
-        let to_match_them = scripts
-            .length
-            .max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER)
-            .saturating_mul(self.instructions_to_match_a_byte());
         context.set_aside_for_later_views(
-            to_match_them
-                .saturating_add(to_make_them_again)
-                .div_ceil(INSTRUCTIONS_IN_A_UNIT),
+            self.instructions_for_them_after_the_data_files()
+                .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS),
         );
         Ok(())
     }
 
+    fn instructions_for_them_after_the_data_files(&self) -> u64 {
+        let scripts = &self.unpacked_in_part;
+        let own_tokens = scripts.most_to_write_their_own_tokens;
+        let (most_bytes, to_make_them_again) = match self.kept {
+            Some(_) => (scripts.scripts.length, 0),
+            None => (
+                scripts.scripts.length.max(own_tokens.bytes),
+                scripts
+                    .instructions_but_for_unpacking
+                    .saturating_add(own_tokens.instructions_beside_the_bytes)
+                    .saturating_add(scripts.most_spent_on_unpacking),
+            ),
+        };
+        most_bytes
+            .max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER)
+            .saturating_mul(self.instructions_to_match_a_byte())
+            .saturating_add(to_make_them_again)
+    }
+
     fn keep_what_is_held(&mut self, context: &ModuleContext) -> Result<(), ModuleError> {
-        if let Some(held) = self.unpacked_in_part.held.take() {
+        let scripts = &mut self.unpacked_in_part.scripts;
+        if !scripts.is_held() {
+            return Ok(());
+        }
+        let residence = std::mem::replace(
+            &mut scripts.residence,
+            LaterViewResidence::ProducedWhenMatched,
+        );
+        if let LaterViewResidence::Held(held) = residence {
             let mut production = context.produce()?;
-            held.moved_into(production.as_mut(), context.most_written_before_admission())?;
-            self.kept = Some(production.finished());
+            match held.moved_into(production.as_mut(), context.most_written_before_admission()) {
+                Ok(()) => self.kept = Some(production.finished()),
+                Err(refused) => {
+                    let refused = ModuleError::Store(refused);
+                    released_unfinished(production);
+                    if context
+                        .places_kept_where_extra_content_did_not_fit(&refused)
+                        .is_none()
+                    {
+                        return Err(refused);
+                    }
+                }
+            }
         }
         Ok(())
     }
 
     fn unpacked_further_if_it_can_be(
         mut self,
-        page: &Object<'_>,
+        page: &Object<'o>,
         context: &mut ModuleContext,
-    ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    ) -> Result<Option<ViewBytes<'o>>, ModuleError> {
         let unpacking = self.unpacking_in_its_own_pass(page);
-        let scripts = &self.unpacked_in_part;
-        if unpacking.instructions > scripts.most_spent_on_unpacking {
+        if unpacking.instructions > self.unpacked_in_part.most_spent_on_unpacking {
             drop(self);
             return scripts_unpacked_again_within(unpacking, page, context);
         }
         self.keep_what_is_held(context)?;
-        let Some(kept) = self.kept else {
-            return scripts_unpacked_again_within(unpacking, page, context);
+        let scripts = self.unpacked_in_part.scripts;
+        let kept = match (self.kept, scripts.residence) {
+            (Some(kept), _) => admitted(kept, scripts.length, context),
+            (None, LaterViewResidence::MadeAgain(made_again)) => {
+                Some(ViewBytes::MadeAgain(made_again, View::Scripts))
+            }
+            (None, _) => return scripts_unpacked_again_within(unpacking, page, context),
         };
-        let scripts = &self.unpacked_in_part;
-        scripts.left_out.name(context);
+        self.unpacked_in_part.left_out.name(context);
         context.cut_short_by(Limit::ScanTime);
-        Ok(admitted(kept, scripts.length, context))
+        Ok(kept)
     }
 }
 
-fn scripts_unpacked_again_within(
+fn scripts_unpacked_again_within<'o>(
     unpacking: UnpackingBound,
-    page: &Object<'_>,
+    page: &Object<'o>,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+) -> Result<Option<ViewBytes<'o>>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
+    let reading = PageReading {
+        references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
+        scripts: ScriptsOfThePage::Normalised {
+            bounds: context.script_bounds(),
+            unpacking,
+        },
+    };
     let produced = produce_a_view(
         page,
         View::Scripts,
         Normalising::Again,
-        ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
-            unpacking,
-        },
+        reading,
         production.as_mut(),
         most_written,
         &|_| None,
-    )?;
-    produced.left_out.name(context);
-    if produced.unpacking_was_stopped {
+    );
+    let (kept, facts) = match produced {
+        Ok(produced) => (
+            admitted(production.finished(), produced.length, context),
+            produced.facts,
+        ),
+        Err(refused) => {
+            released_unfinished(production);
+            let mut facts = PageFacts::default();
+            let made_again =
+                page_made_again(page, reading, context, refused, |chunks| facts.note(chunks))?;
+            (Some(ViewBytes::MadeAgain(made_again, View::Scripts)), facts)
+        }
+    };
+    facts.left_out.name(context);
+    if facts.unpacking_was_stopped {
         context.cut_short_by(Limit::ScanTime);
     }
-    Ok(admitted(production.finished(), produced.length, context))
+    Ok(kept)
 }
 
-fn kept_later_view(
-    page: &Object<'_>,
+fn kept_later_view<'o>(
+    page: &Object<'o>,
     view: View,
-    later: LaterView,
+    later: LaterView<'o>,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+) -> Result<Option<ViewBytes<'o>>, ModuleError> {
+    if let LaterViewResidence::MadeAgain(made_again) = later.residence {
+        return Ok(Some(ViewBytes::MadeAgain(made_again, view)));
+    }
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
-    match later.held {
-        Some(held) => held.moved_into(production.as_mut(), most_written)?,
-        None if later.length == 0 => {}
-        None => {
-            let produced_again = produce_a_view(
-                page,
-                view,
-                Normalising::Again,
-                match view {
-                    View::Scripts => ScriptsOfThePage::Normalised {
-                        bounds: context.script_bounds(),
-                        unpacking: UnpackingBound::NONE,
-                    },
-                    View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
-                },
-                production.as_mut(),
-                most_written,
-                &|_| None,
-            )?
-            .length;
-            if produced_again != later.length {
-                return Err(ModuleError::Input(InputError::ChangedWhileScanned(
-                    FileChange::ProducedAgainAtAnotherLength {
-                        measured: later.length,
-                        produced_again,
-                    },
-                )));
-            }
-        }
+    let reading = PageReading {
+        references: context.content_switches().character_references,
+        content: context.content_being_scanned(),
+        scripts: match view {
+            View::Scripts => ScriptsOfThePage::Normalised {
+                bounds: context.script_bounds(),
+                unpacking: UnpackingBound::NONE,
+            },
+            View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
+        },
+    };
+    let written = match later.residence {
+        LaterViewResidence::Held(held) => held
+            .moved_into(production.as_mut(), most_written)
+            .map_err(ModuleError::Store),
+        _ if later.length == 0 => Ok(()),
+        _ => produced_again_at_its_length(
+            page,
+            view,
+            later.length,
+            reading,
+            production.as_mut(),
+            most_written,
+        ),
+    };
+    if let Err(refused) = written {
+        released_unfinished(production);
+        let made_again = page_made_again(page, reading, context, refused, |_| {})?;
+        return Ok(Some(ViewBytes::MadeAgain(made_again, view)));
     }
     Ok(admitted(production.finished(), later.length, context))
+}
+
+fn produced_again_at_its_length(
+    page: &Object<'_>,
+    view: View,
+    measured: u64,
+    reading: PageReading,
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<(), ModuleError> {
+    let produced_again = produce_a_view(
+        page,
+        view,
+        Normalising::Again,
+        reading,
+        production,
+        most_written,
+        &|_| None,
+    )?
+    .length;
+    if produced_again != measured {
+        return Err(ModuleError::Input(InputError::ChangedWhileScanned(
+            FileChange::ProducedAgainAtAnotherLength {
+                measured,
+                produced_again,
+            },
+        )));
+    }
+    Ok(())
 }
 
 fn admitted(
     kept: Rc<dyn ObjectBytes>,
     length: u64,
     context: &mut ModuleContext,
-) -> Option<Rc<dyn ObjectBytes>> {
+) -> Option<ViewBytes<'static>> {
     if kept.length() < length && context.admit_a_view(length).is_err() {
         return None;
     }
-    Some(kept)
+    Some(ViewBytes::Kept(kept))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,11 +1038,7 @@ const LATER_VIEWS: [View; 2] = [View::WithoutTags, View::Scripts];
 
 struct ProducedView {
     length: u64,
-    left_out: ScriptsLeftOut,
-    unpacking_was_stopped: bool,
-    spent_on_unpacking: u64,
-    data_uris: u64,
-    style: StyleDataUris,
+    facts: PageFacts,
     later: [MeasuredView; 2],
 }
 
@@ -769,7 +1102,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    scripts_of_the_page: ScriptsOfThePage,
+    reading: PageReading,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -778,8 +1111,8 @@ fn produce_a_view(
         Normalising::First { .. } => Reread::No,
         Normalising::Again => Reread::Yes,
     };
-    let mut chunks = PageInChunks::new(page.clone(), scripts_of_the_page);
-    let mut style = StyleDataWatch::default();
+    let mut chunks = PageInChunks::new(page.clone(), reading);
+    let mut facts = PageFacts::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
             (later != View::WithoutTags || hold_without_tags).then(GrowingView::new)
@@ -787,34 +1120,16 @@ fn produce_a_view(
         Normalising::First { .. } | Normalising::Again => None,
     });
     while chunks.normalise_a_chunk(reread)? {
-        let ready = if chunks.is_finished() {
-            Ready::Every
-        } else {
-            Ready::Settled
-        };
+        let ready = chunks.ready();
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
-        style.watch(chunks.style_text());
-        for every in View::ALL {
-            chunks.output(every).let_go_of(ready);
-        }
-        chunks.data_uri_files().let_go();
+        facts.note(&chunks);
+        chunks.let_go_of_what_is(ready);
     }
     let [without_tags, scripts] = held;
     Ok(ProducedView {
         length: chunks.output(view).length(),
-        left_out: ScriptsLeftOut {
-            by_the_decoding_allowance: chunks.a_script_was_cut_by_the_decoding_allowance(),
-            for_their_memory: chunks.a_script_was_left_out_for_its_memory(),
-        },
-        unpacking_was_stopped: chunks.unpacking_was_stopped(),
-        spent_on_unpacking: chunks.spent_on_unpacking(),
-        data_uris: chunks.data_uri_files().opened(),
-        style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
-            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
-            (false, true) => StyleDataUris::Held,
-            (false, false) => StyleDataUris::NotHeld,
-        },
+        facts,
         later: [
             MeasuredView {
                 length: chunks.output(View::WithoutTags).length(),
@@ -863,6 +1178,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+    use crate::context::{CharacterReferences, ContentBeingScanned};
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
@@ -879,18 +1195,26 @@ mod tests {
         page
     }
 
-    fn every_script() -> ScriptsOfThePage {
+    fn reading(scripts: ScriptsOfThePage) -> PageReading {
+        PageReading {
+            references: CharacterReferences::NamedAndNumeric,
+            content: ContentBeingScanned::Required,
+            scripts,
+        }
+    }
+
+    fn every_script() -> PageReading {
         unpacked_within(u64::MAX)
     }
 
-    fn unpacked_within(instructions: u64) -> ScriptsOfThePage {
-        ScriptsOfThePage::Normalised {
+    fn unpacked_within(instructions: u64) -> PageReading {
+        reading(ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound {
                 instructions,
                 to_match_a_byte_it_adds: 0,
             },
-        }
+        })
     }
 
     fn in_chunks(page: Object<'_>) -> PageInChunks<'_> {
@@ -916,7 +1240,7 @@ mod tests {
     ) -> (Vec<u8>, ProducedView) {
         let scripts = match (normalising, view) {
             (Normalising::Again, View::WithoutComments | View::WithoutTags) => {
-                ScriptsOfThePage::PassedOver
+                reading(ScriptsOfThePage::PassedOver)
             }
             (Normalising::First { .. }, _) | (Normalising::Again, View::Scripts) => every_script(),
         };
@@ -1021,6 +1345,308 @@ mod tests {
         assert!(without_comments.ends_with(b"</style>"));
     }
 
+    type PageWithItsViews<'a> = (&'a [u8], &'a [u8], &'a [u8], &'a [u8]);
+
+    fn assert_views(pages: &[PageWithItsViews<'_>]) {
+        for (page, without_comments, without_tags, scripts) in pages {
+            let views =
+                every_view_in_one_pass(&Object::held(page.to_vec(), WorkMeter::unlimited()));
+            assert_eq!(
+                views.each_ref().map(|view| view.escape_ascii().to_string()),
+                [without_comments, without_tags, scripts]
+                    .map(|view| view.escape_ascii().to_string()),
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn the_byte_after_a_tag_opening_in_a_script_or_a_style_is_written_as_it_stands() {
+        assert_views(&[
+            (
+                b"<html><style>B<&quot;-->",
+                b"<html><style>b<&quot;-->",
+                b" ",
+                b"",
+            ),
+            (b"<html><style>B<'-->", b"<html><style>b<'-->", b" ", b""),
+            (
+                b"<html><style><\xc3\xa9b",
+                b"<html><style><\xc3\xa9b",
+                b" \x00",
+                b"",
+            ),
+            (
+                b"<html><script>a<</script>b",
+                b"<html><script>a<</script>b",
+                b" ",
+                b"<script>a<</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_is_hexadecimal_when_an_x_follows_nothing_but_zeros() {
+        assert_views(&[
+            (b"<html>a&#0x41;b", b"<html>aab", b" a b", b""),
+            (b"<html>&#00X42;b", b"<html>bb", b" b", b""),
+            (b"<html>&#xx43;b", b"<html>cb", b" b", b""),
+            (b"<html>a&#1x41;b", b"<html>a\x01x41;b", b" a x41;b", b""),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_too_large_for_its_radix_goes_on_as_the_supported_format_goes_on() {
+        assert_views(&[
+            (b"<html>&#x800000000000000;b", b"<html>b", b" b", b""),
+            (
+                b"<html>&#x7ffffffffffffff;b",
+                b"<html>&#xffff;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#x7ffffffffffffff1;b",
+                b"<html>&#xfff7;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#xbbbbbbbbbbbbbbb1;b",
+                b"<html>&#x554f;b",
+                b" b",
+                b"",
+            ),
+            (b"<html>&#x800000000000000f;b", b"<html>\x0fb", b" b", b""),
+            (
+                b"<html>&#922337203685477580;b",
+                b"<html>&#xcccc;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#9223372036854775807;b",
+                b"<html>\xcc;b",
+                b" ;b",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_a_link_names_by_number_keeps_its_case_in_the_page_without_tags() {
+        assert_views(&[(
+            b"<html><a href=\"&#65;BC&#x44;\">x",
+            b"<html><a href=\"abcd\">x",
+            b" ABCD x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn two_bytes_make_a_full_stop_in_a_link_as_they_do_in_text() {
+        assert_views(&[
+            (
+                b"<html><a href=\"a\xa1Cb\">x",
+                b"<html><a href=\"a.b\">x",
+                b" a.b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xa1D\xa1Ob>x",
+                b"<html><a href=..b>x",
+                b" ..b x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn the_quotes_of_a_link_are_read_as_the_supported_format_reads_them() {
+        assert_views(&[
+            (
+                b"<html><a href=\"one<b>\"\"two'>x",
+                b"<html><a href=\"one<b>\"\"two\">x",
+                b" one<b>\"\"two x",
+                b"",
+            ),
+            (
+                b"<html><a href=\"a'b\">x",
+                b"<html><a href=\"a\"b\">x",
+                b" a\"b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xe9\"b c\">x",
+                b"<html><a href=\"\xe9b c\">x",
+                b" \xe9b c x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_data_uri_starts_at_the_byte_after_its_scheme_however_the_scheme_is_written() {
+        assert_views(&[
+            (
+                b"<html><a href=\"data:",
+                b"<html><a href=\"data:",
+                b" ",
+                b"",
+            ),
+            (
+                b"<html><a href=\"data&#58;text/plain,hi\">x",
+                b"<html><a href=\"data\">x",
+                b" x",
+                b"",
+            ),
+        ]);
+        for page in [
+            b"<html><a href=\"data&#58;text/plain,hi\">x".as_slice(),
+            b"<html><a href=&quot;data:text/plain,hi>x",
+            b"<html><a href=d&#97;ta:text/plain,hi>x",
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [b"From html-normalise\nContent-type: text/plain\n\nhi".to_vec()]
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_after_a_data_uri_that_ends_in_its_media_type_has_a_name_of_its_own() {
+        assert_views(&[
+            (
+                b"<html><img a=data:text src=b>x",
+                b"<html><img a=data src=b>x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a='data:' src='b'>x",
+                b"<html><img a=\"data\" src=\"b\">x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a=data:,b src=b>x",
+                b"<html><img a=datasrc=b>x",
+                b" x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_script_is_read_up_to_the_first_byte_after_its_end_tag_that_is_not_whitespace() {
+        assert_views(&[
+            (
+                b"<html><script>'</script>  \t\r\n x",
+                b"<html><script>\"</script>x",
+                b" x",
+                b"<script>\"</script>      \"</script>",
+            ),
+            (
+                b"<html><script>'</script> \n",
+                b"<html><script>\"</script>",
+                b" ",
+                b"<script>\"</script>  \"</script>",
+            ),
+            (
+                b"<html><script>'</script  >x",
+                b"<html><script>\"</script>x",
+                b" >x",
+                b"<script>\"</script  \"</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_full_stop_of_two_bytes_in_text_takes_its_lead_with_it() {
+        assert_views(&[
+            (
+                b"<html>a\xa1Cb c\xa1Dd",
+                b"<html>a.\x00b c.\x00d",
+                b" a.\x00b c.\x00d",
+                b"",
+            ),
+            (
+                b"<html>a\xa1CCb\xa1D d",
+                b"<html>a.\x00cb.\x00 d",
+                b" a.\x00cb.\x00 d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_after_a_tag_opening_in_a_script_or_a_style_is_lowercased() {
+        assert_views(&[
+            (
+                b"<html><script>a<Bc</script>d",
+                b"<html><script>a<bc</script>d",
+                b" d",
+                b"<script>a<bc</script>",
+            ),
+            (
+                b"<html><style>a<Bc</style>d",
+                b"<html><style>a<bc</style>d",
+                b" d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_argument_named_apart_from_its_data_uri_joins_its_name_to_the_next() {
+        assert_views(&[(
+            b"<html><img a =data:,b src=b>x",
+            b"<html><img a=datasrc=b>x",
+            b" x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn a_line_end_beside_an_escape_or_in_a_reference_of_a_data_uri_is_data() {
+        for (page, data) in [
+            (
+                b"<html><a href=\"data:,A%41\rB\">x".as_slice(),
+                b"AA\rB".as_slice(),
+            ),
+            (b"<html><a href=\"data:,A%41\r\nB\">x", b"AA\r\nB"),
+            (b"<html><a href=\"data:,A&#6\r5;B\">x", b"A\r5;B"),
+            (b"<html><a href=\"data:,A&#65\rB\">x", b"A\rB"),
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [[b"From html-normalise\nContent-type: \n\n", data].concat()],
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_behind_a_broken_escape_is_data_wherever_the_escape_lies_in_a_long_page() {
+        let opening = b"<html><a href=\"data:,";
+        for escape_at in 8184..8196 {
+            let letters = vec![b'a'; escape_at - opening.len()];
+            let page = [opening.as_slice(), &letters, b"%\\\"b\">x"].concat();
+            assert_eq!(
+                data_uri_files_of(&page),
+                [[
+                    b"From html-normalise\nContent-type: \n\n".as_slice(),
+                    &letters,
+                    b"%0\"b"
+                ]
+                .concat()],
+                "an escape at byte {escape_at}"
+            );
+        }
+    }
+
     #[test]
     fn a_quote_in_an_arguments_value_is_read_as_the_supported_format_reads_it() {
         for (argument, link) in [
@@ -1078,6 +1704,29 @@ Content-transfer-encoding: base64\n\nQUJD"
         assert_eq!(
             data_uri_files_of(b"<html><a x=\"data:,%z%\\\"y\" b>"),
             [b"From html-normalise\nContent-type: \n\n%0%0\"y".to_vec()]
+        );
+    }
+
+    #[test]
+    fn line_ends_right_after_the_comma_of_a_data_uri_are_read_as_text() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,\r\n\r\nb\" y=data:,\rc>"),
+            [
+                b"From html-normalise\nContent-type: \n\n \r\nb".to_vec(),
+                b"From html-normalise\nContent-type: \n\nc".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_data_uri_that_ends_the_page_at_its_comma_or_in_an_escape_holds_no_more() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,"),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,b%41"),
+            [b"From html-normalise\nContent-type: \n\nb".to_vec()]
         );
     }
 
@@ -1204,13 +1853,13 @@ Content-transfer-encoding: base64\n\nQUJD"
             let page = format!("<html>{}", script.repeat(scripts)).into_bytes();
             let mut chunks = PageInChunks::new(
                 Object::held(page, WorkMeter::unlimited()),
-                ScriptsOfThePage::Normalised {
+                reading(ScriptsOfThePage::Normalised {
                     bounds: ScriptBounds {
                         decoding_allowance: None,
                         most_held: Some(MOST_HELD),
                     },
                     unpacking: UnpackingBound::NONE,
-                },
+                }),
             );
             while chunks.normalise_a_chunk(Reread::No).unwrap() {
                 chunks.output(View::Scripts).let_go_of(Ready::Every);
@@ -1331,13 +1980,13 @@ Content-transfer-encoding: base64\n\nQUJD"
                     &page,
                     View::Scripts,
                     Normalising::Again,
-                    ScriptsOfThePage::Normalised {
+                    reading(ScriptsOfThePage::Normalised {
                         bounds: ScriptBounds::default(),
                         unpacking: UnpackingBound {
                             instructions: instructions_allowed,
                             to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
                         },
-                    },
+                    }),
                     &mut production,
                     u64::MAX,
                     &no_room,
@@ -1358,6 +2007,327 @@ Content-transfer-encoding: base64\n\nQUJD"
                     "script {at}: {needed} needed, {as_it_stands} and {allowed} set aside"
                 );
             }
+        }
+    }
+
+    const LONG_TEXT_BYTES: usize = 40_000;
+
+    fn scripts_unpacked_in_every_way() -> [(&'static str, String); 8] {
+        const LAYERS: usize = 6;
+        let long = "a".repeat(LONG_TEXT_BYTES);
+        let half = "a".repeat(LONG_TEXT_BYTES / 2);
+        let quoted = |text: &str| text.replace('\\', "\\\\").replace('\'', "\\x27");
+        let evaluated = |text: &str| format!(";eval('{}');", quoted(text));
+        let shifted = |text: &str| {
+            let text = text.replace('%', "%2525").replace('\'', "%2527");
+            format!(";dF('{text}0');")
+        };
+        let packed = |text: &str, words: &str| {
+            format!(
+                "eval(function(p,a,c,k){{}}('{}',10,1,'{}',0,0));",
+                quoted(text),
+                quoted(words)
+            )
+        };
+        let packed_for_a_name =
+            |text: &str| format!("function f(p,a,c,k){{}}f('{}',10,1,'',0,0);", quoted(text));
+        let packed_in_two_calls = |text: &str| {
+            let (first, second) = text.split_at(text.len() / 2);
+            format!(
+                "function f(p,a,c,k){{}}f('{}',10,1,'',0,0);f('{}',10,1,'',0,0);",
+                quoted(first),
+                quoted(second)
+            )
+        };
+        let in_layers = |layer: &dyn Fn(&str) -> String| {
+            (0..LAYERS).fold(format!("x='{long}';"), |text, _| layer(&text))
+        };
+        [
+            ("strings evaluated", in_layers(&evaluated)),
+            ("strings shifted", in_layers(&shifted)),
+            ("text packed", in_layers(&|text| packed(text, ""))),
+            ("words packed", in_layers(&|text| packed("0", text))),
+            ("text packed for a name", in_layers(&packed_for_a_name)),
+            ("text packed in two calls", in_layers(&packed_in_two_calls)),
+            (
+                "strings joined as they are unpacked",
+                evaluated(&format!("x='{half}'+'{half}';")).repeat(LAYERS),
+            ),
+            (
+                "text that grows after a comment was dropped",
+                evaluated(&format!(
+                    "/*{long}*/{}",
+                    packed(&"0 ".repeat(LAYERS), &long)
+                )),
+            ),
+        ]
+    }
+
+    #[allow(clippy::arithmetic_side_effects)]
+    fn scripts_made_within(
+        script: &str,
+        instructions_allowed: u64,
+        to_match_a_byte_it_adds: u64,
+    ) -> (u64, ProducedView) {
+        let work = WorkMeter::unlimited();
+        let page = format!("<html><script>{script}</script>").into_bytes();
+        let produced = produce_a_view(
+            &Object::held(page, work.clone()),
+            View::Scripts,
+            Normalising::Again,
+            reading(ScriptsOfThePage::Normalised {
+                bounds: ScriptBounds::default(),
+                unpacking: UnpackingBound {
+                    instructions: instructions_allowed,
+                    to_match_a_byte_it_adds,
+                },
+            }),
+            &mut ProducedInMemory::default(),
+            u64::MAX,
+            &no_room,
+        )
+        .unwrap();
+        let to_match_it = produced.length * to_match_a_byte_it_adds;
+        (instructions(work.spent()) + to_match_it, produced)
+    }
+
+    #[test]
+    fn unpacking_needs_room_for_its_steps_and_for_the_text_written_in_the_end() {
+        const TO_MATCH_A_BYTE: u64 = 74;
+        const PARTS_OF_A_TEXT: u64 = 8;
+        let after_short_names = format!(
+            "eval(function(p,a,c,k){{}}('0 0 0 0 0 0 ',10,1,'{}',{},0));",
+            "a".repeat(LONG_TEXT_BYTES),
+            "a+".repeat(LONG_TEXT_BYTES / 20)
+        );
+        let joined = format!(
+            ";eval('{}\\x27c\\x27');",
+            "\\x27abcdefgh\\x27+".repeat(LONG_TEXT_BYTES / 8)
+        );
+        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain([
+            (
+                "text that grows where short names were dropped",
+                after_short_names,
+            ),
+            ("strings joined into one", joined),
+        ]) {
+            let made_within = |instructions_allowed: u64| {
+                scripts_made_within(&script, instructions_allowed, TO_MATCH_A_BYTE)
+            };
+
+            let (as_it_stands, standing) = made_within(0);
+            let (needed, whole) = made_within(u64::MAX);
+            let kept_back_beyond_what_stands = to_write_and_match(
+                standing.facts.most_to_write_the_scripts_own_tokens.bytes - standing.length,
+                TO_MATCH_A_BYTE,
+            );
+            let unpacking = needed - as_it_stands - kept_back_beyond_what_stands;
+            let part_of_a_text =
+                u64::try_from(LONG_TEXT_BYTES).unwrap() * TO_MATCH_A_BYTE / PARTS_OF_A_TEXT;
+            let (_, with_room) = made_within(unpacking + part_of_a_text);
+            let (_, without_room) = made_within(unpacking - part_of_a_text);
+
+            assert!(
+                whole.length > u64::try_from(LONG_TEXT_BYTES).unwrap(),
+                "{name}: {} bytes",
+                whole.length
+            );
+            assert!(
+                whole.facts.spent_on_unpacking > PARTS_OF_A_TEXT * part_of_a_text,
+                "{name}: {} instructions",
+                whole.facts.spent_on_unpacking
+            );
+            assert!(!with_room.facts.unpacking_was_stopped, "{name}");
+            assert_eq!(with_room.length, whole.length, "{name}");
+            assert!(without_room.facts.unpacking_was_stopped, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_most_the_scripts_own_tokens_take_is_known_once_they_are_unpacked() {
+        const PARTS_OF_WHAT_THEY_TAKE: u64 = 8;
+        let junk = "1.5 name 'text' ".repeat(2_000);
+        let long_name = "w".repeat(200);
+        let shrinking = [
+            (
+                "words never used",
+                format!(
+                    "eval(function(p,a,c,k){{}}('b',10,1,'{}',0,0));",
+                    "w".repeat(LONG_TEXT_BYTES)
+                ),
+            ),
+            (
+                "arguments never read",
+                format!("eval(function(p,a,c,k){{}}('b',10,1,'',{junk},0));"),
+            ),
+            (
+                "a comment",
+                format!(";eval('/*{}*/a');b", "w".repeat(LONG_TEXT_BYTES)),
+            ),
+            (
+                "a string of many joined",
+                format!(";eval('{}\\x27c\\x27');b", "\\x27abc\\x27+".repeat(500)),
+            ),
+            (
+                "a long name declared by what is unpacked",
+                format!(
+                    "{}eval('var {long_name};');",
+                    format!("{long_name};").repeat(500)
+                ),
+            ),
+        ];
+        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain(shrinking) {
+            let (_, standing) = scripts_made_within(&script, 0, 0);
+            let (_, unpacked) = scripts_made_within(&script, u64::MAX, 0);
+            let most = unpacked.facts.most_to_write_the_scripts_own_tokens.bytes;
+
+            assert_ne!(unpacked.length, standing.length, "{name}");
+            assert_eq!(
+                standing.facts.most_to_write_the_scripts_own_tokens,
+                unpacked.facts.most_to_write_the_scripts_own_tokens,
+                "{name}"
+            );
+            assert!(
+                most >= standing.length,
+                "{name}: {most} for {}",
+                standing.length
+            );
+            assert!(
+                most <= standing.length + standing.length / PARTS_OF_WHAT_THEY_TAKE,
+                "{name}: {most} for {}",
+                standing.length
+            );
+        }
+    }
+
+    #[test]
+    fn names_are_counted_as_the_page_holds_them_where_unpacking_undeclares_them() {
+        let long_name = "w".repeat(200);
+        let script = format!(
+            "function f({long_name}){{eval('}}');{}",
+            format!("{long_name};").repeat(500)
+        );
+        let (_, standing) = scripts_made_within(&script, 0, 0);
+        let (_, unpacked) = scripts_made_within(&script, u64::MAX, 0);
+
+        assert!(unpacked.length > 10 * standing.length);
+        assert!(standing.facts.most_to_write_the_scripts_own_tokens.bytes >= unpacked.length);
+    }
+
+    #[test]
+    fn what_a_script_left_out_for_its_memory_gave_back_is_known() {
+        const MOST_HELD: u64 = 1_000_000;
+        let shrinking = format!(
+            "eval(function(p,a,c,k){{}}('b',10,1,'{}',0,0));",
+            "w".repeat(LONG_TEXT_BYTES)
+        );
+        let growing = format!(
+            "eval(function(p,a,c,k){{}}('{}',10,1,'1.5;1.5;1.5;1.5;1.5;1.5;',0,0));",
+            "0 ".repeat(LONG_TEXT_BYTES)
+        );
+        let page = format!("<html><script>{shrinking}{growing}</script>").into_bytes();
+        let produced = produce_a_view(
+            &Object::held(page, WorkMeter::unlimited()),
+            View::Scripts,
+            Normalising::Again,
+            reading(ScriptsOfThePage::Normalised {
+                bounds: ScriptBounds {
+                    most_held: Some(MOST_HELD),
+                    ..ScriptBounds::default()
+                },
+                unpacking: UnpackingBound::NONE,
+            }),
+            &mut ProducedInMemory::default(),
+            u64::MAX,
+            &no_room,
+        )
+        .unwrap();
+
+        assert!(produced.facts.left_out.for_their_memory);
+        assert_eq!(produced.length, 0);
+        assert!(
+            produced.facts.most_to_write_the_scripts_own_tokens.bytes
+                >= u64::try_from(LONG_TEXT_BYTES).unwrap()
+        );
+    }
+
+    fn scripts_left(
+        length: u64,
+        most_to_write_their_own_tokens: MostToWrite,
+        instructions_but_for_unpacking: u64,
+        most_spent_on_unpacking: u64,
+    ) -> ScriptsLeft<'static> {
+        ScriptsLeft {
+            unpacked_in_part: ScriptsUnpackedInPart {
+                scripts: LaterView {
+                    length,
+                    residence: LaterViewResidence::ProducedWhenMatched,
+                },
+                most_to_write_their_own_tokens,
+                left_out: ScriptsLeftOut::default(),
+                instructions_but_for_unpacking,
+                most_spent_on_unpacking,
+            },
+            rate: MatchingRate::default(),
+            kept: None,
+        }
+    }
+
+    #[test]
+    fn unpacking_in_its_own_pass_leaves_what_the_scripts_own_tokens_can_take() {
+        const LEFT: u64 = 10_000_000;
+        const BUT_FOR_UNPACKING: u64 = 1_000;
+        let page = Object::held(Vec::new(), WorkMeter::allowing(LEFT));
+        for (length, bytes, instructions_beside_the_bytes) in [
+            (50_000, 50_000, 0),
+            (1_000, 50_000, 10_000),
+            (50_000, 1_000, 10_000),
+        ] {
+            let left = scripts_left(
+                length,
+                MostToWrite {
+                    instructions_beside_the_bytes,
+                    bytes,
+                },
+                BUT_FOR_UNPACKING + to_write_and_match(length, 0),
+                0,
+            );
+
+            assert_eq!(
+                left.unpacking_in_its_own_pass(&page).instructions,
+                instructions(LEFT)
+                    - BUT_FOR_UNPACKING
+                    - instructions_beside_the_bytes
+                    - to_write_and_match(bytes, left.instructions_to_match_a_byte())
+            );
+        }
+    }
+
+    #[test]
+    fn data_files_leave_what_the_scripts_take_unpacked_in_part_or_as_they_stand() {
+        const BUT_FOR_UNPACKING: u64 = 1_000;
+        const BESIDE_THE_BYTES: u64 = 10_000;
+        const UNPACKING: u64 = 100_000;
+        const LONGER: u64 = 2 * FEWEST_BYTES_A_RATE_IS_SEEN_OVER;
+        const SHORTER: u64 = LONGER - 1;
+        for (length, bytes) in [(LONGER, SHORTER), (SHORTER, LONGER)] {
+            let left = scripts_left(
+                length,
+                MostToWrite {
+                    instructions_beside_the_bytes: BESIDE_THE_BYTES,
+                    bytes,
+                },
+                BUT_FOR_UNPACKING,
+                UNPACKING,
+            );
+
+            assert_eq!(
+                left.instructions_for_them_after_the_data_files(),
+                LONGER * left.instructions_to_match_a_byte()
+                    + BUT_FOR_UNPACKING
+                    + BESIDE_THE_BYTES
+                    + UNPACKING
+            );
         }
     }
 
@@ -1406,7 +2376,10 @@ Content-transfer-encoding: base64\n\nQUJD"
 
         assert_eq!(bound_within(10, u64::MAX / 1_024), 1_000_000_000);
         assert_eq!(bound_within(4_000_000, u64::MAX / 1_024), 4_000_000 * 1_000);
-        assert_eq!(bound_within(10, 1_600), 100 * INSTRUCTIONS_IN_A_UNIT);
+        assert_eq!(
+            bound_within(10, 1_600),
+            100 * INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS
+        );
     }
 
     #[test]
@@ -1475,7 +2448,10 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            ScriptsOfThePage::PassedOver,
+            PageReading::passing_over_scripts(
+                CharacterReferences::NamedAndNumeric,
+                ContentBeingScanned::Required,
+            ),
             &mut production,
             u64::MAX,
             &no_room,

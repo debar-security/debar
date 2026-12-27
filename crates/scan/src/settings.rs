@@ -11,7 +11,9 @@ use debar_platform::spill::{PAGE_BYTES, SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
-use crate::scan_time::{DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, ScanTime};
+use crate::scan_time::{
+    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME, DEFAULT_LONGEST_SCAN, ScanTime,
+};
 
 const MEBIBYTE: u64 = 1024 * 1024;
 pub const DEFAULT_LARGEST_FILE: u64 = 100 * MEBIBYTE;
@@ -19,10 +21,9 @@ pub const DEFAULT_LARGEST_SCAN: u64 = 400 * MEBIBYTE;
 pub const DEFAULT_MOST_FILES: u64 = 10_000;
 pub const DEFAULT_DEEPEST_LEVEL: DeepestLevel = DeepestLevel(16);
 pub const DEFAULT_MOST_DECODED_SCRIPT_BYTES: u64 = 16 * MEBIBYTE;
-pub const DEFAULT_LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
+pub const LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE: u64 = 4;
 pub const DEFAULT_MOST_ICON_GROUP_ENTRIES: u64 = 100;
-pub const DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS: u64 = 100 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_MOST_REGENERATED_READING_MEMORY: u64 = 40 * MEBIBYTE;
@@ -34,8 +35,8 @@ pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
 pub const MOST_EXTRA_BYTES_HELD_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
-pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
-pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
+pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
+pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 1_200_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 pub const DEFAULT_MOST_PROGRAM_BUFFER_BYTES: u64 = 128 * MEBIBYTE;
 
@@ -208,6 +209,7 @@ pub struct Limits {
     pub extra_content: ExtraContentLimits,
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
+    pub longest_program_time: Option<ScanTime>,
     pub largest_program_state: Option<u64>,
     pub most_program_buffer_bytes: u64,
     pub largest_picture: Option<u64>,
@@ -229,7 +231,7 @@ impl Default for ExtraContentLimits {
         Self {
             most_bytes_held: DEFAULT_MOST_EXTRA_BYTES_HELD,
             most_files: DEFAULT_MOST_EXTRA_FILES,
-            longest_added_scan: DEFAULT_LONGEST_ADDED_SCAN,
+            longest_added_scan: DEFAULT_LONGEST_SCAN,
         }
     }
 }
@@ -256,12 +258,13 @@ impl Default for Limits {
             largest_solid_blocks: Some(DEFAULT_LARGEST_SOLID_BLOCKS),
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-            largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
+            largest_vba_module: Some(LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
             extra_content: ExtraContentLimits::default(),
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
+            longest_program_time: Some(DEFAULT_LONGEST_PROGRAM_TIME),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
             most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             largest_picture: Some(DEFAULT_LARGEST_PICTURE),

@@ -1,0 +1,19 @@
+[[bound]]
+path = "crates/formats/src/arj/code_tables.rs"
+name = "LONGEST_CODE"
+format = "an ARJ code is at most 16 bits long"
+
+[[bound]]
+path = "crates/formats/src/arj/code_tables.rs"
+name = "MOST_BRANCHES_FOLLOWED"
+format = "an ARJ code table has 1,019 branches, so a longer walk goes round in them"
+
+[[bound]]
+path = "crates/formats/src/arj/headers.rs"
+name = "LARGEST_BASIC_HEADER"
+format = "an ARJ basic header is at most 2,600 bytes"
+
+[[bound]]
+path = "crates/formats/src/arj/huffman_decoder.rs"
+name = "LONGEST_SHORT_LENGTH"
+format = "an ARJ code length up to 6 is written in 3 bits, and a longer one is counted out"

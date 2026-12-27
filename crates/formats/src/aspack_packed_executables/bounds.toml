@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/aspack_packed_executables/blocks.rs"
+name = "LONGEST_BLOCK_LEFT_UNFIXED"
+observed = "knowledge/aspack.md"
+
+[[bound]]
+path = "crates/formats/src/aspack_packed_executables.rs"
+name = "LARGEST_IMAGE"
+observed = "knowledge/aspack.md"

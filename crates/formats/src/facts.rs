@@ -1,3 +1,7 @@
+use debar_image::{EngineFeature, ObjectKind};
+
+use crate::file_system_volume::FileSystemVolume;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
     Macros(MacroLanguage),
@@ -19,7 +23,13 @@ pub enum Fact {
     BrokenStructure {
         at: u64,
     },
+    BrokenUnlessOpenedAs {
+        kind: ObjectKind,
+        at: u64,
+    },
     Unsupported(Unsupported),
+    UnopenedVolume(FileSystemVolume),
+    MarkedPartitionTable(PartitionTable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +49,7 @@ pub enum ScriptLanguage {
 pub enum EncryptedContent {
     Archive,
     Document,
+    MailPart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,14 +61,19 @@ pub enum DocumentAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unsupported {
-    CompressionMethod,
-    HangulDocument,
-    MacroSheetInABookStream,
-    RtfContentOutsideObjectData,
+pub enum LeftByASwitch {
     RtfDocument,
+    OneNoteSection,
+    WordXmlDocument,
+    ExcelXmlDocument,
+    HangulXmlDocument,
+    XmlDataPackage,
+    CompressedFlashFile,
+    MachOUniversalBinary,
+    XarArchive,
     UpxPackedImage,
     UpackPackedImage,
+    UpackPackedImageInTwoSections,
     FsgPackedImage,
     NspackPackedImage,
     MewPackedImage,
@@ -66,10 +82,73 @@ pub enum Unsupported {
     YcPackedImage,
     AspackPackedImage,
     WwpackPackedImage,
-    CompressedFlashFile,
-    MachOUniversalBinary,
-    WebPageCutShortAtAStyleEnd,
-    WebPageStyleAfterUndecodableData,
-    Zip64MemberSizes,
-    VbaProjectWithoutUnicodeModuleNames,
+    NormalisedText,
+    WebPageScripts,
+    LzwStreams,
+    BootRecord,
+    GuidPartitionTable,
+    ApplePartitionMap,
+}
+
+impl LeftByASwitch {
+    #[must_use]
+    pub const fn feature(self) -> EngineFeature {
+        match self {
+            Self::RtfDocument => EngineFeature::DocumentRtf,
+            Self::OneNoteSection => EngineFeature::ArchiveSis,
+            Self::WordXmlDocument | Self::ExcelXmlDocument => EngineFeature::DocumentMsXml,
+            Self::HangulXmlDocument => EngineFeature::DocumentHwp,
+            Self::XmlDataPackage => EngineFeature::DocumentPdf,
+            Self::CompressedFlashFile => EngineFeature::DocumentSwf,
+            Self::MachOUniversalBinary => EngineFeature::MachOParsing,
+            Self::XarArchive => EngineFeature::ArchiveXar,
+            Self::UpxPackedImage | Self::UpackPackedImageInTwoSections => EngineFeature::UnpackUpx,
+            Self::UpackPackedImage => EngineFeature::UnpackUpack,
+            Self::FsgPackedImage => EngineFeature::UnpackFsg,
+            Self::NspackPackedImage => EngineFeature::UnpackNspack,
+            Self::MewPackedImage => EngineFeature::UnpackMew,
+            Self::PespinPackedImage => EngineFeature::UnpackPespin,
+            Self::PetitePackedImage => EngineFeature::UnpackPetite,
+            Self::YcPackedImage => EngineFeature::UnpackYc,
+            Self::AspackPackedImage => EngineFeature::UnpackAspack,
+            Self::WwpackPackedImage => EngineFeature::UnpackWwpack,
+            Self::NormalisedText => EngineFeature::DocumentScript,
+            Self::WebPageScripts => EngineFeature::DocumentJavaScriptNormalisation,
+            Self::LzwStreams => EngineFeature::OtherLzw,
+            Self::BootRecord => EngineFeature::ArchiveMbr,
+            Self::GuidPartitionTable => EngineFeature::ArchiveGpt,
+            Self::ApplePartitionMap => EngineFeature::ArchiveApm,
+        }
+    }
+}
+
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PartitionTable {
+        BootRecord,
+        Guid,
+        Apple,
+    }
+}
+
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Unsupported {
+        CompressionMethod,
+        MacroSheetInABookStream,
+        OneNoteSectionKeptOnADisk,
+        RtfContentOutsideObjectData,
+        WebPageCutShortAtAStyleEnd,
+        WebPageStyleAfterUndecodableData,
+        Zip64MemberSizes,
+        VbaProjectWithoutUnicodeModuleNames,
+        SmimeMessage,
+        MailMessageFragment,
+        BinhexFile,
+        UuencodedText,
+        VbaProjectCodePage,
+        InnoSetupInstaller,
+        InstallShieldInstaller,
+        PartitionNoneRecognises,
+    }
 }

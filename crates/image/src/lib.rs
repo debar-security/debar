@@ -9,12 +9,15 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_text;
 mod expression_tree;
 mod fuse_filter;
 mod hash_partition;
 mod icon_signatures;
 mod image;
+mod inner_text;
 mod layout;
+mod listed_enum;
 mod logical_expression;
 mod logical_group;
 mod matching_counts;
@@ -26,13 +29,18 @@ mod pattern_group;
 mod pattern_program;
 mod plug_in_subsignatures;
 mod record_codec;
+mod required_run;
+mod required_text;
 mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
 mod signatures_left_out;
+mod switched_off;
+mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod x86_instruction_records;
 
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
@@ -40,29 +48,31 @@ pub use backtracking_program::{
     LookInstruction, MOST_CAPTURE_GROUPS, RepeatedByte, compile_backtracking,
 };
 pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
+pub use byte_rarity::rarity_of_any_byte;
 pub use certificate_rules::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateRules, CertificateTrust,
 };
 pub use container_signatures::{
     ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed,
-    EntryNameExpression,
+    EntryNameAutomaton, EntryNameExpression,
 };
 pub use engine_alerts::{EngineAlert, EngineAlerts, EngineAlertsMalformed};
 pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed};
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
-    automaton_in_place, compile_text, compile_text_lazily,
+    automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
-pub use hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
 pub use image::{
-    DECLARED_LENGTH_PREFIX_BYTES, Image, ImageError, SectionExtent, SelectionShape,
-    declared_image_length,
+    DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
+    SelectionShape, declared_image_length,
 };
+pub use inner_text::{ExpressionTexts, InnerText, RequiredText, texts_of};
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{
@@ -79,7 +89,7 @@ pub use model::{
     MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
     SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
-    ValueComparison,
+    ValueComparison, WithItsOptionsSwitchedOff,
 };
 pub use names::NameId;
 pub use object_kind::ObjectKind;
@@ -91,7 +101,7 @@ pub use object_kinds::{
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
     PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorFilter, ShortAnchorSearch,
+    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,
@@ -104,23 +114,34 @@ pub use plug_in_subsignatures::{
     PlugInsNotBuilt, RecordedForm,
 };
 pub use record_codec::RecordMalformed;
+pub use required_run::{RequiredRun, RunLookedFor};
+pub use required_text::{
+    Alternative, PIECES_OF_AN_ALTERNATIVE, REQUIRED_PIECE_BYTES, RequiredPiece,
+};
 pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
     Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison,
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
-    DEFAULT_PROGRAM_PROOF_VALUES, DivisionOverflow, Fact, FactField, FactRegion, FunctionView,
-    GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
-    Instruction as ProgramInstruction, InstructionKind, InstructionRecord, LARGEST_SECTION_RECORD,
-    MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody,
-    ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds,
-    ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift,
-    SignatureProgram, SignaturePrograms, Width, build as build_program_section,
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DivisionOverflow, Fact, FactField, FactRegion,
+    FunctionView, GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules, HostCall,
+    IndexedProgram, Instruction as ProgramInstruction, InstructionKind, InstructionRecord,
+    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering,
+    PrefixClass, ProgramBody, ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex,
+    ProgramKind, ProgramProofBounds, ProgramRecord, ProgramRules, ProgramsMalformed,
+    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignaturePrograms, Width,
+    build as build_program_section,
 };
-pub use signatures_left_out::{SignaturesLeftOut, first_and_how_many_more};
+pub use signatures_left_out::{LeftOutBecause, SignaturesLeftOut, first_and_how_many_more};
+pub use switched_off::{SwitchedOffByALine, WhenSwitchedOff};
+pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalformed};
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
     RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
     UrlVerdict,
+};
+pub use x86_instruction_records::{
+    LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
+    X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,
+    X86RegisterNumbers,
 };

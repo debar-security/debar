@@ -7,14 +7,14 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
-    Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, NotScannedRecords,
+    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -25,6 +25,7 @@ const FILE_SIZE_STEP: u64 = 4 * 1024;
 const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
 const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
+const BYTES_BEFORE_AN_ARCHIVE: &[u8] = b"JM\x01\x00";
 const CODED_METHOD_COUNT: usize = 4;
 const CODED_METHODS: [(u16, u16); CODED_METHOD_COUNT] = [(9, 0), (12, 0), (6, 0x0006), (6, 0)];
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -176,8 +177,29 @@ fn one_coded_member(data: &[u8], method: u16, flags: u16, real_size: u32) -> Vec
 
 struct Bounds {
     deepest_level: u32,
-    most_files: u64,
+    required: Count,
+    extra: Count,
+}
+
+struct Count {
+    most: u64,
     finished: u64,
+}
+
+impl Count {
+    const fn allowing(most: u64) -> Self {
+        Self { most, finished: 0 }
+    }
+
+    fn one_more_finished(&mut self, content: &str) {
+        self.finished = self.finished.saturating_add(1);
+        assert!(
+            self.finished <= self.most,
+            "{} {content} objects finished where {} are allowed",
+            self.finished,
+            self.most
+        );
+    }
 }
 
 impl ObjectObserver for Bounds {
@@ -188,13 +210,10 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
+        match object.found_by {
+            FoundBy::TheReference => self.required.one_more_finished("required"),
+            FoundBy::DebarAlone => self.extra.one_more_finished("extra"),
+        }
     }
 }
 
@@ -237,6 +256,11 @@ fn fuzzed(input: &[u8]) {
         },
         alert_on_limits: flags & 4 == 4,
         facts: Facts::Gathered,
+        not_scanned: if flags & 64 == 64 {
+            NotScannedRecords::Dropped
+        } else {
+            NotScannedRecords::Kept
+        },
         limits,
         ..ScanSettings::default()
     };
@@ -251,11 +275,18 @@ fn fuzzed(input: &[u8]) {
     } else {
         object
     };
+    let behind_other_bytes;
+    let object = if flags & 128 == 128 {
+        behind_other_bytes = [BYTES_BEFORE_AN_ARCHIVE, object].concat();
+        behind_other_bytes.as_slice()
+    } else {
+        object
+    };
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
+        required: Count::allowing(most_files),
+        extra: Count::allowing(limits.extra_content.most_files),
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(

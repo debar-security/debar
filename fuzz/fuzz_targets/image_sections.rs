@@ -3,13 +3,14 @@
 
 use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
-    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
+    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, HookRules, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
     RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, SignaturePrograms,
     TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    X86InstructionRecord,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -30,7 +31,11 @@ fn digest(seed: u8) -> [u8; 16] {
 }
 
 fn add_carried_sections(builder: &mut ImageBuilder) {
-    builder.set_engine_features(&[EngineFeature::ArchiveZip, EngineFeature::PhishingEngine]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveZip,
+        EngineFeature::DocumentHtml,
+        EngineFeature::PhishingEngine,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Fuzz.Certificate".to_owned(),
         indicator: Indicator::Strong,
@@ -69,6 +74,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         never_matches: false,
     });
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -78,6 +84,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 16,
         largest_frame: 1_024,
@@ -275,7 +282,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
-            in_a_marked_encoding_becomes: ObjectKind::Html,
+            in_a_marked_encoding_becomes: Some(ObjectKind::Html),
         }),
     });
     builder.add_type_magic(MagicTable::Files, 0, b"head", ObjectKind::WindowsExecutable);
@@ -366,7 +373,7 @@ fn fuzzed(data: &[u8]) {
         }
         let _ = scan.finish();
     }
-    if let Ok(Some(partition)) = image.hash_partition(key) {
+    if let Some(partition) = image.hash_partition(key) {
         for index in 0..SIGNATURE_COUNT {
             if let Ok(Some(name)) =
                 partition.lookup_exact_size(u32::from(index % 4) + 1, &digest(index))

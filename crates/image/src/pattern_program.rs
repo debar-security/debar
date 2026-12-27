@@ -39,7 +39,7 @@ pub struct Displacement {
     pub farthest: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AnchorCase {
     Exact,
     Folded,

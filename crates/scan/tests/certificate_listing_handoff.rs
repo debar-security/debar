@@ -6,9 +6,9 @@
 mod test_container;
 
 use debar_formats::{
-    Fact, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    Part, PartBytes, PartRole, PartSource, Regenerable, Stage, StoreFault, TrustJudged,
-    TrustJudgement, nothing_left_unopened,
+    AccountsForItself, Fact, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError,
+    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Regenerable, Stage, StoreFault,
+    TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule, CertificateTrust as RuleTrust,
@@ -99,6 +99,12 @@ impl FormatModule for ListingByItsMark {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         LEAVING_THE_SCAN_BUDGET.feature_switch()
     }
@@ -129,6 +135,12 @@ impl FormatModule for ListingCertificates {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -283,6 +295,12 @@ impl FormatModule for ListingBeside {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -897,6 +915,12 @@ impl FormatModule for ListingToTheAllowance {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         Some(LISTING_CERTIFICATES)
     }
@@ -1014,6 +1038,12 @@ impl FormatModule for ListingJudgedByACountedJudgement {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

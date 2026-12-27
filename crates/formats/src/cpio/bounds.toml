@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/cpio/header.rs"
+name = "LARGEST_HEADER_BYTES"
+format = "the newc header, 6 magic bytes and 13 eight-digit hexadecimal fields, is 110 bytes, the largest of the CPIO header layouts"
+
+[[bound]]
+path = "crates/formats/src/cpio/name.rs"
+name = "LONGEST_NAME_READ"
+observed = "knowledge/format-modules-cpio.md"

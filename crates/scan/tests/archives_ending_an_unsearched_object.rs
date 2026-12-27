@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use debar_formats::{
-    ExtentFound, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    AccountsForItself, ExtentFound, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
@@ -51,6 +52,12 @@ impl FormatModule for ArchiveReadByteByByte {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

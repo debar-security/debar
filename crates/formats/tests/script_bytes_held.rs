@@ -22,6 +22,7 @@ const BESIDE_THE_SCRIPT: usize = 512 * 1024;
 const FINEST_BOUND_TRIED: u64 = 256 * 1024;
 const MOST_DECODED: usize = 1024 * 1024;
 const MOST_TIMES_WHAT_IS_READ: usize = 6;
+const MOST_TIMES_DECLARATIONS_READ: usize = 15;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -174,6 +175,10 @@ fn page_with_the_script(script: &[u8]) -> Vec<u8> {
 }
 
 fn a_page_holds_a_small_multiple_of_its_scripts(page: &[u8], decoded: usize) -> Outcome {
+    a_page_holds_at_most(MOST_TIMES_WHAT_IS_READ, page, decoded)
+}
+
+fn a_page_holds_at_most(times: usize, page: &[u8], decoded: usize) -> Outcome {
     let mut refused = 0;
     let mut admitted = FINEST_BOUND_TRIED;
     while a_script_is_left_out(page, Some(admitted))? {
@@ -197,7 +202,7 @@ fn a_page_holds_a_small_multiple_of_its_scripts(page: &[u8], decoded: usize) -> 
     );
     let read = page.len() + decoded;
     assert!(
-        usize::try_from(admitted)? <= MOST_TIMES_WHAT_IS_READ * read + BESIDE_THE_SCRIPT,
+        usize::try_from(admitted)? <= times * read + BESIDE_THE_SCRIPT,
         "a script is admitted only at {admitted} to read {read} bytes"
     );
     Ok(())
@@ -248,6 +253,17 @@ fn a_script_of_distinct_variables_holds_what_admits_it() -> Outcome {
 #[test]
 fn a_script_of_nested_functions_holds_what_admits_it() -> Outcome {
     a_script_holds_no_more_than_the_least_bound_that_admits_it(&repeated("function(a){"))
+}
+
+#[test]
+fn a_script_of_one_name_declared_over_and_over_holds_what_admits_it() -> Outcome {
+    let mut script = b"var a".to_vec();
+    script.extend(repeated(",a"));
+    a_page_holds_at_most(
+        MOST_TIMES_DECLARATIONS_READ,
+        &page_with_the_script(&script),
+        0,
+    )
 }
 
 #[test]

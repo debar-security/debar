@@ -13,6 +13,7 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 
 use debar_platform::stopwatch::Stopwatch;
 
@@ -21,16 +22,15 @@ const SECTION_ALIGNMENT: u64 = 512;
 
 fn main() -> ExitCode {
     let Some(path) = arguments().into_iter().next().map(PathBuf::from) else {
-        eprintln!("usage: hash_lookup_rate IMAGE");
+        say_if_anyone_listens("usage: hash_lookup_rate IMAGE");
         return ExitCode::from(2);
     };
-    match measure(&path) {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
-        }
+    let printed =
+        measure(&path).and_then(|report| Ok(standard_output().write(&format!("{report}\n"))?));
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("hash_lookup_rate: {reason}");
+            say_if_anyone_listens(&format!("hash_lookup_rate: {reason}"));
             ExitCode::FAILURE
         }
     }
@@ -57,7 +57,7 @@ fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>>
     let stopwatch = Stopwatch::start();
     for index in 0..LOOKUPS {
         let size = SECTION_ALIGNMENT.saturating_mul(u64::from(index % 4_000).saturating_add(1));
-        let need = executable_section_digest_need(&image, size, settings)?;
+        let need = executable_section_digest_need(&image, size, settings);
         let digests = pseudo_random_digests(index, need);
         digested = digested.saturating_add(usize::from(!need.is_empty()));
         found = found
@@ -67,7 +67,7 @@ fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>>
     let stopwatch = Stopwatch::start();
     for index in 0..LOOKUPS {
         let size = u64::from(index % 200_000).saturating_add(6);
-        let need = whole_object_digest_need(&image, size, settings)?;
+        let need = whole_object_digest_need(&image, size, settings);
         let digests = pseudo_random_digests(index, need);
         found =
             found.saturating_add(whole_object_detections(&image, size, &digests, settings)?.len());

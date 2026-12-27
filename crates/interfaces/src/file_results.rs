@@ -10,7 +10,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, Walk, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -18,7 +18,7 @@ use debar_scan::{
 use serde_json::{Map, Value, json};
 
 use crate::admission::{Admission, AdmittedPeak};
-use crate::comparison_report::{limit_name, lowercase_hex};
+use crate::comparison_report::{self, lowercase_hex};
 use crate::confinement::ConfinementInForce;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
@@ -49,9 +49,12 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SettingId),
+    NotAccountedFor,
+    SwitchedOffByTheDatabases(&'static str),
 }
 
 impl NotScannedCause {
@@ -61,10 +64,15 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::ProgramStop => Self::ProgramStop,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
+            debar_scan::NotScannedCause::NotAccountedFor => Self::NotAccountedFor,
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
                 Self::SwitchedOff(setting_switching_off(switch))
+            }
+            debar_scan::NotScannedCause::SwitchedOffByTheDatabases(feature) => {
+                Self::SwitchedOffByTheDatabases(feature.name())
             }
         }
     }
@@ -76,9 +84,12 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::ProgramStop => "program-stop",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
+            Self::NotAccountedFor => "not-accounted-for",
+            Self::SwitchedOffByTheDatabases(_) => "database-switch",
         }
     }
 
@@ -89,8 +100,26 @@ impl NotScannedCause {
             | Self::Encrypted
             | Self::Limit
             | Self::ProgramFault
+            | Self::ProgramStop
             | Self::Damage
-            | Self::Unsupported => None,
+            | Self::Unsupported
+            | Self::NotAccountedFor
+            | Self::SwitchedOffByTheDatabases(_) => None,
+        }
+    }
+
+    const fn database_switch(self) -> Option<&'static str> {
+        match self {
+            Self::SwitchedOffByTheDatabases(switch) => Some(switch),
+            Self::NotBuilt
+            | Self::Encrypted
+            | Self::Limit
+            | Self::ProgramFault
+            | Self::ProgramStop
+            | Self::NotAccountedFor
+            | Self::Damage
+            | Self::Unsupported
+            | Self::SwitchedOff(_) => None,
         }
     }
 }
@@ -170,6 +199,7 @@ pub enum FileErrorKind {
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
+    LongerThanStated,
     SpillDiskFull,
     SpillShort,
     SpillWriteFailed,
@@ -193,6 +223,7 @@ impl FileErrorKind {
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
+            Self::LongerThanStated => "longer-than-stated",
             Self::SpillDiskFull => "spill-disk-full",
             Self::SpillShort => "spill-short",
             Self::SpillWriteFailed => "spill-write-failed",
@@ -286,6 +317,13 @@ pub(crate) struct PathsWalk<'scanner> {
 pub enum PathsScanError {
     ThreadsFailed(ThreadsError),
     StoppedBeforeEveryFileWasScanned(LibraryStopReason),
+    WalkExcludeLeftNoFile,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PathsScanned {
+    pub walk_exclude_left_no_file_under: Vec<PathBuf>,
 }
 
 impl std::fmt::Display for PathsScanError {
@@ -296,6 +334,10 @@ impl std::fmt::Display for PathsScanError {
                 formatter,
                 "the scan was stopped ({}) before every file under the paths named was scanned",
                 reason.name()
+            ),
+            Self::WalkExcludeLeftNoFile => write!(
+                formatter,
+                "no file was scanned: walk.exclude left entries out and the walk reached no file, so nothing is known of the paths named; write one that matches less, or none to leave out nothing"
             ),
         }
     }
@@ -311,7 +353,7 @@ pub(crate) fn scan_paths<Finished: Send>(
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
-) -> Result<(), PathsScanError> {
+) -> Result<PathsScanned, PathsScanError> {
     let paths = Mutex::new(walk(
         paths,
         paths_walk.walk_rules.clone(),
@@ -399,8 +441,21 @@ pub(crate) fn scan_paths<Finished: Send>(
         {
             Err(PathsScanError::StoppedBeforeEveryFileWasScanned(reason))
         }
-        Some(_) | None => Ok(()),
+        Some(_) | None if walk_ended.load(Ordering::Acquire) => {
+            what_a_whole_walk_scanned(&paths.into_inner().unwrap_or_else(PoisonError::into_inner))
+        }
+        Some(_) | None => Ok(PathsScanned::default()),
     }
+}
+
+fn what_a_whole_walk_scanned(walk: &Walk) -> Result<PathsScanned, PathsScanError> {
+    let walk_exclude_left_no_file_under = walk.named_paths_exclusion_left_no_file_under();
+    if !walk.reached_a_file() && !walk_exclude_left_no_file_under.is_empty() {
+        return Err(PathsScanError::WalkExcludeLeftNoFile);
+    }
+    Ok(PathsScanned {
+        walk_exclude_left_no_file_under,
+    })
 }
 
 pub(crate) fn scan_one(
@@ -436,14 +491,14 @@ pub(crate) fn scan_one(
                 None => scan(image, &file, settings, &mut Unobserved),
             },
         ),
-        Err(error) => match input_bound_that_ended(&error) {
-            Some((limit, setting)) => FileResult::Scanned {
+        Err(error) => match input_bound_that_ended(&error).and_then(row_of) {
+            Some(setting) => FileResult::Scanned {
                 path,
                 verdict: FileVerdict::Incomplete,
                 detections: Vec::new(),
                 not_scanned: vec![NotScanned::Limit {
-                    limit,
-                    setting: setting_named(setting),
+                    limit: setting.setting,
+                    setting: Some(setting.name()),
                     content: Content::Required,
                     part: None,
                 }],
@@ -519,8 +574,13 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
         );
     }
     if let Completion::Incomplete(failure) = report.completion {
-        match bound_that_ended(&failure) {
-            Some((limit, setting)) => add(limit, setting_named(setting), Content::Required, None),
+        match bound_that_ended(&failure).and_then(row_of) {
+            Some(setting) => add(
+                setting.setting,
+                Some(setting.name()),
+                Content::Required,
+                None,
+            ),
             None => {
                 return match failure {
                     ScanFailure::Input(error) => {
@@ -555,12 +615,10 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     }
 }
 
-fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> {
+fn bound_that_ended(failure: &ScanFailure) -> Option<SettingId> {
     match failure {
         ScanFailure::Input(error) => input_bound_that_ended(error),
-        ScanFailure::ModuleOutputsBeyondBound { .. } => {
-            Some(("module-outputs", SettingId::ModuleOutputs))
-        }
+        ScanFailure::ModuleOutputsBeyondBound { .. } => Some(SettingId::ExcessContainerRecords),
         ScanFailure::Image(_)
         | ScanFailure::Patterns(_)
         | ScanFailure::Typing(_)
@@ -593,12 +651,10 @@ fn stopped(
     }
 }
 
-fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId)> {
+fn input_bound_that_ended(error: &InputError) -> Option<SettingId> {
     match error {
-        InputError::AllowanceSpent { .. } => {
-            Some(("reads-per-scanned-byte", SettingId::ReadsPerScannedByte))
-        }
-        InputError::WorkSpent => Some(("scan-time", SettingId::ScanTime)),
+        InputError::AllowanceSpent { .. } => Some(SettingId::ReadsPerScannedByte),
+        InputError::WorkSpent => Some(SettingId::ScanWork),
         InputError::Unopenable { .. }
         | InputError::Directory { .. }
         | InputError::NotARegularFile { .. }
@@ -607,33 +663,51 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::StreamLongerThanAnnounced { .. }
         | InputError::Unreadable { .. }
         | InputError::ChangedWhileScanned(_)
+        | InputError::LongerThanStated { .. }
         | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::SpillUnreadable(_) => None,
     }
 }
 
+fn limit_name(limit: Limit) -> &'static str {
+    match limit {
+        Limit::PictureMemory => "picture",
+        Limit::ScriptMemory => "script",
+        Limit::SpillSpace => "spill-space",
+        _ => id_of_the_setting_bounding(limit)
+            .and_then(row_of)
+            .map_or_else(
+                || comparison_report::limit_name(limit),
+                |setting| setting.setting,
+            ),
+    }
+}
+
 fn setting_bounding(limit: Limit) -> Option<String> {
-    let id = match limit {
-        Limit::ScanTime => SettingId::ScanTime,
+    id_of_the_setting_bounding(limit).and_then(setting_named)
+}
+
+const fn id_of_the_setting_bounding(limit: Limit) -> Option<SettingId> {
+    Some(match limit {
+        Limit::ScanTime => SettingId::ScanWork,
         Limit::LargestFile => SettingId::FileSize,
         Limit::LargestScan => SettingId::ScanSize,
-        Limit::MostFiles => SettingId::Files,
+        Limit::MostFiles => SettingId::Objects,
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
-        Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
         Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
         Limit::LargestNormalisedText => SettingId::NormalisedTextSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
-        Limit::SignatureTrustMemory => SettingId::SignatureTrust,
-        Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
+        Limit::SignatureTrustMemory => SettingId::CertificateTrustMemory,
+        Limit::RegeneratedReadingMemory => SettingId::ContainerReading,
         Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
-        Limit::ExtraSize => SettingId::ExtraSize,
-        Limit::ExtraFiles => SettingId::ExtraFiles,
-        Limit::AddedScanTime => SettingId::AddedScanTime,
-        Limit::LargestSolidBlocks => SettingId::SolidBlocksKept,
+        Limit::ExtraSize => SettingId::ExtraContent,
+        Limit::ExtraFiles => SettingId::ExtraContentObjects,
+        Limit::AddedScanTime => SettingId::ExtraContentWork,
+        Limit::LargestSolidBlocks => SettingId::DecodedSolidArchiveSize,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
         Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
@@ -641,12 +715,10 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::RegularExpressionSteps => SettingId::RegularExpressionSteps,
         Limit::RegularExpressionChoices => SettingId::RegularExpressionChoices,
         Limit::RegularExpressionStack => SettingId::RegularExpressionStack,
-        Limit::RegularExpressionInstructionsPerStep => {
-            SettingId::RegularExpressionInstructionsPerStep
-        }
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
+        Limit::ProgramTime => SettingId::AllProgramsWork,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory | Limit::ScriptMemory => SettingId::PictureOrScript,
@@ -661,6 +733,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::Encrypted
         | Limit::ExtraContentFailed
         | Limit::EncryptedExtraContent
+        | Limit::LargestVbaModule
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -668,15 +741,17 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::EmailMimeArguments
         | Limit::EmailMimeParts
         | Limit::TypeFindsLeftOut => return None,
-    };
-    setting_named(id)
+    })
 }
 
 fn setting_named(id: SettingId) -> Option<String> {
+    row_of(id).map(|setting| setting.name())
+}
+
+fn row_of(id: SettingId) -> Option<Setting> {
     settings_table()
-        .iter()
+        .into_iter()
         .find(|setting| setting.id == id)
-        .map(Setting::name)
 }
 
 fn failed_by_input(
@@ -689,6 +764,7 @@ fn failed_by_input(
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
         InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
+        InputError::LongerThanStated { .. } => FileErrorKind::LongerThanStated,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
         InputError::StreamCutShort { .. } => FileErrorKind::StreamCutShort,
@@ -771,16 +847,43 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
 const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutBecause {
+    NotSupported,
+    SwitchedOff,
+}
+
+impl LeftOutBecause {
+    const fn of(because: debar_image::LeftOutBecause) -> Self {
+        match because {
+            debar_image::LeftOutBecause::NotSupported => Self::NotSupported,
+            debar_image::LeftOutBecause::SwitchedOff => Self::SwitchedOff,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not-supported",
+            Self::SwitchedOff => "database-switch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLeftOut {
     pub file: String,
     pub holds: String,
     pub lines: u64,
+    pub because: LeftOutBecause,
 }
 
 impl fmt::Display for FileLeftOut {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} ({})", self.file, self.holds)
+        let because = match self.because {
+            LeftOutBecause::NotSupported => "",
+            LeftOutBecause::SwitchedOff => ", switched off by the databases",
+        };
+        write!(formatter, "{} ({}{because})", self.file, self.holds)
     }
 }
 
@@ -798,7 +901,11 @@ impl SignaturesLeftOut {
             return Ok(None);
         }
         Ok(Some(Self {
-            files: recorded.len(),
+            files: recorded
+                .iter()
+                .map(|left_out| (&left_out.file, &left_out.member))
+                .collect::<BTreeSet<_>>()
+                .len(),
             lines: recorded
                 .iter()
                 .map(|left_out| left_out.lines)
@@ -813,6 +920,7 @@ impl SignaturesLeftOut {
                     },
                     holds: left_out.holds,
                     lines: left_out.lines,
+                    because: LeftOutBecause::of(left_out.because),
                 })
                 .collect(),
         }))
@@ -827,6 +935,7 @@ impl SignaturesLeftOut {
                     "file": left_out.file,
                     "holds": left_out.holds,
                     "lines": left_out.lines,
+                    "cause": left_out.because.name(),
                 })
             })
             .collect();
@@ -846,9 +955,16 @@ impl SignaturesLeftOut {
             .collect();
         let more = match self.files.saturating_sub(first.len()) {
             0 => String::new(),
-            more => format!(" and {more} more, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}"),
+            more => format!(" and {more} more"),
         };
-        format!("{}{more}", first.join(", "))
+        let files = if self.files == 1 { "file" } else { "files" };
+        let lines = if self.lines == 1 { "line" } else { "lines" };
+        format!(
+            "{}{more}; {} {files}, {} {lines}, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}",
+            first.join(", "),
+            self.files,
+            self.lines
+        )
     }
 }
 
@@ -1042,9 +1158,12 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                             format!("{} {}", what.name(), escaped_for_text(program))
                         }
                     };
-                    match cause.setting() {
-                        Some(setting) => format!("{named} by {setting}"),
-                        None => named,
+                    match (cause.setting(), cause.database_switch()) {
+                        (Some(setting), _) => format!("{named} by {setting}"),
+                        (None, Some(switch)) => {
+                            format!("{named} by the databases' switch {switch}")
+                        }
+                        (None, None) => named,
                     }
                 }
             })
@@ -1087,6 +1206,9 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         entry.insert("cause".to_owned(), json!(cause.name()));
                         if let Some(setting) = cause.setting() {
                             entry.insert("setting".to_owned(), json!(setting));
+                        }
+                        if let Some(switch) = cause.database_switch() {
+                            entry.insert("switch".to_owned(), json!(switch));
                         }
                     }
                 }
@@ -1210,6 +1332,7 @@ mod tests {
                     holds: "YARA rules".to_owned(),
                     lines: 2,
                     signed_by_the_publisher: false,
+                    because: debar_image::LeftOutBecause::NotSupported,
                 })
                 .collect(),
         );
@@ -1248,15 +1371,15 @@ mod tests {
         assert_eq!(
             left_out["first"],
             json!([
-                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2 },
-                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2 },
-                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2 },
+                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
             ])
         );
         assert!(record.to_string().len() < 1_000, "{record}");
         assert!(
             text.ends_with(
-                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more, listed in the account written when the image was compiled]"
+                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more; 5000 files, 10000 lines, listed in the account written when the image was compiled]"
             ),
             "{text}"
         );
@@ -1268,7 +1391,9 @@ mod tests {
 
         assert_eq!(record["signatures_left_out"]["files"], 1);
         assert!(
-            text.ends_with("[signatures left out: 0\\u{a}.cud (YARA rules)]"),
+            text.ends_with(
+                "[signatures left out: 0\\u{a}.cud (YARA rules); 1 file, 2 lines, listed in the account written when the image was compiled]"
+            ),
             "{text}"
         );
     }
@@ -1282,6 +1407,7 @@ mod tests {
             Given::Encrypted,
             Given::Limit,
             Given::ProgramFault,
+            Given::ProgramStop,
             Given::Damage,
             Given::Unsupported,
             Given::SwitchedOff(SwitchedOff::PictureHashes),
@@ -1300,6 +1426,7 @@ mod tests {
                 ("encrypted", None),
                 ("limit", None),
                 ("program-fault", None),
+                ("program-stop", None),
                 ("damage", None),
                 ("unsupported", None),
                 ("setting", setting_named(SettingId::PictureHashes)),

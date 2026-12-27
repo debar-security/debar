@@ -78,7 +78,7 @@ fn compiled_image() -> &'static [u8] {
             wide_text_retry: Some(WideTextRetry {
                 found: ObjectKind::Html,
                 becomes: ObjectKind::HtmlUtf16,
-                in_a_marked_encoding_becomes: ObjectKind::Html,
+                in_a_marked_encoding_becomes: Some(ObjectKind::Html),
             }),
             most_found_at_offsets: 10,
         });

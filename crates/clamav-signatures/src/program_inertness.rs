@@ -53,7 +53,7 @@ pub struct DatabaseProofSteps {
 
 impl DatabaseProofSteps {
     #[must_use]
-    pub fn for_one_database(bounds: &ProgramProofBounds) -> Self {
+    pub fn for_one_database(bounds: ProgramProofBounds) -> Self {
         Self {
             remaining: as_count(bounds.steps_per_database),
         }
@@ -62,7 +62,7 @@ impl DatabaseProofSteps {
 
 pub fn proven_inert(
     program: &ParsedProgram<'_>,
-    bounds: &ProgramProofBounds,
+    bounds: ProgramProofBounds,
     database: &mut DatabaseProofSteps,
 ) -> bool {
     let mut proof_bounds = ProofBounds::for_program(program, bounds, database.remaining);
@@ -130,7 +130,7 @@ struct ProofBounds {
 impl ProofBounds {
     fn for_program(
         program: &ParsedProgram<'_>,
-        bounds: &ProgramProofBounds,
+        bounds: ProgramProofBounds,
         database_remaining: usize,
     ) -> Self {
         let instructions = program
@@ -140,12 +140,13 @@ impl ProofBounds {
             .map(Vec::len)
             .fold(0usize, usize::saturating_add);
         let steps_allowed = instructions
-            .saturating_mul(as_count(bounds.steps_per_instruction))
+            .saturating_mul(as_count(bounds.steps_for_one_instruction()))
+            .min(as_count(bounds.steps_for_one_program()))
             .min(database_remaining);
         Self {
             steps_allowed,
             steps_remaining: steps_allowed,
-            most_known_values: as_count(bounds.known_values),
+            most_known_values: as_count(bounds.known_values()),
         }
     }
 
@@ -907,8 +908,8 @@ mod tests {
         let bounds = ProgramProofBounds::DEFAULT;
         proven_inert(
             program,
-            &bounds,
-            &mut DatabaseProofSteps::for_one_database(&bounds),
+            bounds,
+            &mut DatabaseProofSteps::for_one_database(bounds),
         )
     }
 
@@ -1209,10 +1210,10 @@ mod tests {
         let program = hook(vec![entry.parsed()]);
         assert!(
             usize::from(jumps).saturating_mul(usize::try_from(copies).unwrap_or(0))
-                > usize::try_from(ProgramProofBounds::DEFAULT.known_values).unwrap_or(0)
+                > usize::try_from(ProgramProofBounds::DEFAULT.known_values()).unwrap_or(0)
         );
         let mut bounds =
-            ProofBounds::for_program(&program, &ProgramProofBounds::DEFAULT, usize::MAX);
+            ProofBounds::for_program(&program, ProgramProofBounds::DEFAULT, usize::MAX);
         assert_eq!(
             prove_inert(&program, &mut bounds),
             Err(NotProven::PastAProofBound)
@@ -1225,16 +1226,15 @@ mod tests {
         let mut entry = Function::new();
         entry.returns_constant(0, 0);
         let program = hook(vec![entry.parsed()]);
-        let proven_with = |steps_per_instruction| {
+        let proven_with = |steps_per_instruction: u64| {
             let bounds = ProgramProofBounds {
-                steps_per_instruction,
-                ..ProgramProofBounds::DEFAULT
+                steps_per_database: steps_per_instruction << 18,
             };
-            let proof_bounds = ProofBounds::for_program(&program, &bounds, usize::MAX);
+            let proof_bounds = ProofBounds::for_program(&program, bounds, usize::MAX);
             let proven = proven_inert(
                 &program,
-                &bounds,
-                &mut DatabaseProofSteps::for_one_database(&bounds),
+                bounds,
+                &mut DatabaseProofSteps::for_one_database(bounds),
             );
             (proof_bounds.steps_allowed, proven)
         };
@@ -1243,15 +1243,41 @@ mod tests {
     }
 
     #[test]
+    fn one_program_takes_no_more_than_a_fixed_share_of_its_databases_steps() {
+        let bounds = ProgramProofBounds::DEFAULT;
+        let mut entry = Function::new();
+        let held = entry.value(I32);
+        for _ in 0..2 * bounds.steps_for_one_program() / bounds.steps_for_one_instruction() {
+            let constant = entry.constant(0);
+            entry.copy(0, constant, held);
+        }
+        entry.returns_constant(0, 0);
+        let program = hook(vec![entry.parsed()]);
+
+        let mut database = DatabaseProofSteps::for_one_database(bounds);
+        let all = database.remaining;
+        let allowed = ProofBounds::for_program(&program, bounds, all).steps_allowed;
+        proven_inert(&program, bounds, &mut database);
+
+        assert_eq!(allowed, all / 64);
+        assert!(all - database.remaining <= all / 64);
+        assert!(proven_inert(
+            &acting_only_at_an_old_level(names),
+            bounds,
+            &mut database
+        ));
+    }
+
+    #[test]
     fn a_database_whose_proof_steps_are_spent_proves_no_further_program_inert() {
         let program = acting_only_at_an_old_level(names);
         assert!(inert(&program));
         let bounds = ProgramProofBounds::DEFAULT;
         let mut spent = DatabaseProofSteps { remaining: 0 };
-        assert!(!proven_inert(&program, &bounds, &mut spent));
-        let mut database = DatabaseProofSteps::for_one_database(&bounds);
+        assert!(!proven_inert(&program, bounds, &mut spent));
+        let mut database = DatabaseProofSteps::for_one_database(bounds);
         let before = database.remaining;
-        assert!(proven_inert(&program, &bounds, &mut database));
+        assert!(proven_inert(&program, bounds, &mut database));
         assert!(database.remaining < before);
     }
 
@@ -1259,10 +1285,9 @@ mod tests {
     fn a_function_with_more_constants_than_the_proof_may_hold_is_not_proven_inert() {
         let program = acting_only_at_an_old_level(names);
         let bounds = ProgramProofBounds {
-            known_values: 1,
-            ..ProgramProofBounds::DEFAULT
+            steps_per_database: 1 << 10,
         };
-        let mut proof_bounds = ProofBounds::for_program(&program, &bounds, usize::MAX);
+        let mut proof_bounds = ProofBounds::for_program(&program, bounds, usize::MAX);
         assert_eq!(
             prove_inert(&program, &mut proof_bounds),
             Err(NotProven::PastAProofBound)

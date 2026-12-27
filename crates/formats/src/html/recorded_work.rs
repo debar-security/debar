@@ -6,10 +6,11 @@ use debar_matching::{PageStep, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use super::{
-    Normalising, Object, Reread, ScriptBounds, ScriptsOfThePage, UnpackingBound, View,
+    Normalising, Object, PageReading, Reread, ScriptBounds, ScriptsOfThePage, UnpackingBound, View,
     produce_a_view,
 };
 use crate::byte_store::ProducedInMemory;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::page_chunks::PageInChunks;
 
 const PACKED: &str = "function x(p,a,c,k,e,d){}";
@@ -52,7 +53,7 @@ const SHAPES: &[Shape] = &[
     Shape {
         name: "small scripts",
         page: || format!("<html>{}", "<script>a</script>".repeat(300)),
-        units: 412_645,
+        units: 413_330,
     },
     Shape {
         name: "names declared in functions inside one another",
@@ -60,17 +61,17 @@ const SHAPES: &[Shape] = &[
             let declared = numbered(300, |at| format!("var n{at};function f{at}(g){{n{at};"));
             scripted(&format!("{declared}{}", "}".repeat(300)))
         },
-        units: 247_410,
+        units: 255_468,
     },
     Shape {
         name: "numbers, strings and operators",
         page: || scripted(&"1.5;27;'a'+'b';c>>>=d;".repeat(500)),
-        units: 409_570,
+        units: 412_998,
     },
     Shape {
         name: "escaped text",
         page: || scripted(&"unescape('%41%u0042 text');".repeat(400)),
-        units: 177_655,
+        units: 177_654,
     },
     Shape {
         name: "decoding calls among ordinary code",
@@ -78,7 +79,7 @@ const SHAPES: &[Shape] = &[
             let code = "a(b);c=d;".repeat(120);
             scripted(&format!("{code}eval('e=1;f()');dF('%61%620');").repeat(12))
         },
-        units: 695_376,
+        units: 749_159,
     },
     Shape {
         name: "a packed function called many times",
@@ -88,7 +89,7 @@ const SHAPES: &[Shape] = &[
                 "x('0 1',9,1,'a|b',0,0);".repeat(500)
             ))
         },
-        units: 408_497,
+        units: 467_376,
     },
     Shape {
         name: "packed functions without a call",
@@ -97,7 +98,7 @@ const SHAPES: &[Shape] = &[
                 format!("function x{at}(p,a,c,k,e,d){{}}")
             }))
         },
-        units: 322_301,
+        units: 362_424,
     },
     Shape {
         name: "a packed function called far away",
@@ -107,7 +108,7 @@ const SHAPES: &[Shape] = &[
                 "a+b;".repeat(3_000)
             ))
         },
-        units: 831_440,
+        units: 884_778,
     },
     Shape {
         name: "words packed among many separators",
@@ -118,7 +119,7 @@ const SHAPES: &[Shape] = &[
                 "47 ".repeat(1_000)
             ))
         },
-        units: 375_306,
+        units: 375_497,
     },
     Shape {
         name: "packed code decoded into many tokens",
@@ -127,7 +128,7 @@ const SHAPES: &[Shape] = &[
             let packed = format!("eval({PACKED}('{}',9,1,'{word}',0,0));", "0 ".repeat(40));
             scripted(&format!("{}{packed}", "a=b;".repeat(500)).repeat(3))
         },
-        units: 343_514,
+        units: 376_648,
     },
 ];
 
@@ -147,11 +148,22 @@ impl ObjectBytes for CountingReads {
     }
 }
 
-fn scripts_normalised() -> ScriptsOfThePage {
-    ScriptsOfThePage::Normalised {
-        bounds: ScriptBounds::default(),
-        unpacking: UnpackingBound::NONE,
+fn scripts_normalised() -> PageReading {
+    PageReading {
+        references: CharacterReferences::NamedAndNumeric,
+        content: ContentBeingScanned::Required,
+        scripts: ScriptsOfThePage::Normalised {
+            bounds: ScriptBounds::default(),
+            unpacking: UnpackingBound::NONE,
+        },
     }
+}
+
+fn scripts_passed_over() -> PageReading {
+    PageReading::passing_over_scripts(
+        CharacterReferences::NamedAndNumeric,
+        ContentBeingScanned::Required,
+    )
 }
 
 fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
@@ -169,11 +181,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
             },
             scripts_normalised(),
         ),
-        (
-            View::WithoutTags,
-            Normalising::Again,
-            ScriptsOfThePage::PassedOver,
-        ),
+        (View::WithoutTags, Normalising::Again, scripts_passed_over()),
         (View::Scripts, Normalising::Again, scripts_normalised()),
     ] {
         let mut production = ProducedInMemory::default();
@@ -189,7 +197,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
         .unwrap();
     }
 
-    let mut chunks = PageInChunks::new(object, ScriptsOfThePage::PassedOver);
+    let mut chunks = PageInChunks::new(object, scripts_passed_over());
     while chunks.normalise_a_chunk(Reread::No).unwrap() {
         chunks.data_uri_files().let_go();
     }

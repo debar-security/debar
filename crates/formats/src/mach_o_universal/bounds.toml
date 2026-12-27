@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/mach_o_universal.rs"
+name = "MOST_SLICES"
+observed = "knowledge/format-modules-executables.md"

@@ -18,8 +18,9 @@ const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 28;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 42;
 const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
 const PATTERN_DATABASE: &str = "local.ndb";
-const FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT: &[u8] =
-    b"0:0:4d41474943:Own:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n";
+const TYPE_MARK: &[u8] = b"OWN-T";
+const FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT: &str =
+    "0:0:4d41474943:Own:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n";
 const LOGICAL_DATABASE: &str = "local.ldb";
 const ARMING_CONTENT: &[u8] = b"~}|{zyxwv";
 const ARMED_SUBSIGNATURES: u8 = 4;
@@ -32,6 +33,7 @@ const LOW_HASH_BITS_KEPT_EQUAL: u32 = 20;
 struct Databases {
     file: &'static str,
     signatures: String,
+    type_mark: Option<&'static str>,
 }
 
 struct WorkShape {
@@ -40,7 +42,7 @@ struct WorkShape {
     object: fn() -> Vec<u8>,
 }
 
-const SHAPES: [WorkShape; 8] = [
+const SHAPES: [WorkShape; 10] = [
     WorkShape {
         name: "candidates checked in full",
         signatures: || patterns(signatures_sharing_every_byte()),
@@ -81,13 +83,35 @@ const SHAPES: [WorkShape; 8] = [
         signatures: second_pass_anchors_failing_after_their_prefix,
         object: armed_then_a_second_pass_over_every_position,
     },
+    WorkShape {
+        name: "type marks of one length found over a range",
+        signatures: || types_marked_by("4f574e2d54"),
+        object: || filled_with_type_marks(OBJECT_LENGTH),
+    },
+    WorkShape {
+        name: "type marks of two lengths found over a range",
+        signatures: || types_marked_by("4f574e(2d|2d2d2d2d2d)54"),
+        object: || filled_with_type_marks(OBJECT_LENGTH),
+    },
 ];
 
 fn patterns(signatures: String) -> Databases {
     Databases {
         file: PATTERN_DATABASE,
         signatures,
+        type_mark: None,
     }
+}
+
+fn types_marked_by(type_mark: &'static str) -> Databases {
+    Databases {
+        type_mark: Some(type_mark),
+        ..patterns("Test.Absent:0:*:5a5a5a5a5a5a5a51\n".to_owned())
+    }
+}
+
+fn filled_with_type_marks(length: usize) -> Vec<u8> {
+    TYPE_MARK.iter().copied().cycle().take(length).collect()
 }
 
 fn signatures_sharing_every_byte() -> String {
@@ -212,6 +236,7 @@ fn second_pass_anchors_failing_after_their_prefix() -> Databases {
     Databases {
         file: LOGICAL_DATABASE,
         signatures,
+        type_mark: None,
     }
 }
 
@@ -236,11 +261,15 @@ fn compiled(directory: &Path, databases_written: &Databases) -> PathBuf {
         databases_written.signatures.as_bytes(),
     )
     .unwrap();
-    write_file(
-        &databases.join("types.ftm"),
-        FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT,
-    )
-    .unwrap();
+    let mut types = FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT.to_owned();
+    if let Some(mark) = databases_written.type_mark {
+        writeln!(
+            types,
+            "1:0,{OBJECT_LENGTH}:{mark}:Own:CL_TYPE_ANY:CL_TYPE_UDF"
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("types.ftm"), types.as_bytes()).unwrap();
     compile(&databases, directory, "matching-work")
         .unwrap()
         .image
@@ -330,6 +359,33 @@ fn each_kind_of_matching_work_is_charged_what_it_costs() {
 }
 
 #[test]
+fn a_file_filled_with_type_marks_takes_work_in_step_with_its_length() {
+    let directory = scratch_directory("type-marks-work").unwrap();
+    let image = compiled(&directory, &types_marked_by("4f574e(2d|2d2d2d2d2d)54"));
+    let work_over = |length: usize| {
+        let object = directory.join("marks");
+        write_file(&object, &filled_with_type_marks(length)).unwrap();
+        let output = run(
+            std::process::Command::new(&release_binaries().unwrap().debar)
+                .arg("measure-scan")
+                .arg("--image")
+                .arg(&image)
+                .arg(&object),
+        )
+        .unwrap();
+        let report: Value = serde_json::from_slice(&output).unwrap();
+        report["work_units"].as_u64().unwrap()
+    };
+
+    let (a_quarter, whole) = (work_over(OBJECT_LENGTH / 4), work_over(OBJECT_LENGTH));
+
+    assert!(
+        whole < 5 * a_quarter,
+        "{a_quarter} units for a quarter of the length, {whole} for the whole"
+    );
+}
+
+#[test]
 fn comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time() {
     let directory = scratch_directory("compared-bytes-work").unwrap();
     let image = compiled(&directory, &patterns(long_run_over_a_range()));
@@ -349,4 +405,90 @@ fn comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time() {
         spent <= allowed,
         "{spent} instructions past a small file's {scanning_small}, at most {allowed}"
     );
+}
+
+const FEW_BEGINNING_ALIKE: u32 = 100;
+const MANY_BEGINNING_ALIKE: u32 = 1_600;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_HOWEVER_MANY_SIGNATURES: u64 = 70;
+
+struct SharedBeginning {
+    name: &'static str,
+    signature: fn(u32) -> String,
+    object: fn() -> Vec<u8>,
+}
+
+const SHARED_BEGINNINGS: [SharedBeginning; 4] = [
+    SharedBeginning {
+        name: "a short first part",
+        signature: |index| format!("4142??*42{index:04x}4344"),
+        object: || b"AB".repeat(OBJECT_LENGTH / 2),
+    },
+    SharedBeginning {
+        name: "a long first part",
+        signature: |index| format!("41414141*42{index:04x}4344"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    SharedBeginning {
+        name: "a first part within reach of the next",
+        signature: |index| format!("41414141{{0-400}}42{index:04x}4344"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    SharedBeginning {
+        name: "a later part",
+        signature: |index| format!("{index:08x}42*41414141{index:04x}"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+];
+
+fn beginning_alike(shared: &SharedBeginning, count: u32) -> Databases {
+    let mut signatures = String::new();
+    for index in 0..count {
+        writeln!(
+            signatures,
+            "Test.Alike{index}:0:*:{}",
+            (shared.signature)(index)
+        )
+        .unwrap();
+    }
+    patterns(signatures)
+}
+
+#[test]
+fn matching_costs_what_it_is_charged_however_many_signatures_begin_alike() {
+    let mut mischarged = Vec::new();
+    for (index, shared) in SHARED_BEGINNINGS.iter().enumerate() {
+        let mut spent = Vec::new();
+        for count in [FEW_BEGINNING_ALIKE, MANY_BEGINNING_ALIKE] {
+            let directory =
+                scratch_directory(&format!("shared-beginning-{index}-{count}")).unwrap();
+            let image = compiled(&directory, &beginning_alike(shared, count));
+            let object = directory.join("object");
+            write_file(&object, &(shared.object)()).unwrap();
+            let small = directory.join("small");
+            write_file(&small, SMALL_CLEAN_FILE).unwrap();
+
+            let (scanning, report) = measured(&image, &object, &directory);
+            let (scanning_small, small_report) = measured(&image, &small, &directory);
+
+            let units = report["work_units"].as_u64().unwrap()
+                - small_report["work_units"].as_u64().unwrap();
+            let instructions = scanning.saturating_sub(scanning_small);
+            let per_unit = instructions / units.max(1);
+            println!(
+                "{}, {count} signatures: {instructions} instructions, {units} units, {per_unit} a unit",
+                shared.name
+            );
+            if per_unit > MOST_INSTRUCTIONS_FOR_A_UNIT_HOWEVER_MANY_SIGNATURES {
+                mischarged.push(format!("{}, {count}: {per_unit}", shared.name));
+            }
+            spent.push(instructions);
+        }
+        if spent[1] > spent[0].saturating_mul(2) {
+            mischarged.push(format!(
+                "{} grows with their number: {spent:?}",
+                shared.name
+            ));
+        }
+    }
+    assert!(mischarged.is_empty(), "{mischarged:?}");
 }

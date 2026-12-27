@@ -23,9 +23,9 @@ enum Admission {
     RefusedForMemory,
 }
 
-fn progressive_four_component_jpeg(width: u16, height: u16, encoded_length: usize) -> Vec<u8> {
+fn four_component_jpeg_of_several_scans(width: u16, height: u16, encoded_length: usize) -> Vec<u8> {
     let mut picture = jpegs::four_components(width, height, Some(0))
-        .progressive(0)
+        .scan_per_component()
         .headers_only();
     picture.resize(encoded_length.max(picture.len()), 0);
     picture
@@ -64,7 +64,9 @@ fn the_largest_jpeg_need_at_the_largest_picture_fingerprinted_fits_the_default_p
     ] {
         assert!(
             matches!(
-                admission_within_the_default(&progressive_four_component_jpeg(width, height, 0)),
+                admission_within_the_default(&four_component_jpeg_of_several_scans(
+                    width, height, 0
+                )),
                 Admission::Admitted
             ),
             "{width} x {height}"
@@ -76,7 +78,7 @@ fn the_largest_jpeg_need_at_the_largest_picture_fingerprinted_fits_the_default_p
 fn the_held_encoded_picture_counts_against_the_default_picture_memory() {
     let side = SQUARE_SIDE_AT_THE_BOUND;
     assert!(matches!(
-        admission_within_the_default(&progressive_four_component_jpeg(
+        admission_within_the_default(&four_component_jpeg_of_several_scans(
             side,
             side,
             ENCODED_LENGTH_WITHIN_THE_DEFAULT
@@ -84,7 +86,7 @@ fn the_held_encoded_picture_counts_against_the_default_picture_memory() {
         Admission::Admitted
     ));
     assert!(matches!(
-        admission_within_the_default(&progressive_four_component_jpeg(
+        admission_within_the_default(&four_component_jpeg_of_several_scans(
             side,
             side,
             ENCODED_LENGTH_PAST_THE_DEFAULT
@@ -98,7 +100,7 @@ fn a_jpeg_past_the_largest_picture_fingerprinted_is_refused_before_its_memory() 
     let side = SQUARE_SIDE_AT_THE_BOUND + 1;
     assert!(matches!(
         fingerprinted(
-            &progressive_four_component_jpeg(side, side, 0),
+            &four_component_jpeg_of_several_scans(side, side, 0),
             DEFAULT_LARGEST_PICTURE
         ),
         Ok(PictureFingerprint::NotMade(

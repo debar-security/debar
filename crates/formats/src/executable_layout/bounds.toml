@@ -1,0 +1,44 @@
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable.rs"
+name = "MOST_DATA_DIRECTORIES"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable.rs"
+name = "LARGEST_HASHED_SECTION"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/elf.rs"
+name = "MOST_PROGRAM_HEADERS"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/elf.rs"
+name = "MOST_SECTIONS"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/mach_o.rs"
+name = "LARGEST_ALIGNMENT_EXPONENT"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/mach_o.rs"
+name = "MOST_COMMANDS"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/mach_o.rs"
+name = "MOST_SECTIONS_IN_A_SEGMENT"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable_icons/icon_bitmap.rs"
+name = "LARGEST_SIDE"
+observed = "knowledge/pe-icons.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable_icons/icon_scaling.rs"
+name = "LARGEST_MEASURED_SIDE"
+observed = "knowledge/pe-icons.md"

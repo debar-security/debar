@@ -610,7 +610,7 @@ fn written_bytes(bytes: Option<u64>) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
-    use debar_image::{ImageBuilder, SignaturesLeftOut};
+    use debar_image::{ImageBuilder, LeftOutBecause, SignaturesLeftOut};
     use debar_platform::filesystem::identity_of;
     use debar_platform::mapped_file::{FilesystemType, Placement};
 
@@ -629,6 +629,7 @@ mod tests {
             holds: "YARA rules".to_owned(),
             lines: 1,
             signed_by_the_publisher: false,
+            because: LeftOutBecause::NotSupported,
         }]);
         HeldImage::built(image.finish().unwrap(), source, placement).unwrap()
     }

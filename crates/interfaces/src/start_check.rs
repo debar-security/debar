@@ -9,6 +9,7 @@ use debar_platform::spill::STEP_BYTES;
 use crate::auto_from_the_environment::SpillShareBelowOneStep;
 use crate::confinement::SpillSetupError;
 use crate::effective_settings::{PeakMemory, control_characters_escaped};
+use crate::most_scans_at_once::MostScansAtOnce;
 use crate::scanner::Scanner;
 
 pub const SERVERLESS_RECIPE: &str = "docs/serverless.md";
@@ -55,30 +56,23 @@ impl MemorySetBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryNeeded {
     pub one_scans_peak: PeakMemory,
-    pub scans_at_once: usize,
-    pub memory_budget: Option<u64>,
+    pub scans_at_once: MostScansAtOnce,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpillNeeded {
     pub one_scans_spill: u64,
-    pub scans_at_once: usize,
+    pub scans_at_once: MostScansAtOnce,
 }
 
 impl MemoryNeeded {
     #[must_use]
     pub fn bytes(self) -> Option<u64> {
-        let every_scan = match self.one_scans_peak {
+        match self.one_scans_peak {
             PeakMemory::Bounded(peak) => {
-                peak.checked_mul(u64::try_from(self.scans_at_once).unwrap_or(u64::MAX))
+                peak.checked_mul(u64::try_from(self.scans_at_once.scans).unwrap_or(u64::MAX))
             }
             PeakMemory::Unbounded => None,
-        };
-        match (every_scan, self.memory_budget) {
-            (Some(every_scan), Some(budget)) => Some(every_scan.min(budget)),
-            (Some(every_scan), None) => Some(every_scan),
-            (None, Some(budget)) if self.one_scans_peak != PeakMemory::Unbounded => Some(budget),
-            (None, _) => None,
         }
     }
 }
@@ -87,7 +81,7 @@ impl SpillNeeded {
     #[must_use]
     pub fn bytes(self) -> u64 {
         self.one_scans_spill
-            .saturating_mul(u64::try_from(self.scans_at_once).unwrap_or(u64::MAX))
+            .saturating_mul(u64::try_from(self.scans_at_once.scans).unwrap_or(u64::MAX))
     }
 }
 
@@ -99,11 +93,10 @@ impl Scanner {
         }
         self.make_the_private_spill_directory()
             .map_err(StartRefusal::SpillNotMade)?;
-        let scans_at_once = process.scans_at_once().get();
+        let scans_at_once = self.settings().most_scans_at_once();
         refuse_memory_below_what_the_scans_need(MemoryNeeded {
             one_scans_peak: self.settings().one_scans_peak_memory(),
             scans_at_once,
-            memory_budget: process.memory_budget,
         })?;
         if let Some(below) = self.settings().spill_share_below_one_step() {
             return Err(StartRefusal::SpillDirectoryBelowOneStepForEachScan(below));
@@ -185,13 +178,13 @@ impl fmt::Display for StartRefusal {
                     .map_or_else(|| "unbounded".to_owned(), |bytes| format!("{bytes} bytes"));
                 write!(
                     formatter,
-                    "this process may use {may_use} bytes of memory ({set_by}), less than the {need_bytes} its scans need: one scan's peak at these settings, {peak}, for each of the {} scans threads.scans runs at once, at most memory.budget",
+                    "this process may use {may_use} bytes of memory ({set_by}), less than the {need_bytes} its scans need: one scan's peak at these settings, {peak}, for each of {}",
                     need.scans_at_once
                 )?;
             }
             Self::SpillDirectoryBelowOneStepForEachScan(below) => write!(
                 formatter,
-                "spill.space is auto, and 7/8 of the {} bytes free for this user in spill.directory {}, shared by the {} scans threads.scans runs at once, gives each scan less than one spill step of {STEP_BYTES} bytes",
+                "spill.space is auto, and 7/8 of the {} bytes free for this user in spill.directory {}, shared by {}, gives each scan less than one spill step of {STEP_BYTES} bytes",
                 below.free_bytes,
                 control_characters_escaped(&below.spill_directory.display().to_string()),
                 below.scans_at_once
@@ -210,7 +203,7 @@ impl fmt::Display for StartRefusal {
                 need,
             } => write!(
                 formatter,
-                "spill.directory {} has {free_bytes} bytes free for this user, less than the {} bytes its scans' spills may take: the {} bytes spill.space lets one scan's spill take, for each of the {} scans threads.scans runs at once",
+                "spill.directory {} has {free_bytes} bytes free for this user, less than the {} bytes its scans' spills may take: the {} bytes spill.space lets one scan's spill take, for each of {}",
                 spill_directory.display(),
                 need.bytes(),
                 need.one_scans_spill,
@@ -229,34 +222,32 @@ impl std::error::Error for StartRefusal {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::most_scans_at_once::ScansAtOnceSetBy;
+
+    const fn at_once(scans: usize) -> MostScansAtOnce {
+        MostScansAtOnce {
+            scans,
+            set_by: ScansAtOnceSetBy::ThreadsScans,
+        }
+    }
 
     #[test]
-    fn the_scans_at_once_need_one_scans_peak_each_at_most_the_memory_budget() {
-        let need = |scans_at_once, memory_budget| MemoryNeeded {
-            one_scans_peak: PeakMemory::Bounded(1_000),
-            scans_at_once,
-            memory_budget,
+    fn the_scans_at_once_need_one_scans_peak_each() {
+        let need = |one_scans_peak, scans| MemoryNeeded {
+            one_scans_peak,
+            scans_at_once: at_once(scans),
         };
-        assert_eq!(need(1, None).bytes(), Some(1_000));
-        assert_eq!(need(4, None).bytes(), Some(4_000));
-        assert_eq!(need(4, Some(2_500)).bytes(), Some(2_500));
-        assert_eq!(need(1, Some(5_000)).bytes(), Some(1_000));
-        assert_eq!(
-            MemoryNeeded {
-                one_scans_peak: PeakMemory::Unbounded,
-                scans_at_once: 1,
-                memory_budget: Some(5_000),
-            }
-            .bytes(),
-            None
-        );
+        let peak = PeakMemory::Bounded(1_000);
+        assert_eq!(need(peak, 1).bytes(), Some(1_000));
+        assert_eq!(need(peak, 4).bytes(), Some(4_000));
+        assert_eq!(need(PeakMemory::Unbounded, 1).bytes(), None);
     }
 
     #[test]
     fn the_scans_at_once_need_one_scans_spill_each() {
-        let need = |scans_at_once| SpillNeeded {
+        let need = |scans| SpillNeeded {
             one_scans_spill: 1_000,
-            scans_at_once,
+            scans_at_once: at_once(scans),
         };
         assert_eq!(need(1).bytes(), 1_000);
         assert_eq!(need(3).bytes(), 3_000);

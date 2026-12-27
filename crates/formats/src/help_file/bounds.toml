@@ -1,0 +1,24 @@
+[[bound]]
+path = "crates/formats/src/help_file/header.rs"
+name = "LARGEST_CHUNK"
+observed = "knowledge/format-modules-chm.md"
+
+[[bound]]
+path = "crates/formats/src/help_file/header.rs"
+name = "LARGEST_CHUNK_BYTES"
+observed = "knowledge/format-modules-chm.md"
+
+[[bound]]
+path = "crates/formats/src/help_file/header.rs"
+name = "MOST_CHUNKS"
+observed = "knowledge/format-modules-chm.md"
+
+[[bound]]
+path = "crates/formats/src/help_file/numbers.rs"
+name = "MOST_BYTES"
+format = "a number in a help file's listing holds seven bits a byte and at most 63 bits, so at most nine bytes"
+
+[[bound]]
+path = "crates/formats/src/help_file/section.rs"
+name = "LARGEST_TABLE"
+observed = "knowledge/format-modules-chm.md"

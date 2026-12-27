@@ -1,17 +1,11 @@
 use crate::lzma2_decoder::lzma2_dictionary;
+use crate::seven_zip::methods::{
+    AES, ARM_BRANCHES, COPY, LZMA, LZMA_PROPERTIES_BYTES, LZMA2, PPMD, PPMD_PROPERTIES_BYTES,
+    X86_BRANCHES, X86_BRANCHES_IN_FOUR_STREAMS,
+};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
 
-const COPY: u64 = 0x00;
-const LZMA2: u64 = 0x21;
-const LZMA: u64 = 0x03_01_01;
-const PPMD: u64 = 0x03_04_01;
-const X86_BRANCHES: u64 = 0x03_03_01_03;
-const X86_BRANCHES_IN_FOUR_STREAMS: u64 = 0x03_03_01_1b;
-const ARM_BRANCHES: u64 = 0x03_03_05_01;
-const AES: u64 = 0x06_f1_07_01;
-const LZMA_PROPERTIES_BYTES: usize = 5;
 const LZMA_LARGEST_PROPERTIES: u8 = 9 * 5 * 5;
-const PPMD_PROPERTIES_BYTES: usize = 5;
 const PPMD_SMALLEST_ORDER: u8 = 2;
 const PPMD_LARGEST_ORDER: u8 = 64;
 const PPMD_SMALLEST_MEMORY: u32 = 2048;
@@ -109,19 +103,47 @@ pub enum BranchFilter {
     Arm,
 }
 
+pub fn streams_left_unbound(
+    streams: u32,
+    bound: impl Iterator<Item = u32>,
+) -> impl Iterator<Item = u32> {
+    let mut unbound = vec![true; usize::try_from(streams).unwrap_or(0)];
+    for stream in bound {
+        if let Some(unbound) = usize::try_from(stream)
+            .ok()
+            .and_then(|stream| unbound.get_mut(stream))
+        {
+            *unbound = false;
+        }
+    }
+    (0u32..)
+        .zip(unbound)
+        .filter_map(|(stream, unbound)| unbound.then_some(stream))
+}
+
 impl Folder {
     pub fn out_streams(&self) -> u32 {
         self.coders.iter().map(|coder| coder.out_streams).sum()
     }
 
     pub fn unpack_size(&self) -> u64 {
-        (0..self.out_streams())
-            .rev()
-            .find(|stream| self.bind_pairs.iter().all(|(_, bound)| bound != stream))
-            .and_then(|stream| usize::try_from(stream).ok())
-            .and_then(|stream| self.unpack_sizes.get(stream))
-            .copied()
-            .unwrap_or(0)
+        streams_left_unbound(
+            self.out_streams(),
+            self.bind_pairs.iter().map(|(_, bound)| *bound),
+        )
+        .last()
+        .and_then(|stream| usize::try_from(stream).ok())
+        .and_then(|stream| self.unpack_sizes.get(stream))
+        .copied()
+        .unwrap_or(0)
+    }
+
+    pub fn sizes_contradict(&self) -> bool {
+        matches!(self.decoding(), Decoding::Decoded(_))
+            && self
+                .unpack_sizes
+                .iter()
+                .any(|size| *size != self.unpack_size())
     }
 
     pub fn decoding(&self) -> Decoding {

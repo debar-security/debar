@@ -19,7 +19,7 @@ fn typed_and_weighed(bytes: &[u8], object: &[u8]) {
     )
     .expect("an object is typed")
     .kind;
-    kind_after_full_scan(&image, kind, &[]).expect("a full scan's findings are weighed");
+    kind_after_full_scan(&image, kind, None, &[]).expect("a full scan's findings are weighed");
 }
 
 fn fuzzed(data: &[u8]) {

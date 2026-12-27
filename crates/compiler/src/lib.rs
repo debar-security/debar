@@ -2,23 +2,25 @@
 
 mod account_report;
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, DetectedBy, LineOutcome, NamedAs, compile_within,
-    named_as,
+    Account, DatabaseError, DatabaseFile, NamedAs, compile_within, named_as,
 };
 use debar_image::{
-    BuildError, Image, ImageBuilder, ImageError, ProgramProofBounds, SignaturesLeftOut,
-    first_and_how_many_more,
+    BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, LeftOutBecause,
+    SignaturesLeftOut, first_and_how_many_more,
 };
 use debar_platform::filesystem::{
     FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
 };
 
 pub use account_report::account_report;
+pub use debar_clamav_signatures::{
+    CertificateDatesRule, DatabaseValidityMoment, ExpiredCertificates,
+};
+pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
@@ -161,11 +163,13 @@ pub enum UnsupportedSignatures {
 pub struct CompileRules {
     pub proof_bounds: ProgramProofBounds,
     pub unsupported: UnsupportedSignatures,
+    pub dates: CertificateDatesRule,
 }
 
 pub struct Compilation {
     pub image: Vec<u8>,
     pub account: Account,
+    pub settings_every_signature_needs: Vec<&'static str>,
 }
 
 pub fn compile_directories(
@@ -192,14 +196,19 @@ pub fn compile_directories(
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    let account =
-        compile_within(&files, &mut builder, rules.proof_bounds).map_err(CompileError::Database)?;
+    let account = compile_within(&files, &mut builder, rules.proof_bounds, rules.dates)
+        .map_err(CompileError::Database)?;
     if rules.unsupported == UnsupportedSignatures::Refuse {
         refuse_the_operators_unsupported_signatures(&account)?;
     }
     let image = builder.finish().map_err(CompileError::Build)?;
-    let detects = Image::open(&image)
-        .and_then(|image| image.holds_a_signature())
+    let (detects, needed) = Image::open(&image)
+        .and_then(|image| {
+            Ok((
+                image.holds_a_signature()?,
+                image.needed_by_every_signature()?,
+            ))
+        })
         .map_err(CompileError::BuiltImageUnreadable)?;
     if !detects {
         return Err(CompileError::NoSignature {
@@ -210,7 +219,11 @@ pub fn compile_directories(
             found: what_was_found(&account),
         });
     }
-    Ok(Compilation { image, account })
+    Ok(Compilation {
+        image,
+        account,
+        settings_every_signature_needs: needed.into_iter().map(setting_for).collect(),
+    })
 }
 
 fn refuse_misnamed_databases<'n>(names: impl Iterator<Item = &'n str>) -> Result<(), CompileError> {
@@ -239,7 +252,9 @@ fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), 
     let left_out: Vec<SignaturesLeftOut> = account
         .signatures_left_out()
         .into_iter()
-        .filter(|left_out| !left_out.signed_by_the_publisher)
+        .filter(|left_out| {
+            !left_out.signed_by_the_publisher && left_out.because == LeftOutBecause::NotSupported
+        })
         .collect();
     if left_out.is_empty() {
         Ok(())
@@ -248,26 +263,11 @@ fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), 
     }
 }
 
-#[must_use]
-pub fn settings_every_detection_needs(account: &Account) -> Option<Vec<&'static str>> {
-    let mut needed = BTreeSet::new();
-    let detecting = account
-        .files
-        .iter()
-        .filter(|file| file.count(LineOutcome::Compiled) > 0);
-    for file in detecting {
-        match file.detects {
-            Some(DetectedBy::APotentiallyUnwantedSignature) => {
-                needed.insert("matching.potentially-unwanted");
-            }
-            Some(DetectedBy::ASignatureProgram) if !file.signed => {
-                needed.insert("matching.unsigned-programs");
-            }
-            Some(DetectedBy::ASignature | DetectedBy::ASignatureProgram) => return None,
-            None => {}
-        }
+const fn setting_for(needed: DetectsOnlyWith) -> &'static str {
+    match needed {
+        DetectsOnlyWith::PotentiallyUnwantedSignatures => "matching.potentially-unwanted",
+        DetectsOnlyWith::UnsignedPrograms => "matching.unsigned-programs",
     }
-    (!needed.is_empty()).then(|| needed.into_iter().collect())
 }
 
 fn what_was_found(account: &Account) -> Vec<String> {
@@ -302,6 +302,13 @@ impl Outputs {
         }
     }
 
+    fn still_replaceable(&self) -> Result<(), CompileError> {
+        [&self.image, &self.account]
+            .into_iter()
+            .try_for_each(PreparedFile::refuse_unless_still_replaceable)
+            .map_err(CompileError::Filesystem)
+    }
+
     #[must_use]
     pub fn unfinished_files(&self) -> String {
         unfinished_list(&[
@@ -327,7 +334,8 @@ pub fn compile_to_files(
     most_file_bytes: Option<u64>,
     when: WhenUnfinished,
 ) -> Result<Compilation, CompileError> {
-    let compiled = compiled_within(databases, rules, &outputs, most_file_bytes);
+    let compiled = compiled_within(databases, rules, &outputs, most_file_bytes)
+        .and_then(|compiled| outputs.still_replaceable().map(|()| compiled));
     let (compilation, report) = match compiled {
         Ok(compiled) => compiled,
         Err(error) => return Err(outputs.end_unfinished(when, error)),
@@ -440,7 +448,7 @@ fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), Comp
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use debar_clamav_signatures::FileAccount;
+    use debar_clamav_signatures::{FileAccount, LineOutcome};
 
     use super::*;
 
@@ -452,8 +460,6 @@ mod tests {
                 kind: "logical signatures",
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
-                matched_by_scans: true,
-                detects: Some(DetectedBy::ASignature),
             }],
             ..Account::default()
         }
@@ -480,51 +486,5 @@ mod tests {
             refuse_the_operators_unsupported_signatures(&account),
             Err(CompileError::UnsupportedSignatures(left_out)) if left_out.len() == 1
         ));
-    }
-
-    fn compiled(file: &str, detects: Option<DetectedBy>, signed: bool) -> FileAccount {
-        FileAccount {
-            file: file.to_owned(),
-            member: None,
-            kind: "",
-            lines: vec![LineOutcome::Compiled],
-            signed,
-            matched_by_scans: true,
-            detects,
-        }
-    }
-
-    #[test]
-    fn a_folder_is_warned_of_only_when_every_signature_in_it_needs_a_setting() {
-        let unwanted = compiled(
-            "own.ndu",
-            Some(DetectedBy::APotentiallyUnwantedSignature),
-            false,
-        );
-        let program = compiled("own.cbc", Some(DetectedBy::ASignatureProgram), false);
-        let signed_program = compiled("bytecode.cvd", Some(DetectedBy::ASignatureProgram), true);
-        let plain = compiled("own.ndb", Some(DetectedBy::ASignature), false);
-        let types = compiled("own.ftm", None, false);
-        let needed = |files: &[&FileAccount]| {
-            settings_every_detection_needs(&Account {
-                files: files.iter().copied().cloned().collect(),
-                ..Account::default()
-            })
-        };
-
-        assert_eq!(
-            needed(&[&unwanted, &program, &types]).unwrap(),
-            [
-                "matching.potentially-unwanted",
-                "matching.unsigned-programs"
-            ]
-        );
-        assert_eq!(
-            needed(&[&unwanted]).unwrap(),
-            ["matching.potentially-unwanted"]
-        );
-        assert_eq!(needed(&[&unwanted, &plain]), None);
-        assert_eq!(needed(&[&unwanted, &signed_program]), None);
-        assert_eq!(needed(&[&types]), None);
     }
 }

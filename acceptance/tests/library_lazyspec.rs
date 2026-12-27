@@ -454,7 +454,9 @@ fn bare(written: &WrittenValue) -> String {
 
 fn bounded(setting: &Setting) -> Value {
     match setting.kind.default_value() {
-        Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1000)),
+        Value::Amount(Amount::Unbounded) | Value::OfAnotherSetting => {
+            Value::Amount(Amount::Bounded(1000))
+        }
         bounded => bounded,
     }
 }
@@ -813,7 +815,7 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
         matches!(&moment, Err(PerScanRefusal::NotSettablePerScan { name }) if name == "matching.certificate-validity-time"),
         "{REQUIREMENT}: matching.certificate-validity-time was taken for one scan"
     );
-    for trust_bound in ["limits.certificate-trust-time", "memory.signature-trust"] {
+    for trust_bound in ["limits.certificate-trust-work", "memory.certificate-trust"] {
         assert!(
             settings_table()
                 .iter()
@@ -1201,7 +1203,7 @@ const NOTHING_BOUNDS_ITS_SCAN: [(&str, &str); 4] = [
     ("threads.scans", "1"),
     ("limits.file-size", "unbounded"),
     ("limits.scan-size", "unbounded"),
-    ("limits.scan-time", "unbounded"),
+    ("limits.scan-work", "unbounded"),
 ];
 
 fn stopped_kind(record: &Json) -> Option<&str> {
@@ -1629,6 +1631,41 @@ fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<
             ))
         ),
         "{requirement}: a walk stopped as its file is scanned ended {walk_ended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scan_paths_call_that_walk_exclude_leaves_no_file_ends_with_an_error() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "A scan_paths Call That walk.exclude Leaves No File Ends With An Error";
+    let (scratch, compiled) = image("library-no-file-left")?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let [left_out, kept] = ["left-out", "kept"].map(|name| scratch.join(name));
+    for directory in [&left_out, &kept] {
+        std::fs::create_dir(directory)?;
+        write_file(&directory.join("file"), DETECTED)?;
+    }
+    let scanner = Scanner::new(&opened_image, settings(&[("walk.exclude", "/left-out/")])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let walk_of =
+        |paths: Vec<PathBuf>| per_scan.scan_paths(paths, |_, _| Continue::Next, |_, _| {});
+
+    let nothing_left = walk_of(vec![left_out.clone()]);
+    assert!(
+        matches!(nothing_left, Err(PathsScanError::WalkExcludeLeftNoFile)),
+        "{REQUIREMENT}: {nothing_left:?}"
+    );
+    assert_eq!(
+        walk_of(vec![left_out.clone(), kept.clone()])?.walk_exclude_left_no_file_under,
+        [left_out],
+        "{REQUIREMENT}"
+    );
+    assert!(
+        walk_of(vec![kept])?
+            .walk_exclude_left_no_file_under
+            .is_empty(),
+        "{REQUIREMENT}"
     );
     Ok(())
 }

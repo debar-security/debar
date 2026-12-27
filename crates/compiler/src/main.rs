@@ -7,25 +7,26 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CompileError, CompileRules, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
-    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
-    settings_every_detection_needs, unfinished_list,
+    CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
+    DatabaseValidityMoment, ExpiredCertificates, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
+    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
 };
 use debar_image::{
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
-    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds, first_and_how_many_more,
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
 };
+use debar_platform::clock::seconds_since_the_epoch_now;
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
     limit_each_file_this_process_writes, limit_this_process_memory,
 };
+use debar_platform::standard_streams::say_if_anyone_listens;
 use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
-                     [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
-                     [--skip-unsupported-signatures]\n\
+                     [--program-proof-database-steps COUNT]\n\
+                     [--skip-unsupported-signatures] [--allow-expired-database-certificates]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   Where no database lists a file magic, files are typed by the signature format's default types, and\n\
@@ -33,15 +34,16 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
   that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
   result names the files they were in.\n\
+  A database signed with a certificate that has expired, or is not valid yet, by this machine's clock\n\
+  is refused; --allow-expired-database-certificates compiles it all the same, and says so.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
   refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
   reading the DIRECTORYs and writing the files it made, creating none, with no socket and no\n\
   program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.\n\
-  --program-proof-values, --program-proof-steps and --program-proof-database-steps bound the proof that\n\
-  a signature program is inert, as update.program-proof-values, update.program-proof-steps and\n\
-  update.program-proof-database-steps do; a program whose proof would pass one is not proven inert.";
+  --program-proof-database-steps bounds the proofs that signature programs are inert, as\n\
+  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.";
 
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
@@ -87,7 +89,7 @@ enum ConfinementAsked {
 
 fn main() -> ExitCode {
     let Some(request) = request_from(arguments()) else {
-        eprintln!("{USAGE}");
+        say_if_anyone_listens(USAGE);
         return ExitCode::from(USAGE_REFUSED);
     };
     if let Err(code) = limit_this_process(&request) {
@@ -159,6 +161,12 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     first_and_how_many_more(&not_read, MOST_FILES_NAMED)
                 ));
             }
+            for allowed in &compilation.account.allowed_out_of_date {
+                say(allowed);
+            }
+            for switched in &compilation.account.switched_off {
+                say(switched);
+            }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {
                 say(&format!(
@@ -166,10 +174,11 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     first_and_how_many_more(&left_out, MOST_FILES_NAMED)
                 ));
             }
-            if let Some(settings) = settings_every_detection_needs(&compilation.account) {
+            let needed = &compilation.settings_every_signature_needs;
+            if !needed.is_empty() {
                 say(&format!(
                     "nothing here detects under the default settings: every signature needs {} turned on",
-                    settings.join(" or ")
+                    needed.join(" or ")
                 ));
             }
             if compilation.account.uses_the_default_file_types() {
@@ -206,7 +215,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
         match limit_this_process_memory(most_memory) {
             Ok(MemoryLimit::Set) => {}
             Ok(MemoryLimit::NotEnforcedHere) => {
-                eprintln!("debar-compiler: this system does not enforce a memory limit");
+                say(&"this system does not enforce a memory limit");
             }
             Err(error) => {
                 say(&error);
@@ -218,7 +227,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
         match limit_each_file_this_process_writes(most_bytes) {
             Ok(FileSizeLimit::Set) => {}
             Ok(FileSizeLimit::NotEnforcedHere) => {
-                eprintln!("debar-compiler: this system does not enforce a file-size limit");
+                say(&"this system does not enforce a file-size limit");
             }
             Err(error) => {
                 say(&error);
@@ -237,7 +246,7 @@ fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refu
     let writing = request.writing();
     match confine_this_process(&reading, &writing) {
         Ok(Confinement::Whole { .. }) => {
-            eprintln!("{CONFINEMENT_LINE_PREFIX}confined");
+            say_if_anyone_listens(&format!("{CONFINEMENT_LINE_PREFIX}confined"));
             Ok(WhenUnfinished::LeaveThem)
         }
         Ok(Confinement::Unconfined { missing }) => {
@@ -247,10 +256,10 @@ fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refu
                 WhenUnfinished::LeaveThem
             };
             let missing: Vec<&str> = missing.iter().map(|filter| missing_name(*filter)).collect();
-            eprintln!(
+            say_if_anyone_listens(&format!(
                 "{CONFINEMENT_LINE_PREFIX}unconfined, missing {}",
                 missing.join(" and ")
-            );
+            ));
             refuse_unless_optional(request.confinement, when_unfinished)
         }
         Err(error) => {
@@ -291,11 +300,10 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut account = None;
     let mut most_memory = None;
     let mut most_file_bytes = None;
-    let mut proof_values = None;
-    let mut proof_steps = None;
     let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
     let mut unsupported = UnsupportedSignatures::Refuse;
+    let mut expired = ExpiredCertificates::Refuse;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
         match flag.to_str()? {
@@ -311,6 +319,10 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
                 unsupported = UnsupportedSignatures::Skip;
                 continue;
             }
+            "--allow-expired-database-certificates" if expired == ExpiredCertificates::Refuse => {
+                expired = ExpiredCertificates::Allow;
+                continue;
+            }
             _ => {}
         }
         let value = arguments.next()?;
@@ -323,12 +335,6 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             }
             "--most-file-bytes" if most_file_bytes.is_none() => {
                 most_file_bytes = Some(value.to_str()?.parse().ok()?);
-            }
-            "--program-proof-values" if proof_values.is_none() => {
-                proof_values = Some(value.to_str()?.parse().ok()?);
-            }
-            "--program-proof-steps" if proof_steps.is_none() => {
-                proof_steps = Some(value.to_str()?.parse().ok()?);
             }
             "--program-proof-database-steps" if proof_database_steps.is_none() => {
                 proof_database_steps = Some(value.to_str()?.parse().ok()?);
@@ -347,17 +353,24 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         most_file_bytes,
         rules: CompileRules {
             proof_bounds: ProgramProofBounds {
-                known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
-                steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
                 steps_per_database: proof_database_steps
                     .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
             },
             unsupported,
+            dates: CertificateDatesRule {
+                moment: DatabaseValidityMoment {
+                    seconds_since_the_epoch: seconds_since_the_epoch_now(),
+                },
+                expired,
+            },
         },
         confinement,
     })
 }
 
 fn say(message: &impl fmt::Display) {
-    eprintln!("debar-compiler: {}", terminal_safe(&message.to_string()));
+    say_if_anyone_listens(&format!(
+        "debar-compiler: {}",
+        terminal_safe(&message.to_string())
+    ));
 }

@@ -34,4 +34,4 @@ What a scan finds inside a 32-bit Windows executable packed by yC (yoda's Crypte
 - Unpacking makes no check of its copy of the file against the file-size or scan-size limit: a file within them is unpacked, and its unpacked image is scanned when it fits what remains of the scan-size limit, as any object is.
 - One whose file is larger than 1 GiB is not unpacked and no later packer is tried; unless a packer before it gave an image, `damaged-structure` is named.
 - One whose copy of the file is larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Unpacking counts against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.
+- Unpacking counts against the scan work limit; a scan whose unpacking reaches it stops there and names `scan-work`.

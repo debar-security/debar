@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/xar_archive.rs"
+never-of-its-format = "content of a XAR archive that the supported format does not hold"

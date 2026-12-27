@@ -17,6 +17,12 @@ pub enum CodeKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoneCode {
+    MustBeOneBitLong,
+    MayBeAnyLength,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Looked {
     pub symbol: u16,
     pub bits: u32,
@@ -28,8 +34,8 @@ pub struct LookupTable {
 }
 
 impl LookupTable {
-    pub fn built(lengths: &[u8], kind: CodeKind) -> Option<Self> {
-        let counts = usable_code_counts(lengths, kind)?;
+    pub fn built(lengths: &[u8], kind: CodeKind, lone_code: LoneCode) -> Option<Self> {
+        let counts = usable_code_counts(lengths, kind, lone_code)?;
         let mut first: Box<[u32; FIRST_LOOKUP_ENTRIES]> = vec![NO_CODE; FIRST_LOOKUP_ENTRIES]
             .into_boxed_slice()
             .try_into()
@@ -90,7 +96,11 @@ pub fn low_bits(bits: u64, count: u32) -> usize {
     usize::try_from(bits & mask & 0xffff_ffff).unwrap_or(0)
 }
 
-fn usable_code_counts(lengths: &[u8], kind: CodeKind) -> Option<[u16; LONGEST_CODE + 1]> {
+fn usable_code_counts(
+    lengths: &[u8],
+    kind: CodeKind,
+    lone_code: LoneCode,
+) -> Option<[u16; LONGEST_CODE + 1]> {
     let mut counts = [0u16; LONGEST_CODE + 1];
     for length in lengths {
         let count = counts.get_mut(usize::from(*length))?;
@@ -106,7 +116,18 @@ fn usable_code_counts(lengths: &[u8], kind: CodeKind) -> Option<[u16; LONGEST_CO
         }
     }
     let incomplete = left > 0 && longest > 0;
-    if incomplete && (kind == CodeKind::CodeLengths || longest != 1) {
+    if longest == 0 && kind == CodeKind::CodeLengths && lone_code == LoneCode::MayBeAnyLength {
+        return None;
+    }
+    let codes = counts
+        .iter()
+        .fold(0u16, |codes, count| codes.saturating_add(*count));
+    let may_be_incomplete = kind != CodeKind::CodeLengths
+        && match lone_code {
+            LoneCode::MustBeOneBitLong => longest == 1,
+            LoneCode::MayBeAnyLength => codes == 1,
+        };
+    if incomplete && !may_be_incomplete {
         return None;
     }
     Some(counts)

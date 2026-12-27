@@ -1,9 +1,11 @@
 use std::ops::Range;
 
-use debar_matching::PageStep;
+use debar_matching::{LinkFoundIn, PageStep};
 
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
+use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
 use crate::html::view_work::ViewWork;
@@ -15,10 +17,12 @@ const MOST_GROUPED_HIGH_BYTES: usize = 3;
 const FIRST_HIGH_BYTE: u8 = 0x80;
 const FULL_STOPS: [[u8; 3]; 3] = [[0xe3, 0x80, 0x82], [0xef, 0xbc, 0x8e], [0xef, 0xb9, 0x92]];
 const FULL_STOP_VALUES: [u64; 3] = [0x3002, 0xff0e, 0xfe52];
-const FULL_STOP_LEAD: u8 = 0xa1;
+pub const FULL_STOP_LEAD: u8 = 0xa1;
 const BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD: [u8; 3] = *b"CDO";
 const LARGEST_SINGLE_BYTE_ENTITY: u64 = 0xfe;
 const ENTITY_VALUE_MASK: u64 = 0xffff;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT: i64 = i64::MAX / 10;
+const FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT: i64 = i64::MAX / 16;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
@@ -26,6 +30,8 @@ const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
 ];
+const LANGUAGE: &[u8] = b"language";
+const ARGUMENTS_READ_AGAIN: [&[u8]; 5] = [b"href", b"src", b"dynsrc", b"title", b"action"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -76,12 +82,19 @@ enum State {
     ClosedInItsArguments,
     EntityOpening(EntityEnteredFrom),
     NamedEntity(EntityEnteredFrom),
-    NumericEntityOpening(EntityEnteredFrom),
     NumericEntity(EntityEnteredFrom, Radix),
     DataUriMediaType,
     WhitespaceInDataUriMediaType,
+    DataUriOpening,
     DataUriData,
     DataUriEscape(Option<u8>),
+    DataUriEscapeRead(DataUriEscapeValue),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DataUriEscapeValue {
+    NoDigit,
+    Byte(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +108,18 @@ impl Radix {
         match self {
             Self::Decimal => 10,
             Self::Hexadecimal => 16,
+        }
+    }
+
+    const fn multiplier_after(self, value: i64) -> Option<i64> {
+        if matches!(self, Self::Hexadecimal)
+            && value < FIRST_REFERENCE_TOO_LARGE_FOR_A_HEXADECIMAL_DIGIT
+        {
+            Some(Self::Hexadecimal.base())
+        } else if value < FIRST_REFERENCE_TOO_LARGE_FOR_A_DECIMAL_DIGIT {
+            Some(Self::Decimal.base())
+        } else {
+            None
         }
     }
 
@@ -114,7 +139,7 @@ enum Step {
     Again,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct HighByteGroup(Vec<u8>);
 
 impl HighByteGroup {
@@ -123,19 +148,50 @@ impl HighByteGroup {
     }
 
     fn is_full_stop(&self) -> bool {
-        FULL_STOPS.iter().any(|stop| stop.as_slice() == self.0)
+        is_a_full_stop(&self.0)
+    }
+
+    fn makes_a_full_stop_with(&self, after_it: u8) -> bool {
+        self.0 == [FULL_STOP_LEAD] && makes_a_full_stop(after_it)
     }
 }
 
+fn decoded_language(language: &[u8]) -> Option<&'static [u8]> {
+    ENCODED_SCRIPT_LANGUAGES
+        .iter()
+        .find(|(encoded, _)| language.eq_ignore_ascii_case(encoded))
+        .map(|(_, decoded)| *decoded)
+}
+
+pub fn is_a_full_stop(group: &[u8]) -> bool {
+    FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
+}
+
+pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
+    BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&after_its_lead)
+}
+
+#[derive(Clone)]
 struct Argument {
     name: Vec<u8>,
     value: Vec<u8>,
+    has_a_value: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LanguageOfAScript {
+    #[default]
+    NotRead,
+    Encoded,
+    Plain,
+}
+
+#[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
     arguments: Vec<Argument>,
+    argument_bytes: usize,
+    language: LanguageOfAScript,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -147,9 +203,11 @@ struct Tag {
 impl Tag {
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            self.arguments.push(Argument {
-                name: std::mem::take(&mut self.argument_name),
+            let name = std::mem::take(&mut self.argument_name);
+            self.keep_if_it_is_read_again(Argument {
+                name,
                 value: Vec::new(),
+                has_a_value: false,
             });
         }
         self.argument_name_ended = false;
@@ -157,13 +215,18 @@ impl Tag {
 
     fn store_argument_with_its_value(&mut self) {
         let mut value = std::mem::take(&mut self.value);
+        if let Some(end) = value.iter().position(|byte| *byte == 0) {
+            value.truncate(end);
+        }
         if value.first() == Some(&b'"') {
             value.remove(0);
             value.pop();
         }
-        self.arguments.push(Argument {
-            name: std::mem::take(&mut self.argument_name),
+        let name = std::mem::take(&mut self.argument_name);
+        self.keep_if_it_is_read_again(Argument {
+            name,
             value,
+            has_a_value: true,
         });
         self.argument_name_ended = false;
         self.quote = None;
@@ -171,8 +234,118 @@ impl Tag {
         self.skipping_whitespace_in_value = false;
     }
 
+    fn keep_if_it_is_read_again(&mut self, argument: Argument) {
+        let kept = if self.name == b"script" {
+            self.may_be_written_again_after(&argument)
+        } else {
+            ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
+                && self.argument(&argument.name).is_none()
+        };
+        if kept {
+            self.argument_bytes = self
+                .argument_bytes
+                .saturating_add(argument.name.capacity())
+                .saturating_add(argument.value.capacity());
+            self.arguments.push(argument);
+        }
+    }
+
+    fn may_be_written_again_after(&mut self, argument: &Argument) -> bool {
+        if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
+            if decoded_language(&argument.value).is_some() {
+                self.language = LanguageOfAScript::Encoded;
+            } else {
+                self.language = LanguageOfAScript::Plain;
+                self.arguments = Vec::new();
+                self.argument_bytes = 0;
+            }
+        }
+        self.language != LanguageOfAScript::Plain
+    }
+
+    const fn bytes_held(&self) -> usize {
+        self.name
+            .capacity()
+            .saturating_add(
+                self.arguments
+                    .capacity()
+                    .saturating_mul(size_of::<Argument>())
+                    .saturating_mul(2),
+            )
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.capacity())
+            .saturating_add(self.value.capacity())
+    }
+
+    const fn bytes_a_place_holds(&self) -> usize {
+        self.name
+            .len()
+            .saturating_add(self.arguments.len().saturating_mul(size_of::<Argument>()))
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.len())
+            .saturating_add(self.value.len())
+    }
+
     fn argument(&self, name: &[u8]) -> Option<&Argument> {
         self.arguments.iter().find(|argument| argument.name == name)
+    }
+
+    fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
+        self.argument(name)
+            .filter(|argument| argument.has_a_value)
+            .map(|argument| argument.value.as_slice())
+    }
+
+    fn address_in(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.value_of(name)
+            .filter(|value| !value.is_empty())
+            .map(<[u8]>::to_vec)
+    }
+
+    fn link_event(&self, at: usize) -> Option<LinkEvent> {
+        if self.name.starts_with(b"/") {
+            let element = match self.name.as_slice() {
+                b"/a" => ClosedElement::Anchor,
+                b"/form" => ClosedElement::Form,
+                _ => ClosedElement::Another,
+            };
+            return Some(LinkEvent::TagCloses { element, at });
+        }
+        self.opened_element()
+            .map(|element| LinkEvent::TagOpens { element, at })
+    }
+
+    fn opened_element(&self) -> Option<OpenedElement> {
+        let content = |arguments: &[(&[u8], LinkFoundIn)]| {
+            OpenedElement::Content(
+                arguments
+                    .iter()
+                    .filter_map(|(argument, found_in)| {
+                        Some((*found_in, self.address_in(argument)?))
+                    })
+                    .collect(),
+            )
+        };
+        let opened = match self.name.as_slice() {
+            b"script" | b"style" | b"%@" => return None,
+            b"a" => self
+                .address_in(b"href")
+                .map(|address| OpenedElement::Anchor {
+                    address,
+                    title: self.value_of(b"title").map(<[u8]>::to_vec),
+                }),
+            b"form" => self.value_of(b"action").map(|action| OpenedElement::Form {
+                action: action.to_vec(),
+            }),
+            b"img" => Some(content(&[
+                (b"src", LinkFoundIn::APicture),
+                (b"dynsrc", LinkFoundIn::AnotherElement),
+            ])),
+            b"iframe" => Some(content(&[(b"src", LinkFoundIn::AnotherElement)])),
+            b"area" => Some(content(&[(b"href", LinkFoundIn::AnotherElement)])),
+            _ => None,
+        };
+        Some(opened.unwrap_or(OpenedElement::Another))
     }
 
     fn push_value_byte(&mut self, byte: u8) {
@@ -182,7 +355,10 @@ impl Tag {
     }
 }
 
+#[derive(Clone)]
 pub struct PageNormaliser {
+    references: CharacterReferences,
+    content: ContentBeingScanned,
     state: State,
     element: Element,
     space_written: bool,
@@ -203,6 +379,7 @@ pub struct PageNormaliser {
     byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
     work: ViewWork,
+    link_events: Option<Vec<LinkEvent>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,8 +395,14 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(work: &ViewWork) -> Self {
+    pub fn new(
+        references: CharacterReferences,
+        content: ContentBeingScanned,
+        work: &ViewWork,
+    ) -> Self {
         Self {
+            references,
+            content,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -240,11 +423,79 @@ impl PageNormaliser {
             byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
             work: work.clone(),
+            link_events: None,
+        }
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            without_comments: self.without_comments.charged_to(work),
+            without_tags: self.without_tags.charged_to(work),
+            data_uri_files: self.data_uri_files.charged_to(work),
+            work: work.clone(),
+            ..self.clone()
+        }
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.text_group
+            .0
+            .capacity()
+            .saturating_add(self.value_group.0.capacity())
+            .saturating_add(self.tag.bytes_held())
+            .saturating_add(self.entity_name.capacity())
+            .saturating_add(self.without_comments.bytes_held())
+            .saturating_add(self.without_tags.bytes_held())
+            .saturating_add(self.media_type.capacity())
+            .saturating_add(self.data_uri_files.bytes_held())
+            .saturating_add(self.style.bytes_held())
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.text_group
+            .0
+            .len()
+            .saturating_add(self.value_group.0.len())
+            .saturating_add(self.tag.bytes_a_place_holds())
+            .saturating_add(self.entity_name.len())
+            .saturating_add(self.without_comments.bytes_a_place_holds())
+            .saturating_add(self.without_tags.bytes_a_place_holds())
+            .saturating_add(self.media_type.len())
+            .saturating_add(self.data_uri_files.bytes_a_place_holds())
+            .saturating_add(self.style.bytes_a_place_holds())
+    }
+
+    pub const fn made_before(&self, view: View) -> Option<u64> {
+        match view {
+            View::WithoutComments => Some(self.without_comments.let_go()),
+            View::WithoutTags => Some(self.without_tags.let_go()),
+            View::Scripts => None,
+        }
+    }
+
+    pub fn noting_its_links(mut self) -> Self {
+        self.link_events = Some(Vec::new());
+        self
+    }
+
+    pub fn link_events(&mut self) -> impl Iterator<Item = LinkEvent> + '_ {
+        self.link_events
+            .iter_mut()
+            .flat_map(|events| events.drain(..))
+    }
+
+    fn note(&mut self, event: impl FnOnce(&Tag) -> Option<LinkEvent>) {
+        if let Some(events) = &mut self.link_events {
+            events.extend(event(&self.tag));
         }
     }
 
     pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
         &mut self.data_uri_files
+    }
+
+    pub const fn data_uris_opened(&self) -> u64 {
+        self.data_uri_files.opened()
     }
 
     pub fn style_spans(&self) -> &[Range<usize>] {
@@ -290,9 +541,9 @@ impl PageNormaliser {
             self.state,
             State::DataUriData
                 | State::DataUriEscape(_)
+                | State::DataUriEscapeRead(_)
                 | State::EntityOpening(EntityEnteredFrom::DataUriData)
                 | State::NamedEntity(EntityEnteredFrom::DataUriData)
-                | State::NumericEntityOpening(EntityEnteredFrom::DataUriData)
                 | State::NumericEntity(EntityEnteredFrom::DataUriData, _)
         )
     }
@@ -400,12 +651,13 @@ impl PageNormaliser {
             State::ClosedInItsArguments => self.closed_in_its_arguments(),
             State::EntityOpening(from) => self.entity_opening(from, byte),
             State::NamedEntity(from) => self.named_entity(from, byte),
-            State::NumericEntityOpening(from) => self.numeric_entity_opening(from, byte),
             State::NumericEntity(from, radix) => self.numeric_entity(from, radix, byte),
             State::DataUriMediaType => self.data_uri_media_type(byte),
             State::WhitespaceInDataUriMediaType => self.whitespace_in_data_uri_media_type(byte),
+            State::DataUriOpening => self.data_uri_opening(),
             State::DataUriData => self.data_uri_data(byte),
             State::DataUriEscape(first_digit) => self.data_uri_escape(first_digit, byte),
+            State::DataUriEscapeRead(value) => self.data_uri_escape_read(value),
         }
     }
 
@@ -432,6 +684,8 @@ impl PageNormaliser {
         self.mark_script_text_start();
         match byte {
             b'<' => {
+                let at = self.byte_in_hand_at;
+                self.note(|_| Some(LinkEvent::MarkupOpens { at }));
                 self.without_comments.write(b'<');
                 self.separate_in_text_without_tags();
                 self.tag = Tag::default();
@@ -478,9 +732,7 @@ impl PageNormaliser {
     }
 
     fn high_bytes(&mut self, byte: u8) -> Step {
-        if self.text_group.0 == [FULL_STOP_LEAD]
-            && BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&byte)
-        {
+        if self.text_group.makes_a_full_stop_with(byte) {
             self.without_comments.write(b'.');
             self.without_tags.write(b'.');
             self.text_group.0.clear();
@@ -537,21 +789,16 @@ impl PageNormaliser {
             self.state = State::Comment;
             return Step::Consumed;
         }
-        self.state = if !self.outside_elements() && byte != b'/' {
-            State::Text
-        } else {
-            State::TagName
-        };
+        if !self.outside_elements() && byte != b'/' {
+            self.without_comments.write(byte.to_ascii_lowercase());
+            self.state = State::Text;
+            return Step::Consumed;
+        }
+        self.state = State::TagName;
         Step::Again
     }
 
     fn tag_name(&mut self, byte: u8) -> Step {
-        if (byte == b'>' || is_whitespace(byte))
-            && self.element == Element::Script
-            && self.tag.name == b"/script"
-        {
-            self.script_edges.closed = true;
-        }
         if byte == b'>' {
             self.without_comments.write(b'>');
             self.state = State::TagEnded;
@@ -599,6 +846,7 @@ impl PageNormaliser {
                 self.state = State::ClosedInItsArguments;
             }
             b'=' => {
+                self.tag.argument_name_ended = false;
                 self.without_comments.write(b'=');
                 self.state = State::ValueOpening;
             }
@@ -659,6 +907,15 @@ impl PageNormaliser {
             }
             self.tag.skipping_whitespace_in_value = false;
         }
+        if self.tag.value == DATA_URI_START || self.tag.value == QUOTED_DATA_URI_START {
+            self.without_comments.take_back_last_byte();
+            if self.tag.quote.is_some() {
+                self.without_comments.write(b'"');
+            }
+            self.media_type.clear();
+            self.state = State::DataUriMediaType;
+            return Step::Again;
+        }
         if is_quote(byte) && self.tag.value.is_empty() {
             self.tag.quote = Some(byte);
             self.without_comments.write(b'"');
@@ -702,18 +959,16 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if !self.value_group.0.is_empty() {
+            if self.value_group.makes_a_full_stop_with(byte) {
+                self.value_group.0.clear();
+                self.without_comments.write(b'.');
+                self.tag.push_value_byte(b'.');
+                return Step::Consumed;
+            }
             self.emit_value_group();
         }
         self.without_comments.write(byte.to_ascii_lowercase());
         self.tag.push_value_byte(byte);
-        if self.tag.value == DATA_URI_START || self.tag.value == QUOTED_DATA_URI_START {
-            self.without_comments.take_back_last_byte();
-            if self.tag.quote.is_some() {
-                self.without_comments.write(b'"');
-            }
-            self.media_type.clear();
-            self.state = State::DataUriMediaType;
-        }
         Step::Consumed
     }
 
@@ -769,10 +1024,16 @@ impl PageNormaliser {
     fn act_on_the_tag(&mut self) {
         let acted_at = self.byte_in_hand_at;
         self.work.take(PageStep::TagActedOn, 1);
+        self.note(|tag| tag.link_event(acted_at));
         match self.tag.name.as_slice() {
-            b"/script" => self.leave_the_style_for(Element::None),
+            b"/script" => {
+                self.script_edges.closed = self.element == Element::Script;
+                self.leave_the_style_for(Element::None);
+            }
             b"/style" if self.element == Element::Style => {
-                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart {
+                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
+                    && self.content == ContentBeingScanned::Required
+                {
                     self.stopped_at_a_style_end = true;
                 }
                 self.element = Element::None;
@@ -819,14 +1080,11 @@ impl PageNormaliser {
             .tag
             .arguments
             .iter_mut()
-            .find(|argument| argument.name == b"language")
+            .find(|argument| argument.name == LANGUAGE)
         else {
             return;
         };
-        let Some((_, decoded)) = ENCODED_SCRIPT_LANGUAGES
-            .iter()
-            .find(|(encoded, _)| language.value.eq_ignore_ascii_case(encoded))
-        else {
+        let Some(decoded) = decoded_language(&language.value) else {
             return;
         };
         language.value = decoded.to_vec();
@@ -851,8 +1109,13 @@ impl PageNormaliser {
         self.entity_name.clear();
         self.entity_value = 0;
         if byte == b'#' {
-            self.state = State::NumericEntityOpening(from);
+            self.state = State::NumericEntity(from, Radix::Decimal);
             return Step::Consumed;
+        }
+        if self.references == CharacterReferences::NumericAlone {
+            self.write_undecoded_entity(from);
+            self.state = return_state(from);
+            return Step::Again;
         }
         self.state = State::NamedEntity(from);
         Step::Again
@@ -887,7 +1150,7 @@ impl PageNormaliser {
         if from == EntityEnteredFrom::Value {
             self.tag.push_value_byte(b'&');
             for &byte in &name {
-                self.tag.push_value_byte(byte);
+                self.tag.push_value_byte(byte.to_ascii_lowercase());
             }
         }
     }
@@ -905,66 +1168,60 @@ impl PageNormaliser {
         }
     }
 
-    fn numeric_entity_opening(&mut self, from: EntityEnteredFrom, byte: u8) -> Step {
-        if byte == b'x' || byte == b'X' {
+    fn numeric_entity(&mut self, from: EntityEnteredFrom, radix: Radix, byte: u8) -> Step {
+        if self.entity_value == 0 && matches!(byte, b'x' | b'X') {
             self.state = State::NumericEntity(from, Radix::Hexadecimal);
             return Step::Consumed;
         }
-        self.state = State::NumericEntity(from, Radix::Decimal);
-        Step::Again
-    }
-
-    fn numeric_entity(&mut self, from: EntityEnteredFrom, radix: Radix, byte: u8) -> Step {
         if let Some(digit) = radix.digit(byte) {
-            let grown = self
-                .entity_value
-                .checked_mul(radix.base())
+            let grown = radix
+                .multiplier_after(self.entity_value)
+                .and_then(|multiplier| self.entity_value.checked_mul(multiplier))
                 .and_then(|value| value.checked_add(i64::from(digit)));
             if let Some(value) = grown {
                 self.entity_value = value;
             } else {
-                self.write_numeric_low_byte(from);
+                self.write_unfinished_numeric_entity();
                 self.state = return_state(from);
             }
             return Step::Consumed;
         }
         if byte == b';' {
             let value = self.entity_value.unsigned_abs();
+            if from == EntityEnteredFrom::Value {
+                self.tag.push_value_byte(low_byte(value));
+            }
             if value < u64::from(FIRST_HIGH_BYTE) {
-                let lowercased = low_byte(value).to_ascii_lowercase();
-                self.write_numeric_byte(from, lowercased);
+                self.without_comments
+                    .write(low_byte(value).to_ascii_lowercase());
             } else {
                 self.work.take(PageStep::ReferenceWritten, 1);
-                self.without_comments
-                    .write_all(&entity_bytes(value & ENTITY_VALUE_MASK));
-                if from == EntityEnteredFrom::Value {
-                    self.tag.push_value_byte(low_byte(value));
+                match self.references {
+                    CharacterReferences::NamedAndNumeric => self
+                        .without_comments
+                        .write_all(&entity_bytes(value & ENTITY_VALUE_MASK)),
+                    CharacterReferences::NumericAlone => self
+                        .without_comments
+                        .write(low_byte(value).to_ascii_lowercase()),
                 }
             }
             self.state = return_state(from);
             return Step::Consumed;
         }
-        self.write_numeric_low_byte(from);
+        self.write_unfinished_numeric_entity();
         self.state = return_state(from);
         Step::Again
     }
 
-    fn write_numeric_low_byte(&mut self, from: EntityEnteredFrom) {
+    fn write_unfinished_numeric_entity(&mut self) {
         let byte = low_byte(self.entity_value.unsigned_abs());
-        self.write_numeric_byte(from, byte);
-    }
-
-    fn write_numeric_byte(&mut self, from: EntityEnteredFrom, byte: u8) {
         self.without_comments.write(byte);
-        if from == EntityEnteredFrom::Value {
-            self.tag.push_value_byte(byte);
-        }
     }
 
     fn data_uri_media_type(&mut self, byte: u8) -> Step {
         if is_quote(byte) {
             if self.tag.quote == Some(byte) {
-                self.abandon_data_uri();
+                self.leave_the_data_uri_and_its_argument();
             } else {
                 self.add_to_the_media_type(b'"');
             }
@@ -972,7 +1229,7 @@ impl PageNormaliser {
         }
         if is_whitespace(byte) || byte == b'>' {
             if self.tag.quote.is_none() {
-                self.abandon_data_uri();
+                self.leave_the_data_uri_and_its_argument();
                 return Step::Again;
             }
             self.add_to_the_media_type(if byte == b'>' { b'>' } else { b' ' });
@@ -981,10 +1238,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b',' {
-            self.work.take(PageStep::DataUriOpened, 1);
-            self.data_uri_files.open(&self.media_type);
-            self.next_data_uri_quote = DataUriQuote::EndsTheData;
-            self.state = State::DataUriData;
+            self.state = State::DataUriOpening;
             return Step::Consumed;
         }
         self.add_to_the_media_type(byte.to_ascii_lowercase());
@@ -1005,10 +1259,23 @@ impl PageNormaliser {
         Step::Again
     }
 
-    fn abandon_data_uri(&mut self) {
+    fn leave_the_data_uri_and_its_argument(&mut self) {
+        self.tag.argument_name.clear();
+        self.leave_the_data_uri();
+    }
+
+    fn leave_the_data_uri(&mut self) {
         self.tag.value.clear();
         self.tag.quote = None;
         self.state = State::Arguments;
+    }
+
+    fn data_uri_opening(&mut self) -> Step {
+        self.work.take(PageStep::DataUriOpened, 1);
+        self.data_uri_files.open(&self.media_type);
+        self.next_data_uri_quote = DataUriQuote::EndsTheData;
+        self.state = State::DataUriData;
+        Step::Again
     }
 
     fn data_uri_data(&mut self, byte: u8) -> Step {
@@ -1019,7 +1286,7 @@ impl PageNormaliser {
         };
         if ends {
             self.data_uri_files.close();
-            self.abandon_data_uri();
+            self.leave_the_data_uri();
             return Step::Consumed;
         }
         match byte {
@@ -1032,25 +1299,35 @@ impl PageNormaliser {
 
     fn data_uri_escape(&mut self, first_digit: Option<u8>, byte: u8) -> Step {
         let digit = Radix::Hexadecimal.digit(byte);
-        match (first_digit, digit) {
+        let value = match (first_digit, digit) {
             (None, Some(first)) => {
                 self.state = State::DataUriEscape(Some(first));
                 return Step::Consumed;
             }
             (None, None) => {
-                self.data_uri_files.write(b'%');
-                self.data_uri_files.write(b'0');
                 if byte == b'\\' && self.place_in_the_chunk == PlaceInTheChunk::Within {
                     self.next_data_uri_quote = DataUriQuote::IsData;
                 }
+                DataUriEscapeValue::NoDigit
             }
-            (Some(first), second) => {
-                let value = first.saturating_mul(16).saturating_add(second.unwrap_or(0));
-                self.data_uri_files.write(value);
+            (Some(first), second) => DataUriEscapeValue::Byte(
+                first.saturating_mul(16).saturating_add(second.unwrap_or(0)),
+            ),
+        };
+        self.state = State::DataUriEscapeRead(value);
+        Step::Consumed
+    }
+
+    fn data_uri_escape_read(&mut self, value: DataUriEscapeValue) -> Step {
+        match value {
+            DataUriEscapeValue::NoDigit => {
+                self.data_uri_files.write(b'%');
+                self.data_uri_files.write(b'0');
             }
+            DataUriEscapeValue::Byte(byte) => self.data_uri_files.write(byte),
         }
         self.state = State::DataUriData;
-        Step::Consumed
+        Step::Again
     }
 }
 

@@ -27,7 +27,7 @@ pub fn emit_filtered(
     offset_in_the_file: u64,
     emit: &mut Emit<'_>,
 ) -> Result<(), ModuleError> {
-    let mut chunked = Chunked::new(emit);
+    let mut chunked = Chunked::for_a_block_of(length, emit);
     match kind {
         FilterKind::Delta { channels } => delta_decoded(block, length, channels, &mut chunked)?,
         FilterKind::X86Calls => {
@@ -44,28 +44,25 @@ pub fn emit_filtered(
 }
 
 struct Chunked<'c, 'e> {
-    held: [u8; FILTERED_CHUNK],
-    filled: usize,
+    held: Vec<u8>,
     emit: &'c mut Emit<'e>,
 }
 
 impl<'c, 'e> Chunked<'c, 'e> {
-    const fn new(emit: &'c mut Emit<'e>) -> Self {
+    fn for_a_block_of(length: u64, emit: &'c mut Emit<'e>) -> Self {
+        let most_held =
+            usize::try_from(length).map_or(FILTERED_CHUNK, |length| length.min(FILTERED_CHUNK));
         Self {
-            held: [0; FILTERED_CHUNK],
-            filled: 0,
+            held: Vec::with_capacity(most_held),
             emit,
         }
     }
 
     fn push(&mut self, byte: u8) -> Result<(), ModuleError> {
-        if self.filled == FILTERED_CHUNK {
+        if self.held.len() == FILTERED_CHUNK {
             self.flush()?;
         }
-        if let Some(slot) = self.held.get_mut(self.filled) {
-            *slot = byte;
-            self.filled = self.filled.saturating_add(1);
-        }
+        self.held.push(byte);
         Ok(())
     }
 
@@ -74,12 +71,10 @@ impl<'c, 'e> Chunked<'c, 'e> {
     }
 
     fn flush(&mut self) -> Result<(), ModuleError> {
-        if let Some(held) = self.held.get(..self.filled)
-            && !held.is_empty()
-        {
-            (self.emit)(held)?;
+        if !self.held.is_empty() {
+            (self.emit)(&self.held)?;
         }
-        self.filled = 0;
+        self.held.clear();
         Ok(())
     }
 }
@@ -309,5 +304,31 @@ mod tests {
             filtered(FilterKind::ArmCalls, &too_short_for_an_instruction, 4),
             too_short_for_an_instruction
         );
+    }
+
+    #[test]
+    fn a_filtered_block_is_handed_on_a_chunk_at_a_time() {
+        let mut chunks = Vec::new();
+        emit_filtered(
+            FilterKind::Delta { channels: 1 },
+            &|_| 0,
+            10_000,
+            0,
+            &mut |bytes| {
+                chunks.push(bytes.len());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks, [4096, 4096, 1808]);
+    }
+
+    #[test]
+    fn a_filter_holds_no_more_than_its_block_or_a_chunk() {
+        for (length, most) in [(1, 64), (u64::MAX, 4096)] {
+            let mut emit = |_: &[u8]| Ok(());
+            let held = Chunked::for_a_block_of(length, &mut emit).held.capacity();
+            assert!(held <= most, "{length}: {held}");
+        }
     }
 }

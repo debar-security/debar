@@ -1,14 +1,17 @@
 use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::comment_text::CommentTextOfAStream;
+use crate::rar::comment_text::{CommentTextOfAStream, ContentExtent};
+use crate::rar::content_check::CheckBeingMade;
 use crate::rar::declared_size::DeclaredSize;
-use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produced};
+use crate::rar::entry_production::{
+    CommentWanted, Decoded, DecodedComment, DecodingDone, Reading, Wanted, WholeCommentBeingKept,
+    not_negative, produced,
+};
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
 use crate::rar::rar5_decoder::{EntryEnd, Rar5Decoder};
@@ -40,25 +43,23 @@ impl ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar5Compression,
-        most_kept: Option<u64>,
-        found_by: FoundBy,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
         let (packed, limits) =
             match self.packed_for_the_decoder(archive, data, compression, context)? {
                 Ok(Packed { packed, limits }) => (packed, limits),
                 Err(limits) => {
-                    return Ok(Decoded {
-                        bytes: None,
-                        limits,
-                        digest: None,
-                        larger_than_its_room: None,
-                    });
+                    return Ok(Decoded::left_out_under(limits));
                 }
             };
-        produced(&packed, limits, most_kept, found_by, context, |sink| {
-            Ok((!self.decoded_into(&packed, data, compression, sink)?)
-                .then_some(Limit::DamagedStructure))
+        produced(&packed, limits, wanted, context, |sink| {
+            let (end, read) = self.decoded_into(&packed, data, compression, sink)?;
+            Ok(DecodingDone {
+                named: (end != EntryEnd::Whole && !data.is_empty())
+                    .then_some(Limit::DamagedStructure),
+                read,
+            })
         })
     }
 
@@ -67,43 +68,44 @@ impl ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar5Compression,
-        digested: bool,
+        wanted: CommentWanted,
         context: &mut ModuleContext,
     ) -> Result<DecodedComment, ModuleError> {
         let (packed, mut limits) =
             match self.packed_for_the_decoder(archive, data, compression, context)? {
                 Ok(Packed { packed, limits }) => (packed, limits),
                 Err(limits) => {
-                    return Ok(DecodedComment {
-                        text: None,
-                        crc: None,
-                        limits,
-                        dropped_by_the_reference: false,
-                    });
+                    return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut crc = flate2::Crc::new();
-        let mut text = CommentTextOfAStream::new();
+        let mut text = CommentTextOfAStream::new(wanted.characters);
+        let mut extent = ContentExtent::new();
+        let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
+        let mut check = wanted
+            .listed_check
+            .map(|listed| CheckBeingMade::against(listed, &work))
+            .transpose()?;
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-            if digested {
-                work.charge_bytes_within_the_budget(
-                    ByteWork::Digested,
-                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                )?;
-                crc.update(bytes);
+            if let Some(check) = &mut check {
+                check.take(bytes, &work)?;
             }
-            text.take(bytes);
-            Ok(())
+            text.take(bytes, &work)?;
+            extent.take(bytes);
+            whole.take(bytes)
         };
-        if !self.decoded_into(&packed, data, compression, &mut sink)? {
+        let (end, read) = self.decoded_into(&packed, data, compression, &mut sink)?;
+        if end != EntryEnd::Whole {
             limits.push(Limit::DamagedStructure);
         }
         Ok(DecodedComment {
             text: Some(text.text()),
-            crc: digested.then(|| crc.sum()),
+            check_holds: check.is_none_or(CheckBeingMade::holds),
             limits,
             dropped_by_the_reference: false,
+            extent,
+            whole: whole.finished(),
+            read,
         })
     }
 
@@ -146,17 +148,22 @@ impl ArchiveDecoder {
         data: &EntryData,
         compression: Rar5Compression,
         sink: &mut Emit<'_>,
-    ) -> Result<bool, ModuleError> {
+    ) -> Result<(EntryEnd, Reading), ModuleError> {
         let Some(stream) = self.decoder.as_mut() else {
-            return Ok(false);
+            return Ok((EntryEnd::Damaged, Reading::default()));
         };
         let mut output = EntryOutput::new(DeclaredSize::of(data), packed.work(), sink);
-        Ok(stream.entry(
+        let end = stream.entry(
             packed,
             compression.solid,
             compression.distances,
             &mut output,
-        )? == EntryEnd::Whole)
+        )?;
+        let read = Reading {
+            packed_bytes: packed.length(),
+            more_than_declared: output.held_more_than_declared(),
+        };
+        Ok((end, read))
     }
 
     fn window_for(

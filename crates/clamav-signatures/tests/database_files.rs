@@ -12,7 +12,8 @@
 use std::io::Write;
 
 use debar_clamav_signatures::{
-    Account, ContainerError, DatabaseError, DatabaseFile, LineOutcome, compile,
+    Account, ContainerError, DatabaseError, DatabaseFile, DetachedSignatureInvalid, LineOutcome,
+    compile,
 };
 use debar_image::{
     Category, DigestAlgorithm, HashPurpose, Image, ImageBuilder, Indicator, PartitionKey,
@@ -67,7 +68,7 @@ fn found(image: &[u8], key: PartitionKey, size: u32, digest_hex: &str) -> Option
         .step_by(2)
         .map(|at| u8::from_str_radix(&digest_hex[at..at + 2], 16).unwrap())
         .collect();
-    let partition = image.hash_partition(key).unwrap()?;
+    let partition = image.hash_partition(key)?;
     let name = partition
         .lookup_exact_size(size, &digest)
         .unwrap()
@@ -177,7 +178,6 @@ fn potentially_unwanted_files_compile_into_their_own_category() {
             category: Category::PotentiallyUnwanted,
             ..whole_object(DigestAlgorithm::Md5)
         })
-        .unwrap()
         .unwrap();
 
     let name = partition
@@ -418,22 +418,33 @@ fn container_signed_with(
     index_signature: &str,
     header_signature: &str,
 ) -> Vec<u8> {
-    let fields = |md5: &str| {
-        format!(
-            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
-        )
-    };
-    let mut info = format!("{}\n", fields("X"));
+    let mut listed = String::new();
     for (name, contents) in members {
-        info.push_str(&format!(
+        listed.push_str(&format!(
             "{name}:{}:{}\n",
             contents.len(),
             sha256_hex(contents)
         ));
     }
     if index_signature.is_empty() {
-        info.push_str("DSIG:unverified\n");
+        listed.push_str("DSIG:unverified\n");
     }
+    container_listing(&listed, stem, members, compress, header_signature)
+}
+
+fn container_listing(
+    listed: &str,
+    stem: &str,
+    members: &[(&str, Vec<u8>)],
+    compress: bool,
+    header_signature: &str,
+) -> Vec<u8> {
+    let fields = |md5: &str| {
+        format!(
+            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
+        )
+    };
+    let info = format!("{}\n{listed}", fields("X"));
     let mut tar = tar_member("COPYING", b"licence text\nsecond line\n");
     tar.extend(tar_member(&format!("{stem}.info"), info.as_bytes()));
     for (name, contents) in members {
@@ -537,6 +548,28 @@ fn a_container_whose_payload_or_member_was_changed_is_refused() {
 }
 
 #[test]
+fn a_member_s_size_in_the_index_is_its_lowest_32_bits_as_every_whole_number_is() {
+    let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
+    let length = u64::try_from(line.len()).unwrap();
+    let listing = |size: u64| {
+        let listed = format!("daily.hdb:{size}:{}\n", sha256_hex(&line));
+        let members = [("daily.hdb", line.clone())];
+        let cud = container_listing(&listed, "daily", &members, false, "sig");
+        compile_files(&[("daily.cud", &cud)])
+    };
+
+    assert!(listing(length).is_ok());
+    assert!(listing(length + (1 << 32)).is_ok());
+    assert!(matches!(
+        listing(length + 1),
+        Err(DatabaseError::Container {
+            reason: ContainerError::MemberDisagreesWithIndex { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_signed_container_whose_signatures_do_not_verify_is_refused() {
     let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
     let members = [("daily.hdb", line)];
@@ -571,10 +604,21 @@ fn a_signed_container_whose_signatures_do_not_verify_is_refused() {
     );
     let mut with_detached = container("daily", &members, true);
     with_detached.truncate(with_detached.len());
-    let detached = b"#clamsign-1.0\n230::pkcs7-pem:MAA=\n";
+    for left_out in [
+        &b"#clamsign-2.0\n230::pkcs7-pem:MAA=\n"[..],
+        b"#clamsign-1.0\n230:233:pkcs7-pem:MAA=\n",
+        b"#clamsign-1.0\n230::another-form:MAA=\n",
+    ] {
+        assert_eq!(
+            refused_with_signature(&with_detached, left_out),
+            ContainerError::HeaderSignatureDoesNotVerify
+        );
+    }
     assert_eq!(
-        refused_with_signature(&with_detached, detached),
-        ContainerError::HeaderSignatureDoesNotVerify
+        refused_with_signature(&with_detached, b"#clamsign-1.0\n230::pkcs7-pem:MAA=\n"),
+        ContainerError::DetachedSignatureInvalid(
+            DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable
+        )
     );
 }
 
@@ -738,7 +782,9 @@ fn hashes_a_false_positive_cancels_are_no_signature_and_any_other_is() {
 
 #[test]
 fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
-    for extension in ["hdb", "mdb", "fp", "ndb", "ndu", "ldb", "ldu", "cdb"] {
+    for extension in [
+        "hdb", "mdb", "fp", "db", "ndb", "ndu", "sdb", "ldb", "ldu", "cdb", "zmd", "rmd",
+    ] {
         let file = format!("own.{extension}");
         assert!(
             matches!(
@@ -747,5 +793,40 @@ fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
             ),
             "{file}"
         );
+    }
+}
+
+#[test]
+fn an_sdb_file_of_signatures_that_never_report_or_are_not_yet_compiled_has_pages_matched_as_written()
+ {
+    for (lines, outcome, changes_pages) in [
+        (
+            &b"Own.\xff:0:*:41424344\n"[..],
+            LineOutcome::NeverReports,
+            true,
+        ),
+        (
+            b"Own.Macro:0:$1:41424344\n",
+            LineOutcome::NeverReports,
+            true,
+        ),
+        (
+            b"Own.Boundary:0:*:41424344(B){1-3}45464748\n",
+            LineOutcome::NotYetCompiled,
+            true,
+        ),
+        (b"# a comment\n", LineOutcome::Comment, false),
+    ] {
+        let compiled = compile_files(&[("own.sdb", lines)]).unwrap();
+        assert_eq!(compiled.account.files[0].lines, [outcome], "{lines:?}");
+        let pages_as_written = Image::open(&compiled.image)
+            .unwrap()
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .text_normalisation()
+            .unwrap()
+            .of_texts_found_to_be_pages;
+        assert_eq!(pages_as_written, changes_pages, "{lines:?}");
     }
 }

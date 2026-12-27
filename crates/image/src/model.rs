@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use regex_syntax::hir::Hir;
 
 use crate::expression_tree::ExpressionTree;
@@ -56,6 +58,14 @@ pub enum HashPurpose {
     WholeObjectDetection,
     ExecutableSectionDetection,
     WholeObjectTrust,
+}
+
+impl HashPurpose {
+    pub const ALL: [Self; 3] = [
+        Self::WholeObjectDetection,
+        Self::ExecutableSectionDetection,
+        Self::WholeObjectTrust,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -165,6 +175,7 @@ impl ByteSet {
         Self(set)
     }
 
+    #[inline]
     #[must_use]
     pub fn contains(&self, byte: u8) -> bool {
         self.0
@@ -436,6 +447,16 @@ pub enum ExpressionForm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithItsOptionsSwitchedOff {
+    TheSame,
+    Otherwise {
+        expression: ExpressionForm,
+        anchoring: ExpressionAnchoring,
+    },
+    CannotBeCompiled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegularExpressionSubsignature {
     pub trigger: Option<Expression>,
     pub placement: Placement,
@@ -443,6 +464,7 @@ pub struct RegularExpressionSubsignature {
     pub anchoring: ExpressionAnchoring,
     pub matches: ExpressionMatches,
     pub bounded_by_shift: bool,
+    pub with_its_options_switched_off: WithItsOptionsSwitchedOff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -542,6 +564,7 @@ pub struct ContainerSignature<'a> {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

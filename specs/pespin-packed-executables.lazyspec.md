@@ -36,4 +36,4 @@ What a scan finds inside a 32-bit Windows executable packed by PESpin, one of th
 - One whose file is larger than 1 GiB is not unpacked and no later packer is tried; unless a packer before it gave an image, `damaged-structure` is named.
 - One whose compressed sections' sizes in memory together are larger than the file-size limit is not unpacked, names `file-size`, and NsPack is tried next.
 - One whose file, the 64 KiB it reads at a time to check it, and decoded sections held together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, the scan is not wholly scanned, and NsPack is tried next.
-- Unpacking counts against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.
+- Unpacking counts against the scan work limit; a scan whose unpacking reaches it stops there and names `scan-work`.

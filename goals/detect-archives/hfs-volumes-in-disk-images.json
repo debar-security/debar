@@ -1,0 +1,6 @@
+{
+  "have": [
+    "HFS+ volumes in disk images: forks, extended attributes, every method of a compressed file but LZBITMAP"
+  ],
+  "gaps": []
+}

@@ -313,6 +313,22 @@ impl TokenList {
         }
     }
 
+    pub fn visit_every(&self, visit: &mut impl FnMut(Token)) {
+        let mut visit_all = |tokens: &[Token]| tokens.iter().for_each(|&token| visit(token));
+        for block in &self.before {
+            visit_all(&block.decoded(&self.work));
+        }
+        visit_all(&self.open);
+        for block in &self.after {
+            visit_all(&block.decoded(&self.work));
+        }
+        visit_all(&self.last);
+        self.work.take(
+            PageStep::ScriptTokenVisited,
+            self.open.len().saturating_add(self.last.len()),
+        );
+    }
+
     pub fn open_around(&mut self, index: usize) {
         if index < self.tokens_before || index >= self.end_of_the_open() {
             self.open_at(index);
@@ -668,6 +684,12 @@ mod tests {
                     "step {step}, token {index}"
                 );
             }
+        }
+        for opened in [0, expected.len() / 2, expected.len()] {
+            changed.open_around(opened);
+            let mut visited = Vec::new();
+            changed.visit_every(&mut |token| visited.push(token));
+            assert!(visited == expected, "opened around token {opened}");
         }
         assert!(changed.into_tokens().eq(expected));
     }

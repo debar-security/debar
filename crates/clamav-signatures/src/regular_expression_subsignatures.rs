@@ -2,6 +2,7 @@ use std::fmt;
 
 use debar_image::{
     ExpressionAnchoring, ExpressionMatches, Placement, RegularExpressionSubsignature,
+    WithItsOptionsSwitchedOff,
 };
 
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset};
@@ -129,6 +130,27 @@ pub fn read_regular_expression(
         },
     };
     let flags = read_flags(flag_text)?;
+    let anchoring_of = |anchored: bool| {
+        if anchored {
+            ExpressionAnchoring::AtTheSubjectStart
+        } else if flags.rolling {
+            ExpressionAnchoring::NeverAtThePlacement
+        } else {
+            ExpressionAnchoring::AtAnUnshiftedPlacement
+        }
+    };
+    let has_options = flags.anchored || flags.expression != ExpressionFlags::default();
+    let with_its_options_switched_off = if has_options {
+        match translate(pattern, ExpressionFlags::default()) {
+            Ok(Translation::Compiled(expression)) => WithItsOptionsSwitchedOff::Otherwise {
+                expression,
+                anchoring: anchoring_of(false),
+            },
+            Ok(Translation::Unsupported(_)) | Err(_) => WithItsOptionsSwitchedOff::CannotBeCompiled,
+        }
+    } else {
+        WithItsOptionsSwitchedOff::TheSame
+    };
     let expression = match translate(pattern, flags.expression)
         .map_err(MalformedRegularExpressionSubsignature::Expression)?
     {
@@ -142,19 +164,14 @@ pub fn read_regular_expression(
             trigger,
             placement,
             expression,
-            anchoring: if flags.anchored {
-                ExpressionAnchoring::AtTheSubjectStart
-            } else if flags.rolling {
-                ExpressionAnchoring::NeverAtThePlacement
-            } else {
-                ExpressionAnchoring::AtAnUnshiftedPlacement
-            },
+            anchoring: anchoring_of(flags.anchored),
             matches: if flags.every_match {
                 ExpressionMatches::EveryOneNotOverlapping
             } else {
                 ExpressionMatches::First
             },
             bounded_by_shift: flags.encompassed,
+            with_its_options_switched_off,
         },
     ))
 }

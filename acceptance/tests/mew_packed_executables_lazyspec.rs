@@ -39,7 +39,7 @@ const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
-const MEW_UNPACKING_OFF: &[u8] = b"PE:0xFDFFF\n";
+const MEW_UNPACKING_OFF: &[u8] = b"PE:0xFDF7F\n";
 const PROGRAM_LENGTH: usize = 0x3000;
 
 struct ReferenceChild {

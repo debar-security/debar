@@ -6,6 +6,7 @@ use debar_matching::{ByteWork, EmbeddedCertificate, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
+use crate::accounts::AccountsForItself;
 use crate::authenticode::{
     CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
     ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
@@ -35,6 +36,12 @@ impl FormatModule for WindowsExecutableSignatures {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "Windows executable signatures",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -411,6 +418,10 @@ struct TableHeldOnce<'o> {
 impl ObjectBytes for TableHeldOnce<'_> {
     fn length(&self) -> u64 {
         self.outside_the_table.length()
+    }
+
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        self.outside_the_table.pieces_read_uncharged(offset, length)
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {

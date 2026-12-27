@@ -1,103 +1,72 @@
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
+use crate::compressed_input::{self, CompressedBytes};
 use crate::object::Object;
 
-const INPUT_READ_BYTES: usize = 4096;
-const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
-const INPUT_HELD_BYTES: usize = INPUT_READ_BYTES + BYTES_AFTER_THE_INPUT.len();
+pub use crate::compressed_input::InputHalt;
 
-pub enum InputHalt {
-    Input(InputError),
-    Failed,
-}
+pub type DecoderInput<'o> = compressed_input::DecoderInput<'o, DataBlocks>;
 
-impl From<InputError> for InputHalt {
-    fn from(error: InputError) -> Self {
-        Self::Input(error)
+impl CompressedBytes for DataBlocks {
+    fn read_into(
+        &mut self,
+        cabinet: &Object<'_>,
+        wanted: u64,
+        into: &mut Vec<u8>,
+    ) -> Result<bool, InputError> {
+        self.read_into(cabinet, wanted, into)
+    }
+
+    fn read_up_to(&self) -> u64 {
+        self.read_up_to()
+    }
+
+    fn declared_decoded_length(&self) -> Option<u64> {
+        self.declared_decoded_length()
     }
 }
 
-pub struct DecoderInput<'o> {
-    cabinet: Object<'o>,
-    blocks: DataBlocks,
-    held: Vec<u8>,
-    used: usize,
-    ended: bool,
-    data_taken_past_its_end: bool,
-}
+#[cfg(test)]
+mod tests {
+    use debar_matching::{Codec, WorkMeter};
 
-impl<'o> DecoderInput<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
-        Self {
-            cabinet,
+    use super::DecoderInput;
+    use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
+    use crate::object::Object;
+
+    const BLOCK_BYTES: u16 = 6_000;
+    const BLOCK_HEADER_BYTES: usize = 8;
+
+    fn spent_on_taking(bytes: usize) -> u64 {
+        let [low, high] = BLOCK_BYTES.to_le_bytes();
+        let mut block = vec![0, 0, 0, 0, low, high, low, high];
+        block.resize(BLOCK_HEADER_BYTES + usize::from(BLOCK_BYTES), b'a');
+        let work = WorkMeter::unlimited();
+        let cabinet = Object::held(block, WorkMeter::unlimited());
+        let layout = BlockLayout {
+            data_at: 0,
+            blocks: 1,
+            reserve: 0,
+        };
+        let blocks = DataBlocks::opened(&cabinet, layout, 0).unwrap();
+        let mut input = DecoderInput::new(
+            cabinet.read_again_and_metered_by(work.clone()),
             blocks,
-            held: Vec::with_capacity(INPUT_HELD_BYTES),
-            used: 0,
-            ended: false,
-            data_taken_past_its_end: false,
+            Codec::Mszip,
+        );
+        for _ in 0..bytes {
+            assert!(matches!(input.byte(), Ok(b'a')));
         }
+        drop(input);
+        work.spent()
     }
 
-    pub const fn cabinet(&self) -> &Object<'o> {
-        &self.cabinet
-    }
-
-    pub const fn read_up_to(&self) -> u64 {
-        self.blocks.read_up_to()
-    }
-
-    pub const fn declared_decoded_length(&self) -> Option<u64> {
-        self.blocks.declared_decoded_length()
-    }
-
-    pub fn byte(&mut self) -> Result<u8, InputHalt> {
-        if self.used >= self.held.len() {
-            self.read()?;
-        }
-        let byte = self.held.get(self.used).copied().ok_or(InputHalt::Failed)?;
-        self.used = self.used.saturating_add(1);
-        Ok(byte)
-    }
-
-    pub fn data_byte(&mut self) -> Result<u8, InputHalt> {
-        let byte = self.byte()?;
-        if self.ended {
-            self.note_data_taken_past_its_end();
-        }
-        Ok(byte)
-    }
-
-    pub const fn handing_out_bytes_after_its_end(&self) -> bool {
-        self.ended
-    }
-
-    pub const fn note_data_taken_past_its_end(&mut self) {
-        self.data_taken_past_its_end = true;
-    }
-
-    pub const fn data_taken_past_its_end(&self) -> bool {
-        self.data_taken_past_its_end
-    }
-
-    fn read(&mut self) -> Result<(), InputHalt> {
-        self.held.clear();
-        self.used = 0;
-        if !self.blocks.read_into(
-            &self.cabinet,
-            u64::try_from(INPUT_READ_BYTES).unwrap_or(u64::MAX),
-            &mut self.held,
-        )? {
-            self.held.clear();
-            return Err(InputHalt::Failed);
-        }
-        if self.held.is_empty() {
-            if self.ended {
-                return Err(InputHalt::Failed);
-            }
-            self.ended = true;
-            self.held.extend_from_slice(&BYTES_AFTER_THE_INPUT);
-        }
-        Ok(())
+    #[test]
+    fn the_bytes_handed_out_are_paid_for_and_those_only_read_ahead_are_not() {
+        let one = spent_on_taking(1);
+        let whole_block = spent_on_taking(usize::from(BLOCK_BYTES));
+        assert!(one < 50, "{one}");
+        assert!(whole_block > u64::from(BLOCK_BYTES), "{whole_block}");
     }
 }

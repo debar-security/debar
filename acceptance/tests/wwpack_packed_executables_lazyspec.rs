@@ -38,7 +38,7 @@ const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
-const WWPACK_UNPACKING_OFF: &[u8] = b"PE:0xFF7FF\n";
+const WWPACK_UNPACKING_OFF: &[u8] = b"PE:0xFF77F\n";
 const SCAN_TIME_MILLISECONDS: &str = "100";
 const QUADRATIC_BLOCK_BYTES: u32 = 4 << 20;
 const QUADRATIC_BLOCKS: usize = 40;
@@ -567,7 +567,7 @@ fn a_wwpack32_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit
 }
 
 #[test]
-fn copying_overwriting_and_handing_out_a_long_block_region_stops_at_the_scan_time_limit() {
+fn copying_overwriting_and_handing_out_a_long_block_region_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("wwpack-long-region-scan-time", None);
     let contents = wwpack_packed::one_block_read_from_a_long_region(LONG_REGION_BYTES);
     let found = objects(&directory, &compiled.image, &contents, &[]);

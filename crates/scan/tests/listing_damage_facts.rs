@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartSource, Stage, nothing_left_unopened,
+    AccountsForItself, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    Object, PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
@@ -39,6 +39,12 @@ impl FormatModule for ReportingDamageWhileListing {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -85,6 +91,12 @@ impl FormatModule for DamagedWhenOpened {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

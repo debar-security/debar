@@ -35,7 +35,7 @@ const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
-const NSPACK_UNPACKING_OFF: &[u8] = b"PE:0xFEFFF\n";
+const NSPACK_UNPACKING_OFF: &[u8] = b"PE:0xFEF7F\n";
 const LEAST_PROBABILITY_TABLE_BYTES: usize = 2 * (0x736 + (0x300 << 3));
 const MARKED_TEXT_SHA256: &str = "b9b0e55bca5cf1d77166da7b022a9be94a647941267b13600a746c1c313db1c1";
 const MARKED_TEXT_LENGTH: usize = 16896;
@@ -116,7 +116,7 @@ fn scanned_without_extra_content(image: &Path, input: &Path) -> (Vec<String>, Ve
         .arg("--image")
         .arg(image)
         .arg("--matching.every-match=true")
-        .arg("--limits.extra-files=0")
+        .arg("--limits.extra-content-objects=0")
         .arg(input)
         .output()
         .unwrap();
@@ -284,7 +284,7 @@ fn tried_after_a_upx_image_only_debar_unpacks(requirement: &str) {
         scanned_without_extra_content(&compiled.image, &directory.join("input")),
         (
             vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
-            vec!["extra-files".to_owned()]
+            vec!["extra-content-objects".to_owned()]
         ),
         "{requirement}: UPX's image is extra content, NsPack's is not"
     );

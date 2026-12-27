@@ -140,7 +140,7 @@ pub enum OwnBytes {
 pub struct WideTextRetry {
     pub found: ObjectKind,
     pub becomes: ObjectKind,
-    pub in_a_marked_encoding_becomes: ObjectKind,
+    pub in_a_marked_encoding_becomes: Option<ObjectKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,19 +157,20 @@ pub struct TypingRules {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextNormalisation {
     pub normalised_in_pieces_of: u32,
+    pub of_texts_found_to_be_pages: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsNotBuilt {
     TooLarge,
-    FoundByDebarAloneButNotEmbedded(ObjectKind),
+    FoundByDebarAloneButRetypingItsHost(ObjectKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsMalformed {
     Layout,
     UnknownKind,
-    FoundByDebarAloneButNotEmbedded,
+    FoundByDebarAloneButRetypingItsHost,
     MatchingCountsUnderstated,
 }
 
@@ -188,6 +189,7 @@ struct KindsHeader {
     wide_text_in_a_marked_encoding_becomes: U16,
     most_found_at_offsets: U32,
     text_normalised_in_pieces_of: U32,
+    texts_found_to_be_pages_normalised: U32,
     kind_count: U32,
     group_count: U32,
     retype_count: U32,
@@ -304,7 +306,7 @@ pub fn build(
     let mut retypes: Vec<U16> = Vec::new();
     let mut hosts: Vec<U16> = Vec::new();
     let mut names = Vec::new();
-    every_kind_found_by_debar_alone_is_embedded(kinds)?;
+    no_kind_found_by_debar_alone_retypes_its_host(kinds)?;
     for (kind, description) in kinds {
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
         let matched_as = match description.own_bytes {
@@ -376,12 +378,15 @@ pub fn build(
         wide_text_found: U16::new(code_or_none(retry.map(|retry| retry.found))),
         wide_text_becomes: U16::new(code_or_none(retry.map(|retry| retry.becomes))),
         wide_text_in_a_marked_encoding_becomes: U16::new(code_or_none(
-            retry.map(|retry| retry.in_a_marked_encoding_becomes),
+            retry.and_then(|retry| retry.in_a_marked_encoding_becomes),
         )),
         most_found_at_offsets: U32::new(typing.map_or(0, |rules| rules.most_found_at_offsets)),
         text_normalised_in_pieces_of: U32::new(
             text.map_or(NOT_NORMALISED, |text| text.normalised_in_pieces_of),
         ),
+        texts_found_to_be_pages_normalised: U32::new(u32::from(
+            text.is_some_and(|text| text.of_texts_found_to_be_pages),
+        )),
         kind_count: U32::new(count(entries.len())?),
         group_count: U32::new(count(groups.len())?),
         retype_count: U32::new(count(retypes.len())?),
@@ -520,13 +525,11 @@ impl<'m> ObjectKinds<'m> {
             kind_or_none(header.wide_text_becomes.get())?,
             kind_or_none(header.wide_text_in_a_marked_encoding_becomes.get())?,
         ) {
-            (Some(found), Some(becomes), Some(in_a_marked_encoding_becomes)) => {
-                Some(WideTextRetry {
-                    found,
-                    becomes,
-                    in_a_marked_encoding_becomes,
-                })
-            }
+            (Some(found), Some(becomes), in_a_marked_encoding_becomes) => Some(WideTextRetry {
+                found,
+                becomes,
+                in_a_marked_encoding_becomes,
+            }),
             _ => None,
         };
         Ok(Self {
@@ -543,6 +546,8 @@ impl<'m> ObjectKinds<'m> {
                 NOT_NORMALISED => None,
                 normalised_in_pieces_of => Some(TextNormalisation {
                     normalised_in_pieces_of,
+                    of_texts_found_to_be_pages: header.texts_found_to_be_pages_normalised.get()
+                        != 0,
                 }),
             },
             entries,
@@ -624,7 +629,7 @@ impl<'m> ObjectKinds<'m> {
             FoundBy::TheReference
         };
         if !acts_as_found_by(found_by, offset_action.map(OffsetAction::kind)) {
-            return Err(KindsMalformed::FoundByDebarAloneButNotEmbedded);
+            return Err(KindsMalformed::FoundByDebarAloneButRetypingItsHost);
         }
         let own_bytes = if flag(OWN_BYTES_MATCHED) {
             OwnBytes::Matched {
@@ -668,7 +673,7 @@ enum OffsetActionKind {
     Embedded,
 }
 
-fn every_kind_found_by_debar_alone_is_embedded(
+fn no_kind_found_by_debar_alone_retypes_its_host(
     kinds: &BTreeMap<ObjectKind, KindDescription>,
 ) -> Result<(), KindsNotBuilt> {
     for (kind, description) in kinds {
@@ -679,7 +684,7 @@ fn every_kind_found_by_debar_alone_is_embedded(
                 .as_ref()
                 .map(offset_action_of),
         ) {
-            return Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(*kind));
+            return Err(KindsNotBuilt::FoundByDebarAloneButRetypingItsHost(*kind));
         }
     }
     Ok(())
@@ -696,11 +701,11 @@ const fn offset_action_of(found: &FoundAtAnOffset) -> OffsetActionKind {
 const fn acts_as_found_by(found_by: FoundBy, action: Option<OffsetActionKind>) -> bool {
     match (found_by, action) {
         (FoundBy::TheReference, _)
-        | (FoundBy::DebarAlone, None | Some(OffsetActionKind::Embedded)) => true,
-        (
+        | (
             FoundBy::DebarAlone,
-            Some(OffsetActionKind::Recorded | OffsetActionKind::RetypesTheObject),
-        ) => false,
+            None | Some(OffsetActionKind::Embedded | OffsetActionKind::Recorded),
+        ) => true,
+        (FoundBy::DebarAlone, Some(OffsetActionKind::RetypesTheObject)) => false,
     }
 }
 
@@ -745,7 +750,7 @@ mod tests {
                 None,
                 &BTreeMap::new()
             ),
-            Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(
+            Err(KindsNotBuilt::FoundByDebarAloneButRetypingItsHost(
                 ObjectKind::AppleDiskImage
             ))
         );
@@ -767,7 +772,7 @@ mod tests {
 
         assert!(matches!(
             kinds.describe(ObjectKind::AppleDiskImage),
-            Err(KindsMalformed::FoundByDebarAloneButNotEmbedded)
+            Err(KindsMalformed::FoundByDebarAloneButRetypingItsHost)
         ));
     }
 }

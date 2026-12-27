@@ -35,4 +35,4 @@ What a scan finds inside a 32-bit Windows executable packed by Petite 2.x, one o
 
 - An executable whose working image is larger than the file-size limit names `file-size`, and one whose working image is larger than what remains of the scan-size limit names `scan-size`; it is not unpacked and no later packer is tried.
 - One whose working image is larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked, names `decoder`, and the scan is not wholly scanned.
-- The table's moves and the import walk count against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.
+- The table's moves and the import walk count against the scan work limit; a scan whose unpacking reaches it stops there and names `scan-work`.

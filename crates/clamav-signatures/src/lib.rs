@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod archive_entry_lines;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;
@@ -8,6 +9,7 @@ mod container;
 mod container_lines;
 mod database_files;
 mod default_file_types;
+mod disassembled_instructions;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
@@ -30,12 +32,14 @@ mod program_text;
 mod regular_expression_classes;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
+mod top_level_domains;
 mod type_names;
 mod url_lines;
 
 pub use account::{
-    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
+pub use archive_entry_lines::{MalformedArchiveEntryLine, NumberField};
 pub use body_pattern::MalformedBody;
 pub use byte_comparison_subsignatures::MalformedByteComparison;
 pub use certificate_lines::MalformedCertificateLine;
@@ -43,7 +47,9 @@ pub use container::ContainerError;
 pub use container_lines::MalformedContainerLine;
 pub use database_files::{DatabaseError, DatabaseFile, compile, compile_within};
 pub use debar_clamav_update_rules::{
-    DetachedSignatureInvalid, FUNCTIONALITY_LEVEL, NamedAs, named_as,
+    CertificateDatesRule, DatabaseAllowedOutOfDate, DatabaseValidityMoment,
+    DetachedSignatureInvalid, ExpiredCertificates, FUNCTIONALITY_LEVEL, NamedAs,
+    OutOfDateCertificate, named_as,
 };
 pub use engine_switches::MalformedSwitchLine;
 pub use extended_lines::MalformedExtendedLine;

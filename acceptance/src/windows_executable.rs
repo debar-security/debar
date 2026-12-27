@@ -259,6 +259,7 @@ fn block(key: &str, value: &[u8], value_length: usize, children: &[u8]) -> Vec<u
 type ResourcesOfOneType<'c> = (u32, Vec<(u32, Vec<&'c [u8]>)>);
 
 const ICON_TYPE: u32 = 3;
+const RAW_DATA_TYPE: u32 = 10;
 const ICON_GROUP_TYPE: u32 = 14;
 const DIRECTORY_BYTES: usize = 16;
 const DIRECTORY_ENTRY_BYTES: usize = 8;
@@ -342,9 +343,17 @@ pub fn icon_resources(
                 .collect(),
         ),
     ];
-    let mut bytes = vec![0u8; DIRECTORY_BYTES];
-    put_at(&mut bytes, 14, &2u16.to_le_bytes());
-    bytes.resize(DIRECTORY_BYTES + 2 * DIRECTORY_ENTRY_BYTES, 0);
+    resource_tree(address, &types)
+}
+
+#[must_use]
+pub fn raw_data_resource(address: u32, name: u32, contents: &[u8]) -> Vec<u8> {
+    resource_tree(address, &[(RAW_DATA_TYPE, vec![(name, vec![contents])])])
+}
+
+fn resource_tree(address: u32, types: &[ResourcesOfOneType<'_>]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    directory(&mut bytes, types.len());
     for (index, (resource_type, names)) in types.iter().enumerate() {
         let entry_at = DIRECTORY_BYTES.saturating_add(index.saturating_mul(DIRECTORY_ENTRY_BYTES));
         put_at(&mut bytes, entry_at, &resource_type.to_le_bytes());

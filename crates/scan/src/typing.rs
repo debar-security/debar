@@ -14,6 +14,8 @@ use debar_matching::{
 
 use crate::marked_encoding::MarkedEncoding;
 
+const NOT_RETYPED_WHEN_TAKEN_FROM: [(ObjectKind, ObjectKind); 1] =
+    [(ObjectKind::AutoIt, ObjectKind::Html)];
 const LITTLE_ENDIAN_MARK: [u8; 2] = [0xff, 0xfe];
 const BIG_ENDIAN_MARK: [u8; 2] = [0xfe, 0xff];
 const NOT_A_CHARACTER: u16 = 0xfffe;
@@ -164,12 +166,15 @@ impl Recognition<'_, '_, '_> {
         if found == Some(retry.found) {
             return Ok(Some(retry.becomes));
         }
+        let Some(becomes) = retry.in_a_marked_encoding_becomes else {
+            return Ok(None);
+        };
         let Some(encoding) = MarkedEncoding::shown_by(first_bytes) else {
             return Ok(None);
         };
         let narrowed = encoding.narrowed(first_bytes);
         let found = self.recognition_winner(kinds, &narrowed, ObjectKind::Untyped)?;
-        Ok((found == Some(retry.found)).then_some(retry.in_a_marked_encoding_becomes))
+        Ok((found == Some(retry.found)).then_some(becomes))
     }
 
     fn recognised_in(
@@ -243,12 +248,16 @@ impl Recognition<'_, '_, '_> {
 pub fn kind_after_full_scan(
     image: &Image<'_>,
     kind: ObjectKind,
+    taken_from: Option<ObjectKind>,
     types_found: &[TypeFound],
 ) -> Result<ObjectKind, TypingError> {
     let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
     let Some(winner) = winning_kind(&kinds, &in_the_order_recognised(types_found))? else {
         return Ok(kind);
     };
+    if taken_from.is_some_and(|holder| NOT_RETYPED_WHEN_TAKEN_FROM.contains(&(holder, winner))) {
+        return Ok(kind);
+    }
     let retypes = kinds
         .describe(winner)
         .map_err(TypingError::Kinds)?

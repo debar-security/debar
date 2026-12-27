@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/rtf.rs"
+not-yet-on-the-accounts = "RTF"

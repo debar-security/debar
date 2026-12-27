@@ -1,0 +1,39 @@
+[[bound]]
+path = "crates/formats/src/pdf/ciphers.rs"
+name = "MOST_OBJECT_KEY_BYTES"
+format = "the PDF standard security handler keys an object with the first n + 5 bytes of its digest, at most 16"
+
+[[bound]]
+path = "crates/formats/src/pdf/security_handler.rs"
+name = "MOST_RC4_KEY_BITS"
+format = "the PDF standard security handler's RC4 key is 40 to 128 bits long"
+
+[[bound]]
+path = "crates/formats/src/pdf/filters/lzw.rs"
+name = "LONGEST_CODE"
+format = "the PDF LZW filter's codes are at most 12 bits"
+
+[[bound]]
+path = "crates/formats/src/pdf/tokens.rs"
+name = "LARGEST_LONG"
+format = "the largest 64-bit signed integer, the range a PDF integer token is read into"
+
+[[bound]]
+path = "crates/formats/src/pdf/tokens.rs"
+name = "LARGEST_NEGATED_LONG"
+format = "the magnitude of the smallest 64-bit signed integer"
+
+[[bound]]
+path = "crates/formats/src/pdf/objects.rs"
+name = "MOST_OBJECTS"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/pdf/objects.rs"
+name = "MOST_FILTERS"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/pdf/document_parts.rs"
+name = "HEADER_SEARCHED_WITHIN"
+observed = "knowledge/format-modules-documents.md"

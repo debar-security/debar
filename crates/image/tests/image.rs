@@ -5,8 +5,9 @@ use debar_image::{
     BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, EmbeddedObject,
     FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, Image,
     ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded,
-    OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup, TypeFinding, TypingRules,
+    OwnBytes, PartitionKey, PartitionMalformed, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, Provenance, RecognitionRank, SecondsSinceTheEpoch, SectionKind,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -66,7 +67,7 @@ fn every_added_hash_is_found_at_its_size_under_its_name() {
         .collect();
     let bytes = image_of(&signatures);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     for signature in &signatures {
         let HashedSize::Exactly(size) = signature.size else {
@@ -84,7 +85,7 @@ fn every_added_hash_is_found_at_its_size_under_its_name() {
 fn a_hash_at_another_size_or_an_unlisted_hash_is_not_found() {
     let bytes = image_of(&[signature(HashedSize::Exactly(68), md5(1), "Listed")]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     assert_eq!(
         partition.lookup_exact_size(69, md5(1).bytes()).unwrap(),
@@ -102,7 +103,7 @@ fn a_hash_at_another_size_or_an_unlisted_hash_is_not_found() {
 fn a_hash_listed_for_any_size_is_found_at_every_size() {
     let bytes = image_of(&[signature(HashedSize::Any, md5(9), "Anywhere")]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     assert!(partition.has_any_size_entries());
     let found = partition.lookup_any_size(md5(9).bytes()).unwrap().unwrap();
@@ -120,7 +121,7 @@ fn of_two_entries_with_one_key_the_one_added_last_is_found() {
         signature(HashedSize::Exactly(10), md5(3), "Added.Last"),
     ]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     let found = partition
         .lookup_exact_size(10, md5(3).bytes())
@@ -136,7 +137,7 @@ fn a_name_keeps_the_kind_of_indicator_it_was_added_with() {
     unwanted.indicator = Indicator::PotentiallyUnwanted;
     let bytes = image_of(&[unwanted]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     let found = partition
         .lookup_exact_size(10, md5(4).bytes())
@@ -159,7 +160,7 @@ fn a_partition_nothing_was_added_to_is_absent() {
         ..WHOLE_OBJECT_MD5
     };
 
-    assert!(image.hash_partition(sha256).unwrap().is_none());
+    assert!(image.hash_partition(sha256).is_none());
 }
 
 #[test]
@@ -273,6 +274,42 @@ fn a_changed_byte_in_a_section_fails_verification_but_not_opening() {
 }
 
 #[test]
+fn a_damaged_hash_entry_is_an_error_and_never_counts_as_a_signature() {
+    const FIRST_ENTRY_START: usize = 24;
+    for purpose in [
+        HashPurpose::WholeObjectDetection,
+        HashPurpose::ExecutableSectionDetection,
+    ] {
+        let mut bytes = image_of(&[HashSignature {
+            purpose,
+            ..signature(HashedSize::Exactly(10), md5(4), "Damaged")
+        }]);
+        assert_eq!(Image::open(&bytes).unwrap().holds_a_signature(), Ok(true));
+        let sizes = Image::open(&bytes)
+            .unwrap()
+            .sections()
+            .iter()
+            .find(|section| section.kind == SectionKind::HashSizes)
+            .unwrap()
+            .range
+            .start;
+        let at = sizes.wrapping_add(FIRST_ENTRY_START);
+        bytes[at..at.wrapping_add(4)].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert_eq!(
+            Image::open(&bytes).unwrap().holds_a_signature(),
+            Err(ImageError::HashPartitionMalformed {
+                key: PartitionKey {
+                    purpose,
+                    ..WHOLE_OBJECT_MD5
+                },
+                reason: PartitionMalformed::Sizes,
+            })
+        );
+    }
+}
+
+#[test]
 fn a_changed_byte_in_the_header_is_refused_at_opening() {
     let mut bytes = image_of(&[]);
     bytes[40] ^= 1;
@@ -339,7 +376,7 @@ fn every_single_byte_change_to_an_image_is_answered_without_a_panic() {
                     continue;
                 };
                 let _ = image.databases();
-                if let Ok(Some(partition)) = image.hash_partition(WHOLE_OBJECT_MD5) {
+                if let Some(partition) = image.hash_partition(WHOLE_OBJECT_MD5) {
                     for index in 0..41u32 {
                         if let Ok(Some(name)) =
                             partition.lookup_exact_size(index % 7 + 1, md5(index).bytes())

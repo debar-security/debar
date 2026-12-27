@@ -47,7 +47,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
 - Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF, JPEG, BMP or TIFF, `unsupported` for a picture over 512 MiB decoded, a 12-bit, arithmetic-coded or lossless JPEG, or a BMP wider than 65,535 pixels, taller than 65,535 pixels unless stored top row first, compressed as JPEG, PNG or CMYK or with a header of a size the reference does not read, or a TIFF of a colour, sample format, plane layout or compression the reference does not read or past one of its size bounds.
 - A picture over 512 MiB decoded is refused from its header, and a damaged PNG or GIF is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
-- A JPEG is charged before it is decoded for all the work its header and length allow, so one whose charge passes what is left of the scan time leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-time`, even where it would decode in less.
+- A JPEG is charged before it is decoded for all the work its header and length allow, and may be charged more as its scans are read, for the symbols and the coefficient places its decoder goes over in them, so one whose charge passes what is left of the scan work leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-work`, even where it would decode in less.
 
 ## A Picture Is Decoded Only When A Loaded Signature Tests Its Fingerprint
 
@@ -65,17 +65,18 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture
 
 - A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture-or-script` far smaller than its decoded picture, however many rows it has.
-- A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size is not, since its whole picture and every component's coefficients are held.
+- A progressive JPEG of the same size is not, since every component's coefficients are held, nor is a baseline one whose components arrive in separate scans, since its whole picture is held beside them.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
 
 - With `matching.picture-hashes` off, a picture a loaded signature could test gets no fingerprint, and its file is `incomplete`.
 - Its result names the pictures left, whether the file is one or holds them at any depth, in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`.
 
-## Decoding A Picture Never Costs More Than It Is Charged
+## Decoding A Picture Never Costs More Than Twice What It Is Charged
 
-- The instructions spent fingerprinting a picture are at most the work units it is charged to `limits.scan-time`, at the instructions a unit stands for.
+- The instructions spent fingerprinting a picture are at most twice the work units it is charged to `limits.scan-work`, at the 35 instructions a unit stands for.
 - This holds for pictures whose bytes do work without giving pixels: a GIF whose first frame is clear codes in one-byte sub-blocks, a GIF with a comment of one-byte sub-blocks before its first frame, and a PNG with many empty chunks or text chunks before its picture data.
 - This holds for JPEGs declaring a large picture in a few bytes, of 100 progressive scans, of many scans each a few bytes, or with a restart marker after every block.
+- This holds for JPEGs with many segments of any kind, before their first scan or between two scans, and for a JPEG strip of a TIFF with such segments, at any number of them.
 - This holds for BMPs declaring a large picture in a few bytes, stored bottom row first, and coded in runs of many deltas or literals.
 - This holds for TIFFs declaring a large picture in a few bytes, of many one-row strips, of strips sharing one Deflate stream or one JPEG, of one-row JPEG strips, of a JPEG strip declaring a second, larger frame, of LZW data of clear codes, of PackBits data of no-ops, with a long value list or many directory entries.

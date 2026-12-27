@@ -181,6 +181,25 @@ fn shannon_fano(out: &mut LowBitsFirst, symbol: usize, bits: u32) {
 }
 
 #[must_use]
+pub fn imploded_with_a_copy_of_no_length(contents: &[u8]) -> Vec<u8> {
+    const LENGTH_BITS_LEAVING_CODES_UNUSED: u32 = 7;
+    const SMALL_WINDOW_LOW_BITS: u32 = 6;
+    let mut stream = even_tree(IMPLODE_TREE_SYMBOLS, LENGTH_BITS_LEAVING_CODES_UNUSED);
+    stream.extend(even_tree(IMPLODE_TREE_SYMBOLS, IMPLODE_TREE_BITS));
+    let mut out = LowBitsFirst::default();
+    for byte in contents {
+        out.bits(1, 1);
+        out.bits(usize::from(*byte), 8);
+    }
+    out.bits(0, 1);
+    out.bits(0, SMALL_WINDOW_LOW_BITS);
+    shannon_fano(&mut out, 0, IMPLODE_TREE_BITS);
+    out.bits(0xffff, 16);
+    stream.extend(out.finish());
+    stream
+}
+
+#[must_use]
 pub fn imploded(contents: &[u8], shape: ImplodeShape) -> Vec<u8> {
     let mut stream = Vec::new();
     if shape.literal_code {

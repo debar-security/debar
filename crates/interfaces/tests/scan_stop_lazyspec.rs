@@ -22,14 +22,14 @@ use stopping_scans::{
 };
 
 const SPILLED: [(&str, &str); 1] = [("memory.produced-bytes", "0B")];
-const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "1ms")];
+const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-work", "1ms")];
 const REASONS: [StopReason; 2] = [StopReason::ShuttingDown, StopReason::ScanWallTime];
 const PROGRAM_WORK_OF_A_LONG_RUN: [(&str, &str); 1] = [("limits.program-work", "100000000")];
 const HELD_WHOLE_WITHIN_A_SCAN_TIME: [(&str, &str); 2] = [
     WHOLE_OBJECT_BYTES_HOLDING_IT[0],
-    ("limits.scan-time", "12ms"),
+    ("limits.scan-work", "12ms"),
 ];
-const PAGED_WITHIN_A_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "12ms")];
+const PAGED_WITHIN_A_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-work", "12ms")];
 
 fn stopped_for(scanned: &Scanned) -> Option<StopReason> {
     match scanned.report.completion {
@@ -201,21 +201,27 @@ fn a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work() {
         whole.report.work_spent
     );
     for reason in REASONS {
-        let stopped = scanning.stopped_at(
-            &file,
-            &PROGRAM_WORK_OF_A_LONG_RUN,
-            &ScanStop::new(),
-            (whole.reads, reason),
-        );
-        let after = stopped.work_after_the_request.unwrap();
+        let stopped = (1..=whole.reads)
+            .rev()
+            .map(|at_read| {
+                let stopped = scanning.stopped_at(
+                    &file,
+                    &PROGRAM_WORK_OF_A_LONG_RUN,
+                    &ScanStop::new(),
+                    (at_read, reason),
+                );
+                let after = stopped.work_after_the_request.unwrap();
+                assert!(
+                    after <= WORK_AFTER_A_STOP,
+                    "{REQUIREMENT}: stopped at read {at_read} beside a program's run, {after} units after the request"
+                );
+                stopped
+            })
+            .find(|stopped| stopped_for(stopped) == Some(reason))
+            .unwrap();
         assert!(
-            after <= WORK_AFTER_A_STOP,
-            "{REQUIREMENT}: stopped while a program runs, {after} units after the request"
-        );
-        assert_eq!(
-            stopped_for(&stopped),
-            Some(reason),
-            "{REQUIREMENT}: {}",
+            whole.report.work_spent - stopped.report.work_spent > 100 * WORK_AFTER_A_STOP,
+            "{REQUIREMENT}: the last stop heeded comes before the program's run: {}",
             stopped.summary()
         );
         assert!(stopped.names().is_empty(), "{REQUIREMENT}");
@@ -246,7 +252,7 @@ fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &
     ] {
         let within_a_scan_time = given
             .iter()
-            .any(|(setting, _)| *setting == "limits.scan-time");
+            .any(|(setting, _)| *setting == "limits.scan-work");
         let whole = scanning.unstopped(&never_found, given);
         assert_eq!(
             whole.names_the_scan_time(),

@@ -4,8 +4,10 @@ use std::rc::Rc;
 use debar_matching::{PageStep, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::html::script_memory::widened;
+use crate::html::script_scopes::DeclaredSoFar;
+
 const INSTRUCTIONS_PAID_AT_ONCE: u64 = 128 * 1024;
-const VISITS_TO_WRITE_A_TOKEN: usize = 2;
 
 #[derive(Clone)]
 pub struct ViewWork {
@@ -26,6 +28,64 @@ impl UnpackingBound {
         instructions: u64::MAX,
         to_match_a_byte_it_adds: 0,
     };
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MostToWrite {
+    pub instructions_beside_the_bytes: u64,
+    pub bytes: u64,
+}
+
+impl MostToWrite {
+    pub fn and_what_is_declared(self, declared: DeclaredSoFar) -> Self {
+        self.and(Self {
+            instructions_beside_the_bytes: declared.instructions_to_place_it(),
+            bytes: 0,
+        })
+    }
+
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            instructions_beside_the_bytes: self
+                .instructions_beside_the_bytes
+                .saturating_add(other.instructions_beside_the_bytes),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
+
+    pub const fn for_every_one_of(self, count: u64) -> Self {
+        Self {
+            instructions_beside_the_bytes: self.instructions_beside_the_bytes.saturating_mul(count),
+            bytes: self.bytes.saturating_mul(count),
+        }
+    }
+
+    pub const fn beyond(self, before: Self) -> Self {
+        Self {
+            instructions_beside_the_bytes: self
+                .instructions_beside_the_bytes
+                .saturating_sub(before.instructions_beside_the_bytes),
+            bytes: self.bytes.saturating_sub(before.bytes),
+        }
+    }
+
+    pub fn instructions_with_matching(self, to_match_a_byte: u64) -> u64 {
+        self.instructions_beside_the_bytes
+            .saturating_add(to_write_and_match(self.bytes, to_match_a_byte))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnpackingSoFar {
+    left: u64,
+    spent: u64,
+    stopped: bool,
+}
+
+#[must_use]
+pub struct ShareOfUnpackedText {
+    still_with_the_text_it_replaces: u64,
+    unpacking: Rc<Unpacking>,
 }
 
 struct Unpacking {
@@ -56,6 +116,22 @@ impl ViewWork {
         }
     }
 
+    pub fn unpacking_on(meter: WorkMeter, bound: UnpackingBound, so_far: UnpackingSoFar) -> Self {
+        let work = Self::unpacking_within(meter, bound);
+        work.unpacking.left.set(so_far.left);
+        work.unpacking.spent.set(so_far.spent);
+        work.unpacking.stopped.set(so_far.stopped);
+        work
+    }
+
+    pub fn unpacking_so_far(&self) -> UnpackingSoFar {
+        UnpackingSoFar {
+            left: self.unpacking.left.get(),
+            spent: self.unpacking.spent.get(),
+            stopped: self.unpacking.stopped.get(),
+        }
+    }
+
     pub fn unpacking_was_stopped(&self) -> bool {
         self.unpacking.stopped.get()
     }
@@ -64,34 +140,34 @@ impl ViewWork {
         self.unpacking.spent.get()
     }
 
+    #[cfg(test)]
+    pub fn set_aside_of(&self, allowed: u64) -> i64 {
+        let unspent = allowed.saturating_sub(self.unpacking.spent.get());
+        i64::try_from(unspent)
+            .unwrap()
+            .saturating_sub(i64::try_from(self.unpacking.left.get()).unwrap())
+    }
+
     pub fn while_unpacking(&self, unpack: impl FnOnce()) {
         self.unpacking.under_way.set(true);
         unpack();
         self.unpacking.under_way.set(false);
     }
 
-    pub fn is_unpacking(&self) -> bool {
+    fn is_unpacking(&self) -> bool {
         self.unpacking.under_way.get()
     }
 
-    pub fn set_aside_to_write_a_token(&self, converting: Option<PageStep>, bytes: usize) {
-        self.unpacking.take(
-            PageStep::ScriptTokenVisited
-                .instructions(VISITS_TO_WRITE_A_TOKEN)
-                .saturating_add(converting.map_or(0, |step| step.instructions(1)))
-                .saturating_add(self.to_write_and_match(bytes)),
-        );
-    }
-
-    pub fn set_aside_to_write_more_text(&self, bytes: usize) {
-        self.unpacking.take(self.to_write_and_match(bytes));
-    }
-
-    fn to_write_and_match(&self, bytes: usize) -> u64 {
-        u64::try_from(bytes)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(self.unpacking.to_match_a_byte_it_adds)
-            .saturating_add(PageStep::ViewByteWritten.instructions(bytes))
+    pub fn share_moving_from(
+        &self,
+        replaced: impl Iterator<Item = MostToWrite>,
+    ) -> ShareOfUnpackedText {
+        let covered = replaced.fold(MostToWrite::default(), MostToWrite::and);
+        ShareOfUnpackedText {
+            still_with_the_text_it_replaces: covered
+                .instructions_with_matching(self.unpacking.to_match_a_byte_it_adds),
+            unpacking: Rc::clone(&self.unpacking),
+        }
     }
 
     #[inline]
@@ -135,7 +211,60 @@ impl ViewWork {
     }
 }
 
+pub fn to_write_and_match(bytes: u64, to_match_a_byte: u64) -> u64 {
+    bytes.saturating_mul(to_match_a_byte).saturating_add(
+        PageStep::ViewByteWritten.instructions(usize::try_from(bytes).unwrap_or(usize::MAX)),
+    )
+}
+
+impl ShareOfUnpackedText {
+    pub fn cover_a_token(&mut self, token: MostToWrite) {
+        self.cover(self.of(token));
+    }
+
+    pub fn cover_what_is_declared(&mut self, declared: DeclaredSoFar) {
+        self.cover_beside_its_tokens(MostToWrite::default().and_what_is_declared(declared));
+    }
+
+    pub fn cover_beside_its_tokens(&mut self, to_write: MostToWrite) {
+        self.cover(self.of(to_write));
+    }
+
+    pub fn uncover_a_token(&mut self, token: MostToWrite) {
+        self.still_with_the_text_it_replaces = self
+            .still_with_the_text_it_replaces
+            .saturating_add(self.of(token));
+    }
+
+    pub fn cover_more_text(&mut self, bytes: usize) {
+        self.cover(to_write_and_match(
+            widened(bytes),
+            self.unpacking.to_match_a_byte_it_adds,
+        ));
+    }
+
+    pub fn give_back_what_the_replaced_text_still_has(self) {
+        self.unpacking
+            .give_back(self.still_with_the_text_it_replaces);
+    }
+
+    fn of(&self, to_write: MostToWrite) -> u64 {
+        to_write.instructions_with_matching(self.unpacking.to_match_a_byte_it_adds)
+    }
+
+    fn cover(&mut self, instructions: u64) {
+        let moved = instructions.min(self.still_with_the_text_it_replaces);
+        self.still_with_the_text_it_replaces =
+            self.still_with_the_text_it_replaces.saturating_sub(moved);
+        self.unpacking.take(instructions.saturating_sub(moved));
+    }
+}
+
 impl Unpacking {
+    fn give_back(&self, instructions: u64) {
+        self.left.set(self.left.get().saturating_add(instructions));
+    }
+
     fn take(&self, instructions: u64) {
         let left = self.left.get();
         self.left.set(left.saturating_sub(instructions));

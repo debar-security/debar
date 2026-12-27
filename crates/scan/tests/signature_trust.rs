@@ -6,7 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    AccountsForItself, Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage,
 };
 use debar_image::{
     Category, Digest, EngineAlert, HashPurpose, HashSignature, HashedSize, Image, Indicator,
@@ -714,7 +715,7 @@ fn a_certificate_table_that_leaves_content_unscanned_never_trusts_and_leaves_no_
     );
 }
 
-const MAGIC_OF_A_KIND_NOTHING_OPENS: &[u8] = b"LHA!";
+const MAGIC_OF_A_KIND_NOTHING_OPENS: &[u8] = b"xar!";
 
 fn scanned_knowing_a_kind_nothing_opens(file: &[u8], not_scanned: NotScannedRecords) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
@@ -723,9 +724,9 @@ fn scanned_knowing_a_kind_nothing_opens(file: &[u8], not_scanned: NotScannedReco
         MagicTable::Files,
         0,
         MAGIC_OF_A_KIND_NOTHING_OPENS,
-        ObjectKind::Lha,
+        ObjectKind::Xar,
     );
-    describe(&mut builder, ObjectKind::Lha, None);
+    describe(&mut builder, ObjectKind::Xar, None);
     let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
     scan_with_modules(
@@ -876,6 +877,12 @@ impl FormatModule for SpendsTheWorkLeftAfterItsOwnBytes {
         Stage::AfterOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn open<'o>(
         &self,
         _object: Object<'o>,
@@ -956,6 +963,12 @@ impl FormatModule for FactsBeyondOnePerByte {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -1056,6 +1069,12 @@ impl FormatModule for FactsByMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -1261,6 +1280,12 @@ impl FormatModule for FailsOnItsMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

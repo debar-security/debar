@@ -1,15 +1,21 @@
 mod address_index;
 mod elf;
 pub(crate) mod header_fields;
+mod installer_marks;
 mod mach_o;
+mod program_resources;
 mod version_information;
 mod windows_executable;
 mod windows_executable_icons;
 
+pub(crate) use installer_marks::{
+    installer_carrying_its_files, places_an_install_shield_setup_is_looked_for,
+    where_certificates_at_the_end_start, where_whole_certificates_end,
+};
 pub(crate) use windows_executable::{
-    CertificateTableEntry, PackingLayout, PackingSection, WidePackingLayout, aligned_down,
-    aligned_up_without_wrapping, certificate_table_entry, hashed_sections, holds_its_headers,
-    narrow_packing_layout, wide_packing_layout,
+    CertificateTableEntry, HeadersHeld, PackingLayout, PackingSection, WidePackingLayout,
+    aligned_down, aligned_up_without_wrapping, certificate_table_entry, hashed_sections,
+    headers_held, hook_point_facts, narrow_packing_layout, wide_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 

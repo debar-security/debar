@@ -42,7 +42,7 @@ fn fuzzed(data: &[u8]) {
                     category,
                     algorithm,
                 };
-                if let Ok(Some(partition)) = image.hash_partition(key) {
+                if let Some(partition) = image.hash_partition(key) {
                     let digest = vec![0u8; algorithm.digest_length()];
                     let _ = partition.lookup_exact_size(68, &digest);
                     let _ = partition.lookup_any_size(&digest);

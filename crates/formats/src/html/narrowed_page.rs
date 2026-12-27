@@ -1,6 +1,7 @@
 use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -27,6 +28,12 @@ impl FormatModule for WidePages {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "web page",
+        }
     }
 
     fn open<'o>(

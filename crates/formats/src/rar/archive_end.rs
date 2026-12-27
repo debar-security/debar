@@ -1,8 +1,8 @@
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::{ExtentFound, ModuleError};
 use crate::object::Object;
-use crate::rar::headers::{Block, BlockKind, FieldsHeld, Format, Read};
+use crate::rar::headers::{Block, BlockKind, FieldsHeld, Format, HeaderCheck, Read};
 use crate::rar::marker::{
     Opening, Search, begins_with_a_rar14_self_extractor_mark,
     rar14_marker_after_a_self_extractor_mark, search,
@@ -21,7 +21,7 @@ pub fn archive_extent_found_beyond_the_reference(
     archive_extent_from_its_marker(object)
 }
 
-type BlockReader = fn(&Object<'_>, u64) -> Result<Read, ModuleError>;
+type BlockReader = fn(&Object<'_>, u64) -> Result<Read, InputError>;
 
 fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
     let (header_at, longest_end_block, blocks_at): (BlockReader, Option<u64>, u64) =
@@ -60,7 +60,7 @@ fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, Mo
     match header_at(object, blocks_at)? {
         Read::Block(Block {
             kind: BlockKind::Main(_),
-            crc_holds: true,
+            check: HeaderCheck::Holds,
             fields: FieldsHeld::All,
             cut_short: false,
             ..

@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 use crate::compressed_bits::CompressedBytes;
 use crate::xz::block_check::CheckKind;
 
-const STREAM_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
+pub const STREAM_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const STREAM_FLAGS_BYTES: usize = 2;
 const CRC_BYTES: usize = 4;

@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use debar_clamav_update_rules::{
-    SignatureForm, UpdateFile, detached_signature_name, update_file, verify_whole_database,
+    CertificateDatesRule, SignatureForm, UpdateFile, detached_signature_name, update_file,
+    verify_whole_database,
 };
 use debar_platform::filesystem::{
     FilesystemError, TimedReadError, make_private_folder, names_in, names_in_within, read_file,
@@ -25,14 +26,22 @@ pub(crate) struct TakenDatabase {
 
 pub(crate) struct Staging {
     folder: PathBuf,
+    dates: CertificateDatesRule,
 }
 
 impl Staging {
-    pub(crate) fn start(generations_root: &Path) -> Result<Self, UpdateError> {
+    pub(crate) fn start(
+        generations_root: &Path,
+        dates: CertificateDatesRule,
+    ) -> Result<Self, UpdateError> {
         let folder = generations_root.join(random_name(STAGING_PREFIX)?);
         make_private_folder(&folder).map_err(UpdateError::Filesystem)?;
         make_private_folder(&folder.join(RECEIVED_FOLDER)).map_err(UpdateError::Filesystem)?;
-        Ok(Self { folder })
+        Ok(Self { folder, dates })
+    }
+
+    pub(crate) const fn dates(&self) -> CertificateDatesRule {
+        self.dates
     }
 
     pub(crate) fn discard(self) -> Result<(), FilesystemError> {
@@ -92,7 +101,7 @@ impl Staging {
         for file in &names {
             match update_file(file) {
                 UpdateFile::WholeDatabase { .. } => {
-                    taken.push(verified_database(&received, file, &names)?);
+                    taken.push(verified_database(&received, file, &names, self.dates)?);
                 }
                 UpdateFile::NotWholeAndSigned => {
                     return Err(UpdateError::NotWholeAndSigned { file: file.clone() });
@@ -108,6 +117,7 @@ fn verified_database(
     received: &Path,
     file: &str,
     names: &[String],
+    dates: CertificateDatesRule,
 ) -> Result<TakenDatabase, UpdateError> {
     let database_path = received.join(file);
     let contents = read_file(&database_path).map_err(UpdateError::Filesystem)?;
@@ -118,7 +128,7 @@ fn verified_database(
     } else {
         None
     };
-    let verified = verify_whole_database(file, &contents, detached.as_deref())
+    let verified = verify_whole_database(file, &contents, detached.as_deref(), dates)
         .map_err(UpdateError::NotVerified)?;
     let mut files = vec![database_path];
     if verified.form == SignatureForm::Detached {
@@ -185,7 +195,7 @@ impl<'a> Intake<'a> {
         Self {
             settings,
             stopwatch: Stopwatch::start(),
-            bytes_left: settings.download_size.min(settings.disk_space),
+            bytes_left: settings.download_size,
         }
     }
 

@@ -147,7 +147,12 @@ def requirement_headings(specification_text):
 
 def check_run_conclusions(repository, sha):
     runs = github("api", f"repos/{repository}/commits/{sha}/check-runs?per_page=100&filter=latest")["check_runs"]
-    return {run["name"]: (run["conclusion"] if run["status"] == "completed" else None) for run in runs}
+    conclusions = {}
+    for run in sorted(runs, key=lambda run: run["id"]):
+        conclusion = run["conclusion"] if run["status"] == "completed" else None
+        if run["name"] not in conclusions or conclusion not in SAYS_NOTHING_OF_THE_COMMIT:
+            conclusions[run["name"]] = conclusion
+    return conclusions
 
 
 def required_checks(repository):
@@ -386,8 +391,21 @@ def measurement_for(goal, root, repository, required):
     raise ValueError(f"goal {goal['id']} has an unknown measure {definition['kind']}")
 
 
-def build_snapshot(root, repository, now):
+def read_definitions(root):
     definitions = json.loads((root / "goals" / "release-goals.json").read_text())
+    for goal in definitions["goals"]:
+        if "have" in goal or "gaps" in goal:
+            continue
+        parts = [json.loads(path.read_text()) for path in sorted((root / "goals" / goal["id"]).glob("*.json"))]
+        if not parts:
+            raise ValueError(f"goal {goal['id']} lists nothing and has no files in goals/{goal['id']}")
+        goal["have"] = [line for part in parts for line in part["have"]]
+        goal["gaps"] = [line for part in parts for line in part["gaps"]]
+    return definitions
+
+
+def build_snapshot(root, repository, now):
+    definitions = read_definitions(root)
     known_labels = goal_names_by_label(definitions)
     cutoff = (now - datetime.timedelta(days=RECENTLY_CLOSED_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     required = required_checks(repository)

@@ -1,13 +1,12 @@
+use crate::jpeg_clear_stretch::Step;
+
 pub(crate) const LOOKAHEAD_BITS: u8 = 9;
 pub(crate) const LONGEST_CODE: usize = 16;
 pub(crate) const PAST_THE_LONGEST_CODE: usize = LONGEST_CODE + 1;
 pub(crate) const MOST_SYMBOLS: usize = 256;
 
 const LOOKAHEAD_ENTRIES: usize = 1 << LOOKAHEAD_BITS;
-const LOOKAHEAD_MASK: u32 = (1 << LOOKAHEAD_BITS) - 1;
 const FIRST_LENGTH_PAST_THE_LOOKAHEAD: i32 = 10;
-const LONGER_THAN_THE_LOOKAHEAD: i32 = FIRST_LENGTH_PAST_THE_LOOKAHEAD << LOOKAHEAD_BITS;
-const NO_SHORT_CODE: i16 = 255;
 const LARGEST_DC_SYMBOL: u8 = 15;
 const BOUND_OF_EVERY_LONGER_CODE: i32 = 0x000F_FFFF;
 const NO_CODE_OF_THIS_LENGTH: i32 = -1;
@@ -20,11 +19,10 @@ pub(crate) enum TableClass {
 
 #[derive(Clone)]
 pub(crate) struct HuffmanTable {
-    pub(crate) bounds: [i32; PAST_THE_LONGEST_CODE + 1],
-    pub(crate) offsets: [i32; PAST_THE_LONGEST_CODE + 1],
-    pub(crate) short_codes: [i32; LOOKAHEAD_ENTRIES],
-    pub(crate) short_coefficients: [i16; LOOKAHEAD_ENTRIES],
-    pub(crate) symbols: [u8; MOST_SYMBOLS],
+    bounds: [i32; PAST_THE_LONGEST_CODE + 1],
+    offsets: [i32; PAST_THE_LONGEST_CODE + 1],
+    symbols: [u8; MOST_SYMBOLS],
+    steps: [Step; LOOKAHEAD_ENTRIES],
 }
 
 impl HuffmanTable {
@@ -36,17 +34,13 @@ impl HuffmanTable {
         let mut table = Self {
             bounds: [0; PAST_THE_LONGEST_CODE + 1],
             offsets: [0; PAST_THE_LONGEST_CODE + 1],
-            short_codes: [LONGER_THAN_THE_LOOKAHEAD; LOOKAHEAD_ENTRIES],
-            short_coefficients: [0; LOOKAHEAD_ENTRIES],
             symbols,
+            steps: [Step::LONGER_THAN_THE_LOOKAHEAD; LOOKAHEAD_ENTRIES],
         };
         let lengths = code_lengths(counts)?;
         let codes = table.assign_codes(&lengths)?;
         table.set_offsets(counts, &codes);
-        table.set_short_codes(counts, &codes);
-        if class == TableClass::Ac {
-            table.set_short_coefficients(&lengths, &codes);
-        }
+        table.set_steps(counts, &codes);
         let symbol_count = lengths.iter().take_while(|length| **length != 0).count();
         let dc_symbols_fit = table
             .symbols
@@ -54,6 +48,40 @@ impl HuffmanTable {
             .take(symbol_count)
             .all(|symbol| *symbol <= LARGEST_DC_SYMBOL);
         (class == TableClass::Ac || dc_symbols_fit).then_some(table)
+    }
+
+    #[inline]
+    pub(crate) fn step(&self, peeked: usize) -> Step {
+        self.steps
+            .get(peeked % LOOKAHEAD_ENTRIES)
+            .copied()
+            .unwrap_or(Step::LONGER_THAN_THE_LOOKAHEAD)
+    }
+
+    #[cold]
+    pub(crate) fn long_step(&self, peeked: usize) -> Option<Step> {
+        let (length, symbol) =
+            self.long_code(i32::try_from(peeked).ok()?, FIRST_LENGTH_PAST_THE_LOOKAHEAD)?;
+        Some(Step::of(length, symbol))
+    }
+
+    fn long_code(&self, peeked: i32, from_length: i32) -> Option<(u8, u8)> {
+        let longest = i32::try_from(LONGEST_CODE).unwrap_or(i32::MAX);
+        let length = (from_length..=longest).find(|length| {
+            let bound = usize::try_from(*length)
+                .ok()
+                .and_then(|length| self.bounds.get(length));
+            bound.is_some_and(|bound| peeked < *bound)
+        })?;
+        let code = peeked.wrapping_shr(u32::try_from(16_i32.wrapping_sub(length)).unwrap_or(0));
+        let offset = usize::try_from(length)
+            .ok()
+            .and_then(|length| self.offsets.get(length))
+            .copied()
+            .unwrap_or(0);
+        let index = usize::try_from(code.wrapping_add(offset) & 0xff).unwrap_or(0);
+        let symbol = self.symbols.get(index).copied().unwrap_or(0);
+        Some((u8::try_from(length).ok()?, symbol))
     }
 
     fn assign_codes(
@@ -114,11 +142,7 @@ impl HuffmanTable {
         }
     }
 
-    fn set_short_codes(
-        &mut self,
-        counts: &[u8; PAST_THE_LONGEST_CODE],
-        codes: &[u32; MOST_SYMBOLS + 1],
-    ) {
+    fn set_steps(&mut self, counts: &[u8; PAST_THE_LONGEST_CODE], codes: &[u32; MOST_SYMBOLS + 1]) {
         let mut symbol = 0_usize;
         for length in 1..=LOOKAHEAD_BITS {
             let count = counts.get(usize::from(length)).copied().unwrap_or(0);
@@ -130,74 +154,15 @@ impl HuffmanTable {
                     .unwrap_or(0)
                     .wrapping_shl(u32::from(spare_bits));
                 let value = self.symbols.get(symbol).copied().unwrap_or(0);
-                let entry = (i32::from(length) << LOOKAHEAD_BITS) | i32::from(value);
                 for index in first..first.wrapping_add(1_u32.wrapping_shl(u32::from(spare_bits))) {
                     if let Some(slot) = usize::try_from(index)
                         .ok()
-                        .and_then(|index| self.short_codes.get_mut(index))
+                        .and_then(|index| self.steps.get_mut(index))
                     {
-                        *slot = entry;
+                        *slot = Step::of(length, value);
                     }
                 }
                 symbol = symbol.wrapping_add(1);
-            }
-        }
-    }
-
-    fn set_short_coefficients(
-        &mut self,
-        lengths: &[u8; MOST_SYMBOLS + 1],
-        codes: &[u32; MOST_SYMBOLS + 1],
-    ) {
-        let mut shortest_symbol = [NO_SHORT_CODE; LOOKAHEAD_ENTRIES];
-        let symbol_count = lengths.iter().take_while(|length| **length != 0).count();
-        for (symbol, (length, code)) in lengths.iter().zip(codes).take(symbol_count).enumerate() {
-            if *length <= LOOKAHEAD_BITS {
-                let spare_bits = u32::from(LOOKAHEAD_BITS.wrapping_sub(*length));
-                let first = code.wrapping_shl(spare_bits);
-                for index in first..first.wrapping_add(1_u32.wrapping_shl(spare_bits)) {
-                    if let Some(slot) = usize::try_from(index)
-                        .ok()
-                        .and_then(|index| shortest_symbol.get_mut(index))
-                    {
-                        *slot = i16::try_from(symbol).unwrap_or(NO_SHORT_CODE);
-                    }
-                }
-            }
-        }
-        for (peeked, (symbol, slot)) in shortest_symbol
-            .iter()
-            .zip(self.short_coefficients.iter_mut())
-            .enumerate()
-        {
-            let Some(symbol) = usize::try_from(*symbol)
-                .ok()
-                .filter(|_| *symbol < NO_SHORT_CODE)
-            else {
-                continue;
-            };
-            let run_and_size = self.symbols.get(symbol).copied().unwrap_or(0);
-            let run = i16::from(run_and_size >> 4);
-            let magnitude_bits = run_and_size & 15;
-            let length = lengths.get(symbol).copied().unwrap_or(0);
-            let total = length.wrapping_add(magnitude_bits);
-            if magnitude_bits == 0 || total > LOOKAHEAD_BITS {
-                continue;
-            }
-            let peeked = u32::try_from(peeked).unwrap_or(0);
-            let following = (peeked.wrapping_shl(u32::from(length)) & LOOKAHEAD_MASK)
-                .wrapping_shr(u32::from(LOOKAHEAD_BITS.wrapping_sub(magnitude_bits)));
-            let mut value = i16::try_from(following).unwrap_or(0);
-            if value < 1_i16.wrapping_shl(u32::from(magnitude_bits).wrapping_sub(1)) {
-                value = value
-                    .wrapping_add((-1_i16).wrapping_shl(u32::from(magnitude_bits)))
-                    .wrapping_add(1);
-            }
-            if (-128..=127).contains(&value) {
-                *slot = value
-                    .wrapping_shl(8)
-                    .wrapping_add(run.wrapping_shl(4))
-                    .wrapping_add(i16::from(total));
             }
         }
     }

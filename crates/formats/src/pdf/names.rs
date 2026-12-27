@@ -220,6 +220,9 @@ pub fn name_read(
     {
         object.filters.push(filter);
     }
+    if action.marks == Some(Mark::HasFilters) {
+        object.filter_key_read();
+    }
     if action.common && escaped {
         signs.common_name_escaped = true;
     }

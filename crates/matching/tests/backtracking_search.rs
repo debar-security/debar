@@ -459,3 +459,107 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
     }
     assert!(compared > 20_000);
 }
+
+fn random_run_of_repeats(random: &mut Random) -> ExpressionTree {
+    concat(
+        (0..=random.below(4) + 1)
+            .map(|_| {
+                let members: Vec<u8> = b"abc"
+                    .iter()
+                    .copied()
+                    .filter(|_| random.below(2) == 0)
+                    .collect();
+                let item = if members.is_empty() {
+                    set(b"b")
+                } else {
+                    set(&members)
+                };
+                let min = random.below(3) as u32;
+                let max = match random.below(4) {
+                    0 => Some(min + random.below(20) as u32),
+                    1 => Some(1.max(min)),
+                    _ => None,
+                };
+                let greed = if random.below(2) == 0 {
+                    Greed::Greedy
+                } else {
+                    Greed::Lazy
+                };
+                if random.below(3) == 0 {
+                    item
+                } else {
+                    repeat(item, min, max, greed)
+                }
+            })
+            .collect(),
+    )
+}
+
+fn long_runs(random: &mut Random) -> Vec<u8> {
+    let mut subject = Vec::new();
+    for _ in 0..=random.below(5) {
+        let byte = b"abcd"[random.below(4) as usize];
+        subject.extend(std::iter::repeat_n(byte, random.below(40) as usize));
+    }
+    subject
+}
+
+#[test]
+fn repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a_few_bytes() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let mut matched = 0;
+    for _ in 0..3_000 {
+        let tree = random_run_of_repeats(&mut random);
+        let hir = tree.linear_form().unwrap();
+        let linear = meta::Builder::new()
+            .configure(
+                meta::Config::new()
+                    .match_kind(MatchKind::LeftmostFirst)
+                    .utf8_empty(false),
+            )
+            .build_from_hir(&hir)
+            .unwrap();
+        for _ in 0..8 {
+            let subject = long_runs(&mut random);
+            let expected = linear
+                .search(&Input::new(&subject))
+                .map(|found| (found.start(), found.end()));
+            if let BacktrackingSearch::GaveUp(_) = search(&tree, &subject) {
+                continue;
+            }
+            assert_eq!(
+                found(&tree, &subject),
+                expected,
+                "pattern {hir} on {:?}",
+                String::from_utf8_lossy(&subject)
+            );
+            matched += usize::from(expected.is_some());
+        }
+    }
+    assert!(matched > 5_000, "{matched}");
+}
+
+#[test]
+fn lengths_a_repeat_passes_over_count_towards_the_steps_of_a_start() {
+    const RUN: usize = 100;
+    let tree = alternation(vec![
+        concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"x")]),
+        concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"y")]),
+    ]);
+    let program = compile_backtracking(&tree).unwrap();
+    let program = BacktrackingProgram::read(&program).unwrap();
+    let subject = vec![b'a'; RUN];
+    let searched = |steps: usize| {
+        let bounds = BacktrackingBounds {
+            steps_per_start: Some(steps as u64),
+            ..BacktrackingBounds::default()
+        };
+        backtracking_search(&program, &subject, 0, true, bounds).unwrap()
+    };
+
+    assert_eq!(searched(3 * RUN), BacktrackingSearch::NotFound);
+    assert_eq!(
+        searched(RUN + RUN / 2),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
+    );
+}

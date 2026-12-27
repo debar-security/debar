@@ -5,25 +5,21 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
+use crate::lines_read::{Decoded, LinesRead, ReadBecause};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
-    Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
+    Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
-use crate::mail::lines::{LineReader, Reading};
-use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
+use crate::mail::lines::{LineReader, Reading, charge_work_on};
+use crate::mail::stored::{
+    LinesGiven, Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line,
+};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
 
 pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoding {
-    AsWritten,
-    QuotedPrintable,
-    Base64,
-    YEnc,
-}
+const BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS: u8 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YencStart {
@@ -114,6 +110,7 @@ fn bytes_held_by(segments: &[TextSegment]) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+const WORK_OF_PRODUCING_A_PART_IN_BYTES: usize = 4096;
 const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,12 +136,52 @@ pub enum Output {
     },
 }
 
+impl Output {
+    pub fn lines_read(&self) -> Option<LinesRead> {
+        let (from, to, decoded, put_before) = match self {
+            Self::Lines { lines, decoding } => (
+                lines.from.position,
+                lines.to,
+                match decoding {
+                    Decoding::AsWritten => Decoded::AsWritten,
+                    Decoding::QuotedPrintable => Decoded::QuotedPrintable,
+                    Decoding::Base64 => Decoded::Base64,
+                    Decoding::YEnc => Decoded::YEnc,
+                },
+                0,
+            ),
+            Self::Bounce { lines } => (
+                lines.from.position,
+                lines.to,
+                Decoded::AsWritten,
+                BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS,
+            ),
+            Self::Uudecoded { from } => (*from, *from, Decoded::Uuencoded, 0),
+            Self::TypedBounce { .. } | Self::TextPart { .. } => return None,
+        };
+        Some(LinesRead {
+            from,
+            to,
+            decoded,
+            put_before,
+            because: ReadBecause::ItMayBeReadSoToo,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub length: u64,
+    pub given: LinesGiven,
+}
+
 pub fn produce(
     object: &Object<'_>,
     output: &Output,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<u64, ModuleError> {
+) -> Result<Written, ModuleError> {
+    charge_work_on(object, WORK_OF_PRODUCING_A_PART_IN_BYTES)?;
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
     let mut length = 0u64;
     let mut piece = Vec::new();
@@ -153,7 +190,25 @@ pub fn produce(
         write_within(production, &piece, most_written)?;
         piece.clear();
     }
-    Ok(length)
+    Ok(Written {
+        length,
+        given: stream.given,
+    })
+}
+
+pub fn produced_whole(
+    object: &Object<'_>,
+    output: Output,
+    most_bytes: usize,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let mut stream = OutputStream::new(object, output, Reading::Again);
+    let mut text = Vec::new();
+    while stream.next_piece(&mut text)? {
+        if text.len() > most_bytes {
+            return Ok(None);
+        }
+    }
+    Ok(Some(text))
 }
 
 struct OutputStream<'o> {
@@ -161,6 +216,7 @@ struct OutputStream<'o> {
     reading: Reading,
     pending: Vec<Source>,
     current: Option<Running<'o>>,
+    given: LinesGiven,
 }
 
 enum Source {
@@ -231,6 +287,7 @@ impl<'o> OutputStream<'o> {
             reading,
             pending,
             current: None,
+            given: LinesGiven::NotEveryLine,
         }
     }
 
@@ -240,6 +297,7 @@ impl<'o> OutputStream<'o> {
                 if running.next_piece(piece)? {
                     return Ok(true);
                 }
+                self.given = running.lines_given();
                 self.current = None;
             }
             let Some(source) = self.pending.pop() else {
@@ -252,7 +310,8 @@ impl<'o> OutputStream<'o> {
                 }
                 Source::Lines(span, decoding) => {
                     self.current = Some(Running::Lines {
-                        lines: StoredLines::new(&self.object, span, self.reading),
+                        lines: StoredLines::new(&self.object, span, self.reading)
+                            .decoded_as(decoding),
                         decoding,
                         carry: Base64Carry::default(),
                         finished: false,
@@ -293,6 +352,16 @@ impl<'o> OutputStream<'o> {
 }
 
 impl Running<'_> {
+    const fn lines_given(&self) -> LinesGiven {
+        match self {
+            Running::Lines { lines, .. } => lines.lines_given(),
+            Running::Text { .. } => LinesGiven::NotEveryLine,
+            Running::Uudecoded { reader, .. } => LinesGiven::EveryLine {
+                up_to: reader.position(),
+            },
+        }
+    }
+
     fn next_piece(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
         match self {
             Running::Lines {
@@ -394,6 +463,18 @@ mod tests {
     const LINES: usize = 100;
 
     #[test]
+    fn the_places_in_a_bounce_are_counted_after_its_header() {
+        let bytes = BOUNCE_HEADER
+            .iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
+        assert_eq!(
+            usize::from(BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS),
+            bytes
+        );
+    }
+
+    #[test]
     fn a_part_past_the_room_is_measured_whole_and_written_only_up_to_it() {
         let object = Object::held(
             UUENCODED_45_BYTES.repeat(LINES),
@@ -401,7 +482,7 @@ mod tests {
         );
         let mut production = ProducedInMemory::default();
 
-        let length = produce(
+        let written = produce(
             &object,
             &Output::Uudecoded { from: 0 },
             &mut production,
@@ -409,7 +490,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(length, u64::try_from(45 * LINES).unwrap());
+        assert_eq!(written.length, u64::try_from(45 * LINES).unwrap());
         assert_eq!(production.length(), ROOM);
     }
 }

@@ -28,6 +28,9 @@ pub fn settings_listing(effective: &EffectiveSettings, listing: Listing) -> Stri
         if let Some(resolved) = entry.resolved() {
             let _ = write!(text, "; {resolved}");
         }
+        if let Some(followed) = entry.followed() {
+            let _ = write!(text, "; {followed}");
+        }
         text.push('\n');
         if listing == Listing::Described {
             text.push('\n');

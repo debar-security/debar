@@ -36,4 +36,4 @@ What a scan finds inside a 32-bit Windows executable packed by WWPack32, one of 
 - One whose image is larger than the file-size limit, or larger than what remains of the scan-size limit, is not unpacked, names `file-size` or `scan-size`, and no later packer is tried.
 - One whose image is larger than 1 GiB is not unpacked and no later packer is tried; `damaged-structure` is named.
 - One whose image, last section's raw bytes and copy of the block being decoded together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Unpacking and every copy count against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.
+- Unpacking and every copy count against the scan work limit; a scan whose unpacking reaches it stops there and names `scan-work`.

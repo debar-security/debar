@@ -24,6 +24,17 @@ case \"$PWD\" in */fuzz) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 case \" $* \" in *\" fuzz/Cargo.toml \"*) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
 if [ \"$2 $3\" = \"fuzz list\" ]; then echo \"$FUZZ_LISTING\"; fi
+if [ \"$2 $3\" = \"fuzz run\" ]; then echo \"$4 began\"; echo \"$4 went on\" >&2; echo \"$4 ended\"; fi
+case \"$2 $3 $4\" in \"fuzz run meets_\"*)
+    : > \"$CARGO_LOG.$4\"
+    waited=0
+    until [ -e \"$CARGO_LOG.meets_one\" ] && [ -e \"$CARGO_LOG.meets_other\" ]; do
+        waited=$((waited + 1))
+        [ \"$waited\" -le 600 ] || exit 1
+        sleep 0.1
+    done;;
+esac
+case \"$2 $3 $4\" in \"fuzz run fails_\"*) echo \"Failing input: artifacts/$4/crash-1\"; exit 77;; esac
 if [ -n \"$CARGO_TAMPER\" ]; then echo '// changed after the check' >> \"$CARGO_TAMPER\"; fi
 ";
 
@@ -150,6 +161,7 @@ impl Repository {
             .env("CARGO_LOG", &self.cargo_log)
             .env("CARGO_FUZZ_LOG", &self.fuzz_log)
             .env("CARGO_TAMPER", tampered)
+            .env("FUZZ_LISTING", "registered")
             .output()
             .unwrap_or_else(|error| panic!("cannot run xtask: {error}"))
     }
@@ -520,6 +532,10 @@ fn a_fuzz_source_changed_after_it_was_checked_fails_the_compile_by_name() {
 
 impl Repository {
     fn run_fuzz_for_a_second(&self, own_corpus: Option<&str>) -> Output {
+        self.run_listed_for_a_second("registered", own_corpus)
+    }
+
+    fn run_listed_for_a_second(&self, listing: &str, own_corpus: Option<&str>) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
         let mut xtask = Command::new(env!("CARGO_BIN_EXE_xtask"));
         let mut command = hermetic(xtask.args(["fuzz", "1"]))
@@ -532,7 +548,7 @@ impl Repository {
             .env("CARGO_LOG", &self.cargo_log)
             .env("CARGO_FUZZ_LOG", &self.fuzz_log)
             .env("CARGO_TAMPER", "")
-            .env("FUZZ_LISTING", "registered")
+            .env("FUZZ_LISTING", listing)
             .env_remove("DEBAR_FUZZ_CORPUS");
         if let Some(own_corpus) = own_corpus {
             command = command.env("DEBAR_FUZZ_CORPUS", own_corpus);
@@ -563,6 +579,40 @@ fn fuzzing_grows_the_machines_shared_corpus_in_the_git_directory() {
 }
 
 #[test]
+fn a_target_that_cannot_be_run_is_a_failure_that_names_it() {
+    let repository = Repository::with_targets("target-not-run", &[REGISTERED_TARGET]);
+    repository.write(".git/fuzz-corpus/registered", "a file, not a folder");
+
+    let outcome = repository.run_fuzz_for_a_second(None);
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(!outcome.status.success(), "{reason}");
+    assert!(
+        reason.contains("==> fuzz registered: cannot make the shared fuzz corpus "),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("fuzz targets failed: registered\n"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_target_is_given_its_seeds() {
+    let repository = Repository::with_targets("seeds", &[REGISTERED_TARGET]);
+    repository.write("fuzz/seeds/registered/one", "a seed");
+
+    let outcome = repository.run_fuzz_for_a_second(None);
+
+    assert!(outcome.status.success(), "{outcome:?}");
+    let invocations = repository.fuzz_workspace_invocations();
+    assert!(
+        invocations.contains("/.git/fuzz-corpus/registered seeds/registered -- -max_total_time=1"),
+        "{invocations}"
+    );
+}
+
+#[test]
 fn fuzzing_grows_the_corpus_the_setting_names() {
     let repository = Repository::with_targets("own-corpus", &[REGISTERED_TARGET]);
     let own = repository.root.join("own-corpus");
@@ -588,4 +638,88 @@ fn a_relative_corpus_setting_is_refused_by_name_before_cargo_runs() {
         "{reason}"
     );
     assert_eq!(repository.toolchain_invocations(), "");
+}
+
+#[test]
+fn targets_run_beside_each_other_on_a_machine_with_processors_for_it() {
+    let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let targets = if processors == 1 {
+        "registered"
+    } else {
+        "meets_one\nmeets_other"
+    };
+    let repository = Repository::with_targets("side-by-side", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_listed_for_a_second(targets, None);
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(outcome.status.success(), "{reason}");
+}
+
+#[test]
+fn a_target_the_others_slow_most_is_given_twice_the_time() {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/Cargo.toml"))
+            .unwrap_or_default();
+    let repository = Repository::with_targets("twice-the-time", &[REGISTERED_TARGET]);
+    let slowed = xtask::fuzz_run::SLOWED_MOST_BESIDE_OTHERS;
+
+    let outcome =
+        repository.run_listed_for_a_second(&format!("registered\n{}", slowed.join("\n")), None);
+
+    assert!(outcome.status.success(), "{outcome:?}");
+    let invocations = repository.cargo_invocations();
+    let given = |target: &str, seconds: u32| {
+        invocations.lines().any(|line| {
+            line.contains(&format!("fuzz run {target} "))
+                && line.ends_with(&format!(" -max_total_time={seconds}"))
+        })
+    };
+    assert!(given("registered", 1), "{invocations}");
+    for target in slowed {
+        assert!(given(target, 2), "{invocations}");
+        assert!(
+            manifest.contains(&format!("name = \"{target}\"")),
+            "{target} is no fuzz target"
+        );
+    }
+}
+
+#[test]
+fn a_list_of_no_targets_is_no_run_of_every_target() {
+    let repository = Repository::with_targets("no-target", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_listed_for_a_second("", None);
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(!outcome.status.success(), "{reason}");
+    assert!(reason.contains("lists no target to run"), "{reason}");
+}
+
+#[test]
+fn a_target_that_fails_is_named_with_its_input_and_the_others_still_run() {
+    let repository = Repository::with_targets("failing-targets", &[REGISTERED_TARGET]);
+    let targets = ["one", "fails_two", "three", "fails_four", "five"];
+
+    let outcome = repository.run_listed_for_a_second(&targets.join("\n"), None);
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(!outcome.status.success(), "{reason}");
+    assert!(
+        reason.ends_with("fuzz targets failed: fails_two, fails_four\n"),
+        "{reason}"
+    );
+    for target in targets {
+        let printed = format!(
+            "==> what fuzz {target} printed\n{target} began\n{target} went on\n{target} ended\n"
+        );
+        let ending = if target.starts_with("fails_") {
+            format!(
+                "Failing input: artifacts/{target}/crash-1\n==> fuzz {target}: exit status: 77\n"
+            )
+        } else {
+            format!("==> fuzz {target}: exit status: 0\n")
+        };
+        assert!(reason.contains(&(printed + &ending)), "{reason}");
+    }
 }

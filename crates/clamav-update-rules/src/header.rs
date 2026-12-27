@@ -3,6 +3,7 @@ use std::fmt;
 use md5::Md5;
 use sha2::Digest as _;
 
+use crate::certificate_dates::{CertificateDatesRule, ExpiredCertificates, OutOfDateCertificate};
 use crate::signatures::{
     DetachedSignatureInvalid, DetachedVerification, detached_signature_holds,
     header_signature_holds,
@@ -37,13 +38,21 @@ pub enum SignatureForm {
     Header,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureRefused {
     Header(HeaderError),
     PayloadDigestMismatch,
     HeaderSignatureMissing,
     HeaderSignatureDoesNotVerify,
     DetachedSignatureInvalid(DetachedSignatureInvalid),
+    CertificateOutOfDate(Box<OutOfDateCertificate>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedSignature {
+    pub header: ContainerHeader,
+    pub form: SignatureForm,
+    pub allowed_out_of_date: Option<OutOfDateCertificate>,
 }
 
 impl fmt::Display for HeaderError {
@@ -78,6 +87,7 @@ impl fmt::Display for SignatureRefused {
             Self::DetachedSignatureInvalid(reason) => {
                 write!(formatter, "the detached signature is invalid: {reason:?}")
             }
+            Self::CertificateOutOfDate(certificate) => certificate.write_refusal(formatter),
         }
     }
 }
@@ -90,32 +100,48 @@ pub fn read_header(contents: &[u8]) -> Result<ContainerHeader, HeaderError> {
 pub fn verify_signature(
     contents: &[u8],
     detached_signature: Option<&[u8]>,
-) -> Result<(ContainerHeader, SignatureForm), SignatureRefused> {
+    dates: CertificateDatesRule,
+) -> Result<VerifiedSignature, SignatureRefused> {
     let (header_bytes, payload) = contents
         .split_at_checked(HEADER_LENGTH)
         .ok_or(SignatureRefused::Header(HeaderError::TooShort))?;
     let (header, fields) =
         header_and_signature_fields(header_bytes).map_err(SignatureRefused::Header)?;
-    let form = signature_form(contents, payload, &fields, detached_signature)?;
-    Ok((header, form))
+    let level = u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX);
+    let detached = detached_signature.map_or(DetachedVerification::CannotVerify, |detached| {
+        detached_signature_holds(contents, detached, level, dates.moment)
+    });
+    let (form, allowed_out_of_date) = match detached {
+        DetachedVerification::Verified => (SignatureForm::Detached, None),
+        DetachedVerification::VerifiedByAnOutOfDateCertificate(certificate) => {
+            match dates.expired {
+                ExpiredCertificates::Refuse => {
+                    return Err(SignatureRefused::CertificateOutOfDate(Box::new(
+                        certificate,
+                    )));
+                }
+                ExpiredCertificates::Allow => (SignatureForm::Detached, Some(certificate)),
+            }
+        }
+        DetachedVerification::Invalid(reason) => {
+            return Err(SignatureRefused::DetachedSignatureInvalid(reason));
+        }
+        DetachedVerification::CannotVerify => {
+            verify_header_signature(payload, &fields)?;
+            (SignatureForm::Header, None)
+        }
+    };
+    Ok(VerifiedSignature {
+        header,
+        form,
+        allowed_out_of_date,
+    })
 }
 
-fn signature_form(
-    contents: &[u8],
+fn verify_header_signature(
     payload: &[u8],
     fields: &SignatureFields<'_>,
-    detached_signature: Option<&[u8]>,
-) -> Result<SignatureForm, SignatureRefused> {
-    let level = u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX);
-    if let Some(detached) = detached_signature {
-        match detached_signature_holds(contents, detached, level) {
-            DetachedVerification::Verified => return Ok(SignatureForm::Detached),
-            DetachedVerification::Invalid(reason) => {
-                return Err(SignatureRefused::DetachedSignatureInvalid(reason));
-            }
-            DetachedVerification::CannotVerify => {}
-        }
-    }
+) -> Result<(), SignatureRefused> {
     let actual_md5: [u8; 16] = Md5::digest(payload).into();
     if fields.md5.len() == MD5_HEX_LENGTH && fields.md5 != lowercase_hex(&actual_md5).as_bytes() {
         return Err(SignatureRefused::PayloadDigestMismatch);
@@ -126,7 +152,7 @@ fn signature_form(
     if !header_signature_holds(fields.signature, &actual_md5) {
         return Err(SignatureRefused::HeaderSignatureDoesNotVerify);
     }
-    Ok(SignatureForm::Header)
+    Ok(())
 }
 
 struct SignatureFields<'a> {

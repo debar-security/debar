@@ -52,7 +52,7 @@ fn debar_compiler_names_a_hostile_database_file_without_a_character_a_terminal_a
 fn debar_settings_lists_a_hostile_value_without_a_character_a_terminal_acts_on() -> Outcome<()> {
     let directory = scratch_directory("terminal-output-settings")?;
     let settings = directory.join(HOSTILE_NAME);
-    write_file(&settings, b"[limits]\nfiles = 25\n")?;
+    write_file(&settings, b"[limits]\nobjects = 25\n")?;
 
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()

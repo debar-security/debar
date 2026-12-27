@@ -180,6 +180,60 @@ struct Judged {
     trusted: bool,
 }
 
+struct InPiecesOfAByte {
+    bytes: Kept,
+    joined_up_to: u64,
+}
+
+impl ObjectBytes for InPiecesOfAByte {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(&self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)
+    }
+
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        self.joined_up_to.saturating_sub(offset).min(length)
+    }
+}
+
+#[test]
+fn judging_an_executable_joined_from_pieces_is_charged_for_them_to_the_trust_time_alone() {
+    let executable = signed_executable();
+    let digested = authenticode_digested_bytes(&executable);
+    let spent_judging = |bytes: Rc<dyn ObjectBytes>| {
+        let (scan_work, trust_work) = (WorkMeter::unlimited(), WorkMeter::unlimited());
+        let mut context = context(
+            Some(the_trusting_root()),
+            Some(JUDGED_AT),
+            trust_work.clone(),
+        );
+        let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+            .open(Object::kept(bytes, scan_work.clone()), &mut context)
+            .unwrap();
+        while let Some(output) = certificates.next(&mut context).unwrap() {
+            if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+                let before = (scan_work.spent(), trust_work.spent());
+                assert!(judged_trusted(trust_judgement, &mut context));
+                return (scan_work.spent() - before.0, trust_work.spent() - before.1);
+            }
+        }
+        panic!("no judgement was handed on");
+    };
+    let (_, whole) = spent_judging(Rc::new(Kept(executable.clone())));
+    let (to_the_scan, in_pieces) = spent_judging(Rc::new(InPiecesOfAByte {
+        bytes: Kept(executable),
+        joined_up_to: digested,
+    }));
+    assert_eq!(to_the_scan, 0);
+    assert!(
+        in_pieces >= whole + 4 * digested,
+        "{digested} pieces digested were charged {whole} then {in_pieces}"
+    );
+}
+
 fn judged_at(executable: Vec<u8>, moment: Option<SecondsSinceTheEpoch>) -> Judged {
     let work = WorkMeter::unlimited();
     let mut context = context(Some(the_trusting_root()), moment, work.clone());

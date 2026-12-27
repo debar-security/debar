@@ -40,13 +40,13 @@ What the certificate rules do to a Windows executable that carries an Authentico
 ## A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches
 
 - Asked for every detection, the blocking rule's name is reported even where the digest the signature gives for the file matches the file.
-- The reference scanner can drop that detection and report the file clean; this is a deliberate detection beyond it, listed in `docs/beyond-the-reference.md`.
+- The reference scanner can drop that detection and report the file clean; this is a deliberate detection beyond it, listed in `docs/beyond-the-reference/`.
 
 ## Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature
 
 - A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
 - So does a signature embedding 20,000 copies of one certificate.
-- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.signature-trust`, never against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.signature-trust` is named as a limit reached.
+- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.certificate-trust`, never against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.certificate-trust` is named as a limit reached.
 
 ## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
 
@@ -56,12 +56,12 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
 - A trusted embedded certificate signs another only when the other's validity starts within its own.
-- Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-time`, never against `limits.scan-time`.
+- Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-work`, never against `limits.scan-work`.
 - They read the scanned file outside `limits.reads-per-scanned-byte`.
-- Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
-- Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
+- Once `limits.certificate-trust-work` is spent, the executable is untrusted and scanned as any other, and no limit is named.
+- Once `limits.certificate-trust-work` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
-- A file holding no executable trusted by its signature gives the same verdict, detections, limits reached and completion with `matching.certificate-trust` on and off, but for `memory.signature-trust`, named with it on when a judgement did not fit, and `spill-space`, named with it on when the spill could not keep the copy of a certificate table the judgement reads.
+- A file holding no executable trusted by its signature gives the same verdict, detections, limits reached and completion with `matching.certificate-trust` on and off, but for `memory.certificate-trust`, named with it on when a judgement did not fit, and `spill-space`, named with it on when the spill could not keep the copy of a certificate table the judgement reads.
 - An executable whose bytes would have to be produced again to be read once more, such as one in an OLE2 stream, is never judged for trust and is scanned as with `matching.certificate-trust` off.
 - An executable in a PDF stream is judged for trust whether `memory.produced-bytes` holds the stream or the spill keeps it.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
@@ -85,7 +85,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 ## A Trusted Executable's Certificate Table Is Still Scanned
 
-- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, checked against what remains of the limits like any other, but spending none of the scan's file-count and scan-size allowances; its work counts against `limits.certificate-trust-time`.
+- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, checked against what remains of the limits like any other, but spending none of the scan's file-count and scan-size allowances; its work counts against `limits.certificate-trust-work`.
 - A detection in the table, such as one in bytes the signature does not cover, leaves the executable untrusted and scanned as any other; the table's own scan reports nothing, so what is reported is what scanning the executable finds.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
 

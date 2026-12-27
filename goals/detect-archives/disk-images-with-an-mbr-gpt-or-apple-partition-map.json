@@ -1,0 +1,6 @@
+{
+  "have": [
+    "Disk images with an MBR, GPT or Apple partition map: every partition"
+  ],
+  "gaps": []
+}

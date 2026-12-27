@@ -1,11 +1,15 @@
 use debar_matching::PageStep;
 
 use crate::html::output::Output;
-use crate::html::script_numbers::{float_text, integer_text};
-use crate::html::script_scopes::NamesInView;
+use crate::html::script_memory::widened;
+use crate::html::script_numbered_names::NumberedNames;
+use crate::html::script_numbers::{
+    float_text, integer_text, most_bytes_of_a_float, most_bytes_of_an_integer,
+};
+use crate::html::script_scopes::Scopes;
 use crate::html::script_token_list::TokensInOrder;
 use crate::html::script_tokens::{NameId, ScriptText, TextRef, Token};
-use crate::html::view_work::ViewWork;
+use crate::html::view_work::{MostToWrite, ViewWork};
 
 const SCRIPT_START: &[u8] = b"<script>";
 const SCRIPT_END: &[u8] = b"</script>";
@@ -15,11 +19,13 @@ const NAME_STANDING_FOR_LETTERS: u8 = b'a';
 const NUMBER_STANDING_FOR_DIGITS: u8 = b'0';
 const NUMBERED_NAME_START: u8 = b'n';
 const NUMBERED_NAME_DIGITS: usize = 3;
+const VISITS_TO_WRITE_A_TOKEN: usize = 3;
+const VISITS_TO_FIND_THE_END: usize = 1;
 
 pub struct ScriptWriter {
     tokens: TokensInOrder,
     text: ScriptText,
-    names: NamesInView,
+    names: NumberedNames,
     last_edge: Option<u8>,
     being_written: Option<LongText>,
     piece: Vec<u8>,
@@ -68,7 +74,7 @@ impl ScriptWriter {
     pub const fn new(
         tokens: TokensInOrder,
         text: ScriptText,
-        names: NamesInView,
+        names: NumberedNames,
         work: ViewWork,
     ) -> Self {
         Self {
@@ -114,6 +120,10 @@ impl ScriptWriter {
         Written::InPart
     }
 
+    pub fn bytes_written(&self) -> u64 {
+        widened(self.written.saturating_add(self.piece.len()))
+    }
+
     fn needs_a_closing_tag(&self) -> bool {
         let still_buffered = self.written.saturating_add(self.piece.len()) % WRITE_BUFFER_BYTES;
         still_buffered < SCRIPT_END.len() || !self.piece.ends_with(SCRIPT_END)
@@ -145,7 +155,7 @@ impl ScriptWriter {
                 self.names.leave_the_function();
                 return;
             }
-            Token::Function(function) => self.names.move_to(function),
+            Token::Function(function) => self.names.enter_the_function(function),
             _ => {}
         }
         let written_as = match token {
@@ -243,6 +253,60 @@ impl WrittenAs<'_> {
                 write_padded_decimal(*number, written);
             }
         }
+    }
+}
+
+pub fn most_to_write_the_tags() -> MostToWrite {
+    MostToWrite {
+        instructions_beside_the_bytes: PageStep::ScriptTokenVisited
+            .instructions(VISITS_TO_FIND_THE_END),
+        bytes: [
+            SCRIPT_START.len(),
+            SCRIPT_END.len(),
+            size_of_val(&SCRIPT_SEPARATOR),
+        ]
+        .into_iter()
+        .map(widened)
+        .sum(),
+    }
+}
+
+pub fn to_write(token: Token, text: &ScriptText, scopes: &Scopes) -> MostToWrite {
+    const QUOTES: usize = 2;
+    const SPACE_BEFORE: usize = 1;
+    let taking = |bytes: usize| MostToWrite {
+        instructions_beside_the_bytes: PageStep::ScriptTokenVisited
+            .instructions(VISITS_TO_WRITE_A_TOKEN),
+        bytes: widened(bytes),
+    };
+    let with_a_space = |bytes: usize| taking(bytes.saturating_add(SPACE_BEFORE));
+    let converted = |step: PageStep, bytes: usize| {
+        with_a_space(bytes).and(MostToWrite {
+            instructions_beside_the_bytes: step.instructions(1),
+            bytes: 0,
+        })
+    };
+    match token {
+        Token::Name(name) => {
+            let numbered = scopes.most_to_number_a_name();
+            let as_it_is = widened(text.name_text(name).len());
+            taking(SPACE_BEFORE).and(MostToWrite {
+                bytes: numbered.bytes.max(as_it_is),
+                ..numbered
+            })
+        }
+        Token::String(content) => taking(text.text(content).len().saturating_add(QUOTES)),
+        Token::Integer(value) => {
+            converted(PageStep::IntegerConverted, most_bytes_of_an_integer(value))
+        }
+        Token::Float(value) => converted(PageStep::FloatConverted, most_bytes_of_a_float(value)),
+        Token::MemberName(name) => with_a_space(text.text(name).len()),
+        Token::Keyword(keyword) => with_a_space(keyword.text().len()),
+        Token::Operator(operator) => with_a_space(operator.text().len()),
+        Token::Var => with_a_space(b"var".len()),
+        Token::Function(_) => with_a_space(b"function".len()),
+        Token::Punctuation(_) => taking(1),
+        Token::FunctionEnd => taking(0),
     }
 }
 

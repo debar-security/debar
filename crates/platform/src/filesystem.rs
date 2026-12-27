@@ -9,6 +9,7 @@ mod folders;
 mod free_space;
 mod memory_this_process_may_use;
 mod private_file;
+mod trusted_file;
 
 pub use folders::{
     FileIdentity, FilesystemIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError,
@@ -22,6 +23,7 @@ pub use memory_this_process_may_use::{
     MemoryLimitSetBy, MemoryLimitUnread, MemoryThisProcessMayUse, memory_this_process_may_use,
 };
 pub use private_file::{PrivateFileRefused, read_private_file};
+pub use trusted_file::{FileNotTrusted, read_file_no_other_user_may_write};
 
 #[derive(Debug)]
 pub struct FilesystemError {
@@ -224,25 +226,9 @@ impl fmt::Display for BoundedReadError {
 impl std::error::Error for BoundedReadError {}
 
 pub fn read_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, BoundedReadError> {
-    let unreadable = |reason| {
-        BoundedReadError::Unreadable(FilesystemError {
-            operation: Operation::Read,
-            path: path.to_path_buf(),
-            reason,
-        })
-    };
-    let file = File::open(path).map_err(unreadable)?;
-    let mut contents = Vec::new();
-    file.take(most_bytes.saturating_add(1))
-        .read_to_end(&mut contents)
-        .map_err(unreadable)?;
-    if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
-        return Err(BoundedReadError::LargerThan {
-            path: path.to_path_buf(),
-            most_bytes,
-        });
-    }
-    Ok(contents)
+    let file = File::open(path)
+        .map_err(|reason| BoundedReadError::Unreadable(failed(Operation::Read, path)(reason)))?;
+    contents_of_at_most(file, path, most_bytes)
 }
 
 pub fn read_regular_file_of_at_most(
@@ -267,10 +253,18 @@ pub fn read_regular_file_of_at_most(
             "not a regular file",
         )));
     }
+    contents_of_at_most(file, path, most_bytes)
+}
+
+fn contents_of_at_most(
+    file: File,
+    path: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
     let mut contents = Vec::new();
     file.take(most_bytes.saturating_add(1))
         .read_to_end(&mut contents)
-        .map_err(unreadable)?;
+        .map_err(|reason| BoundedReadError::Unreadable(failed(Operation::Read, path)(reason)))?;
     if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
         return Err(BoundedReadError::LargerThan {
             path: path.to_path_buf(),
@@ -313,6 +307,35 @@ pub fn make_file_read_only_by_all(path: &Path) -> Result<u64, FilesystemError> {
     Ok(metadata.len())
 }
 
+pub fn replace_file(from: &Path, to: &Path) -> Result<(), FilesystemError> {
+    refuse_unless_replaceable_by(Operation::Rename, to)?;
+    std::fs::rename(from, to).map_err(failed(Operation::Rename, to))
+}
+
+pub fn refuse_unless_replaceable(path: &Path) -> Result<(), FilesystemError> {
+    refuse_unless_replaceable_by(Operation::Write, path)
+}
+
+fn refuse_unless_replaceable_by(operation: Operation, path: &Path) -> Result<(), FilesystemError> {
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found.file_type(),
+        Err(reason) if reason.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(reason) => return Err(failed(operation, path)(reason)),
+    };
+    if found.is_file() {
+        return Ok(());
+    }
+    let why = if found.is_symlink() {
+        "it is a symbolic link, so it is left as it is; name the file itself"
+    } else {
+        "it exists and is not a regular file, so it is left as it is"
+    };
+    Err(failed(operation, path)(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        why,
+    )))
+}
+
 pub struct PreparedFile {
     file: File,
     partial: PathBuf,
@@ -329,6 +352,7 @@ impl PreparedFile {
     }
 
     fn made(path: &Path, permissions: u32) -> Result<Self, FilesystemError> {
+        refuse_unless_replaceable(path)?;
         let partial = partial_path(path);
         match std::fs::remove_file(&partial) {
             Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
@@ -359,6 +383,10 @@ impl PreparedFile {
         &self.partial
     }
 
+    pub fn refuse_unless_still_replaceable(&self) -> Result<(), FilesystemError> {
+        refuse_unless_replaceable_by(Operation::Rename, &self.path)
+    }
+
     pub fn abandon(self) -> Result<(), FilesystemError> {
         std::fs::remove_file(&self.partial).map_err(failed(Operation::Remove, &self.partial))
     }
@@ -375,7 +403,7 @@ impl PreparedFile {
         self.file
             .sync_all()
             .map_err(failed(Operation::Sync, &self.partial))?;
-        std::fs::rename(&self.partial, &self.path).map_err(failed(Operation::Rename, &self.path))
+        replace_file(&self.partial, &self.path)
     }
 
     pub fn sync_its_folder(&self) -> Result<(), FilesystemError> {
@@ -461,7 +489,7 @@ impl FileNamedWhenWritten {
             .sync_all()
             .map_err(failed(Operation::Sync, &self.partial))?;
         let named = self.partial.with_file_name(&file_name.0);
-        std::fs::rename(&self.partial, &named).map_err(failed(Operation::Rename, &named))?;
+        replace_file(&self.partial, &named)?;
         self.named = true;
         Ok(())
     }

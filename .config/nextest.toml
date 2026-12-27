@@ -1,8 +1,12 @@
 [profile.default]
 fail-fast = false
 
+[profile.without-ipv6]
+default-filter = "not (binary(daemon_listeners_lazyspec) & test(=a_tcp_listener_listens_only_on_the_address_it_names))"
+
 [test-groups]
 memory-filesystem = { max-threads = 1 }
+one-measured-scan-speed = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "package(acceptance) & (binary(auto_sizing_lazyspec) | binary(serverless_lazyspec) | (binary(start_and_memory_lazyspec) & (test(opening_a_newer_image) | test(holding_a_newer_image))))"
@@ -17,5 +21,13 @@ filter = "package(acceptance) & binary(start_and_memory_lazyspec) & (test(openin
 success-output = "immediate"
 
 [[profile.default.overrides]]
+filter = "package(debar-platform) & binary(image_mapping_lazyspec) & test(only_when_the_kernel_confirms_it)"
+success-output = "immediate"
+
+[[profile.default.overrides]]
 filter = "package(acceptance) & binary(scan_speed_lazyspec)"
 success-output = "immediate"
+
+[[profile.default.overrides]]
+filter = "package(acceptance) & binary(scan_speed_lazyspec) & (test(=debar_never_scans_slower_than_its_best_measured_speed) | test(=debar_scans_at_least_twice_as_fast_as_the_reference_scanner))"
+test-group = "one-measured-scan-speed"

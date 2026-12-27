@@ -1,0 +1,7 @@
+# What the reference scanner passes over in a DMG is scanned
+
+- **Debar reports**: the detections in blocks compressed with LZFSE or LZMA; in a partition whose blocks leave gaps, overlap or unpack to another size than they declare, each at its own place or after the one it overlaps; in the partitions after one that cannot be unpacked; in the block tables of a damaged property list or of the image's resource fork; in a volume that lies across several partitions of the image's disk; in the other data of the property list and the resource fork, such as a licence, and in bytes behind the last block of a block table; in bytes of the data fork that are in no block, also those behind the end of a block's compressed data, once the image's checksums show that no block was missed; in every other byte before the trailer; and in a partition's content opened as a file of its own.
+- **The reference scanner reports**: only the partitions made of stored, zero, ADC, zlib and bzip2 blocks, one after another without regard to their place, up to the first that cannot be unpacked.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/apple-disk-images.lazyspec.md`, "What The Reference Scanner Passes Over In A DMG Is Scanned Too".
+- **Never a false positive because**: every detection is a signature's own, in bytes the image's block tables say a partition holds, as macOS would read them, or in bytes that lie in the image beside them.

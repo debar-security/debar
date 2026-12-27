@@ -7,6 +7,7 @@ use crate::object_kind::ObjectKind;
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
+use crate::x86_instruction_records::X86InstructionRecord;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProgramKind {
@@ -154,6 +155,11 @@ pub enum HostCall {
     AllocateBuffer,
     FindInMemory,
     ExecutableSection,
+    DecodeInstruction,
+    WriteContent,
+    HandBackContent,
+    ExecutableOffsetOfAnAddress,
+    DescribeHost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +358,27 @@ pub enum Fact {
     SectionDeclaredVirtualSize,
     SectionDeclaredStart,
     SectionDeclaredLength,
+    ExecutableFileHeader,
+    ExecutableOptionalHeader,
+    ExecutableDataDirectories,
+    ExecutableNewHeaderAt,
+    ExecutableOverlayStart,
+    ExecutableOverlayLength,
+}
+
+impl Fact {
+    #[must_use]
+    pub const fn is_known_only_at_a_hook_point(self) -> bool {
+        matches!(
+            self,
+            Self::ExecutableFileHeader
+                | Self::ExecutableOptionalHeader
+                | Self::ExecutableDataDirectories
+                | Self::ExecutableNewHeaderAt
+                | Self::ExecutableOverlayStart
+                | Self::ExecutableOverlayLength
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,23 +418,52 @@ pub struct PointerNumbering {
     pub renumbered_on_return: bool,
 }
 
-pub const DEFAULT_PROGRAM_PROOF_VALUES: u64 = 1 << 16;
-pub const DEFAULT_PROGRAM_PROOF_STEPS: u64 = 256;
 pub const DEFAULT_PROGRAM_PROOF_DATABASE_STEPS: u64 = 1 << 26;
+const PROGRAMS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS: u64 = 1 << 6;
+const INSTRUCTIONS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS: u64 = 1 << 18;
+const DATABASE_STEPS_FOR_A_KNOWN_VALUE: u64 = 1 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramProofBounds {
-    pub known_values: u64,
-    pub steps_per_instruction: u64,
     pub steps_per_database: u64,
 }
 
 impl ProgramProofBounds {
     pub const DEFAULT: Self = Self {
-        known_values: DEFAULT_PROGRAM_PROOF_VALUES,
-        steps_per_instruction: DEFAULT_PROGRAM_PROOF_STEPS,
         steps_per_database: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
     };
+
+    #[must_use]
+    pub fn steps_for_one_program(self) -> u64 {
+        self.share(PROGRAMS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS)
+    }
+
+    #[must_use]
+    pub fn steps_for_one_instruction(self) -> u64 {
+        self.share(INSTRUCTIONS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS)
+    }
+
+    #[must_use]
+    pub fn known_values(self) -> u64 {
+        self.share(DATABASE_STEPS_FOR_A_KNOWN_VALUE)
+    }
+
+    fn share(self, of: u64) -> u64 {
+        self.steps_per_database.checked_div(of).unwrap_or(0).max(1)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandBackAnswers {
+    pub scanned: u32,
+    pub too_deep: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookRules {
+    pub result_that_stops: Option<u32>,
+    pub hand_back_answers: HandBackAnswers,
+    pub host_description: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,10 +471,12 @@ pub struct ProgramRules {
     pub pointers: PointerNumbering,
     pub facts: Vec<FactRegion>,
     pub section_record: SectionRecord,
+    pub instruction_record: X86InstructionRecord,
     pub largest_buffer: u32,
     pub most_active_frames: u32,
     pub largest_frame: u32,
     pub name_classes: NameClasses,
+    pub hooks: HookRules,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,7 +556,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 12] = [
+const HOST_CALLS: [HostCall; 17] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -511,8 +569,13 @@ const HOST_CALLS: [HostCall; 12] = [
     HostCall::AllocateBuffer,
     HostCall::FindInMemory,
     HostCall::ExecutableSection,
+    HostCall::DecodeInstruction,
+    HostCall::WriteContent,
+    HostCall::HandBackContent,
+    HostCall::ExecutableOffsetOfAnAddress,
+    HostCall::DescribeHost,
 ];
-const FACTS: [Fact; 16] = [
+const FACTS: [Fact; 22] = [
     Fact::SubsignatureCount,
     Fact::SubsignatureFirstOffset,
     Fact::ObjectLength,
@@ -529,6 +592,12 @@ const FACTS: [Fact; 16] = [
     Fact::SectionDeclaredVirtualSize,
     Fact::SectionDeclaredStart,
     Fact::SectionDeclaredLength,
+    Fact::ExecutableFileHeader,
+    Fact::ExecutableOptionalHeader,
+    Fact::ExecutableDataDirectories,
+    Fact::ExecutableNewHeaderAt,
+    Fact::ExecutableOverlayStart,
+    Fact::ExecutableOverlayLength,
 ];
 const KINDS: [ProgramKind; 8] = ProgramKind::ALL;
 
@@ -573,6 +642,7 @@ pub enum ProgramsNotBuilt {
     RegionNumbersOverlap,
     FactFieldBeyondRegion,
     SectionRecordTooLarge,
+    InstructionRecordIncomplete,
     EmptyNamePrefix,
 }
 
@@ -1306,6 +1376,16 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
     }
     fields.u32(rules.section_record.bytes);
     put_fact_fields(fields, &rules.section_record.fields)?;
+    let instruction = &rules.instruction_record;
+    fields
+        .u32(instruction.bytes)
+        .count_of(instruction.operation_numbers.len())?;
+    for number in &instruction.operation_numbers {
+        fields.u16(*number);
+    }
+    for value in instruction.numbers_and_places() {
+        fields.byte(value);
+    }
     let classes = &rules.name_classes;
     fields.count_of(classes.by_prefix.len())?;
     for class in &classes.by_prefix {
@@ -1314,6 +1394,13 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
             .byte(indicator_code(class.indicator));
     }
     fields.byte(indicator_code(classes.otherwise));
+    let answers = &rules.hooks.hand_back_answers;
+    fields
+        .flag(rules.hooks.result_that_stops.is_some())
+        .u32(rules.hooks.result_that_stops.unwrap_or(0))
+        .u32(answers.scanned)
+        .u32(answers.too_deep)
+        .bytes(&rules.hooks.host_description)?;
     Ok(())
 }
 
@@ -1379,6 +1466,12 @@ pub fn build(
     }
     if !rules.section_record.is_within_the_largest() {
         return Err(ProgramsNotBuilt::SectionRecordTooLarge);
+    }
+    if !rules
+        .instruction_record
+        .describes_every_operation_within_its_bytes()
+    {
+        return Err(ProgramsNotBuilt::InstructionRecordIncomplete);
     }
     if !fields_fit_their_regions(rules) {
         return Err(ProgramsNotBuilt::FactFieldBeyondRegion);
@@ -1466,7 +1559,8 @@ impl<'m> SignaturePrograms<'m> {
     pub fn index(&self) -> Result<ProgramIndex<'m>, ProgramsMalformed> {
         let programs = self
             .programs()
-            .map(|program| program.and_then(IndexedProgram::of))
+            .zip((0..).map(SignatureProgramId))
+            .map(|(program, id)| program.and_then(|program| IndexedProgram::of(id, program)))
             .collect::<Result<Vec<_>, _>>()?;
         if u32::try_from(programs.len()).ok() != Some(self.count()) {
             return Err(ProgramsMalformed);
@@ -1481,10 +1575,19 @@ impl<'m> SignaturePrograms<'m> {
             })
             .map(|(index, _)| index)
             .collect();
+        let hooks_not_proven_inert = programs
+            .iter()
+            .enumerate()
+            .filter(|(_, program)| {
+                !program.proven_inert && program.kind.hook_objects() != HookObjects::None
+            })
+            .map(|(index, _)| index)
+            .collect();
         Ok(ProgramIndex {
             rules: self.rules.clone(),
             programs,
             triggerless_hooks_not_proven_inert,
+            hooks_not_proven_inert,
         })
     }
 }
@@ -1493,6 +1596,7 @@ pub struct ProgramIndex<'m> {
     rules: ProgramRules,
     programs: Vec<IndexedProgram<'m>>,
     triggerless_hooks_not_proven_inert: Vec<usize>,
+    hooks_not_proven_inert: Vec<usize>,
 }
 
 impl<'m> ProgramIndex<'m> {
@@ -1509,6 +1613,19 @@ impl<'m> ProgramIndex<'m> {
         self.programs.iter()
     }
 
+    pub fn hooks_not_proven_inert(
+        &self,
+        kind: ProgramKind,
+    ) -> impl Iterator<Item = (SignatureProgramId, &IndexedProgram<'m>)> {
+        self.hooks_not_proven_inert
+            .iter()
+            .filter_map(|index| {
+                let id = SignatureProgramId(u32::try_from(*index).ok()?);
+                Some((id, self.programs.get(*index)?))
+            })
+            .filter(move |(_, program)| program.kind == kind)
+    }
+
     pub fn triggerless_hooks_not_proven_inert(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
         self.triggerless_hooks_not_proven_inert
             .iter()
@@ -1517,6 +1634,7 @@ impl<'m> ProgramIndex<'m> {
 }
 
 pub struct IndexedProgram<'m> {
+    pub id: SignatureProgramId,
     pub identifier: &'m str,
     pub kind: ProgramKind,
     pub from_signed_container: bool,
@@ -1526,8 +1644,9 @@ pub struct IndexedProgram<'m> {
 }
 
 impl<'m> IndexedProgram<'m> {
-    fn of(record: ProgramRecord<'m>) -> Result<Self, ProgramsMalformed> {
+    fn of(id: SignatureProgramId, record: ProgramRecord<'m>) -> Result<Self, ProgramsMalformed> {
         Ok(Self {
+            id,
             identifier: record.identifier,
             kind: record.kind,
             from_signed_container: record.from_signed_container,
@@ -1584,19 +1703,26 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
         bytes: fields.u32()?,
         fields: fact_fields_of(fields)?,
     };
+    let instruction_record = instruction_record_of(fields)?;
     let name_classes = name_classes_of(fields)?;
+    let hooks = hook_rules_of(fields)?;
     fields.finish()?;
     let rules = ProgramRules {
         pointers,
         facts,
         section_record,
+        instruction_record,
         largest_buffer,
         most_active_frames,
         largest_frame,
         name_classes,
+        hooks,
     };
     if numbering_is_apart(&rules)
         && rules.section_record.is_within_the_largest()
+        && rules
+            .instruction_record
+            .describes_every_operation_within_its_bytes()
         && fields_fit_their_regions(&rules)
         && rules.name_classes.prefixes_are_named()
     {
@@ -1604,6 +1730,38 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
     } else {
         Err(ProgramsMalformed)
     }
+}
+
+fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalformed> {
+    let stops = fields.flag()?;
+    let result = fields.u32()?;
+    Ok(HookRules {
+        result_that_stops: stops.then_some(result),
+        hand_back_answers: HandBackAnswers {
+            scanned: fields.u32()?,
+            too_deep: fields.u32()?,
+        },
+        host_description: fields.bytes()?.to_vec(),
+    })
+}
+
+fn instruction_record_of(
+    fields: &mut FieldReader<'_>,
+) -> Result<X86InstructionRecord, ProgramsMalformed> {
+    let bytes = fields.u32()?;
+    let mut operation_numbers = Vec::new();
+    for _ in 0..fields.count(2)? {
+        operation_numbers.push(fields.u16()?);
+    }
+    let mut numbers_and_places = X86InstructionRecord::default().numbers_and_places();
+    for value in &mut numbers_and_places {
+        *value = fields.byte()?;
+    }
+    Ok(X86InstructionRecord::of(
+        bytes,
+        operation_numbers,
+        numbers_and_places,
+    ))
 }
 
 fn fact_fields_of(fields: &mut FieldReader<'_>) -> Result<Vec<FactField>, ProgramsMalformed> {
@@ -1964,6 +2122,11 @@ impl Arguments<'_> {
 
     pub fn get(&self, index: usize) -> Result<Argument, ProgramsMalformed> {
         argument_of(self.entries.get(index).ok_or(ProgramsMalformed)?)
+    }
+
+    #[must_use]
+    pub fn value(&self, index: usize) -> Option<Operand> {
+        Some(operand_of(self.entries.get(index)?.value))
     }
 
     pub fn each(&self) -> impl Iterator<Item = Result<Argument, ProgramsMalformed>> + '_ {

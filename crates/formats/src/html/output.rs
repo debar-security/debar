@@ -4,6 +4,7 @@ use crate::html::view_work::ViewWork;
 
 const CAPACITY_KEPT_BETWEEN_CHUNKS: usize = 64 * 1024;
 
+#[derive(Clone)]
 pub struct Output {
     bytes: Vec<u8>,
     let_go: u64,
@@ -50,6 +51,36 @@ impl Output {
     pub fn length(&self) -> u64 {
         self.let_go
             .saturating_add(u64::try_from(self.bytes.len()).unwrap_or(u64::MAX))
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            work: work.clone(),
+            ..self.clone()
+        }
+    }
+
+    pub const fn let_go(&self) -> u64 {
+        self.let_go
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn once_what_is_settled_is_let_go(&self) -> Self {
+        let settled = self.ready(Ready::Settled).len();
+        Self {
+            bytes: self.bytes.get(settled..).unwrap_or_default().to_vec(),
+            let_go: self
+                .let_go
+                .saturating_add(u64::try_from(settled).unwrap_or(u64::MAX)),
+            work: self.work.clone(),
+        }
     }
 
     pub fn ready(&self, ready: Ready) -> &[u8] {

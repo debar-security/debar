@@ -19,6 +19,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An `image.path` whose file name starts `.debar-publishing`, the updater's own names beside the image, is refused.
 - An `image.path` in a folder whose path leaves no room for the updater's partial link within 4095 bytes is refused before anything is written, and the next update proceeds.
 
+## An Update Whose Report Cannot Be Written Exits 5, And Its Work Stands
+
+- When standard output cannot be written, such as a pipe its reader has closed, an update that publishes, finds nothing new or waits for its mirrors exits 5, and `image.path` and `update.directory` are as that update leaves them.
+- A warning that cannot be written to standard error changes neither.
+
 ## A Folder With Patches, Signatures And A Text File Beside Its Databases Is Published From Its Databases Alone
 
 - The folder, laid out as the publisher's mirroring tool lays it out, holds `.cvd` databases, `.cdiff` patches, detached `.sign` files and `dns.txt`.
@@ -32,6 +37,12 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - A refused update exits 1, says `image.path` is unchanged, and leaves it as it was: the same file, or none.
 - A source file's name is printed with its control characters escaped.
 - A source entry that is a symbolic link or a socket is refused without being opened.
+
+## A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused
+
+- One longer than 64 KiB is refused before it is decoded, naming the bound.
+- One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
+- `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
 
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
@@ -53,6 +64,16 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - A database below `update.minimum-versions` is refused, naming the floor.
 - A database the current generation holds is refused when a raised `update.minimum-versions` puts it below its floor.
+
+## An Update Refuses A Set Without One Of The Publisher's Databases Unless update.optional-databases Names It
+
+- The publisher's databases are those the format lists, and by default an update needs every one, from the folder or mirror it takes from or held by the current generation.
+- The refusal names each missing database and the setting, from a folder and from a mirror alike, and leaves `image.path` as it was: the same file, or none.
+- An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
+- A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
+- With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it.
+- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
+- A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
 
@@ -96,10 +117,22 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - With the setting turned off again and nothing else changed, the next update is refused, naming the database, and once it is gone the update publishes.
 - The refusal is told in the compiler's words on one line, without the unfinished files the update has already removed.
 
+## An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On
+
+- A database whose certificate, or any above it, has expired or is not valid yet at the moment of the update is refused, naming the file, the dates, the time the clock gave and the setting, and `image.path` is left as it was: the same file, or none.
+- An update that finds nothing new judges the databases of the current generation, and those of `update.own-databases`, in the same way.
+- With `update.allow-expired-database-certificates` on, the update publishes, and names each such database, as does each later update that finds nothing new.
+- With the setting on, a database whose signature does not verify is refused all the same.
+
 ## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
 
 - A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.
 - A file there whose name holds no database's extension is not read, and the update that publishes names it and exits 0.
+
+## An Update Whose Own Databases Turn Switches Off Says Which
+
+- An update that publishes prints one line for each switch a `.cfg` file in `update.own-databases` turns off that makes Debar scan less or match differently, naming the switch, the file and the line, and exits 0.
+- An update that finds nothing new compiles nothing again because of them.
 
 ## A Link Or A Folder In update.own-databases Refuses The Update
 
@@ -130,7 +163,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For
 
 - The refusal names `--replace-unaccounted-image`, and `image.path` is left as it was.
-- With `--replace-unaccounted-image`, the update publishes over it.
+- With `--replace-unaccounted-image`, the update publishes over it, but never over anything that is not a regular file, such as a FIFO or a symbolic link, whatever the link leads to: the update is refused before anything is written, and it is left as it was.
 
 ## An update.directory Serves One image.path
 
@@ -176,7 +209,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It
 
-- A mirror is passed over for the next, without another attempt, when a database it serves fails verification, offers a version older than the current generation's, or is not found though the current generation holds it.
+- A mirror is passed over for the next, without another attempt, when a database it serves fails verification, offers a version older than the current generation's, or is not found though the current generation holds it and `update.optional-databases` does not name it.
 - The next mirror's databases alone are verified and published, and the update exits 2, warning with each passed-over mirror's address and what was refused.
 - When every mirror fails, the update exits 1, naming each mirror's failure, and `image.path` is left as it was.
 

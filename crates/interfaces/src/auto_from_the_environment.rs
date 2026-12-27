@@ -6,6 +6,7 @@ use debar_platform::filesystem::{free_bytes_for_this_user, memory_this_process_m
 use debar_platform::spill::STEP_BYTES;
 
 use crate::effective_settings::{EffectiveSettings, PeakMemory, control_characters_escaped};
+use crate::most_scans_at_once::MostScansAtOnce;
 use crate::setting_values::{MemoryBudget, SpillSpace, Value};
 use crate::settings_table::SettingId;
 use crate::start_check::MemorySetBy;
@@ -80,7 +81,7 @@ pub enum ResolvedFromTheEnvironment {
         spill_directory: PathBuf,
         measured_in: PathBuf,
         free_bytes: u64,
-        scans_at_once: usize,
+        scans_at_once: MostScansAtOnce,
         share: SpillShare,
     },
     NothingSpills,
@@ -120,11 +121,18 @@ impl EffectiveSettings {
         environment: &impl Environment,
         when_unreadable: WhenUnreadable,
     ) -> Result<(), AutoUnresolved> {
-        if let Err(unresolved) = self.resolve_spill_space_in(environment) {
+        let may_use = match self.memory_an_auto_budget_is_taken_from(environment) {
+            Ok(may_use) => may_use,
+            Err(unresolved) => {
+                self.settle_unresolved(SettingId::MemoryBudget, unresolved, when_unreadable)?;
+                None
+            }
+        };
+        if let Err(unresolved) = self.resolve_spill_space_in(environment, may_use.as_ref()) {
             self.settle_unresolved(SettingId::SpillSpace, unresolved, when_unreadable)?;
         }
-        if let Err(unresolved) = self.resolve_memory_budget_in(environment) {
-            self.settle_unresolved(SettingId::MemoryBudget, unresolved, when_unreadable)?;
+        if let Some(may_use) = may_use {
+            self.resolve_memory_budget_from(may_use);
         }
         Ok(())
     }
@@ -147,6 +155,7 @@ impl EffectiveSettings {
     fn resolve_spill_space_in(
         &mut self,
         environment: &impl Environment,
+        may_use: Option<&MemoryThisProcessMayUse>,
     ) -> Result<(), AutoUnresolved> {
         if self.value_of(SettingId::SpillSpace)
             != Some(&Value::SpillSpace(SpillSpace::OneScansWorstCase))
@@ -164,8 +173,7 @@ impl EffectiveSettings {
             );
             return Ok(());
         }
-        let command = self.command_settings();
-        let spill_directory = command.spill_directory.clone();
+        let spill_directory = self.command_settings().spill_directory;
         let (measured_in, free_bytes) =
             free_space_where_the_spill_would_be(environment, &spill_directory).map_err(
                 |reason| AutoUnresolved::SpillDirectoryFreeSpace {
@@ -173,18 +181,15 @@ impl EffectiveSettings {
                     reason: reason.to_string(),
                 },
             )?;
-        let scans_at_once = command.scans_at_once().get();
-        let share_steps = seven_eighths(free_bytes)
-            .checked_div(u64::try_from(scans_at_once).unwrap_or(u64::MAX))
-            .and_then(|share| share.checked_div(STEP_BYTES))
-            .unwrap_or(0);
-        let share_bytes = share_steps.saturating_mul(STEP_BYTES);
-        let (bytes, share) = match worst_case {
-            Some(worst_case) if worst_case <= share_bytes => {
-                (worst_case, SpillShare::HoldsOneScansWorstCase)
-            }
-            Some(_) | None => (share_bytes, SpillShare::Steps(share_steps)),
-        };
+        let memory_budget = may_use.map_or_else(
+            || self.command_settings().memory_budget,
+            |may_use| Some(seven_eighths_beyond_the_ready_process(may_use.bytes)),
+        );
+        let SharedSpill {
+            bytes,
+            share,
+            scans_at_once,
+        } = self.spill_shared_by_the_scans_at_once(free_bytes, worst_case, memory_budget);
         self.resolve(
             SettingId::SpillSpace,
             Value::SpillSpace(SpillSpace::Bounded(bytes)),
@@ -199,18 +204,50 @@ impl EffectiveSettings {
         Ok(())
     }
 
-    fn resolve_memory_budget_in(
-        &mut self,
+    fn spill_shared_by_the_scans_at_once(
+        &self,
+        free_bytes: u64,
+        worst_case: Option<u64>,
+        memory_budget: Option<u64>,
+    ) -> SharedSpill {
+        let mut sharing = 1;
+        loop {
+            let (bytes, share) = one_scans_spill(free_bytes, worst_case, sharing);
+            let scans_at_once =
+                self.most_scans_at_once_each_at(self.peak_with_a_spill_of(bytes), memory_budget);
+            if scans_at_once.scans <= sharing {
+                return SharedSpill {
+                    bytes,
+                    share,
+                    scans_at_once,
+                };
+            }
+            sharing = scans_at_once.scans;
+        }
+    }
+
+    fn peak_with_a_spill_of(&self, bytes: u64) -> PeakMemory {
+        let mut scan = self.scan_settings();
+        scan.limits.spill_space = SpillSpace::Bounded(bytes).for_the_scan();
+        PeakMemory::from_the_scan(scan.peak_memory())
+    }
+
+    fn memory_an_auto_budget_is_taken_from(
+        &self,
         environment: &impl Environment,
-    ) -> Result<(), AutoUnresolved> {
+    ) -> Result<Option<MemoryThisProcessMayUse>, AutoUnresolved> {
         if self.value_of(SettingId::MemoryBudget)
             != Some(&Value::MemoryBudget(MemoryBudget::FromTheEnvironment))
         {
-            return Ok(());
+            return Ok(None);
         }
-        let may_use = environment
+        environment
             .memory_this_process_may_use()
-            .map_err(|reason| AutoUnresolved::MemoryThisProcessMayUse { reason })?;
+            .map(Some)
+            .map_err(|reason| AutoUnresolved::MemoryThisProcessMayUse { reason })
+    }
+
+    fn resolve_memory_budget_from(&mut self, may_use: MemoryThisProcessMayUse) {
         let taken = seven_eighths_beyond_the_ready_process(may_use.bytes);
         let (value, budget) = match self.one_scans_peak_memory() {
             PeakMemory::Unbounded => (
@@ -233,7 +270,26 @@ impl EffectiveSettings {
                 budget,
             }),
         );
-        Ok(())
+    }
+}
+
+struct SharedSpill {
+    bytes: u64,
+    share: SpillShare,
+    scans_at_once: MostScansAtOnce,
+}
+
+fn one_scans_spill(free_bytes: u64, worst_case: Option<u64>, sharing: usize) -> (u64, SpillShare) {
+    let share_steps = seven_eighths(free_bytes)
+        .checked_div(u64::try_from(sharing).unwrap_or(u64::MAX))
+        .and_then(|share| share.checked_div(STEP_BYTES))
+        .unwrap_or(0);
+    let share_bytes = share_steps.saturating_mul(STEP_BYTES);
+    match worst_case {
+        Some(worst_case) if worst_case <= share_bytes => {
+            (worst_case, SpillShare::HoldsOneScansWorstCase)
+        }
+        Some(_) | None => (share_bytes, SpillShare::Steps(share_steps)),
     }
 }
 
@@ -292,12 +348,12 @@ impl fmt::Display for ResolvedFromTheEnvironment {
                     )
                 };
                 let share_of = format!(
-                    "of 7/8 of the {free_bytes} bytes free for this user in {measured}, shared by {scans_at_once} scans at once"
+                    "of 7/8 of the {free_bytes} bytes free for this user in {measured}, shared by {scans_at_once}"
                 );
                 match share {
                     SpillShare::HoldsOneScansWorstCase => write!(
                         formatter,
-                        "auto: one scan's worst case, which its share {share_of} holds"
+                        "auto: one scan's worst case, which fits its share {share_of}"
                     ),
                     SpillShare::Steps(steps) => write!(
                         formatter,
@@ -360,10 +416,37 @@ impl fmt::Display for AutoUnresolved {
 pub struct SpillShareBelowOneStep {
     pub spill_directory: PathBuf,
     pub free_bytes: u64,
-    pub scans_at_once: usize,
+    pub scans_at_once: MostScansAtOnce,
 }
 
 impl EffectiveSettings {
+    pub(crate) fn scans_sharing_the_spill_directory(&self) -> Option<MostScansAtOnce> {
+        self.settings()
+            .iter()
+            .find_map(|entry| match entry.resolved() {
+                Some(AutoFromTheEnvironment::Resolved(
+                    ResolvedFromTheEnvironment::SpillSpace { scans_at_once, .. },
+                )) => Some(*scans_at_once),
+                Some(_) | None => None,
+            })
+    }
+
+    #[must_use]
+    pub fn most_scans_the_shared_spill_directory_holds(&self) -> Option<usize> {
+        self.settings()
+            .iter()
+            .find_map(|entry| match (entry.value(), entry.resolved()) {
+                (
+                    Value::SpillSpace(SpillSpace::Bounded(one_scans)),
+                    Some(AutoFromTheEnvironment::Resolved(
+                        ResolvedFromTheEnvironment::SpillSpace { free_bytes, .. },
+                    )),
+                ) => seven_eighths(*free_bytes).checked_div(*one_scans),
+                _ => None,
+            })
+            .map(|scans| usize::try_from(scans).unwrap_or(usize::MAX))
+    }
+
     #[must_use]
     pub fn spill_share_below_one_step(&self) -> Option<SpillShareBelowOneStep> {
         self.settings()

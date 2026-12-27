@@ -1,3 +1,6 @@
+use debar_matching::Codec;
+
+use crate::decoding_tally::DecodingTally;
 use crate::packed_executables::working_image::WorkingImage;
 
 const TABLE_BYTES: usize = 0x6e6c;
@@ -104,6 +107,7 @@ pub fn decoded(
         if block_length == 0 {
             continue;
         }
+        let tally = DecodingTally::new(buffer.image.work(), Codec::MewLzma);
         let mut block = Block {
             buffer: Buffer {
                 image: &mut *buffer.image,
@@ -117,6 +121,8 @@ pub fn decoded(
             distances: [1; 4],
             previous: 0,
             after_a_match: false,
+            tally,
+            bits_read: 0,
         };
         block.decoded()?;
         if let Some(call_fix_length) = call_fix_length {
@@ -189,6 +195,7 @@ impl Buffer<'_, '_, '_> {
         if length < SMALLEST_CALL_FIX || !self.holds(destination, u64::from(length)) {
             return Some(());
         }
+        let mut tally = DecodingTally::new(self.image.work(), Codec::MewLzma);
         let mut at = 0u32;
         let mut charged_up_to = 0u32;
         while at < length.wrapping_sub(SMALLEST_CALL_FIX) {
@@ -196,11 +203,16 @@ impl Buffer<'_, '_, '_> {
                 let piece = length
                     .saturating_sub(charged_up_to)
                     .min(CALL_FIX_BYTES_BETWEEN_CHARGES);
-                self.image.charge(u64::from(piece))?;
+                let searched = u64::from(piece);
+                let counted = tally.calls_translated(0, searched);
+                self.image.while_within_the_budget(counted)?;
+                self.image.charge(searched)?;
                 charged_up_to = charged_up_to.saturating_add(piece);
             }
             let byte = self.byte(destination.checked_add(u64::from(at))?)?;
             if byte == CALLS || byte == JUMPS {
+                let counted = tally.calls_translated(1, 0);
+                self.image.while_within_the_budget(counted)?;
                 let operand_at = destination.checked_add(u64::from(at))?.checked_add(1)?;
                 let stored = u32::from_be_bytes(self.four(operand_at)?);
                 let target = stored.wrapping_sub(at).wrapping_sub(1);
@@ -232,6 +244,8 @@ struct Block<'b, 'w, 'o> {
     distances: [u32; 4],
     previous: u8,
     after_a_match: bool,
+    tally: DecodingTally,
+    bits_read: u32,
 }
 
 impl Block<'_, '_, '_> {
@@ -265,10 +279,17 @@ impl Block<'_, '_, '_> {
                     }
                 }
             }
+            self.symbol_counted()?;
             if self.written >= self.length {
                 return Some(());
             }
         }
+    }
+
+    fn symbol_counted(&mut self) -> Option<()> {
+        let bits = std::mem::take(&mut self.bits_read);
+        let counted = self.tally.symbol_read(bits);
+        self.buffer.image.while_within_the_budget(counted)
     }
 
     fn literal(&mut self) -> Option<()> {
@@ -397,6 +418,8 @@ impl Block<'_, '_, '_> {
             usize::try_from(to).ok()?,
             usize::try_from(copied).ok()?,
         )?;
+        let counted = self.tally.match_copied(1, u64::from(copied));
+        self.buffer.image.while_within_the_budget(counted)?;
         self.written = self.written.checked_add(copied)?;
         self.previous = self
             .buffer
@@ -490,6 +513,7 @@ impl Block<'_, '_, '_> {
     }
 
     fn direct_bits(&mut self, count: u32) -> Option<u32> {
+        self.bits_read = self.bits_read.wrapping_add(count);
         let mut value = 0_u32;
         for _ in 0..count {
             self.coder.range >>= 1;
@@ -509,6 +533,7 @@ impl Block<'_, '_, '_> {
     }
 
     fn bit(&mut self, at: u64) -> Option<u32> {
+        self.bits_read = self.bits_read.wrapping_add(1);
         let probability_at = self.table.checked_add(at)?;
         if !self.buffer.holds(probability_at, 4) || !self.buffer.holds(self.coder.next, 1) {
             return None;
@@ -558,8 +583,8 @@ mod tests {
     use crate::object::Object;
 
     const FIXED_BYTES: usize = 8 << 20;
-    const ALLOWED_UNITS: u64 = 4_096;
-    const UNITS_FOR_A_PIECE: u64 = 256;
+    const ALLOWED_UNITS: u64 = 100_000;
+    const UNITS_FOR_A_PIECE: u64 = 12_000;
     const PIECE_BYTES: u32 = 1 << 16;
     const CALL_TARGET: u32 = 0x0001_0000;
 

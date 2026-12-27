@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/alz/records.rs"
+name = "LARGEST_WIDTH"
+format = "an ALZ member gives its sizes in 1, 2, 4 or 8 bytes"
+
+[[bound]]
+path = "crates/formats/src/alz/members.rs"
+name = "LARGEST_MEMBER_LEFT_UNSCANNED"
+observed = "knowledge/format-modules-egg-alz.md"

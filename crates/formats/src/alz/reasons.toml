@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/alz/members.rs"
+never-of-its-format = "a file of no bytes"

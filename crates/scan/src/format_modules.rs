@@ -1,12 +1,16 @@
 use debar_formats::{
-    AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
-    ModuleError, Object, Stage,
+    AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
+    FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
+    OpenedByAMarkAlone, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
+
+use crate::report::ScanFailure;
 
 #[derive(Clone, Copy)]
 pub struct FormatModules<'r> {
     modules: &'r [&'r dyn FormatModule],
+    for_any_kind: &'r [&'r dyn OpenedByAMarkAlone],
 }
 
 impl FormatModules<'static> {
@@ -14,6 +18,7 @@ impl FormatModules<'static> {
     pub const fn built_in() -> Self {
         Self {
             modules: BUILT_IN_MODULES,
+            for_any_kind: BUILT_IN_MODULES_FOR_ANY_KIND,
         }
     }
 }
@@ -21,7 +26,35 @@ impl FormatModules<'static> {
 impl<'r> FormatModules<'r> {
     #[must_use]
     pub const fn new(modules: &'r [&'r dyn FormatModule]) -> Self {
-        Self { modules }
+        Self {
+            modules,
+            for_any_kind: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_those_for_any_kind(
+        self,
+        for_any_kind: &'r [&'r dyn OpenedByAMarkAlone],
+    ) -> Self {
+        Self {
+            for_any_kind,
+            ..self
+        }
+    }
+
+    pub(crate) fn opened_by_a_mark_alone(self) -> impl Iterator<Item = &'r dyn OpenedByAMarkAlone> {
+        self.for_any_kind.iter().copied()
+    }
+
+    pub(crate) fn starting_with_the_first_for(self, kind: ObjectKind) -> Self {
+        let first = self.modules.iter().position(|module| module.claims(kind));
+        Self {
+            modules: first
+                .and_then(|first| self.modules.get(first..))
+                .unwrap_or_default(),
+            ..self
+        }
     }
 
     pub(crate) fn for_kind(
@@ -48,6 +81,27 @@ impl<'r> FormatModules<'r> {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {
+        self.modules
+            .iter()
+            .find_map(|module| module.mark_ending_its_archives())
+    }
+
+    pub(crate) fn archives_inside_settled(
+        self,
+        object: &Object<'_>,
+        read: &MembersReadInside<'_>,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        for module in self.modules {
+            let settled = module.archives_inside_settled(object, read, not_read)?;
+            if settled != Settled::EveryListedMemberIsAccountedFor {
+                return Ok(settled);
+            }
+        }
+        Ok(Settled::EveryListedMemberIsAccountedFor)
+    }
+
     pub(crate) fn extent_found_beyond_the_reference(
         self,
         kind: ObjectKind,
@@ -69,6 +123,28 @@ impl<'r> FormatModules<'r> {
         for module in self.modules {
             if module.ends_with_an_archive_found_beyond_the_reference(object)? {
                 return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn starts_as(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+    ) -> Result<bool, ScanFailure> {
+        for module in self.claiming(kind) {
+            match module.ends_with_an_archive_found_beyond_the_reference(object) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(
+                    ModuleError::Damaged { .. }
+                    | ModuleError::Input(_)
+                    | ModuleError::Store(StoreError::Refused(_)),
+                ) => return Ok(false),
+                Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                    return Err(ScanFailure::Store(fault));
+                }
             }
         }
         Ok(false)
@@ -102,6 +178,6 @@ impl<'r> FormatModules<'r> {
         self.modules
             .iter()
             .copied()
-            .filter(move |module| module.kinds().contains(&kind))
+            .filter(move |module| module.claims(kind))
     }
 }

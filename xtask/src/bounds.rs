@@ -11,6 +11,7 @@ use syn::{
     ItemUse, Lit, Macro, Meta, Pat, Path as SyntaxPath, Stmt, TraitItem, TraitItemConst,
     TraitItemFn, UnOp, Visibility,
 };
+use toml::{Table, Value};
 
 use crate::bound_ledger::{Basis, RecordedBound, UNSETTLED_HELD_BY, UnsettledBound};
 use crate::requirements::TextFile;
@@ -55,6 +56,7 @@ const DROP_PATHS: [&[&str]; 4] = [
     &["std", "mem", "drop"],
     &["core", "mem", "drop"],
 ];
+const BOUNDS_FILE_NAME: &str = "bounds.toml";
 const CRATE_ROOT_FILES: [&str; 3] = ["lib.rs", "main.rs", "mod.rs"];
 
 fn has_extension(path: &str, wanted: &str) -> bool {
@@ -85,6 +87,94 @@ pub fn module_of(path: &str) -> Option<ItemPath> {
 }
 
 #[must_use]
+pub fn is_a_bounds_file(path: &str) -> bool {
+    CHECKED_CRATES
+        .iter()
+        .any(|(root, _)| path.starts_with(root))
+        && Path::new(path)
+            .file_name()
+            .is_some_and(|name| name == BOUNDS_FILE_NAME)
+}
+
+fn bounds_file_of(path: &str) -> Option<String> {
+    let (root, _) = CHECKED_CRATES
+        .iter()
+        .find(|(root, _)| path.starts_with(root))?;
+    let module = path
+        .strip_prefix(root)?
+        .strip_suffix(".rs")?
+        .split('/')
+        .next()?;
+    Some(format!("{root}{module}/{BOUNDS_FILE_NAME}"))
+}
+
+#[must_use]
+pub fn recorded_bounds(files: &[TextFile]) -> (Vec<RecordedBound>, Vec<BoundFinding>) {
+    let mut ledger = Vec::new();
+    let mut findings = Vec::new();
+    for file in files {
+        match bounds_recorded_in(&file.text) {
+            Ok(bounds) => {
+                findings.extend(
+                    bounds
+                        .iter()
+                        .filter(|bound| bounds_file_of(&bound.path).as_ref() != Some(&file.path))
+                        .map(|bound| BoundFinding::RecordedElsewhere {
+                            path: bound.path.clone(),
+                            name: bound.name.clone(),
+                            file: file.path.clone(),
+                        }),
+                );
+                ledger.extend(bounds);
+            }
+            Err(reason) => findings.push(BoundFinding::NotALedger {
+                path: file.path.clone(),
+                reason,
+            }),
+        }
+    }
+    (ledger, findings)
+}
+
+fn bounds_recorded_in(text: &str) -> Result<Vec<RecordedBound>, String> {
+    let table: Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| error.message().to_owned())?;
+    let entries = match table.get("bound") {
+        Some(Value::Array(entries)) if table.len() == 1 && !entries.is_empty() => entries,
+        _ => return Err("it holds something other than one or more `[[bound]]`".to_owned()),
+    };
+    entries.iter().map(bound_recorded_as).collect()
+}
+
+fn bound_recorded_as(entry: &Value) -> Result<RecordedBound, String> {
+    let text_of = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+    let grounds: Vec<Basis> = [
+        text_of("format").map(|fact| Basis::Format { fact }),
+        text_of("observed").map(|note| Basis::Observed { note }),
+        text_of("security").map(|risk| Basis::Security { risk }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let fields = entry.as_table().map_or(0, Table::len);
+    match (
+        text_of("path"),
+        text_of("name"),
+        <[Basis; 1]>::try_from(grounds),
+    ) {
+        (Some(path), Some(name), Ok([basis])) if fields == 3 => {
+            Ok(RecordedBound { path, name, basis })
+        }
+        (path, name, _) => Err(format!(
+            "the entry of {} in {} is not one",
+            name.unwrap_or_else(|| "no name".to_owned()),
+            path.unwrap_or_else(|| "no path".to_owned())
+        )),
+    }
+}
+
+#[must_use]
 pub fn is_a_bound_name(name: &str) -> bool {
     let named = name.strip_prefix(SETTING_DEFAULT_PREFIX).unwrap_or(name);
     BOUND_PREFIXES
@@ -105,17 +195,59 @@ pub fn is_a_study_note(note: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BoundFinding {
-    Unrecorded { path: String, name: String },
-    UnregisteredDefault { path: String, name: String },
-    Recorded { path: String, name: String },
-    Stale { path: String, name: String },
-    NoReason { path: String, name: String },
-    NotACitation { path: String, name: String },
-    Settled { path: String, name: String },
-    DiscardedAdmission { path: String, line: usize },
-    EmptyRefusalArm { path: String, line: usize },
-    StaleReportingOnlyHelper { path: String, function: String },
-    NotParsed { path: String, reason: String },
+    Unrecorded {
+        path: String,
+        name: String,
+    },
+    UnregisteredDefault {
+        path: String,
+        name: String,
+    },
+    Recorded {
+        path: String,
+        name: String,
+    },
+    Stale {
+        path: String,
+        name: String,
+    },
+    NoReason {
+        path: String,
+        name: String,
+    },
+    NotACitation {
+        path: String,
+        name: String,
+    },
+    Settled {
+        path: String,
+        name: String,
+    },
+    DiscardedAdmission {
+        path: String,
+        line: usize,
+    },
+    EmptyRefusalArm {
+        path: String,
+        line: usize,
+    },
+    StaleReportingOnlyHelper {
+        path: String,
+        function: String,
+    },
+    NotParsed {
+        path: String,
+        reason: String,
+    },
+    NotALedger {
+        path: String,
+        reason: String,
+    },
+    RecordedElsewhere {
+        path: String,
+        name: String,
+        file: String,
+    },
 }
 
 fn reporting_only_helpers_named() -> String {
@@ -131,7 +263,8 @@ impl fmt::Display for BoundFinding {
         match self {
             Self::Unrecorded { path, name } => write!(
                 formatter,
-                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `{SETTING_DEFAULT_PREFIX}` constant that a setting in {SETTINGS_TABLE} has as its default, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
+                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `{SETTING_DEFAULT_PREFIX}` constant that a setting in {SETTINGS_TABLE} has as its default, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to {}, a `[[bound]]` of its `path`, its `name` and one of: `format`, the fact, when the file format's own specification fixes the value, so it is not a bound Debar chose; `observed` when it reproduces what a signature observes (Constitution §2), the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or `security`, the risk, when making it a setting would itself add one, with its requirement in specs/. UNSETTLED in xtask/src/bound_ledger.rs holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one",
+                bounds_file_of(path).unwrap_or_default()
             ),
             Self::UnregisteredDefault { path, name } => write!(
                 formatter,
@@ -139,23 +272,23 @@ impl fmt::Display for BoundFinding {
             ),
             Self::Recorded { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs records {name} in {path} more than once"
+                "the bound ledger records {name} in {path} more than once"
             ),
             Self::Stale { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs records {name} in {path}, which holds no such bound; remove the entry"
+                "the bound ledger records {name} in {path}, which holds no such bound; remove the entry"
             ),
             Self::NoReason { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs records {name} in {path} with an empty reason"
+                "the bound ledger records {name} in {path} with an empty reason"
             ),
             Self::NotACitation { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs cites no study note for {name} in {path}; a note is a path under {STUDY_NOTES_ROOT}/ in the format's study folder, ending in .md, with no `.` or `..` in it"
+                "the bound ledger cites no study note for {name} in {path}; a note is a path under {STUDY_NOTES_ROOT}/ in the format's study folder, ending in .md, with no `.` or `..` in it"
             ),
             Self::Settled { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs records {name} in {path} with a basis and still lists it in UNSETTLED; remove it from UNSETTLED, which only shrinks"
+                "the bound ledger records {name} in {path} with a basis, and UNSETTLED in xtask/src/bound_ledger.rs still lists it; remove it from UNSETTLED, which only shrinks"
             ),
             Self::DiscardedAdmission { path, line } => write!(
                 formatter,
@@ -173,6 +306,15 @@ impl fmt::Display for BoundFinding {
             Self::NotParsed { path, reason } => {
                 write!(formatter, "{path} is not Rust that can be read: {reason}")
             }
+            Self::NotALedger { path, reason } => write!(
+                formatter,
+                "{path} is no list of recorded bounds: {reason}; each `[[bound]]` has a `path`, a `name` and one of `format`, `observed` or `security`, all text, and nothing else"
+            ),
+            Self::RecordedElsewhere { path, name, file } => write!(
+                formatter,
+                "{file} records {name} in {path}, whose bounds are recorded in {}",
+                bounds_file_of(path).unwrap_or_else(|| "no file, as it is not checked".to_owned())
+            ),
         }
     }
 }
@@ -368,7 +510,7 @@ fn ledger_findings(
     let mut findings = Vec::new();
     let mut recorded: BTreeSet<(String, String)> = BTreeSet::new();
     for entry in ledger {
-        let key = (entry.path.to_owned(), entry.name.to_owned());
+        let key = (entry.path.clone(), entry.name.clone());
         let (path, name) = key.clone();
         if !recorded.insert(key.clone()) {
             findings.push(BoundFinding::Recorded { path, name });
@@ -405,8 +547,8 @@ fn ledger_findings(
 }
 
 fn flaw_in(entry: &RecordedBound) -> Option<BoundFinding> {
-    let path = entry.path.to_owned();
-    let name = entry.name.to_owned();
+    let path = entry.path.clone();
+    let name = entry.name.clone();
     match &entry.basis {
         Basis::Format { fact: reason } | Basis::Security { risk: reason }
             if reason.trim().is_empty() =>

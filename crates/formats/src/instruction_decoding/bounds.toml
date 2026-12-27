@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/instruction_decoding.rs"
+name = "LONGEST_INSTRUCTION"
+observed = "knowledge/disassembly-and-emulation.md"

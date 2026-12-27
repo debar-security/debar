@@ -1,0 +1,660 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::panic)]
+
+use std::fs;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use xtask::release_archive::{ArchiveError, archive_name, path_remappings};
+
+const VERSION: &str = "1.2.3";
+const PROGRAMS: [(&str, &str, &str); 2] = [
+    ("command-line", "debar-command-line", "debar"),
+    ("compiler", "debar-compiler", "debar-compiler"),
+];
+const DEPENDENCY: &str = "weezl = \"=0.1.10\"";
+const WRITES_ITS_OWN_PATH: &str = r#"fn main() {
+    println!("cargo::warning=jobs {}", std::env::var("NUM_JOBS").unwrap());
+    let folder = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(
+        std::path::Path::new(&folder).join("written.rs"),
+        "pub fn path() -> &'static str { file!() }",
+    )
+    .unwrap();
+}
+"#;
+const PRINTS_WHERE_IT_WAS_BUILT: &str = r#"mod written {
+    include!(concat!(env!("OUT_DIR"), "/written.rs"));
+}
+
+fn main() {
+    if let Some(compressed) = std::env::args().nth(1) {
+        let mut decoder = weezl::decode::Decoder::new(weezl::BitOrder::Msb, 8);
+        println!("{:?}", decoder.decode(compressed.as_bytes()));
+    }
+    println!("{} {:?}", written::path(), cfg!(debug_assertions));
+}
+"#;
+
+struct Checkout {
+    root: PathBuf,
+}
+
+impl Checkout {
+    fn new(root: &Path) -> Self {
+        let members: Vec<String> = PROGRAMS
+            .iter()
+            .map(|(folder, _, _)| format!("\"crates/{folder}\""))
+            .collect();
+        write(
+            &root.join("Cargo.toml"),
+            &format!(
+                "[workspace]\nresolver = \"3\"\nmembers = [{}]\nexclude = [\"xtask\"]\n",
+                members.join(", ")
+            ),
+        );
+        for (folder, package, program) in PROGRAMS {
+            let member = root.join("crates").join(folder);
+            write(
+                &member.join("Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{package}\"\nversion = \"{VERSION}\"\nedition = \"2024\"\n\n[[bin]]\nname = \"{program}\"\npath = \"src/main.rs\"\n\n[dependencies]\n{DEPENDENCY}\n"
+                ),
+            );
+            write(&member.join("build.rs"), WRITES_ITS_OWN_PATH);
+            write(&member.join("src/main.rs"), PRINTS_WHERE_IT_WAS_BUILT);
+        }
+        write(&root.join("xtask/Cargo.toml"), "");
+        write(&root.join(".gitignore"), "/target/\n");
+        write(&root.join("COPYING"), "the licence of $Format:%H$\n");
+        write(&root.join(".cargo/config.toml"), "[alias]\nb = \"build\"\n");
+        run(root, "cargo", &["generate-lockfile", "--offline"]);
+        run(root, "git", &["init", "--quiet"]);
+        let checkout = Self {
+            root: root.to_path_buf(),
+        };
+        checkout.commit();
+        checkout
+    }
+
+    fn commit(&self) {
+        run(&self.root, "git", &["add", "--all"]);
+        run(
+            &self.root,
+            "git",
+            &[
+                "-c",
+                "user.name=A Person",
+                "-c",
+                "user.email=person@example.org",
+                "commit",
+                "--quiet",
+                "--message",
+                "the release",
+                "--date",
+                "2026-01-02T03:04:05Z",
+            ],
+        );
+    }
+
+    fn clone_to(&self, root: PathBuf) -> Self {
+        run(
+            &self.root,
+            "git",
+            &["clone", "--quiet", ".", &root.to_string_lossy()],
+        );
+        Self { root }
+    }
+
+    fn refusal(&self, environment: &[(&str, &str)]) -> String {
+        let output = self.release_archive("022", environment);
+        assert!(!output.status.success(), "the archive was built");
+        assert!(!self.archive().exists(), "an archive was left behind");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    fn release_archive(&self, umask: &str, environment: &[(&str, &str)]) -> Output {
+        Command::new("sh")
+            .args([
+                "-c",
+                &format!("umask {umask} && exec \"$0\" release-archive $JOBS"),
+                env!("CARGO_BIN_EXE_xtask"),
+            ])
+            .envs(environment.iter().copied())
+            .current_dir(&self.root)
+            .output()
+            .unwrap_or_else(|error| panic!("cannot run the release archive task: {error}"))
+    }
+
+    fn archive(&self) -> PathBuf {
+        self.root
+            .join("target/release-archive")
+            .join(format!("{}.tar.gz", expected_name()))
+    }
+}
+
+#[test]
+fn the_same_commit_gives_the_same_archive_wherever_and_however_it_is_built() {
+    let folder = new_directory("the-same-archive");
+    let here = Checkout::new(&folder.join("here"));
+    let there = here.clone_to(folder.join("a place far away/debar"));
+    let cargo_home = another_cargo_home(&folder, &here);
+
+    let first = succeeded(&here.release_archive("022", &[]));
+    let built_there = there.release_archive(
+        "077",
+        &[
+            ("CARGO_HOME", &cargo_home),
+            ("RUSTUP_TOOLCHAIN", "a-toolchain-nobody-has"),
+            ("JOBS", "--jobs 1"),
+            ("RUSTFLAGS", "-C debug-assertions=yes"),
+            ("CARGO_PROFILE_RELEASE_DEBUG", "2"),
+            ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
+            ("CARGO_TARGET_DIR", "elsewhere"),
+            ("TAR_OPTIONS", "--transform=s/debar/other/"),
+            ("TZ", "Asia/Tokyo"),
+        ],
+    );
+    let second = succeeded(&built_there);
+    let said = String::from_utf8_lossy(&built_there.stderr).into_owned();
+    assert!(said.contains("jobs 1"), "{said}");
+
+    assert_eq!(first, second, "the digests the two builds print");
+    let name = expected_name();
+    let printed: Vec<&str> = first
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        printed,
+        [
+            format!("{name}.tar.gz"),
+            format!("{name}/debar"),
+            format!("{name}/debar-compiler"),
+        ]
+    );
+    assert!(
+        read(&here.archive()) == read(&there.archive()),
+        "the two archives differ"
+    );
+}
+
+#[test]
+fn an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_times() {
+    let folder = new_directory("what-an-archive-holds");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    let commit_time = run(&checkout.root, "git", &["log", "-1", "--format=%ct"]);
+    succeeded(&checkout.release_archive("077", &[]));
+
+    let listing = run(
+        &folder,
+        "tar",
+        &[
+            "--list",
+            "--verbose",
+            "--numeric-owner",
+            "--full-time",
+            "--utc",
+            "--file",
+            &checkout.archive().to_string_lossy(),
+        ],
+    );
+    let entries: Vec<(String, String, String)> = listing
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                [mode, owner, _, _, _, name] => {
+                    ((*mode).to_owned(), (*owner).to_owned(), (*name).to_owned())
+                }
+                _ => panic!("an entry tar lists in another form: {line}"),
+            }
+        })
+        .collect();
+    let name = expected_name();
+    let expected = [
+        ("drwxr-xr-x", format!("{name}/")),
+        ("-rw-r--r--", format!("{name}/COPYING")),
+        ("-rwxr-xr-x", format!("{name}/debar")),
+        ("-rwxr-xr-x", format!("{name}/debar-compiler")),
+    ]
+    .map(|(mode, entry)| (mode.to_owned(), "0/0".to_owned(), entry));
+    assert_eq!(entries, expected);
+
+    run(
+        &folder,
+        "tar",
+        &["--extract", "--file", &checkout.archive().to_string_lossy()],
+    );
+    let modified = run(
+        &folder,
+        "stat",
+        &["--format=%Y", &format!("{name}/debar"), &name],
+    );
+    assert_eq!(modified, format!("{commit_time}{commit_time}"));
+}
+
+#[test]
+fn a_program_does_not_tell_where_it_was_built() {
+    let folder = new_directory("where-it-was-built");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    succeeded(&checkout.release_archive("022", &[]));
+    run(
+        &folder,
+        "tar",
+        &["--extract", "--file", &checkout.archive().to_string_lossy()],
+    );
+    for (_, _, program) in PROGRAMS {
+        let said = run(&folder.join(expected_name()), &format!("./{program}"), &[]);
+        assert!(
+            said.starts_with("/debar/target/release/") && said.ends_with(" false\n"),
+            "{program} was built as {said}"
+        );
+    }
+}
+
+#[test]
+fn the_commit_is_built_whatever_git_hides_in_the_checkout() {
+    let folder = new_directory("what-git-hides");
+    let plain = Checkout::new(&folder.join("plain"));
+    let expected = succeeded(&plain.release_archive("022", &[]));
+
+    let hiding = plain.clone_to(folder.join("hiding"));
+    run(&hiding.root, "git", &["config", "core.fileMode", "false"]);
+    run(&hiding.root, "chmod", &["+x", "COPYING"]);
+    write(&hiding.root.join(".git/info/exclude"), "hidden.rs\n");
+    write(&hiding.root.join("crates/compiler/src/bin/hidden.rs"), "");
+    let source = "crates/compiler/src/main.rs";
+    run(
+        &hiding.root,
+        "git",
+        &["update-index", "--assume-unchanged", source],
+    );
+    write(&hiding.root.join(source), "fn main() {}\n");
+    assert_eq!(succeeded(&hiding.release_archive("022", &[])), expected);
+}
+
+#[test]
+fn the_commit_is_built_whatever_the_repository_is_set_to_do_with_it() {
+    let folder = new_directory("a-repository-with-settings");
+    let plain = Checkout::new(&folder.join("plain"));
+    let expected = succeeded(&plain.release_archive("022", &[]));
+
+    let changing = "* export-subst ident eol=crlf\n/COPYING export-ignore\n";
+    let attributes = plain.clone_to(folder.join("attributes"));
+    write(&attributes.root.join(".git/info/attributes"), changing);
+    assert_eq!(
+        succeeded(&attributes.release_archive("022", &[])),
+        expected,
+        "attributes of the clone"
+    );
+
+    let home = folder.join("home");
+    write(&home.join(".config/git/attributes"), changing);
+    assert_eq!(
+        succeeded(&plain.release_archive("022", &[("HOME", &home.to_string_lossy())])),
+        expected,
+        "attributes of the person"
+    );
+
+    let settings = home.join(".config");
+    assert_eq!(
+        succeeded(
+            &plain.release_archive("022", &[("XDG_CONFIG_HOME", &settings.to_string_lossy())])
+        ),
+        expected,
+        "attributes in another folder of the person"
+    );
+
+    let replaced = plain.clone_to(folder.join("replaced"));
+    write(&replaced.root.join("COPYING"), "another licence\n");
+    replaced.commit();
+    run(&replaced.root, "git", &["replace", "HEAD~1", "HEAD"]);
+    run(
+        &replaced.root,
+        "git",
+        &["reset", "--quiet", "--hard", "HEAD~1"],
+    );
+    assert_eq!(
+        succeeded(&replaced.release_archive("022", &[])),
+        expected,
+        "a commit replaced by another"
+    );
+}
+
+#[test]
+fn a_clone_without_the_history_gives_the_same_archive() {
+    let folder = new_directory("without-the-history");
+    let whole = Checkout::new(&folder.join("whole"));
+    write(&whole.root.join("COPYING"), "another licence\n");
+    whole.commit();
+    let shallow = folder.join("shallow");
+    run(
+        &folder,
+        "git",
+        &[
+            "clone",
+            "--quiet",
+            "--depth=1",
+            &format!("file://{}", whole.root.display()),
+            &shallow.to_string_lossy(),
+        ],
+    );
+    let shallow = Checkout { root: shallow };
+    assert_eq!(
+        succeeded(&shallow.release_archive("022", &[])),
+        succeeded(&whole.release_archive("022", &[]))
+    );
+}
+
+#[test]
+fn a_second_working_folder_of_a_repository_gives_the_same_archive() {
+    let folder = new_directory("a-second-working-folder");
+    let first = Checkout::new(&folder.join("first"));
+    let second = folder.join("second");
+    run(
+        &first.root,
+        "git",
+        &["worktree", "add", "--quiet", &second.to_string_lossy()],
+    );
+    let second = Checkout { root: second };
+    assert_eq!(
+        succeeded(&second.release_archive("022", &[])),
+        succeeded(&first.release_archive("022", &[]))
+    );
+}
+
+#[test]
+fn a_repository_of_either_object_format_and_any_message_is_built() {
+    let folder = new_directory("any-repository");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    fs::remove_dir_all(checkout.root.join(".git")).unwrap_or_else(|error| panic!("{error}"));
+    run(
+        &checkout.root,
+        "git",
+        &["init", "--quiet", "--object-format=sha256"],
+    );
+    run(
+        &checkout.root,
+        "git",
+        &["config", "i18n.commitEncoding", "ISO-8859-1"],
+    );
+    fs::write(
+        folder.join("message"),
+        b"caf\xe9\n\ncommitter nobody 1 +0000\n",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    run(&checkout.root, "git", &["config", "user.name", "A Person"]);
+    run(
+        &checkout.root,
+        "git",
+        &["config", "user.email", "person@example.org"],
+    );
+    run(&checkout.root, "git", &["add", "--all"]);
+    run(
+        &checkout.root,
+        "git",
+        &["commit", "--quiet", "--file", "../message"],
+    );
+    succeeded(&checkout.release_archive("022", &[]));
+}
+
+#[test]
+fn a_committed_configuration_with_other_line_ends_is_refused() {
+    let folder = new_directory("line-ends");
+    Checkout::new(&folder.join("plain"));
+    run(
+        &folder,
+        "git",
+        &[
+            "clone",
+            "--quiet",
+            "--config",
+            "core.autocrlf=true",
+            "plain",
+            "line-ends",
+        ],
+    );
+    let line_ends = Checkout {
+        root: folder.join("line-ends"),
+    };
+    let said = line_ends.refusal(&[]);
+    assert!(
+        said.contains(".cargo/config.toml") && said.contains("differs from the commit"),
+        "{said}"
+    );
+}
+
+#[test]
+fn work_that_is_not_committed_is_refused() {
+    let folder = new_directory("not-committed");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    write(&checkout.root.join("crates/compiler/src/other.rs"), "");
+    let said = checkout.refusal(&[]);
+    assert!(said.contains("crates/compiler/src/other.rs"), "{said}");
+}
+
+#[test]
+fn a_cargo_configuration_from_outside_the_commit_is_refused() {
+    let folder = new_directory("configuration-outside");
+    let checkout = Checkout::new(&folder.join("above/checkout"));
+    let configuration = "[profile.release]\nopt-level = 0\n";
+
+    let cargo_home = another_cargo_home(&folder, &checkout);
+    let in_the_cargo_home = Path::new(&cargo_home).join("config.toml");
+    write(&in_the_cargo_home, configuration);
+    let said = checkout.refusal(&[("CARGO_HOME", &cargo_home)]);
+    assert!(
+        said.contains(&*in_the_cargo_home.to_string_lossy()),
+        "{said}"
+    );
+
+    for place in ["above/.cargo/config.toml", "above/.cargo/config"] {
+        let above = folder.join(place);
+        write(&above, configuration);
+        let said = checkout.refusal(&[]);
+        assert!(said.contains(&*above.to_string_lossy()), "{said}");
+        fs::remove_file(&above).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    let home = folder.join("home");
+    let in_the_home = home.join(".cargo/config.toml");
+    write(&in_the_home, configuration);
+    let said = checkout.refusal(&[("CARGO_HOME", ""), ("HOME", &home.to_string_lossy())]);
+    assert!(said.contains(&*in_the_home.to_string_lossy()), "{said}");
+
+    let elsewhere = folder.join("elsewhere");
+    let above_the_target = elsewhere.join(".cargo/config.toml");
+    write(&above_the_target, configuration);
+    fs::create_dir_all(elsewhere.join("target")).unwrap_or_else(|error| panic!("{error}"));
+    let linked = checkout.clone_to(folder.join("linked"));
+    write(&linked.root.join(".git/info/exclude"), "/target\n");
+    std::os::unix::fs::symlink(elsewhere.join("target"), linked.root.join("target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let said = linked.refusal(&[]);
+    assert!(
+        said.contains(&*above_the_target.to_string_lossy()),
+        "{said}"
+    );
+
+    let hidden = checkout.root.join(".cargo/config");
+    write(&checkout.root.join(".git/info/exclude"), ".cargo/config\n");
+    write(&hidden, configuration);
+    let said = checkout.refusal(&[]);
+    assert!(said.contains(&*hidden.to_string_lossy()), "{said}");
+
+    run(&checkout.root, "git", &["add", "--force", ".cargo"]);
+    checkout.commit();
+    succeeded(&checkout.release_archive("022", &[]));
+}
+
+#[test]
+fn a_program_that_names_the_folder_it_was_built_in_is_refused() {
+    let folder = new_directory("names-its-folder");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    write(
+        &checkout.root.join("crates/compiler/src/main.rs"),
+        "fn main() {\n    println!(\"{}\", env!(\"CARGO_MANIFEST_DIR\"));\n}\n",
+    );
+    checkout.commit();
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar-compiler") && said.contains(&*checkout.root.to_string_lossy()),
+        "{said}"
+    );
+
+    let dependencies = folder_of_the_dependencies(&checkout.root);
+    write(
+        &checkout.root.join("crates/compiler/src/main.rs"),
+        &format!("fn main() {{\n    println!(\"{dependencies}/weezl\");\n}}\n"),
+    );
+    checkout.commit();
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar-compiler") && said.contains(&dependencies),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_source_that_does_not_compile_gives_no_archive() {
+    let folder = new_directory("does-not-compile");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    succeeded(&checkout.release_archive("022", &[]));
+    write(&checkout.root.join("crates/compiler/src/main.rs"), "fn");
+    checkout.commit();
+    let said = checkout.refusal(&[]);
+    assert!(said.contains("cargo build"), "{said}");
+}
+
+#[test]
+fn the_folder_of_every_dependency_and_of_the_checkout_is_remapped() {
+    let metadata = r#"{
+        "workspace_root": "/home/someone/debar",
+        "packages": [
+            {"name": "debar", "version": "1.2.3", "source": null,
+             "manifest_path": "/home/someone/debar/crates/interfaces/Cargo.toml"},
+            {"name": "weezl", "version": "0.1.10",
+             "source": "registry+https://github.com/rust-lang/crates.io-index",
+             "manifest_path": "/home/someone/debar/cargo/registry/src/index-0/weezl-0.1.10/Cargo.toml"},
+            {"name": "gif", "version": "0.14.1",
+             "source": "registry+https://github.com/rust-lang/crates.io-index",
+             "manifest_path": "/home/someone/debar/cargo/registry/src/index-0/gif-0.14.1/Cargo.toml"}
+        ]
+    }"#;
+    assert_eq!(
+        path_remappings(metadata).unwrap_or_else(|error| panic!("{error}")),
+        [
+            "--remap-path-prefix=/home/someone/debar=/debar",
+            "--remap-path-prefix=/home/someone/debar/cargo/registry/src/index-0=/dependencies",
+        ],
+        "the dependencies last, since rustc applies the last prefix that fits"
+    );
+}
+
+#[test]
+fn an_archive_is_named_for_its_version_and_architecture() {
+    assert_eq!(
+        archive_name("0.5.0", "x86_64"),
+        Ok("debar-v0.5.0-linux-amd64".to_owned())
+    );
+    assert_eq!(
+        archive_name("0.5.0", "aarch64"),
+        Ok("debar-v0.5.0-linux-arm64".to_owned())
+    );
+    assert_eq!(
+        archive_name("0.5.0", "riscv64"),
+        Err(ArchiveError::NoReleaseFor("riscv64".to_owned()))
+    );
+}
+
+fn expected_name() -> String {
+    archive_name(VERSION, std::env::consts::ARCH).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn folder_of_the_dependencies(workspace: &Path) -> String {
+    let metadata = run(
+        workspace,
+        "cargo",
+        &["metadata", "--format-version", "1", "--locked", "--offline"],
+    );
+    path_remappings(&metadata)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .last()
+        .and_then(|remapping| {
+            remapping
+                .strip_prefix("--remap-path-prefix=")?
+                .strip_suffix("=/dependencies")
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no dependency comes from a registry"))
+}
+
+fn another_cargo_home(folder: &Path, checkout: &Checkout) -> String {
+    let dependencies = folder_of_the_dependencies(&checkout.root);
+    let registry = Path::new(&dependencies)
+        .ancestors()
+        .nth(2)
+        .unwrap_or_else(|| panic!("{dependencies} is not in a registry"));
+    let home = folder.join("another cargo home");
+    fs::create_dir_all(&home).unwrap_or_else(|error| panic!("{error}"));
+    std::os::unix::fs::symlink(registry, home.join("registry"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    home.to_string_lossy().into_owned()
+}
+
+fn succeeded(output: &Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn run(directory: &Path, program: &str, arguments: &[&str]) -> String {
+    succeeded(
+        &Command::new(program)
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .unwrap_or_else(|error| panic!("cannot run {program}: {error}")),
+    )
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn write(path: &Path, text: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{error}"));
+    }
+    fs::write(path, text).unwrap_or_else(|error| panic!("{error}"));
+}
+
+struct TemporaryFolder(PathBuf);
+
+impl Deref for TemporaryFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+fn new_directory(name: &str) -> TemporaryFolder {
+    let directory = std::env::temp_dir().join(format!(
+        "debar-release-archive-{}-{name}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    TemporaryFolder(directory)
+}

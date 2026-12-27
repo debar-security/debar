@@ -10,7 +10,7 @@ use debar_formats::{
     ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, ProgramBuffer, ProgramBuffers,
     StoreError, StoreFault,
 };
-use debar_matching::WorkMeter;
+use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, Seal, Slot, SpillFile,
@@ -362,6 +362,8 @@ impl Stack {
         {
             return Err(StoreError::Refused(Limit::SpillSpace));
         }
+        self.work
+            .charge_decoding(DecodingWork::Kept { bytes: written });
         let mut rest = bytes;
         while !rest.is_empty() {
             let (index, within) = chunk_of(self.extent);

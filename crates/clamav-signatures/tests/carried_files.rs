@@ -8,13 +8,15 @@
     clippy::cast_possible_truncation
 )]
 
+use std::collections::BTreeSet;
+
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, LineOutcome, MalformedCertificateLine, MalformedIconLine,
-    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, ProgramReadiness, compile,
-    compile_within,
+    Account, CertificateDatesRule, DatabaseError, DatabaseFile, LineOutcome,
+    MalformedCertificateLine, MalformedIconLine, MalformedProgram, MalformedSwitchLine,
+    MalformedUrlLine, ProgramReadiness, compile, compile_within,
 };
 use debar_image::{
-    CertificateTrust, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
+    CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
     ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
 };
 
@@ -86,7 +88,6 @@ fn without_switch_files_every_feature_keeps_its_default() {
         .unwrap()
         .unwrap()
         .enabled()
-        .map(Result::unwrap)
         .collect();
     assert_eq!(enabled.len(), EngineFeature::ALL.len() - 5);
     for off in [
@@ -293,7 +294,7 @@ fn a_malformed_certificate_rule_fails_the_compile() {
 fn certificate_rules_are_not_loaded_when_a_switch_turns_certificates_off() {
     let compiled =
         compile_files(&[("daily.cfg", b"PE:0x0\n"), ("local.crb", b"garbage\n")]).unwrap();
-    assert_eq!(outcomes(&compiled, "local.crb"), [LineOutcome::NotLoaded]);
+    assert_eq!(outcomes(&compiled, "local.crb"), [LineOutcome::SwitchedOff]);
 }
 
 fn icon_hash(edge_length: u8, colour_x: u8, spread: &str) -> String {
@@ -553,7 +554,7 @@ fn url_rules_are_not_loaded_when_a_switch_turns_the_phishing_engine_off() {
         ("local.pdb", b"Q:bad\n"),
     ])
     .unwrap();
-    assert_eq!(outcomes(&compiled, "local.pdb"), [LineOutcome::NotLoaded]);
+    assert_eq!(outcomes(&compiled, "local.pdb"), [LineOutcome::SwitchedOff]);
 }
 
 fn number(value: u64) -> String {
@@ -838,14 +839,103 @@ fn holds_a_signature(files: &[(&str, &[u8])]) -> bool {
 }
 
 fn holds_a_signature_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> bool {
+    let image = image_within(files, proof_bounds);
+    Image::open(&image).unwrap().holds_a_signature().unwrap()
+}
+
+fn image_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> Vec<u8> {
     let files: Vec<DatabaseFile<'_>> = files
         .iter()
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    compile_within(&files, &mut builder, proof_bounds).unwrap();
-    let image = builder.finish().unwrap();
-    Image::open(&image).unwrap().holds_a_signature().unwrap()
+    compile_within(
+        &files,
+        &mut builder,
+        proof_bounds,
+        CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+    )
+    .unwrap();
+    builder.finish().unwrap()
+}
+
+const NOTHING_PROVEN: ProgramProofBounds = ProgramProofBounds {
+    steps_per_database: 0,
+};
+
+#[test]
+fn what_every_signature_needs_is_judged_by_the_signatures_that_can_detect() {
+    const UNWANTED: &[u8] = b"Own.Unwanted:0:*:41424344\n";
+    const HASH: &[u8] = b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n";
+    const OTHER_HASH: &[u8] = b"54d88612fea8a8f36de82e1278abb02f:68:Own.Other\n";
+    let trusted = certificate_line("Own.Trusted", "1", SERIAL_A, "C0FFEE", "");
+    let blocked = certificate_line("Own.Blocked", "0", SERIAL_A, "C0FFEE", "");
+    let block = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let program = program_of_one_block(256, (51, 0), TRIGGER, 1, &block);
+    let unwanted = DetectsOnlyWith::PotentiallyUnwantedSignatures;
+    let unsigned = DetectsOnlyWith::UnsignedPrograms;
+    let needed = |bounds: ProgramProofBounds, beside: &[(&str, &[u8])]| {
+        let files = [&[("own.ndu", UNWANTED)][..], beside].concat();
+        let image = image_within(&files, bounds);
+        let image = Image::open(&image).unwrap();
+        image.needed_by_every_signature().unwrap()
+    };
+    let proven = ProgramProofBounds::DEFAULT;
+
+    for (what, bounds, beside, expected) in [
+        ("nothing", proven, &[][..], &[unwanted][..]),
+        (
+            "a cancelled hash",
+            proven,
+            &[("own.hdb", HASH), ("own.fp", HASH)],
+            &[unwanted],
+        ),
+        (
+            "a trusted certificate",
+            proven,
+            &[("own.crb", trusted.as_bytes())],
+            &[unwanted],
+        ),
+        (
+            "an inert program",
+            proven,
+            &[("own.cbc", program.as_bytes())],
+            &[unwanted],
+        ),
+        (
+            "a program that may report",
+            NOTHING_PROVEN,
+            &[("own.cbc", program.as_bytes())],
+            &[unwanted, unsigned],
+        ),
+        (
+            "an unwanted hash",
+            proven,
+            &[("own.hdu", HASH)],
+            &[unwanted],
+        ),
+        (
+            "a hash no other cancels",
+            proven,
+            &[("own.hdb", HASH), ("own.fp", OTHER_HASH)],
+            &[],
+        ),
+        (
+            "a blocked certificate",
+            proven,
+            &[("own.crb", blocked.as_bytes())],
+            &[],
+        ),
+        (
+            "a content signature",
+            proven,
+            &[("own.ndb", b"Own.Plain:0:*:45464748\n")],
+            &[],
+        ),
+    ] {
+        let expected: BTreeSet<DetectsOnlyWith> = expected.iter().copied().collect();
+        assert_eq!(needed(bounds, beside), expected, "beside {what}");
+    }
 }
 
 #[test]
@@ -877,12 +967,6 @@ fn a_program_is_a_signature_unless_it_is_proven_to_report_nothing() {
         ProgramReadiness::Inert
     );
     assert!(!holds_a_signature(&[("own.cbc", inert.as_bytes())]));
-    assert!(holds_a_signature_within(
-        &[("own.cbc", inert.as_bytes())],
-        ProgramProofBounds {
-            known_values: 1,
-            steps_per_instruction: 0,
-            steps_per_database: 0,
-        }
-    ));
+    let unproven = holds_a_signature_within(&[("own.cbc", inert.as_bytes())], NOTHING_PROVEN);
+    assert!(unproven);
 }

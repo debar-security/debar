@@ -1,19 +1,19 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
-    HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage, StoreError,
-    StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
+    AccountsForItself, AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch,
+    FormatModule, HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput,
+    Object, Part, PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage,
+    StoreError, StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
     Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
     EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HeldStarts,
-    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    HookRules, HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind,
+    OffsetsRecorded, Operand, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram,
-    Subsignature, TypeFinding, TypingRules, Width,
+    Subsignature, TypeFinding, TypingRules, Width, X86InstructionRecord,
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -27,7 +27,7 @@ pub static MOST_READING_STATE_BYTES_HELD: AtomicU64 = AtomicU64::new(0);
 pub static READING_STATES_MADE: AtomicU64 = AtomicU64::new(0);
 pub const READING_STATE_LENGTH: u64 = 64 * 1024;
 
-pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
+pub const TEST_CONTAINER: ObjectKind = ObjectKind::CryptFf;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
 pub const MAGIC: &[u8] = b"TOYC";
 pub const HEADER_LENGTH: u64 = 8;
@@ -126,6 +126,12 @@ impl FormatModule for TestContainer {
         self.stage
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         self.lists_certificates.then_some(FeatureSwitch {
             feature: EngineFeature::ExecutableCertificates,
@@ -156,13 +162,17 @@ impl FormatModule for TestContainer {
     ) -> Result<HeaderCheck, ModuleError> {
         let mut header = [0u8; 8];
         if from.length() < HEADER_LENGTH {
-            return Ok(HeaderCheck::Fails);
+            return Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                because: "no test container",
+            });
         }
         from.read_at(0, &mut header)?;
         let (magic, declared) = header.split_at(MAGIC.len());
         let length = u64::from(u32::from_le_bytes(declared.try_into().unwrap_or([0; 4])));
         if magic != MAGIC || length < HEADER_LENGTH {
-            return Ok(HeaderCheck::Fails);
+            return Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                because: "no test container",
+            });
         }
         Ok(HeaderCheck::Holds { length })
     }
@@ -303,6 +313,7 @@ impl<'o> Records<'o> {
             real_size: 0,
             encrypted: false,
             position: self.entries,
+            stated_check: None,
         }))
     }
 
@@ -472,7 +483,10 @@ trait IntoPart<'o> {
 impl<'o> IntoPart<'o> for PartBytes<'o> {
     fn into_part(self, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         let role = match viewed_as {
-            Some(matched_as) => PartRole::View { matched_as },
+            Some(matched_as) => PartRole::View {
+                matched_as,
+                of: debar_formats::ViewOf::TheObject,
+            },
             None => PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,
@@ -555,7 +569,7 @@ impl<'o> Records<'o> {
             }),
             _ => Box::new(ReadsCounted {
                 bytes: self.counted_bytes()?,
-                furthest_read: Cell::new(0),
+                last_read_ended_at: Cell::new(0),
             }),
         };
         Ok(PartBytes::Regenerable(producer))
@@ -618,6 +632,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         }))
     }
 
@@ -645,6 +660,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         })
     }
 
@@ -932,7 +948,7 @@ impl ObjectBytes for ReadWithAReadingState<'_> {
 
 struct ReadsCounted {
     bytes: Vec<u8>,
-    furthest_read: Cell<u64>,
+    last_read_ended_at: Cell<u64>,
 }
 
 impl Regenerable for ReadsCounted {
@@ -951,11 +967,11 @@ impl ObjectBytes for ReadsCounted {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.as_slice().read_at(offset, into)?;
         READS_OF_REGENERATED_PARTS.fetch_add(1, Ordering::Relaxed);
-        if offset < self.furthest_read.get() {
+        if offset < self.last_read_ended_at.get() {
             READS_GOING_BACK.fetch_add(1, Ordering::Relaxed);
         }
         let end = offset.saturating_add(into.length());
-        self.furthest_read.set(self.furthest_read.get().max(end));
+        self.last_read_ended_at.set(end);
         Ok(())
     }
 }
@@ -1242,6 +1258,7 @@ fn add_triggered_program(
     trigger: &[u8],
 ) -> Result<(), BuildError> {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: PROGRAM_GLOBALS,
             first_buffer: 8,
@@ -1251,6 +1268,7 @@ fn add_triggered_program(
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -1355,7 +1373,10 @@ pub fn describe_a_test_container_found_by_debar_alone(
 
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
-    builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
+    builder.set_engine_features(&[
+        EngineFeature::OtherCryptFf,
+        EngineFeature::ExecutableCertificates,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Test.Trust".to_owned(),
         indicator: Indicator::Strong,

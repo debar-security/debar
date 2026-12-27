@@ -9,6 +9,7 @@ use debar_image::{
     ExpressionMatches, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
     Placement, RecognitionRank, RegularExpressionSubsignature, SignatureGroup, Subsignature,
+    WithItsOptionsSwitchedOff,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings,
@@ -55,6 +56,7 @@ fn image_with_a_regular_expression() -> Vec<u8> {
             anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
             matches: ExpressionMatches::First,
             bounded_by_shift: false,
+            with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
         }),
     ];
     let mut builder = ImageBuilder::new();

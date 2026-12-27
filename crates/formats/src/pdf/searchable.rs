@@ -1,5 +1,7 @@
 use memchr::{memchr, memmem};
 
+use crate::pdf::keyword_finders::finder_of;
+
 pub trait Searchable {
     fn length(&self) -> u64;
 
@@ -46,7 +48,8 @@ impl Searchable for [u8] {
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let range = self.within(from, end)?;
-        let found = memmem::find(range, needle)?;
+        let found = finder_of(needle)
+            .map_or_else(|| memmem::find(range, needle), |finder| finder.find(range))?;
         from.checked_add(u64::try_from(found).ok()?)
     }
 

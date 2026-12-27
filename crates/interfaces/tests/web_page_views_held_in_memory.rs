@@ -171,7 +171,7 @@ fn holding_none() -> (String, String) {
 }
 
 fn within(milliseconds: u64) -> (String, String) {
-    ("limits.scan-time".to_owned(), format!("{milliseconds}ms"))
+    ("limits.scan-work".to_owned(), format!("{milliseconds}ms"))
 }
 
 fn names_the_scan_time(report: &ScanReport) -> bool {

@@ -1,10 +1,18 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use debar_clamav_signatures::{DatabaseFile, compile};
-use debar_image::ImageBuilder;
+use debar_clamav_signatures::{
+    CertificateDatesRule, DatabaseFile, DatabaseValidityMoment, ExpiredCertificates, compile_within,
+};
+use debar_image::{ImageBuilder, ProgramProofBounds};
 use md5::{Digest, Md5};
 
+const DATES: CertificateDatesRule = CertificateDatesRule {
+    moment: DatabaseValidityMoment {
+        seconds_since_the_epoch: 1_800_000_000,
+    },
+    expired: ExpiredCertificates::Allow,
+};
 const HEADER_LENGTH: usize = 512;
 const SEPARATOR: u8 = 0xff;
 
@@ -48,7 +56,7 @@ fn fuzzed(data: &[u8]) {
             },
         ];
         let mut builder = ImageBuilder::new();
-        if compile(&files, &mut builder).is_ok() {
+        if compile_within(&files, &mut builder, ProgramProofBounds::DEFAULT, DATES).is_ok() {
             let _ = builder.finish();
         }
     }

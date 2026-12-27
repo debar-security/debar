@@ -1,5 +1,7 @@
 use debar_formats::{PDF_STREAM_DECODING_HELD_BYTES, WALK_STATE_HELD_PER_LEVEL_BYTES};
-use debar_matching::{largest_armed_search_bytes, one_pass_hits_bytes};
+use debar_matching::{
+    BYTES_FOR_A_WAITING_CANDIDATE, largest_armed_search_bytes, one_pass_hits_bytes,
+};
 use debar_platform::spill::PAGE_BYTES;
 
 use crate::byte_store::CHUNK_LENGTH;
@@ -12,7 +14,6 @@ const CHUNK_TABLE_BYTES_PER_CHUNK: u64 = 16;
 const BUFFER_PAGE_TABLE_BYTES_PER_PAGE: u64 = 32;
 const BUFFER_WORKING_SET_BYTES: u64 = 64 * 1024;
 const LEAST_WHOLE_OBJECT_HOLDING_BYTES: u64 = 128 * 1024;
-const WAITING_CANDIDATE_BYTES: u64 = 320;
 const TYPE_FIND_HELD_BYTES: u64 = 96;
 const LEVEL_BOOKKEEPING_BYTES: u64 = 4096;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
@@ -45,7 +46,7 @@ impl ScanSettings<'_> {
                 .map(|bytes| bytes.max(LEAST_WHOLE_OBJECT_HOLDING_BYTES)),
             matching
                 .waiting_candidates
-                .and_then(|count| count.checked_mul(WAITING_CANDIDATE_BYTES)),
+                .and_then(|count| count.checked_mul(BYTES_FOR_A_WAITING_CANDIDATE)),
             self.held_by_the_levels(),
             Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
             matching

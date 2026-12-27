@@ -1,0 +1,54 @@
+[[bound]]
+path = "crates/formats/src/html/links.rs"
+name = "MOST_SHOWN_BYTES"
+observed = "knowledge/links-in-mail.md"
+
+[[bound]]
+path = "crates/formats/src/html/links.rs"
+name = "MOST_GROUPED_HIGH_BYTES"
+observed = "knowledge/links-in-mail.md"
+
+[[bound]]
+path = "crates/formats/src/html/links.rs"
+name = "LONGEST_ADDRESS_IN_TEXT"
+observed = "knowledge/links-in-mail.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "MOST_MEDIA_TYPE_BYTES"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_chunks.rs"
+name = "LONGEST_CHUNK"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/style_images.rs"
+name = "LONGEST_MARK_SPLIT_BY_A_PIECE"
+format = "the `data:` mark is 5 bytes, so a piece that ends inside it holds at most 4 of its bytes; carrying those finds a mark split between pieces"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "MOST_NAME_BYTES"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "MOST_VALUE_BYTES"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "MOST_ENTITY_NAME_BYTES"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "MOST_GROUPED_HIGH_BYTES"
+observed = "knowledge/normaliser-html.md"
+
+[[bound]]
+path = "crates/formats/src/html/page_normaliser.rs"
+name = "LARGEST_SINGLE_BYTE_ENTITY"
+observed = "knowledge/normaliser-html.md"

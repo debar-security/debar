@@ -37,4 +37,4 @@ What a scan finds inside a 32-bit Windows executable packed by FSG, one of the p
 - An executable whose first section's room, second section's bytes or packer's data is larger than the file-size limit or what remains of the scan-size limit is not unpacked, is not tried as UPX-packed, and names that limit.
 - An FSG 1.31 executable is held to its sizes and these limits only once the source and destination its entry code loads pass the reference scanner's tests, which come first; one whose source or destination fails them is tried as UPX-packed next, whatever its sizes.
 - One whose first section's room, with its second section's bytes in the file held beside it, is larger than what remains of `memory.decoder` beside the decoder memory already held, such as an enclosing MSZIP CAB folder's history, is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Decompressing counts against the scan time limit; a scan whose decompressing reaches it stops there and names `scan-time`.
+- Decompressing counts against the scan work limit; a scan whose decompressing reaches it stops there and names `scan-work`.

@@ -1,0 +1,49 @@
+[[bound]]
+path = "crates/formats/src/xml/characters.rs"
+name = "MOST_BYTES_IN_A_CHARACTER"
+format = "UTF-8 writes a character in at most 4 bytes"
+
+[[bound]]
+path = "crates/formats/src/xml/names.rs"
+name = "LONGEST_LOCAL_NAME_COMPARED"
+format = "transferEncoding, the longest name of an element or attribute that holds content or says how it is encoded, is 16 bytes, and compatibleDocument, the longest an HWPML reader passes over, 18"
+
+[[bound]]
+path = "crates/formats/src/xml/names.rs"
+name = "LONGEST_NAME"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/xml/strict.rs"
+name = "DEEPEST_ELEMENTS"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/xml/strict.rs"
+name = "LONGEST_PIECE_OF_TEXT"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/xml/strict.rs"
+name = "LONGEST_SHORT_VALUE_AS_WRITTEN"
+security = "a value of the file's own length would be read a second time to resolve the references in it"
+
+[[bound]]
+path = "crates/formats/src/xml/strict/tags.rs"
+name = "MOST_ATTRIBUTES_OF_A_TAG"
+security = "a tag of millions of attributes would hold and sort a list of their names as large as the file"
+
+[[bound]]
+path = "crates/formats/src/xml/strict/tags.rs"
+name = "MOST_PREFIXES_IN_SCOPE"
+security = "each element would be compared with every prefix a hostile file declares"
+
+[[bound]]
+path = "crates/formats/src/xml/text.rs"
+name = "MOST_BYTES_IN_A_CHARACTER"
+format = "UTF-8 writes a character in at most 4 bytes"
+
+[[bound]]
+path = "crates/formats/src/xml/transcoded/names.rs"
+name = "LONGEST_NAME_OF_AN_ENCODING"
+format = "the longest name of an encoding the reference's library reads is shorter than 64 bytes; a longer one is of none, and its document is named"

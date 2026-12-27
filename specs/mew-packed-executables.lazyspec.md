@@ -35,4 +35,4 @@ What a scan finds inside a 32-bit Windows executable packed by MEW, one of the p
 
 - An executable whose empty section's room, or the next section's room or bytes, alone or the two rooms together, are larger than the file-size limit or what remains of the scan-size limit is not unpacked, names that limit and is tried by no other packer.
 - One whose two sections' rooms together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Unpacking counts against the scan time limit, every LZMA block resetting its probability table included; a scan whose unpacking reaches it stops there and names `scan-time`.
+- Unpacking counts against the scan work limit, every LZMA block resetting its probability table included; a scan whose unpacking reaches it stops there and names `scan-work`.

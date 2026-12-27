@@ -2,7 +2,6 @@ mod distance_from_gray;
 mod exact_power;
 mod icon_bitmap;
 mod icon_metrics;
-mod icon_resources;
 mod icon_scaling;
 
 use std::collections::BTreeSet;
@@ -10,12 +9,12 @@ use std::collections::BTreeSet;
 use debar_matching::{MeasuredIcon, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
 use crate::executable_layout::windows_executable::program_resources;
 use distance_from_gray::Rounding;
 use icon_bitmap::decoded_icon;
 use icon_metrics::{Distances, measured};
-use icon_resources::{NameWanted, ResourceType, Resources, Visited};
 use icon_scaling::scaled;
 
 const GROUP_DATA_ENTRY_BYTES: u64 = 16;

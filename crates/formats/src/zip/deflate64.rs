@@ -77,6 +77,10 @@ enum Step {
 }
 
 impl<'o> Deflate64<'o> {
+    pub fn bytes_taken(&self) -> u64 {
+        self.bits.bytes_taken()
+    }
+
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
             work: compressed.work(),

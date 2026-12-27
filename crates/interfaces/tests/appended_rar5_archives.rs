@@ -191,7 +191,10 @@ fn scanned(
         environment: Vec::new(),
         command_line: vec![
             ("matching.every-match".to_owned(), "true".to_owned()),
-            ("limits.extra-files".to_owned(), most_extra_files.to_owned()),
+            (
+                "limits.extra-content-objects".to_owned(),
+                most_extra_files.to_owned(),
+            ),
         ],
     })
     .unwrap()

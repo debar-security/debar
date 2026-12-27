@@ -1,13 +1,14 @@
 use debar_platform::input::InputError;
 
 use crate::little_endian::Fields;
-use crate::ole2::sectors::{ChainOf, Sector, Sectors};
+use crate::ole2::sectors::{ChainOf, Sector, Sectors, Span};
 use crate::ole2::stream_bytes::StreamChain;
 
 const ENTRY_BYTES: u64 = 128;
-const ENTRIES_PER_DIRECTORY_SECTOR: i32 = 4;
-const DIRECTORY_SECTOR_BYTES: u64 = 512;
+const ENTRY_LENGTH: usize = 128;
+const ENTRIES_PER_PIECE: i32 = 4;
 const NAME_BYTES: u16 = 64;
+const UNITS_OF_A_NAME: usize = 32;
 const NAME_SIZE_AT: usize = 64;
 const TYPE_AT: usize = 66;
 const LEFT_AT: usize = 68;
@@ -40,6 +41,11 @@ pub struct DirectoryEntry {
     pub chain: StreamChain,
 }
 
+pub struct RawEntry {
+    bytes: [u8; ENTRY_LENGTH],
+    present: u64,
+}
+
 pub fn entry_at(
     sectors: &Sectors<'_>,
     index: EntryIndex,
@@ -47,50 +53,92 @@ pub fn entry_at(
     if index.0 < 0 || sectors.is_beyond_the_highest_unit(index.0) {
         return Ok(None);
     }
-    let steps = u64::try_from(
-        index
-            .0
-            .checked_div(ENTRIES_PER_DIRECTORY_SECTOR)
-            .unwrap_or(0),
-    )
-    .unwrap_or(0);
-    let slot = u64::try_from(
-        index
-            .0
-            .checked_rem(ENTRIES_PER_DIRECTORY_SECTOR)
-            .unwrap_or(0),
-    )
-    .unwrap_or(0);
-    let sector = sectors.chain_from(ChainOf::Directory, steps)?;
-    let Some(span) = sectors.span(sector, DIRECTORY_SECTOR_BYTES) else {
+    let entries = sectors.geometry().sectors_hold.directory_entries;
+    let step = u64::try_from(index.0.checked_div(entries).unwrap_or(0)).unwrap_or(0);
+    let slot = index.0.checked_rem(entries).unwrap_or(0);
+    let sector = sectors.chain_from(ChainOf::Directory, step)?;
+    let Some(raw) = raw_entry(sectors, sector, slot)? else {
         return Ok(None);
     };
-    let bytes = sectors.read(span)?;
-    let start = usize::try_from(slot.saturating_mul(ENTRY_BYTES)).unwrap_or(0);
-    let end = start.saturating_add(usize::try_from(ENTRY_BYTES).unwrap_or(0));
-    let Some(raw) = bytes.get(start..end) else {
-        return Ok(None);
-    };
-    Ok(entry_from(raw, index))
+    Ok(raw.entry_with_a_readable_name(index))
 }
 
-fn entry_from(raw: &[u8], index: EntryIndex) -> Option<DirectoryEntry> {
+pub fn raw_entry(
+    sectors: &Sectors<'_>,
+    sector: Sector,
+    slot: i32,
+) -> Result<Option<RawEntry>, InputError> {
+    let piece = slot.checked_div(ENTRIES_PER_PIECE).unwrap_or(0);
+    let within = slot.checked_rem(ENTRIES_PER_PIECE).unwrap_or(0);
+    let Some(holding) = sectors.piece(sector, piece) else {
+        return Ok(None);
+    };
+    let start = u64::try_from(within)
+        .unwrap_or(0)
+        .saturating_mul(ENTRY_BYTES);
+    let read = sectors.read(Span {
+        offset: holding.offset.saturating_add(start),
+        present: holding.present.saturating_sub(start).min(ENTRY_BYTES),
+        length: ENTRY_BYTES,
+    })?;
+    let mut bytes = [0u8; ENTRY_LENGTH];
+    if let Some(read) = read.get(..ENTRY_LENGTH) {
+        bytes.copy_from_slice(read);
+    }
+    Ok(Some(RawEntry {
+        bytes,
+        present: holding.present.saturating_sub(start),
+    }))
+}
+
+impl RawEntry {
+    fn entry_with_a_readable_name(&self, index: EntryIndex) -> Option<DirectoryEntry> {
+        let name_size = Fields::of(&self.bytes).u16_at(NAME_SIZE_AT);
+        if self.is_marked_empty() || name_size > NAME_BYTES || name_size % 2 == 1 {
+            return None;
+        }
+        Some(self.entry(index))
+    }
+
+    pub const fn lies_whole_in_the_document(&self) -> bool {
+        self.present >= ENTRY_BYTES
+    }
+
+    pub fn is_unused(&self) -> bool {
+        self.is_marked_empty() && usize::try_from(self.present).is_ok_and(|held| held > TYPE_AT)
+    }
+
+    fn is_marked_empty(&self) -> bool {
+        self.bytes.get(TYPE_AT).copied().unwrap_or(0) == 0
+    }
+
+    pub fn whole_name(&self) -> Option<String> {
+        let mut name = String::new();
+        let (units, _) = self.bytes.as_chunks::<2>();
+        for [low, high] in units.iter().take(UNITS_OF_A_NAME) {
+            if (*low, *high) == (0, 0) {
+                break;
+            }
+            decode_unit(*low, *high, &mut name);
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub fn entry(&self, index: EntryIndex) -> DirectoryEntry {
+        entry_from(&self.bytes, index)
+    }
+}
+
+fn entry_from(raw: &[u8], index: EntryIndex) -> DirectoryEntry {
     let fields = Fields::of(raw);
-    let type_code = raw.get(TYPE_AT).copied().unwrap_or(0);
-    if type_code == 0 {
-        return None;
-    }
     let name_size = fields.u16_at(NAME_SIZE_AT);
-    if name_size > NAME_BYTES || name_size % 2 == 1 {
-        return None;
-    }
-    let entry_type = match type_code {
+    let entry_type = match raw.get(TYPE_AT).copied().unwrap_or(0) {
         1 => EntryType::Storage,
         2 => EntryType::Stream,
         5 => EntryType::Root,
         _ => EntryType::Unknown,
     };
-    Some(DirectoryEntry {
+    DirectoryEntry {
         index,
         entry_type,
         name: decoded_name(raw, name_size),
@@ -101,7 +149,7 @@ fn entry_from(raw: &[u8], index: EntryIndex) -> Option<DirectoryEntry> {
             start: i32::from_ne_bytes(fields.u32_at(START_AT).to_ne_bytes()),
             declared_size: fields.u32_at(SIZE_AT),
         },
-    })
+    }
 }
 
 fn linked(field: u32) -> Option<EntryIndex> {

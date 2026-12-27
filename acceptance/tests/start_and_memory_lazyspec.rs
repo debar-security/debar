@@ -760,8 +760,8 @@ fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
 }
 
 const INTERLEAVED_TYPE_MARKS: &[u8] = &[
-    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x60, 0xea, 0x7a, 0x7a,
-    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
+    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x7a, 0x60, 0xea, 0x7a,
+    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
 ];
 const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
 0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
@@ -922,12 +922,14 @@ fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
 
 fn pdf_whose_second_flate_filter_retries_near_its_start(directory: &Path) -> PathBuf {
     const HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE: &[u8] = &[0x48, 0x0d];
-    const BROKEN_BLOCK: u8 = 0xff;
+    const LAST_EMPTY_STORED_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+    const CHECKSUM_OF_NOTHING: &[u8] = &[0, 0, 0, 1];
     let mut retried = HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE.to_vec();
     while retried.len() < RETRIED_NEAR_THE_START_AFTER_BYTES {
         retried.extend_from_slice(EMPTY_STORED_BLOCK);
     }
-    retried.push(BROKEN_BLOCK);
+    retried.extend_from_slice(LAST_EMPTY_STORED_BLOCK);
+    retried.extend_from_slice(CHECKSUM_OF_NOTHING);
     pdf_of_a_stream_flated_twice(directory, "retried-near-the-start.pdf", &retried)
 }
 
@@ -1184,11 +1186,11 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
     ("memory.second-pass-programs", "0"),
     ("limits.regular-expression-stack", "1"),
     ("memory.decoder", "0B"),
-    ("memory.regenerated-reading", "0B"),
-    ("memory.signature-trust", "0B"),
+    ("memory.container-reading", "0B"),
+    ("memory.certificate-trust", "0B"),
     ("memory.program-state", "0B"),
     ("memory.picture-or-script", "0B"),
-    ("limits.extra-size", "0B"),
+    ("memory.extra-content", "0B"),
     ("limits.program-buffers", "0B"),
 ];
 
@@ -1198,8 +1200,8 @@ const SETTINGS_RAISED: [(&str, &str); 7] = [
     ("memory.whole-object-bytes", "64MiB"),
     ("memory.waiting-candidates", "1000000"),
     ("memory.decoder", "256MiB"),
-    ("memory.regenerated-reading", "128MiB"),
-    ("limits.extra-size", "64MiB"),
+    ("memory.container-reading", "128MiB"),
+    ("memory.extra-content", "64MiB"),
 ];
 
 struct MeasuredFile {

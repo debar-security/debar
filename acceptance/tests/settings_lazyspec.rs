@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs::Permissions;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{PermissionsExt as _, chown, lchown, symlink};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use acceptance::{release_binaries, scratch_directory, write_file};
+use acceptance::{release_binaries, run, scratch_directory, temporary_directory, write_file};
 use debar::{
     EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Listing, MemorySetBy,
     MemoryThisProcessMayUse, settings_listing,
@@ -204,15 +207,15 @@ fn a_setting_is_set_in_the_settings_file_under_its_scope_s_table() {
     const REQUIREMENT: &str = "A Setting Is Set In The Settings File Under Its Scope's Table";
     let file = settings_file(
         "settings-file",
-        "[limits]\nfile-size = \"10MiB\"\nfiles = 25\ndepth = \"3\"\nscan-time = \"unbounded\"\n\n[matching]\nevery-match = true\n",
+        "[limits]\nfile-size = \"10MiB\"\nobjects = 25\ndepth = \"3\"\nscan-work = \"unbounded\"\n\n[matching]\nevery-match = true\n",
     );
     let settings = listed(&["--settings-file", path_text(&file)], &[]);
     let from_file = format!("settings file {}", file.display());
     for (name, value) in [
         ("limits.file-size", "\"10MiB\""),
-        ("limits.files", "25"),
+        ("limits.objects", "25"),
         ("limits.depth", "3"),
-        ("limits.scan-time", "\"unbounded\""),
+        ("limits.scan-work", "\"unbounded\""),
         ("matching.every-match", "true"),
     ] {
         assert_eq!(settings[name].value, value, "{REQUIREMENT}: {name}");
@@ -269,7 +272,7 @@ fn the_command_line_wins_over_the_environment_and_the_environment_over_the_setti
         "The Command Line Wins Over The Environment, And The Environment Over The Settings File";
     let file = settings_file(
         "settings-precedence",
-        "[limits]\nfile-size = \"1MiB\"\nscan-size = \"1MiB\"\nfiles = 1\n",
+        "[limits]\nfile-size = \"1MiB\"\nscan-size = \"1MiB\"\nobjects = 1\n",
     );
     let settings = listed(
         &[
@@ -290,7 +293,7 @@ fn the_command_line_wins_over_the_environment_and_the_environment_over_the_setti
         settings["limits.scan-size"].value, "\"2MiB\"",
         "{REQUIREMENT}"
     );
-    assert_eq!(settings["limits.files"].value, "1", "{REQUIREMENT}");
+    assert_eq!(settings["limits.objects"].value, "1", "{REQUIREMENT}");
     assert_eq!(settings["limits.depth"].value, "16", "{REQUIREMENT}");
     assert_eq!(settings["limits.depth"].source, "default", "{REQUIREMENT}");
 }
@@ -303,7 +306,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
         &[
             "--limits.file-size=2048KiB",
             "--limits.scan-size=unbounded",
-            "--limits.scan-time=90s",
+            "--limits.scan-work=90s",
             "--limits.decoded-script-size=0B",
         ],
         &[],
@@ -317,7 +320,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
         "{REQUIREMENT}"
     );
     assert_eq!(
-        settings["limits.scan-time"].value, "\"90s\"",
+        settings["limits.scan-work"].value, "\"90s\"",
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -326,7 +329,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
     );
     for refused in [
         "--limits.file-size=100",
-        "--limits.scan-time=120",
+        "--limits.scan-work=120",
         "--limits.file-size=0",
         "--limits.depth=unbounded",
     ] {
@@ -377,6 +380,30 @@ fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
             "matching.every-match",
             "environment DEBAR_MATCHING__EVERY_MATCH",
         ),
+        (
+            vec!["--update.optional-databases=main,dayly"],
+            vec![],
+            "update.optional-databases",
+            "command line",
+        ),
+        (
+            vec![],
+            vec![("DEBAR_UPDATE__OPTIONAL_DATABASES", "Main")],
+            "update.optional-databases",
+            "environment DEBAR_UPDATE__OPTIONAL_DATABASES",
+        ),
+        (
+            vec!["--update.optional-databases=none,main"],
+            vec![],
+            "update.optional-databases",
+            "command line",
+        ),
+        (
+            vec!["--update.minimum-versions=dayly:28200"],
+            vec![],
+            "update.minimum-versions",
+            "command line",
+        ),
     ] {
         let (code, printed, error) = refusal(&arguments, &environment);
         assert_eq!(
@@ -394,13 +421,13 @@ fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
 fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from() {
     const REQUIREMENT: &str =
         "debar settings Prints Every Setting's Effective Value And Where It Came From";
-    let output = debar_settings(&["--limits.files=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
+    let output = debar_settings(&["--limits.objects=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
     assert!(output.status.success(), "{REQUIREMENT}");
     let printed = String::from_utf8(output.stdout).unwrap();
-    let settings = listed(&["--limits.files=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
+    let settings = listed(&["--limits.objects=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
     assert_eq!(settings.len(), described().len(), "{REQUIREMENT}");
     assert_eq!(
-        settings["limits.files"].source, "command line",
+        settings["limits.objects"].source, "command line",
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -418,14 +445,14 @@ fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from(
         assert_eq!(read_back[name].value, first.value, "{REQUIREMENT}: {name}");
     }
 
-    let described = debar_settings(&["--describe", "--limits.files=7"], &[]);
+    let described = debar_settings(&["--describe", "--limits.objects=7"], &[]);
     assert!(described.status.success(), "{REQUIREMENT}");
     let file = settings_file(
         "settings-read-back-described",
         &String::from_utf8(described.stdout).unwrap(),
     );
     let read_back = listed(&["--settings-file", path_text(&file)], &[]);
-    assert_eq!(read_back["limits.files"].value, "7", "{REQUIREMENT}");
+    assert_eq!(read_back["limits.objects"].value, "7", "{REQUIREMENT}");
 
     let line_break_scratch = scratch_directory("settings-path-with-a-line-break").unwrap();
     let breaking = line_break_scratch.join("x\n[matching]\nevery-match = true\n#");
@@ -457,7 +484,7 @@ fn a_value_too_large_for_its_setting_is_refused_with_the_largest_it_takes() {
     for (option, named) in [
         ("--limits.depth=100", "99"),
         (
-            "--limits.files=99999999999999999999999",
+            "--limits.objects=99999999999999999999999",
             "18446744073709551615",
         ),
         (
@@ -536,7 +563,7 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     const REQUIREMENT: &str = "A Settings File Larger Than 1 MiB Is Refused";
     const MEBIBYTE: usize = 1024 * 1024;
     let padded = |length: usize| {
-        let mut contents = "[limits]\nfiles = 7\n#".to_owned();
+        let mut contents = "[limits]\nobjects = 7\n#".to_owned();
         let padding = length.saturating_sub(contents.len()).saturating_sub(1);
         contents.extend(std::iter::repeat_n('.', padding));
         contents.push('\n');
@@ -544,7 +571,7 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     };
     let largest = settings_file("settings-file-largest", &padded(MEBIBYTE));
     assert_eq!(
-        listed(&["--settings-file", path_text(&largest)], &[])["limits.files"].value,
+        listed(&["--settings-file", path_text(&largest)], &[])["limits.objects"].value,
         "7",
         "{REQUIREMENT}"
     );
@@ -556,14 +583,251 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     assert!(error.contains("larger than"), "{REQUIREMENT}: {error}");
 }
 
+const ANOTHER_USER: u32 = 54_321;
+const YET_ANOTHER_USER: u32 = 54_322;
+
+const ANOTHER_USERS_FILE_IS_REFUSED: &str = "A Settings File Another User Could Change Is Refused";
+const SEVEN_OBJECTS: &[u8] = b"[limits]\nobjects = 7\n";
+
+fn copied_by_another_process(program: &Path, copy: &Path) {
+    run(Command::new("cp").arg(program).arg(copy)).unwrap();
+}
+
+struct RunByAnyUser {
+    directory: acceptance::ScratchDirectory,
+    debar: PathBuf,
+    nothing_to_scan: PathBuf,
+}
+
+impl RunByAnyUser {
+    fn new() -> Self {
+        let directory = temporary_directory("settings-file-trust").unwrap();
+        let debar = directory.join("debar");
+        copied_by_another_process(&release_binaries().unwrap().debar, &debar);
+        let nothing_to_scan = directory.join("nothing");
+        write_file(&nothing_to_scan, b"").unwrap();
+        Self {
+            directory,
+            debar,
+            nothing_to_scan,
+        }
+    }
+
+    fn run_as(&self, user: u32, arguments: &[&str], file: &Path) -> Output {
+        Command::new(&self.debar)
+            .env_clear()
+            .args(arguments)
+            .arg("--settings-file")
+            .arg(file)
+            .uid(user)
+            .gid(user)
+            .output()
+            .unwrap()
+    }
+
+    fn takes(&self, user: u32, file: &Path, case: &str) {
+        let output = self.run_as(user, &["settings"], file);
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("limits.objects = 7 "),
+            "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+        );
+    }
+
+    fn refuses(&self, user: u32, file: &Path, named: &[&str], case: &str) {
+        for arguments in [
+            &["settings"][..],
+            &[
+                "scan",
+                "--image",
+                "/no-image",
+                path_text(&self.nothing_to_scan),
+            ],
+        ] {
+            let output = self.run_as(user, arguments, file);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(4),
+                "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+            );
+            for named in named.iter().copied().chain([path_text(file)]) {
+                assert!(
+                    error.contains(named),
+                    "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {error}"
+                );
+            }
+        }
+    }
+}
+
+fn owned_with(file: &Path, owner: u32, mode: u32) {
+    chown(file, Some(owner), Some(owner)).unwrap();
+    std::fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_settings_file_another_user_could_change_is_refused() {
+    let debar = RunByAnyUser::new();
+    let file = debar.directory.join("settings.toml");
+    write_file(&file, SEVEN_OBJECTS).unwrap();
+
+    for (owner, mode, user, case) in [
+        (0, 0o644, 0, "the administrator's own"),
+        (
+            0,
+            0o644,
+            ANOTHER_USER,
+            "the administrator's, read by a user",
+        ),
+        (0, 0o444, ANOTHER_USER, "one no one may write"),
+        (ANOTHER_USER, 0o600, ANOTHER_USER, "the user's own"),
+    ] {
+        owned_with(&file, owner, mode);
+        debar.takes(user, &file, case);
+    }
+    for (owner, mode, user, case) in [
+        (
+            ANOTHER_USER,
+            0o644,
+            0,
+            "a user's, read by the administrator",
+        ),
+        (ANOTHER_USER, 0o444, 0, "a user's that no one may write"),
+        (ANOTHER_USER, 0o644, YET_ANOTHER_USER, "another user's"),
+    ] {
+        owned_with(&file, owner, mode);
+        debar.refuses(user, &file, &["owned by user 54321", "chown"], case);
+    }
+    for (owner, mode, user) in [
+        (0, 0o664, 0),
+        (0, 0o646, 0),
+        (0, 0o2664, 0),
+        (0, 0o664, ANOTHER_USER),
+        (ANOTHER_USER, 0o664, ANOTHER_USER),
+        (ANOTHER_USER, 0o622, ANOTHER_USER),
+    ] {
+        owned_with(&file, owner, mode);
+        let permissions = format!("permissions {mode:o}");
+        debar.refuses(user, &file, &[&permissions, "chmod go-w"], &permissions);
+    }
+    what_a_link_reaches_is_judged_and_not_the_link_or_the_folder(&debar, &file);
+}
+
+fn what_a_link_reaches_is_judged_and_not_the_link_or_the_folder(debar: &RunByAnyUser, file: &Path) {
+    let link = debar.directory.join("link.toml");
+    symlink(file, &link).unwrap();
+    lchown(&link, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+    owned_with(file, 0, 0o644);
+    debar.takes(0, &link, "a user's link to the administrator's");
+    lchown(&link, Some(0), Some(0)).unwrap();
+    owned_with(file, ANOTHER_USER, 0o644);
+    let owner = &["owned by user 54321"];
+    debar.refuses(0, &link, owner, "the administrator's link to a user's");
+
+    let open_to_all = debar.directory.join("open-to-all");
+    std::fs::create_dir(&open_to_all).unwrap();
+    std::fs::set_permissions(&open_to_all, Permissions::from_mode(0o777)).unwrap();
+    let in_an_open_folder = open_to_all.join("settings.toml");
+    write_file(&in_an_open_folder, SEVEN_OBJECTS).unwrap();
+    owned_with(&in_an_open_folder, 0, 0o644);
+    debar.takes(0, &in_an_open_folder, "in a folder others may write");
+}
+
+#[test]
+fn a_settings_file_that_is_not_a_regular_file_is_refused_at_once() {
+    const REQUIREMENT: &str = "A Settings File That Is Not A Regular File Is Refused At Once";
+    let directory = scratch_directory("settings-not-regular").unwrap();
+    let pipe = directory.join("pipe");
+    run(Command::new("mkfifo").args(["-m", "600"]).arg(&pipe)).unwrap();
+    for not_regular in [pipe.as_path(), &directory, Path::new("/dev/null")] {
+        let output = Command::new("timeout")
+            .args(["60"])
+            .arg(&release_binaries().unwrap().debar)
+            .args(["settings", "--settings-file"])
+            .arg(not_regular)
+            .env_clear()
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(4), "{REQUIREMENT}: {output:?}");
+        assert!(output.stdout.is_empty(), "{REQUIREMENT}: {output:?}");
+        assert!(
+            error.contains("is not a regular file")
+                && error.contains("write the settings to a file")
+                && error.contains(path_text(not_regular)),
+            "{REQUIREMENT}: {error}"
+        );
+    }
+    a_terminal_is_refused_without_becoming_the_one_that_controls_debar(REQUIREMENT);
+}
+
+fn a_terminal_is_refused_without_becoming_the_one_that_controls_debar(requirement: &str) {
+    const RUNS_DEBAR_LEADING_A_SESSION_BESIDE_ONE_A_HANG_UP_REACHES: &str = r#"
+        use POSIX ();
+        open(my $master, "+<", "/dev/ptmx") or die "ptmx: $!";
+        my $unlocked = pack("i", 0);
+        ioctl($master, 0x40045431, $unlocked) or die "unlock: $!";
+        my $number = pack("I", 0);
+        ioctl($master, 0x80045430, $number) or die "number: $!";
+        my $terminal = "/dev/pts/" . unpack("I", $number);
+        pipe(my $told, my $tell) or die "pipe: $!";
+        my $leader = fork() // die "fork: $!";
+        if ($leader == 0) {
+            POSIX::setsid() > 0 or die "setsid: $!";
+            my ($hung_up, $debar_ended) = (0, 0);
+            $SIG{HUP} = sub { $hung_up = 1 };
+            $SIG{TERM} = sub { $debar_ended = 1 };
+            my $beside = fork() // die "fork: $!";
+            if ($beside == 0) {
+                sleep 1 until $debar_ended;
+                syswrite($tell, $hung_up ? "hung up" : "left alone");
+                POSIX::_exit(0);
+            }
+            syswrite($tell, "$beside\n");
+            exec($ARGV[0], "settings", "--settings-file", $terminal) or die "exec: $!";
+        }
+        close($tell);
+        my $beside = <$told>;
+        waitpid($leader, 0);
+        my $ended = $? >> 8;
+        kill("TERM", $beside);
+        print <$told>;
+        exit($ended);
+    "#;
+    let output = Command::new("perl")
+        .args([
+            "-e",
+            RUNS_DEBAR_LEADING_A_SESSION_BESIDE_ONE_A_HANG_UP_REACHES,
+        ])
+        .arg(&release_binaries().unwrap().debar)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{requirement}: {output:?}");
+    assert!(
+        error.contains("is not a regular file"),
+        "{requirement}: {error}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "left alone",
+        "{requirement}: {error}"
+    );
+}
+
 #[test]
 fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
     const REQUIREMENT: &str = "debar settings Names What Is Wrong With An Option It Cannot Read";
-    let file = settings_file("settings-options", "[limits]\nfiles = 7\n");
+    let file = settings_file("settings-options", "[limits]\nobjects = 7\n");
     let file = path_text(&file);
     let joined = format!("--settings-file={file}");
     for (arguments, named) in [
-        (vec!["--limits.files", "7"], "--limits.files=7"),
+        (vec!["--limits.objects", "7"], "--limits.objects=7"),
         (
             vec!["--settings-file", file, "--settings-file", file],
             "more than once",
@@ -672,7 +936,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         1 << 30,
         "{REQUIREMENT}"
     );
-    let solid_blocks_lowered = one_scans_room(&["--limits.solid-blocks-kept=1GiB"]);
+    let solid_blocks_lowered = one_scans_room(&["--limits.decoded-solid-archive-size=1GiB"]);
     assert_eq!(
         bytes_of(&defaults[KEPT]) - bytes_of(&solid_blocks_lowered[KEPT]),
         1 << 30,
@@ -692,7 +956,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         FREE_BYTES_OF_THE_FUNCTION / 8 * 7 / STEP * STEP,
         "{REQUIREMENT}"
     );
-    let unbounded = one_scans_room(&["--limits.files=unbounded"]);
+    let unbounded = one_scans_room(&["--limits.objects=unbounded"]);
     assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
 
     let sized_spill_with_unbounded_limit =
@@ -755,20 +1019,228 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     );
 }
 
+const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 17] = [
+    ("spill", "mode", "temp-file", "leave it out"),
+    (
+        "limits",
+        "regular-expression-instructions-per-step",
+        "10",
+        "limits.regular-expression-steps",
+    ),
+    ("limits", "vba-module-size", "1GiB", "leave it out"),
+    ("update", "disk-space", "auto", "update.download-size"),
+    (
+        "update",
+        "program-proof-values",
+        "65536",
+        "update.program-proof-database-steps",
+    ),
+    (
+        "update",
+        "program-proof-steps",
+        "256",
+        "update.program-proof-database-steps",
+    ),
+    ("limits", "files", "10", "limits.objects"),
+    ("limits", "scan-time", "2m", "limits.scan-work"),
+    (
+        "limits",
+        "certificate-trust-time",
+        "2m",
+        "limits.certificate-trust-work",
+    ),
+    (
+        "limits",
+        "module-outputs",
+        "10",
+        "limits.excess-container-records",
+    ),
+    (
+        "limits",
+        "solid-blocks-kept",
+        "1MiB",
+        "limits.decoded-solid-archive-size",
+    ),
+    ("limits", "extra-size", "1MiB", "memory.extra-content"),
+    (
+        "limits",
+        "extra-files",
+        "10",
+        "limits.extra-content-objects",
+    ),
+    (
+        "limits",
+        "added-scan-time",
+        "2m",
+        "limits.extra-content-work",
+    ),
+    ("limits", "program-time", "2m", "limits.all-programs-work"),
+    (
+        "memory",
+        "regenerated-reading",
+        "1MiB",
+        "memory.container-reading",
+    ),
+    (
+        "memory",
+        "signature-trust",
+        "1MiB",
+        "memory.certificate-trust",
+    ),
+];
+
 #[test]
-fn spill_mode_is_temp_file_and_memory_only_is_refused() {
-    const REQUIREMENT: &str = "spill.mode Is temp-file, And memory-only Is Refused";
-    let settings = listed(&[], &[]);
+fn a_setting_debar_no_longer_has_is_refused_saying_what_to_use_instead() {
+    const REQUIREMENT: &str =
+        "A Setting Debar No Longer Has Is Refused, Saying What To Use Instead";
+    for (scope, setting, value, instead) in SETTINGS_NO_LONGER_TAKEN {
+        let name = format!("{scope}.{setting}");
+        let variable = format!("DEBAR_{scope}__{setting}")
+            .to_uppercase()
+            .replace('-', "_");
+        let file = settings_file(
+            &format!("no-longer-has-{setting}"),
+            &format!("[{scope}]\n{setting} = \"{value}\"\n"),
+        );
+        for (given_in, (code, listed_out, refused), named) in [
+            (
+                "command line",
+                refusal(&[&format!("--{name}={value}")], &[]),
+                &name,
+            ),
+            (
+                "environment",
+                refusal(&[], &[(&variable, value)]),
+                &variable,
+            ),
+            (
+                path_text(&file),
+                refusal(&["--settings-file", path_text(&file)], &[]),
+                &name,
+            ),
+        ] {
+            assert_eq!(code, Some(4), "{REQUIREMENT}: {name} in the {given_in}");
+            assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
+            assert!(
+                refused.contains(named.as_str())
+                    && refused.contains(given_in)
+                    && refused.contains("no longer has")
+                    && refused.contains(instead),
+                "{REQUIREMENT}: {refused}"
+            );
+        }
+        for option in [format!("--{name}={value}"), format!("--{name}")] {
+            let measured = Command::new(&release_binaries().unwrap().debar)
+                .env_clear()
+                .args(["matched-content", "--image", "image", &option, "input"])
+                .output()
+                .unwrap();
+            let refused = String::from_utf8(measured.stderr).unwrap();
+            assert!(!measured.status.success(), "{REQUIREMENT}: {option}");
+            assert!(
+                refused.contains(&name)
+                    && refused.contains("no longer has")
+                    && refused.contains(instead),
+                "{REQUIREMENT}: matched-content {option}: {refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_setting_at_auto_that_follows_another_takes_its_value_and_says_so() {
+    const REQUIREMENT: &str = "A Setting At auto That Follows Another Takes Its Value And Says So";
+    for (follows, followed, given, taken, beyond) in [
+        (
+            "limits.regular-expression-object-size",
+            "limits.file-size",
+            "300MiB",
+            "\"300MiB\"",
+            None,
+        ),
+        (
+            "limits.extra-content-objects",
+            "limits.objects",
+            "7",
+            "7",
+            Some("10000"),
+        ),
+        (
+            "limits.extra-content-work",
+            "limits.scan-work",
+            "7s",
+            "\"7s\"",
+            Some("\"2min\""),
+        ),
+        (
+            "image.largest-copied",
+            "update.image-size",
+            "5GiB",
+            "\"5GiB\"",
+            None,
+        ),
+    ] {
+        let raised = format!("--{followed}={given}");
+        let settings = listed(&[&raised], &[]);
+        assert_eq!(settings[follows].value, taken, "{REQUIREMENT}: {follows}");
+        assert_eq!(
+            settings[follows].source,
+            format!("default; auto: {followed}"),
+            "{REQUIREMENT}"
+        );
+
+        if let Some(default) = beyond {
+            let settings = listed(&[&format!("--{followed}=unbounded")], &[]);
+            assert_eq!(settings[follows].value, default, "{REQUIREMENT}: {follows}");
+            assert!(
+                settings[follows].source.contains(followed)
+                    && settings[follows].source.contains("unbounded"),
+                "{REQUIREMENT}: {}",
+                settings[follows].source
+            );
+        }
+
+        let own = settings[follows].value.trim_matches('"').to_owned();
+        let explicit = format!("--{follows}={own}");
+        let settings = listed(&[&explicit], &[]);
+        assert_eq!(settings[follows].value, taken, "{REQUIREMENT}: {follows}");
+        assert_eq!(settings[follows].source, "command line", "{REQUIREMENT}");
+        assert_eq!(
+            digest_of(&[&raised]),
+            digest_of(&[&raised, &explicit]),
+            "{REQUIREMENT}: {follows}"
+        );
+    }
+    let smaller = listed(&["--update.image-size=1GiB"], &[]);
     assert_eq!(
-        settings["spill.mode"].value, "\"temp-file\"",
+        smaller["image.largest-copied"].value, "\"4GiB\"",
         "{REQUIREMENT}"
     );
-    assert_eq!(settings["spill.mode"].source, "default", "{REQUIREMENT}");
+    let settings = listed(
+        &["--limits.objects=7", "--limits.extra-content-objects=auto"],
+        &[],
+    );
+    assert_eq!(
+        settings["limits.extra-content-objects"].value, "7",
+        "{REQUIREMENT}"
+    );
+}
 
-    let (code, listed_out, refused) = refusal(&["--spill.mode=memory-only"], &[]);
-    assert_eq!(code, Some(4), "{REQUIREMENT}");
-    assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
-    assert!(refused.contains("spill.mode"), "{REQUIREMENT}: {refused}");
+fn digest_of(arguments: &[&str]) -> String {
+    let command_line = arguments
+        .iter()
+        .map(|argument| {
+            let (name, value) = argument.trim_start_matches("--").split_once('=').unwrap();
+            (name.to_owned(), value.to_owned())
+        })
+        .collect();
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    })
+    .unwrap()
+    .digest_of_what_changes_results()
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;
@@ -777,7 +1249,7 @@ const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
     "--limits.depth=4",
-    "--limits.solid-blocks-kept=0B",
+    "--limits.decoded-solid-archive-size=0B",
     "--memory.produced-bytes=16MiB",
 ];
 

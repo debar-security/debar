@@ -1,3 +1,5 @@
+use memchr::memmem;
+
 use crate::mail::line_decoding::{Base64Carry, base64, base64_flush, hex_digit, quoted_printable};
 use crate::mail::lines::up_to_the_first_nul;
 use crate::mail::stored::is_c_space;
@@ -264,12 +266,10 @@ fn decoded_word(encoded: &[u8], quoted_printable_word: bool) -> Vec<u8> {
 }
 
 pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
+    if needle.len() > haystack.len() {
+        return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memmem::find(haystack, needle)
 }
 
 pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {

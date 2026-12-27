@@ -45,7 +45,7 @@ impl ObjectBytes for Held<'_> {
 }
 
 #[test]
-fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_paying_at_least_four_units_a_read() {
+fn a_loop_of_one_byte_reads_ends_at_the_scan_work_limit_paying_at_least_four_units_a_read() {
     let container = ContainerWriter::new()
         .one_byte_reads(u32::MAX)
         .end()

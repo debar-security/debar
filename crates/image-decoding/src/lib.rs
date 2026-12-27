@@ -6,13 +6,15 @@ mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
 mod gif_pictures;
-mod jpeg_baseline_rows;
+mod jpeg_clear_stretch;
 mod jpeg_entropy;
+mod jpeg_frames;
 mod jpeg_huffman_tables;
 mod jpeg_inverse_transform;
 mod jpeg_pictures;
 mod jpeg_segments;
 mod kernel_sine;
+mod luma_as_grey;
 mod lzw_table_restarts;
 mod pixel_colours;
 mod png_pictures;
@@ -70,6 +72,8 @@ pub struct PictureWork {
     pub kernel_evaluations: u64,
     pub inflated_bytes: u64,
     pub blocks_scanned: u64,
+    pub segments_read: u64,
+    pub huffman_tables_derived: u64,
     pub reads_handed: u64,
     pub bytes_handed: u64,
     pub chunks_read: u64,
@@ -87,6 +91,8 @@ impl PictureWork {
         kernel_evaluations: 0,
         inflated_bytes: 0,
         blocks_scanned: 0,
+        segments_read: 0,
+        huffman_tables_derived: 0,
         reads_handed: 0,
         bytes_handed: 0,
         chunks_read: 0,

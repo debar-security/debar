@@ -32,7 +32,7 @@ fn a_stop_at_any_read_ends_the_scan_for_its_reason_or_leaves_it_unchanged_holdin
         (
             "cut by the scan time",
             &detected,
-            &[("limits.scan-time", "2ms")],
+            &[("limits.scan-work", "2ms")],
         ),
     ];
     for (name, file, given) in cases {

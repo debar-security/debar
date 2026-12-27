@@ -55,7 +55,7 @@ fn image_of(signatures: &[HashSignature<'_>]) -> Vec<u8> {
 }
 
 fn names(image: &Image<'_>, settings: HashSettings) -> Vec<String> {
-    let need = whole_object_digest_need(image, size(), settings).unwrap();
+    let need = whole_object_digest_need(image, size(), settings);
     let digests = ObjectDigests::of(OBJECT, need);
     whole_object_detections(image, size(), &digests, settings)
         .unwrap()
@@ -83,7 +83,7 @@ fn only_the_digests_some_entry_lists_at_the_object_size_are_needed() {
     let image = Image::open(&bytes).unwrap();
 
     assert_eq!(
-        whole_object_digest_need(&image, size(), HashSettings::default()).unwrap(),
+        whole_object_digest_need(&image, size(), HashSettings::default()),
         DigestNeed {
             md5: true,
             sha1: false,
@@ -102,11 +102,7 @@ fn an_entry_for_any_size_makes_its_digest_needed_at_every_size() {
     )]);
     let image = Image::open(&bytes).unwrap();
 
-    assert!(
-        whole_object_digest_need(&image, 999_999, HashSettings::default())
-            .unwrap()
-            .sha256
-    );
+    assert!(whole_object_digest_need(&image, 999_999, HashSettings::default()).sha256);
 }
 
 #[test]
@@ -119,11 +115,7 @@ fn nothing_is_needed_without_any_whole_object_detection_entry() {
     )]);
     let image = Image::open(&bytes).unwrap();
 
-    assert!(
-        whole_object_digest_need(&image, size(), HashSettings::default())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(whole_object_digest_need(&image, size(), HashSettings::default()).is_empty());
 }
 
 #[test]
@@ -208,6 +200,37 @@ fn potentially_unwanted_entries_count_only_when_asked_for() {
 }
 
 #[test]
+fn an_object_listed_as_malware_and_as_potentially_unwanted_is_reported_as_the_latter() {
+    let malware = listed(
+        HashPurpose::WholeObjectDetection,
+        exact(),
+        md5(),
+        "Malware.Thing",
+    );
+    let unwanted = HashSignature {
+        category: Category::PotentiallyUnwanted,
+        indicator: Indicator::PotentiallyUnwanted,
+        name: "PUA.Thing",
+        ..malware
+    };
+    for signatures in [[malware, unwanted], [unwanted, malware]] {
+        let bytes = image_of(&signatures);
+        let image = Image::open(&bytes).unwrap();
+        let reported = |potentially_unwanted| {
+            names(
+                &image,
+                HashSettings {
+                    potentially_unwanted,
+                    unwanted_categories: UnwantedCategories::Every,
+                },
+            )
+        };
+        assert_eq!(reported(true), ["PUA.Thing"]);
+        assert_eq!(reported(false), ["Malware.Thing"]);
+    }
+}
+
+#[test]
 fn a_false_positive_entry_trusts_the_object() {
     let bytes = image_of(&[
         listed(
@@ -219,7 +242,7 @@ fn a_false_positive_entry_trusts_the_object() {
         listed(HashPurpose::WholeObjectTrust, exact(), md5(), "Trusted"),
     ]);
     let image = Image::open(&bytes).unwrap();
-    let need = whole_object_digest_need(&image, size(), HashSettings::default()).unwrap();
+    let need = whole_object_digest_need(&image, size(), HashSettings::default());
     let digests = ObjectDigests::of(OBJECT, need);
 
     assert_eq!(
@@ -241,7 +264,7 @@ fn section_hashes_are_looked_up_apart_from_whole_object_hashes() {
         "Section",
     )]);
     let image = Image::open(&bytes).unwrap();
-    let need = executable_section_digest_need(&image, size(), HashSettings::default()).unwrap();
+    let need = executable_section_digest_need(&image, size(), HashSettings::default());
     let digests = ObjectDigests::of(OBJECT, need);
 
     let found =

@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::{NamedAs, named_as};
+use debar_clamav_update_rules::{CertificateDatesRule, NamedAs, named_as};
 use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
@@ -12,12 +12,13 @@ use debar_platform::filesystem::{
     write_new_read_only_file,
 };
 
+use crate::certificate_dates::databases_allowed_out_of_date;
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
 use crate::update_error::UpdateError;
-use crate::{ImageCheck, UpdateSettings};
+use crate::{CheckedImage, ImageCheck, UpdateSettings};
 
 const GENERATIONS_FOLDER: &str = "generations";
 const UNFINISHED_PREFIX: &str = ".building-";
@@ -275,6 +276,10 @@ impl Generation {
         self.folder.join(OWN_DATABASES_FOLDER)
     }
 
+    pub(crate) fn database_folders(&self) -> [PathBuf; 2] {
+        [self.databases_folder(), self.own_databases_folder()]
+    }
+
     pub(crate) fn image_path(&self) -> PathBuf {
         self.folder.join(COMPILED_FOLDER).join(IMAGE_FILE)
     }
@@ -430,11 +435,13 @@ impl OwnDatabases {
 pub(crate) struct BuildingGeneration<'a> {
     generations: &'a Generations,
     folder: PathBuf,
+    dates: CertificateDatesRule,
 }
 
 struct Compiled {
     confinement: CompileConfinement,
-    signatures_left_out: Vec<SignaturesLeftOut>,
+    checked: CheckedImage,
+    allowed_out_of_date: Vec<String>,
 }
 
 pub(crate) struct FinishedGeneration {
@@ -443,20 +450,6 @@ pub(crate) struct FinishedGeneration {
 }
 
 impl FinishedGeneration {
-    #[cfg(test)]
-    pub(crate) fn leaving_out(signatures_left_out: Vec<SignaturesLeftOut>) -> Self {
-        Self {
-            generation: Generation {
-                folder: PathBuf::new(),
-                name: String::new(),
-            },
-            compiled: Compiled {
-                confinement: CompileConfinement::Confined,
-                signatures_left_out,
-            },
-        }
-    }
-
     pub(crate) fn name(&self) -> &str {
         &self.generation.name
     }
@@ -470,7 +463,20 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
-        &self.compiled.signatures_left_out
+        &self.compiled.checked.signatures_left_out
+    }
+
+    pub(crate) fn allowed_out_of_date(&self) -> &[String] {
+        &self.compiled.allowed_out_of_date
+    }
+
+    pub(crate) fn lines_switching_off(&self) -> Vec<String> {
+        self.compiled
+            .checked
+            .switched_off
+            .iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
     pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
@@ -479,12 +485,16 @@ impl FinishedGeneration {
 }
 
 impl<'a> BuildingGeneration<'a> {
-    pub(crate) fn start(generations: &'a Generations) -> Result<Self, UpdateError> {
+    pub(crate) fn start(
+        generations: &'a Generations,
+        dates: CertificateDatesRule,
+    ) -> Result<Self, UpdateError> {
         let folder = generations.root.join(random_name(UNFINISHED_PREFIX)?);
         make_private_folder(&folder).map_err(UpdateError::Filesystem)?;
         Ok(Self {
             generations,
             folder,
+            dates,
         })
     }
 
@@ -551,6 +561,7 @@ impl<'a> BuildingGeneration<'a> {
             record_text(&set.records()).as_bytes(),
         )
         .map_err(UpdateError::Filesystem)?;
+        let allowed_out_of_date = databases_allowed_out_of_date(&[&databases, &own], self.dates)?;
         let image = compiled.join(IMAGE_FILE);
         let confinement = compile_in_a_child(
             &[&databases, &own],
@@ -567,7 +578,7 @@ impl<'a> BuildingGeneration<'a> {
                 },
             ));
         }
-        let signatures_left_out = check_image_as_a_scanner_would(&image, test_object)
+        let checked = check_image_as_a_scanner_would(&image, test_object)
             .map_err(|reason| UpdateError::ImageRefused { reason })?;
         for folder in [&databases, &own, &compiled] {
             seal(folder)?;
@@ -575,7 +586,8 @@ impl<'a> BuildingGeneration<'a> {
         seal(&self.folder)?;
         Ok(Compiled {
             confinement,
-            signatures_left_out,
+            checked,
+            allowed_out_of_date,
         })
     }
 }
@@ -680,20 +692,19 @@ mod tests {
             directory: "/nowhere".into(),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: Vec::new(),
             max_age: None,
             compile_memory: 0,
             compile_time: Duration::ZERO,
             download_size: 0,
             download_time: Duration::ZERO,
-            disk_space: 0,
             image_size: 0,
             keep_previous,
             shared_image_folder: true,
             keep_replaced_images_for: Some(keep_replaced_images_for),
             confinement_required: false,
             skip_unsupported_signatures: false,
-            program_proof_values: 1,
-            program_proof_steps: 1,
+            expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
         }
     }

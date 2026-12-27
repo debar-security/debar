@@ -1,0 +1,44 @@
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads.rs"
+name = "LARGEST_BLOCK"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads.rs"
+name = "MOST_LEAVES"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/attributes.rs"
+name = "LONGEST_VALUE"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/decompression.rs"
+name = "LARGEST_IN_THE_ATTRIBUTE"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/decompression.rs"
+name = "LARGEST_TABLE"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs"
+name = "LARGEST_NODE"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs"
+name = "LONGEST_KEYS_OF_THE_CATALOG"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs"
+name = "LONGEST_KEY_OF_THE_EXTENTS"
+observed = "knowledge/format-modules-hfs-plus.md"
+
+[[bound]]
+path = "crates/formats/src/hfs_plus/beyond_the_reference.rs"
+name = "LARGEST_COMPRESSION_ATTRIBUTE"
+format = "the attribute that says how a file is compressed is read from its record, which lies in one node of the attributes file, and a node's size is a 16-bit number; a larger one is named as damaged"

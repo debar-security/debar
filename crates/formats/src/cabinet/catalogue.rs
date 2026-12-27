@@ -1,7 +1,9 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::cabinet::lzx_window::LzxWindow;
+use crate::cabinet::data_blocks::BlockLayout;
+use crate::cabinet::quantum_window::QuantumWindow;
 use crate::little_endian::Fields;
+use crate::lzx::LzxWindow;
 use crate::object::Object;
 
 const SIGNATURE: u32 = u32::from_le_bytes(*b"MSCF");
@@ -13,6 +15,11 @@ const RECORDS_A_COUNT_FIELD_HOLDS: usize = 1 << 16;
 pub const CATALOGUE_HELD_BYTES: usize = RECORDS_A_COUNT_FIELD_HOLDS
     * (size_of::<Folder>() + size_of::<CabinetFile>() + size_of::<u64>());
 const CABINET_LENGTH_AT: usize = 8;
+const RESERVED_AT: [usize; 3] = [4, 12, 20];
+const FILES_AT: usize = 16;
+const VERSION_AT: usize = 24;
+const VERSION_ENDS_AT: usize = 26;
+const VERSION: u16 = 0x0103;
 const FOLDER_COUNT_AT: usize = 26;
 const FILE_COUNT_AT: usize = 28;
 const FLAGS_AT: usize = 30;
@@ -40,7 +47,6 @@ const STORED: u16 = 0;
 const MSZIP: u16 = 1;
 const QUANTUM: u16 = 2;
 const LZX: u16 = 3;
-const QUANTUM_WINDOWS: std::ops::RangeInclusive<u16> = 10..=21;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
@@ -55,6 +61,8 @@ pub struct Catalogue {
     pub folders: Vec<Folder>,
     pub files: Vec<CabinetFile>,
     pub files_passed_over: bool,
+    pub files_are_where_the_header_says: bool,
+    pub tables_end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,11 +73,21 @@ pub struct Folder {
     pub continued_from_before: bool,
 }
 
+impl Folder {
+    pub const fn layout(&self, reserve: u8) -> BlockLayout {
+        BlockLayout {
+            data_at: self.data_at,
+            blocks: self.blocks,
+            reserve,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compression {
     Stored,
     Mszip,
-    Quantum,
+    Quantum(QuantumWindow),
     Lzx(LzxWindow),
     Unreadable,
 }
@@ -80,7 +98,7 @@ impl Compression {
         match field & COMPRESSION_METHOD_MASK {
             STORED => Self::Stored,
             MSZIP => Self::Mszip,
-            QUANTUM if QUANTUM_WINDOWS.contains(&window) => Self::Quantum,
+            QUANTUM => QuantumWindow::of(window).map_or(Self::Unreadable, Self::Quantum),
             LZX => LzxWindow::of(window).map_or(Self::Unreadable, Self::Lzx),
             _ => Self::Unreadable,
         }
@@ -94,6 +112,23 @@ pub struct CabinetFile {
     pub folder: u16,
     pub name_at: u64,
     pub name_length: u8,
+}
+
+impl Catalogue {
+    pub fn declares_room_for_its_header(&self) -> bool {
+        usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
+    }
+}
+
+pub fn starts_as_a_cabinet(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut header = [0u8; VERSION_ENDS_AT];
+    if HeaderReader::new(object).read(&mut header)? != VERSION_ENDS_AT {
+        return Ok(false);
+    }
+    let fields = Fields::of(&header);
+    Ok(fields.u32_at(0) == SIGNATURE
+        && RESERVED_AT.iter().all(|at| fields.u32_at(*at) == 0)
+        && fields.u16_at(VERSION_AT) == VERSION)
 }
 
 pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogue>, InputError> {
@@ -154,6 +189,7 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
             continued_from_before: false,
         });
     }
+    let files_are_where_the_header_says = reader.position == u64::from(fields.u32_at(FILES_AT));
     let mut files = Vec::new();
     let mut files_passed_over = false;
     for _ in 0..file_count {
@@ -191,6 +227,8 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
         folders,
         files,
         files_passed_over,
+        files_are_where_the_header_says,
+        tables_end: reader.position,
     }))
 }
 

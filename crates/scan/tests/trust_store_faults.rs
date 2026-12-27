@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
-    Stage, nothing_left_unopened,
+    AccountsForItself, FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    Object, PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_scan::{
@@ -37,6 +37,12 @@ impl FormatModule for ProducingPastTheKeptBound {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

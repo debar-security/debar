@@ -362,7 +362,7 @@ impl Rar15State {
                 self.long_match(lz, bits, packed)
             };
         }
-        self.short_match(lz, bits, packed)
+        self.short_match(lz, bits)
     }
 
     fn next_flag(
@@ -416,6 +416,7 @@ impl Rar15State {
         }
         self.literal_at(
             lz,
+            bits,
             usize::try_from(place).unwrap_or(0) & (PLACES - 1),
             packed,
         )
@@ -429,7 +430,7 @@ impl Rar15State {
     ) -> Result<u64, ModuleError> {
         let place = self.literal_place(bits)?;
         if let Some(index) = place.checked_sub(1) {
-            return self.literal_at(lz, usize::try_from(index).unwrap_or(0), packed);
+            return self.literal_at(lz, bits, usize::try_from(index).unwrap_or(0), packed);
         }
         if bits.bits(1)? == 1 {
             self.literal_only = false;
@@ -444,13 +445,14 @@ impl Rar15State {
         let distance = number(bits, &HF2)?
             .wrapping_shl(ESCAPED_MATCH_DISTANCE_LOW_BITS)
             .wrapping_add(bits.bits(ESCAPED_MATCH_DISTANCE_LOW_BITS)?);
-        lz.copied(length, distance, packed)?;
+        lz.copied(length, distance, bits)?;
         Ok(u64::from(length))
     }
 
     fn literal_at(
         &mut self,
         lz: &mut Rar4Stream,
+        bits: &mut PackedBits<'_>,
         index: usize,
         packed: &Object<'_>,
     ) -> Result<u64, ModuleError> {
@@ -464,7 +466,7 @@ impl Rar15State {
             self.literal_weight = WEIGHT_AFTER_A_RESCALE;
             self.match_weight >>= 1;
         }
-        lz.put(byte);
+        lz.put(byte, bits);
         self.literals.used(index, packed)?;
         Ok(1)
     }
@@ -473,12 +475,11 @@ impl Rar15State {
         &mut self,
         lz: &mut Rar4Stream,
         bits: &mut PackedBits<'_>,
-        packed: &Object<'_>,
     ) -> Result<u64, ModuleError> {
         self.literals_in_a_row = 0;
         if self.repeats_in_a_row == REPEATS_BEFORE_THE_ONE_BIT_REPEAT {
             if bits.bits(1)? == 1 {
-                return repeated(lz, packed);
+                return repeated(lz, bits);
             }
             self.repeats_in_a_row = 0;
         }
@@ -498,11 +499,11 @@ impl Rar15State {
                     self.short_distances.swap(before, place);
                 }
                 let distance = u32::from(value).wrapping_add(1);
-                matched(lz, length, distance, packed)
+                matched(lz, length, distance, bits)
             }
             REPEAT_INDEX => {
                 self.repeats_in_a_row = self.repeats_in_a_row.wrapping_add(1);
-                repeated(lz, packed)
+                repeated(lz, bits)
             }
             old if old <= LAST_OLD_DISTANCE_INDEX => {
                 self.repeats_in_a_row = 0;
@@ -520,14 +521,14 @@ impl Rar15State {
                 if distance >= self.far_distance {
                     length = length.wrapping_add(1);
                 }
-                matched(lz, length, distance, packed)
+                matched(lz, length, distance, bits)
             }
             _ => {
                 self.repeats_in_a_row = 0;
                 let length = SHORTEST_FAR_SHORT_MATCH.wrapping_add(number(bits, &L2)?);
                 let distance = FAR_SHORT_DISTANCE.wrapping_add(bits.bits(FAR_SHORT_DISTANCE_BITS)?);
                 lz.last_match_set(length, distance);
-                lz.copied(length, distance, packed)?;
+                lz.copied(length, distance, bits)?;
                 Ok(u64::from(length))
             }
         }
@@ -630,7 +631,7 @@ impl Rar15State {
         } else {
             FAR_DISTANCE_AT_THE_START
         };
-        matched(lz, length, distance, packed)
+        matched(lz, length, distance, bits)
     }
 }
 
@@ -638,17 +639,17 @@ fn matched(
     lz: &mut Rar4Stream,
     length: u32,
     distance: u32,
-    packed: &Object<'_>,
+    bits: &mut PackedBits<'_>,
 ) -> Result<u64, ModuleError> {
     lz.pushed_into_the_ring(distance);
     lz.last_match_set(length, distance);
-    lz.copied(length, distance, packed)?;
+    lz.copied(length, distance, bits)?;
     Ok(u64::from(length))
 }
 
-fn repeated(lz: &mut Rar4Stream, packed: &Object<'_>) -> Result<u64, ModuleError> {
+fn repeated(lz: &mut Rar4Stream, bits: &mut PackedBits<'_>) -> Result<u64, ModuleError> {
     let (length, distance) = (lz.last_length, lz.last_distance);
-    lz.copied(length, distance, packed)?;
+    lz.copied(length, distance, bits)?;
     Ok(u64::from(length))
 }
 

@@ -1,0 +1,153 @@
+use std::rc::Rc;
+
+use debar_formats::{
+    Accounts, BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError,
+    ModuleOutput, Object, ObjectWindow, PartBytes, ProducedBytesHeld, Production, ReadFrom, Room,
+    Settlement, StoreError, StoreFault, WorkBeyondTheReference,
+};
+use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
+
+struct Counted;
+
+struct Length(u64);
+
+struct BeyondTheReference(WorkMeter);
+
+impl WorkBeyondTheReference for BeyondTheReference {
+    fn meter(&self) -> WorkMeter {
+        self.0.clone()
+    }
+}
+
+impl ByteStore for Counted {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Length(0)))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _: u64) {}
+}
+
+impl Production for Length {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0 = self
+            .0
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0
+    }
+
+    fn read_back(&self, _: u64, _: &mut [u8]) -> Result<(), InputError> {
+        Ok(())
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Length {
+    fn length(&self) -> u64 {
+        self.0
+    }
+
+    fn read_at(&self, _: u64, _: &mut [u8]) -> Result<(), InputError> {
+        Ok(())
+    }
+}
+
+pub fn opened_by(
+    module: &dyn FormatModule,
+    current_kind: ObjectKind,
+    file: Vec<u8>,
+    being_scanned: ContentBeingScanned,
+    work: &WorkMeter,
+    kept_in: Option<&Accounts>,
+) -> Result<usize, ModuleError> {
+    let beyond = BeyondTheReference(work.clone());
+    let held = ProducedBytesHeld::default();
+    let accounts = kept_in.map_or_else(
+        || Accounts::kept_apart(BoundedMemory::default(), work.clone()),
+        Clone::clone,
+    );
+    let paid_for = ModuleContext::new(
+        ContextOfTheObject {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: None,
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: u64::MAX,
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            largest_decoder_history: 0,
+            found_inside_another: false,
+            facts_wanted: false,
+            records_wanted: false,
+            current_kind,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        work.clone(),
+        &held,
+        &DecoderHistoryHeld::default(),
+        &BoundedMemory::default(),
+    )
+    .keeping_produced_bytes_in(&Counted);
+    let mut context = paid_for
+        .keeping_bytes_beyond_the_reference_in(&Counted)
+        .reading_beyond_the_reference_within(BoundedMemory::default())
+        .metering_work_beyond_the_reference_by(&beyond)
+        .keeping_accounts(Some(accounts.clone()))
+        .scanning(being_scanned);
+    let mut readings = module.open(Object::held(file, work.clone()), &mut context)?;
+    let mut handed_on = 0usize;
+    while let Some(output) = readings.next(&mut context)? {
+        handed_on = handed_on.saturating_add(1);
+        let part = match output {
+            ModuleOutput::Part(part) => part,
+            ModuleOutput::Settling { owed, settlement } => {
+                owed.settled_by_the_scan();
+                match settlement {
+                    Settlement::Part(part) => part,
+                    Settlement::Fact(_) => continue,
+                }
+            }
+            _ => continue,
+        };
+        match part.bytes {
+            PartBytes::Window { offset, length } => {
+                accounts.scanned_window(ObjectWindow { offset, length });
+            }
+            PartBytes::Decoded {
+                from: ReadFrom::TheObject(lies),
+                ..
+            } => accounts.scanned(*lies),
+            _ => {}
+        }
+    }
+    if kept_in.is_none() && !accounts.everything_scanned_was_kept() {
+        return Err(InputError::WorkSpent.into());
+    }
+    Ok(handed_on)
+}

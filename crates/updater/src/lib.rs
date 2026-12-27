@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod certificate_dates;
 mod compiler_child;
 mod database_set;
 mod generations;
@@ -17,12 +18,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::TEST_OBJECT;
-use debar_image::{SignaturesLeftOut, first_and_how_many_more};
+use debar_clamav_update_rules::{CertificateDatesRule, TEST_OBJECT};
+use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine, first_and_how_many_more};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
-    real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
+    real_path_of, refuse_unless_only_this_user_may_write, refuse_unless_replaceable, sync_folder,
+};
+
+pub use debar_clamav_update_rules::{
+    DatabaseValidityMoment, ExpiredCertificates, mirrored_databases as publishers_databases,
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
@@ -32,6 +37,7 @@ pub use mirror_intake::{MirrorFailure, MirrorSettings};
 pub use retry_later::MirrorWait;
 pub use update_error::UpdateError;
 
+use crate::certificate_dates::databases_allowed_out_of_date;
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
 use crate::generations::{BuildingGeneration, Generations};
 use crate::image_path_binding::ImagePathBinding;
@@ -47,20 +53,19 @@ pub struct UpdateSettings {
     pub directory: PathBuf,
     pub own_databases: Option<PathBuf>,
     pub minimum_versions: Vec<(String, u32)>,
+    pub optional_databases: Vec<String>,
     pub max_age: Option<Duration>,
     pub compile_memory: u64,
     pub compile_time: Duration,
     pub download_size: u64,
     pub download_time: Duration,
-    pub disk_space: u64,
     pub image_size: u64,
     pub keep_previous: u64,
     pub shared_image_folder: bool,
     pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
     pub skip_unsupported_signatures: bool,
-    pub program_proof_values: u64,
-    pub program_proof_steps: u64,
+    pub expired_database_certificates: ExpiredCertificates,
     pub program_proof_database_steps: u64,
 }
 
@@ -73,6 +78,8 @@ pub struct Publication {
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
+    pub switched_off: Vec<String>,
+    pub allowed_out_of_date: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -133,6 +140,7 @@ pub enum UpdateOutcome {
     },
     NothingNew {
         databases: Vec<DatabaseRecord>,
+        allowed_out_of_date: Vec<String>,
         warnings: Vec<AfterPublishing>,
     },
     Waiting {
@@ -142,7 +150,13 @@ pub enum UpdateOutcome {
     },
 }
 
-pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<Vec<SignaturesLeftOut>, String>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckedImage {
+    pub signatures_left_out: Vec<SignaturesLeftOut>,
+    pub switched_off: Vec<SwitchedOffByALine>,
+}
+
+pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<CheckedImage, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaccountedImage {
@@ -166,9 +180,11 @@ pub fn update_from(
     source: Source<'_>,
     unaccounted: UnaccountedImage,
     check_image_as_a_scanner_would: ImageCheck<'_>,
+    validity_moment: DatabaseValidityMoment,
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
+    refuse_unless_replaceable(&settings.image_path).map_err(UpdateError::Filesystem)?;
     let source = match source {
         Source::Folder(folder) => PreparedSource::Folder(folder),
         Source::Mirrors(mirrors) => {
@@ -197,7 +213,7 @@ pub fn update_from(
         generations.remove_those_no_longer_kept(current.name(), None, settings, now)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
-    let staging = Staging::start(generations.root())?;
+    let staging = Staging::start(generations.root(), dates_rule(settings, validity_moment))?;
     let outcome = update_through(
         settings,
         &source,
@@ -255,25 +271,26 @@ fn update_through(
         MirrorIntake::Waiting(waiting) => return waiting_outcome(waiting, settings, current),
     };
     let own_databases = generations::OwnDatabases::read(settings)?;
-    let own_unchanged = match current {
-        Some(current) => current.own_databases_match(&own_databases)?,
-        None => false,
-    };
+    let own_unchanged = current.map_or(Ok(false), |current| {
+        current.own_databases_match(&own_databases)
+    })?;
     let held = match current {
         Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
         None => HeldImage::ToBeCompiled,
     };
-    if !set.takes_anything() && own_unchanged && matches!(held, HeldImage::AsTheSettingsAsk) {
+    if let HeldImage::AsTheSettingsAsk(left_out) = &held
+        && let Some(current) = current
+        && !set.takes_anything()
+        && own_unchanged
+    {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
-            warnings: passed_over
-                .into_iter()
-                .map(AfterPublishing::MirrorPassedOver)
-                .collect(),
+            allowed_out_of_date: allowed_out_of_date_in(current, staging.dates())?,
+            warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
-    let building = BuildingGeneration::start(generations)?;
+    let building = BuildingGeneration::start(generations, staging.dates())?;
     let finished = building.complete(
         current,
         &set,
@@ -285,7 +302,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings = warnings_known_before_publishing(passed_over, &finished);
+    let mut warnings = warnings_known_so_far(passed_over, finished.signatures_left_out());
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -333,11 +350,10 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
-        replaced_unreadable_image: match held {
-            HeldImage::Unreadable(reason) => Some(reason),
-            HeldImage::AsTheSettingsAsk | HeldImage::ToBeCompiled => None,
-        },
+        replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
+        switched_off: finished.lines_switching_off(),
+        allowed_out_of_date: finished.allowed_out_of_date().to_vec(),
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -349,14 +365,35 @@ fn update_through(
     })
 }
 
-fn warnings_known_before_publishing(
+fn allowed_out_of_date_in(
+    current: &generations::Generation,
+    dates: CertificateDatesRule,
+) -> Result<Vec<String>, UpdateError> {
+    databases_allowed_out_of_date(
+        &current.database_folders().each_ref().map(PathBuf::as_path),
+        dates,
+    )
+}
+
+const fn dates_rule(
+    settings: &UpdateSettings,
+    moment: DatabaseValidityMoment,
+) -> CertificateDatesRule {
+    CertificateDatesRule {
+        moment,
+        expired: settings.expired_database_certificates,
+    }
+}
+
+fn warnings_known_so_far(
     passed_over: Vec<MirrorFailure>,
-    finished: &generations::FinishedGeneration,
+    signatures_left_out: &[SignaturesLeftOut],
 ) -> Vec<AfterPublishing> {
-    let publishers: Vec<SignaturesLeftOut> = finished
-        .signatures_left_out()
+    let publishers: Vec<SignaturesLeftOut> = signatures_left_out
         .iter()
-        .filter(|left_out| left_out.signed_by_the_publisher)
+        .filter(|left_out| {
+            left_out.signed_by_the_publisher && left_out.because == LeftOutBecause::NotSupported
+        })
         .cloned()
         .collect();
     let left_out = (!publishers.is_empty())
@@ -439,10 +476,40 @@ fn waiting_outcome(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum HeldImage {
-    AsTheSettingsAsk,
+    AsTheSettingsAsk(Vec<SignaturesLeftOut>),
     ToBeCompiled,
     Unreadable(String),
+}
+
+impl HeldImage {
+    fn why_unreadable(self) -> Option<String> {
+        match self {
+            Self::Unreadable(reason) => Some(reason),
+            Self::AsTheSettingsAsk(_) | Self::ToBeCompiled => None,
+        }
+    }
+
+    fn judged(checked: Result<CheckedImage, String>, skip_unsupported_signatures: bool) -> Self {
+        match checked {
+            Err(reason) => Self::Unreadable(reason),
+            Ok(CheckedImage {
+                signatures_left_out: left_out,
+                ..
+            }) => {
+                let leaves_out_the_operators = left_out.iter().any(|left_out| {
+                    !left_out.signed_by_the_publisher
+                        && left_out.because == LeftOutBecause::NotSupported
+                });
+                if leaves_out_the_operators && !skip_unsupported_signatures {
+                    Self::ToBeCompiled
+                } else {
+                    Self::AsTheSettingsAsk(left_out)
+                }
+            }
+        }
+    }
 }
 
 fn held_image(
@@ -450,19 +517,10 @@ fn held_image(
     settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> HeldImage {
-    match check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT) {
-        Err(reason) => HeldImage::Unreadable(reason),
-        Ok(left_out) => {
-            let leaves_out_the_operators = left_out
-                .iter()
-                .any(|left_out| !left_out.signed_by_the_publisher);
-            if leaves_out_the_operators && !settings.skip_unsupported_signatures {
-                HeldImage::ToBeCompiled
-            } else {
-                HeldImage::AsTheSettingsAsk
-            }
-        }
-    }
+    HeldImage::judged(
+        check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT),
+        settings.skip_unsupported_signatures,
+    )
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(
@@ -620,12 +678,12 @@ mod tests {
             holds: "logical signatures".to_owned(),
             lines: 2,
             signed_by_the_publisher,
+            because: LeftOutBecause::NotSupported,
         }
     }
 
-    fn warned(signatures_left_out: Vec<SignaturesLeftOut>) -> Vec<String> {
-        let finished = generations::FinishedGeneration::leaving_out(signatures_left_out);
-        warnings_known_before_publishing(Vec::new(), &finished)
+    fn warned(signatures_left_out: &[SignaturesLeftOut]) -> Vec<String> {
+        warnings_known_so_far(Vec::new(), signatures_left_out)
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -633,10 +691,7 @@ mod tests {
 
     #[test]
     fn an_update_warns_of_the_signatures_its_publisher_signed_that_were_left_out_and_no_others() {
-        let warnings = warned(vec![
-            left_out("own.ldb", false),
-            left_out("daily.ldb", true),
-        ]);
+        let warnings = warned(&[left_out("own.ldb", false), left_out("daily.ldb", true)]);
 
         assert!(
             matches!(warnings.as_slice(), [warning]
@@ -644,10 +699,30 @@ mod tests {
                     && !warning.contains("own.ldb")),
             "{warnings:?}"
         );
+        assert_eq!(warned(&[left_out("own.ldb", false)]), Vec::<String>::new());
+        assert_eq!(warned(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_image_in_use_that_needs_no_compile_keeps_what_it_left_out_for_the_warning() {
+        let publishers = vec![left_out("daily.ldb", true)];
+        let own = vec![left_out("own.ldb", false)];
+        let kept = |left_out: &[SignaturesLeftOut]| HeldImage::AsTheSettingsAsk(left_out.to_vec());
+        for (held, skip, judged) in [
+            (&publishers, false, kept(&publishers)),
+            (&publishers, true, kept(&publishers)),
+            (&own, true, kept(&own)),
+            (&own, false, HeldImage::ToBeCompiled),
+        ] {
+            let checked = CheckedImage {
+                signatures_left_out: held.clone(),
+                ..CheckedImage::default()
+            };
+            assert_eq!(HeldImage::judged(Ok(checked), skip), judged);
+        }
         assert_eq!(
-            warned(vec![left_out("own.ldb", false)]),
-            Vec::<String>::new()
+            HeldImage::judged(Err("damaged".to_owned()), false),
+            HeldImage::Unreadable("damaged".to_owned())
         );
-        assert_eq!(warned(Vec::new()), Vec::<String>::new());
     }
 }
