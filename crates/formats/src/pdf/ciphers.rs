@@ -39,6 +39,13 @@ pub struct Decryption {
     pub methods: Methods,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyInUse<'d> {
+    NotUsed,
+    Known(&'d Decryption),
+    Missing,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Deciphering {
     Copied,

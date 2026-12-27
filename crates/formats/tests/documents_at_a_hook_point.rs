@@ -668,3 +668,27 @@ fn a_run_at_a_point_of_a_document_is_charged_for_its_set_up() {
     };
     assert_eq!(work_at(Some(pdf.point(FOUND))), work_at(None) + 64);
 }
+
+#[test]
+fn an_object_of_one_byte_is_charged_for_the_whole_page_it_fills() {
+    let work_for = |calls: usize| {
+        let mut pdf = Pdf::holding([(1, 0, 0)]);
+        pdf.document.length_from_its_header = 1;
+        pdf.bytes = vec![b'x'];
+        let call: (HostCall, &[Given]) = (HostCall::DocumentObjectBytes, &[Number(0), Number(1)]);
+        let (run, _) = run_within(
+            &answering_the_last(&vec![call; calls]),
+            &pdf.bytes,
+            Some(pdf.point(FOUND)),
+            &Bounds {
+                work: WORK,
+                buffers: &ProgramBuffersInMemory::bounded_by(None),
+            },
+        );
+        assert!(matches!(run.end, RunEnd::Finished { .. }));
+        run.work
+    };
+    let page = 4_096u64;
+    let most_instructions_in_a_unit = 70;
+    assert!(work_for(2) - work_for(1) > page / most_instructions_in_a_unit);
+}

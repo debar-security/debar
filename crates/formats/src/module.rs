@@ -10,7 +10,9 @@ use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
-use crate::document_at_a_hook_point::{DocumentAtAHookPoint, DocumentPhase};
+use crate::document_at_a_hook_point::{
+    DocumentAtAHookPoint, DocumentPointReached, ObjectExtracted,
+};
 use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
@@ -270,7 +272,7 @@ pub enum ModuleOutput<'o> {
         executable: Rc<ExecutableFacts>,
     },
     DocumentHookPoint {
-        phase: DocumentPhase,
+        reached: DocumentPointReached,
         document: Rc<dyn DocumentAtAHookPoint>,
     },
     TextWithLinks(Vec<u8>),
@@ -340,6 +342,15 @@ pub enum PartBytes<'o> {
         kept: Rc<dyn ObjectBytes>,
         of: ObjectWindows,
     },
+}
+
+impl From<ObjectExtracted> for PartBytes<'_> {
+    fn from(extracted: ObjectExtracted) -> Self {
+        match extracted {
+            ObjectExtracted::WhereItLies { offset, length } => Self::Window { offset, length },
+            ObjectExtracted::Kept(kept) => Self::Kept(kept),
+        }
+    }
 }
 
 impl PartBytes<'_> {

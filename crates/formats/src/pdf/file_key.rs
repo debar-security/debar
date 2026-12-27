@@ -60,6 +60,11 @@ impl FileKey {
     }
 }
 
+pub enum KeyOfTheEmptyPassword {
+    Opens(FileKey),
+    OpensNothing(Vec<u8>),
+}
+
 pub struct KeyMaterial<'k> {
     pub revision: Revision,
     pub owner: &'k [u8],
@@ -73,14 +78,15 @@ pub struct KeyMaterial<'k> {
 pub fn file_key_of_the_empty_password(
     material: &KeyMaterial<'_>,
     work: &WorkMeter,
-) -> Result<Option<FileKey>, InputError> {
-    match material.revision {
+) -> Result<Option<KeyOfTheEmptyPassword>, InputError> {
+    let of_its_own_hash = match material.revision {
         Revision::Two | Revision::Three { .. } | Revision::Four { .. } => {
-            Ok(rc4_era_key(material, work)?.map(|key| FileKey::beside(key, None)))
+            return rc4_era_key(material, work);
         }
-        Revision::Five => revision_5_key(material, work),
-        Revision::Six => revision_6_key(material, work),
-    }
+        Revision::Five => revision_5_key(material, work)?,
+        Revision::Six => revision_6_key(material, work)?,
+    };
+    Ok(of_its_own_hash.map(KeyOfTheEmptyPassword::Opens))
 }
 
 fn charged_for_a_cipher_key(work: &WorkMeter) -> Result<(), InputError> {
@@ -97,7 +103,7 @@ fn charged_for_bytes_ciphered(work: &WorkMeter, bytes: usize) -> Result<(), Inpu
 fn rc4_era_key(
     material: &KeyMaterial<'_>,
     work: &WorkMeter,
-) -> Result<Option<Vec<u8>>, InputError> {
+) -> Result<Option<KeyOfTheEmptyPassword>, InputError> {
     let key_bytes = match material.revision {
         Revision::Two => RC4_KEY_BYTES_OF_REVISION_2,
         Revision::Three { key_bytes } => key_bytes,
@@ -132,7 +138,11 @@ fn rc4_era_key(
         return Ok(None);
     };
     let key = key.to_vec();
-    Ok(user_check_passes(material, &key, work)?.then_some(key))
+    Ok(Some(if user_check_passes(material, &key, work)? {
+        KeyOfTheEmptyPassword::Opens(FileKey::beside(key, None))
+    } else {
+        KeyOfTheEmptyPassword::OpensNothing(key)
+    }))
 }
 
 fn user_check_passes(
@@ -362,7 +372,10 @@ mod tests {
             assert_eq!(
                 file_key_of_the_empty_password(&material, &work)
                     .unwrap()
-                    .map(|key| key.bytes),
+                    .and_then(|key| match key {
+                        KeyOfTheEmptyPassword::Opens(key) => Some(key.bytes),
+                        KeyOfTheEmptyPassword::OpensNothing(_) => None,
+                    }),
                 Some(FILE_KEY.to_vec())
             );
         }

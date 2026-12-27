@@ -15,8 +15,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use debar_formats::{
-    AccountsForItself, DocumentAtAHookPoint, DocumentPhase, FormatModule, ModuleContext,
-    ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource, Stage,
+    AccountsForItself, DocumentAtAHookPoint, DocumentPointReached, FormatModule, ModuleContext,
+    ModuleError, ModuleOutput, Object, ObjectExtracted, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, Stage,
 };
 use debar_image::{
     Argument, ArgumentRange, Comparison, DocumentPhaseAnswers, FoundBy, GlobalSpan, HookRules,
@@ -57,6 +58,7 @@ struct Steps<'o> {
     at: u64,
     document: Rc<dyn DocumentAtAHookPoint>,
     step_before: Option<u8>,
+    extracted_last: ObjectExtracted,
 }
 
 impl FormatModule for PdfOfATest {
@@ -86,6 +88,10 @@ impl FormatModule for PdfOfATest {
             at: 4,
             document: Rc::new(document),
             step_before: None,
+            extracted_last: ObjectExtracted::WhereItLies {
+                offset: 0,
+                length: 4,
+            },
         }))
     }
 }
@@ -102,17 +108,17 @@ impl<'o> PartSource<'o> for Steps<'o> {
             let mut step = [0u8; 1];
             self.object.read_at(self.at, &mut step)?;
             self.at += 1;
-            let phase = match step[0] {
-                BEFORE => DocumentPhase::BeforeItsObjectsAreFound,
-                FOUND => DocumentPhase::ItsObjectsAreFound,
-                EXTRACTED => DocumentPhase::AnObjectIsExtracted,
-                ENDED => DocumentPhase::ItsExtractionEnded,
+            let reached = match step[0] {
+                BEFORE => DocumentPointReached::BeforeItsObjectsAreFound,
+                FOUND => DocumentPointReached::ItsObjectsAreFound,
+                EXTRACTED => DocumentPointReached::AnObjectIsExtracted(self.extracted_last.clone()),
+                ENDED => DocumentPointReached::ItsExtractionEnded,
                 kind => return self.part(kind, context).map(Some),
             };
             if context.gives_its_hook_points() {
                 self.step_before = Some(step[0]);
                 return Ok(Some(ModuleOutput::DocumentHookPoint {
-                    phase,
+                    reached,
                     document: Rc::clone(&self.document),
                 }));
             }
@@ -134,7 +140,7 @@ impl<'o> Steps<'o> {
         self.at = offset + length;
         self.step_before = Some(kind);
         let bytes = if kind == WINDOW {
-            PartBytes::Window { offset, length }
+            ObjectExtracted::WhereItLies { offset, length }
         } else {
             let mut bytes = vec![0; usize::try_from(length).unwrap()];
             self.object.read_at(offset, &mut bytes)?;
@@ -143,10 +149,11 @@ impl<'o> Steps<'o> {
                 production.write(&vec![b' '; 1 << 20])?;
             }
             production.write(&bytes)?;
-            PartBytes::Kept(production.finished())
+            ObjectExtracted::Kept(production.finished())
         };
+        self.extracted_last = bytes.clone();
         Ok(ModuleOutput::Part(Part {
-            bytes,
+            bytes: PartBytes::from(bytes),
             role: PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,

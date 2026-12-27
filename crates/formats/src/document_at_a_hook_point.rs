@@ -1,3 +1,7 @@
+use std::rc::Rc;
+
+use debar_platform::input::ObjectBytes;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentPhase {
     BeforeItsObjectsAreFound,
@@ -32,6 +36,41 @@ pub trait DocumentAtAHookPoint {
     fn header_at(&self) -> u32;
 
     fn length_from_its_header(&self) -> u32;
+}
+
+#[derive(Clone)]
+pub enum ObjectExtracted {
+    WhereItLies { offset: u64, length: u64 },
+    Kept(Rc<dyn ObjectBytes>),
+}
+
+impl ObjectExtracted {
+    #[must_use]
+    pub fn length(&self) -> u64 {
+        match self {
+            Self::WhereItLies { length, .. } => *length,
+            Self::Kept(kept) => kept.length(),
+        }
+    }
+}
+
+pub enum DocumentPointReached {
+    BeforeItsObjectsAreFound,
+    ItsObjectsAreFound,
+    AnObjectIsExtracted(ObjectExtracted),
+    ItsExtractionEnded,
+}
+
+impl DocumentPointReached {
+    #[must_use]
+    pub const fn phase(&self) -> DocumentPhase {
+        match self {
+            Self::BeforeItsObjectsAreFound => DocumentPhase::BeforeItsObjectsAreFound,
+            Self::ItsObjectsAreFound => DocumentPhase::ItsObjectsAreFound,
+            Self::AnObjectIsExtracted(_) => DocumentPhase::AnObjectIsExtracted,
+            Self::ItsExtractionEnded => DocumentPhase::ItsExtractionEnded,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -2,25 +2,25 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, DocumentAtAHookPoint, DocumentHookPoint, DocumentPhase, EncodedDataInAText,
-    EncodedText, ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, GrowingRoom,
-    HandedBack, HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, ItsMember,
-    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
-    ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
-    ModuleOutput, NormalisedText, Object, ObjectOrigin, ObjectWindow, ObjectWindows, PageScripts,
-    Part, PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
-    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
-    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
-    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
-    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAProgramRuns,
-    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
-    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
-    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
-    run_program_charged, stands_unopened, unopened_format,
+    DecoderHistoryHeld, DocumentAtAHookPoint, DocumentHookPoint, DocumentPhase,
+    DocumentPointReached, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
+    FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
+    ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
+    LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
+    MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object,
+    ObjectExtracted, ObjectOrigin, ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes,
+    PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable,
+    RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
+    TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAProgramRuns, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     ContentScannedAs, EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image,
@@ -507,13 +507,12 @@ enum ModuleRunFor {
     SignatureTrustAlone,
 }
 
-struct ModuleRun<'o> {
+struct ModuleRun {
     last_part: Option<PartOutcome>,
     blocked: BlockedCertificates,
     trust: Option<Rc<SignatureTrust>>,
     handed_on: Option<PlacesHandedOn>,
     origin_of_its_parts: Option<ObjectOrigin>,
-    last_part_scanned: Option<Object<'o>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2509,7 +2508,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             trust,
             handed_on: None,
             origin_of_its_parts: module.origin_of_its_parts(),
-            last_part_scanned: None,
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
@@ -2531,7 +2529,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn gone_on_with_what_was_set_aside(
         &self,
         handled: Result<Stepped<()>, ScanFailure>,
-        run: &mut ModuleRun<'o>,
+        run: &mut ModuleRun,
         room: &RoomOfAModuleRun,
     ) -> Result<Stepped<()>, ScanFailure> {
         let ended = matches!(handled, Ok(Stepped::Ended(Flow::Abort)));
@@ -2607,7 +2605,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn module_output_handled(
         &mut self,
         parts: &mut dyn PartSource<'o>,
-        run: &mut ModuleRun<'o>,
+        run: &mut ModuleRun,
         room: &RoomOfAModuleRun,
     ) -> Result<Stepped<()>, ScanFailure> {
         let output =
@@ -2671,8 +2669,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     executable: Some(&executable),
                 })?)
             }
-            Ok(Some(ModuleOutput::DocumentHookPoint { phase, document })) => {
-                self.document_hook_point_reached(run, phase, &*document)?
+            Ok(Some(ModuleOutput::DocumentHookPoint { reached, document })) => {
+                self.document_hook_point_reached(run, &reached, &*document)?
             }
             Ok(Some(ModuleOutput::MemberHandedOnFrom { starts_at })) => {
                 self.note_a_member_scanned_where_it_starts(starts_at);
@@ -2708,28 +2706,49 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn document_hook_point_reached(
         &mut self,
-        run: &mut ModuleRun<'o>,
-        phase: DocumentPhase,
+        run: &mut ModuleRun,
+        reached: &DocumentPointReached,
         document: &dyn DocumentAtAHookPoint,
     ) -> Result<Flow, ScanFailure> {
-        let last_part = run.last_part_scanned.take();
-        let extracted = last_part
-            .as_ref()
-            .filter(|_| phase == DocumentPhase::AnObjectIsExtracted);
-        if phase == DocumentPhase::AnObjectIsExtracted && extracted.is_none() {
-            return Ok(Flow::Continue);
-        }
+        let extracted = match reached {
+            DocumentPointReached::AnObjectIsExtracted(extracted) => {
+                if !matches!(
+                    run.last_part,
+                    Some(PartOutcome::Scanned | PartOutcome::TrustedWithItsObject)
+                ) {
+                    return Ok(Flow::Continue);
+                }
+                Some(self.object_extracted(extracted)?)
+            }
+            DocumentPointReached::BeforeItsObjectsAreFound
+            | DocumentPointReached::ItsObjectsAreFound
+            | DocumentPointReached::ItsExtractionEnded => None,
+        };
         let point = PointReached::OfADocument {
-            point: DocumentHookPoint { phase, document },
-            extracted,
+            point: DocumentHookPoint {
+                phase: reached.phase(),
+                document,
+            },
+            extracted: extracted.as_ref(),
         };
         Ok(run.goes_on_past(self.hook_point_reached(&point)?))
+    }
+
+    fn object_extracted(&self, extracted: &ObjectExtracted) -> Result<Object<'o>, ScanFailure> {
+        match extracted {
+            ObjectExtracted::WhereItLies { offset, length } => {
+                self.window_of_the_current(*offset, *length)
+            }
+            ObjectExtracted::Kept(kept) => {
+                Ok(Object::kept(Rc::clone(kept), self.ledger.shared_work()))
+            }
+        }
     }
 
     fn part_of_a_module_scanned(
         &mut self,
         part: Part<'o>,
-        run: &mut ModuleRun<'o>,
+        run: &mut ModuleRun,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let child = if matches!(
@@ -2744,41 +2763,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             Child::Aborted
         } else {
-            let read_by_programs = self.part_a_waiting_program_reads(&part)?;
-            let child = self.part_scanned_or_contained(part, run.origin_of_its_parts, room)?;
-            run.last_part_scanned =
-                read_by_programs.filter(|_| matches!(child, Child::Scanned | Child::Trusted));
-            child
+            self.part_scanned_or_contained(part, run.origin_of_its_parts, room)?
         };
         run.last_part = child.of_part_in(self.current());
         if !child.is_scanned_or_answered_for_by_the_queue() {
             self.the_module_named_what_it_left_out();
         }
         Ok(child)
-    }
-
-    fn part_a_waiting_program_reads(
-        &self,
-        part: &Part<'o>,
-    ) -> Result<Option<Object<'o>>, ScanFailure> {
-        if !matches!(part.role, PartRole::Child { .. })
-            || !self.a_program_waits_at([ProgramKind::Pdf])
-        {
-            return Ok(None);
-        }
-        Ok(match &part.bytes {
-            PartBytes::Window { offset, length } => {
-                Some(self.window_of_the_current(*offset, *length)?)
-            }
-            PartBytes::Kept(kept)
-            | PartBytes::KeptCopy { kept, .. }
-            | PartBytes::Decoded { kept, .. } => {
-                Some(Object::kept(Rc::clone(kept), self.ledger.shared_work()))
-            }
-            PartBytes::Produced(_)
-            | PartBytes::HeldElsewhere { .. }
-            | PartBytes::Regenerable(_) => None,
-        })
     }
 
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
@@ -2848,7 +2839,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn every_embedded_certificate_read(
         &mut self,
-        run: &mut ModuleRun<'o>,
+        run: &mut ModuleRun,
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
     ) -> Result<Flow, ScanFailure> {
         let none_blocked = run.blocked.is_empty();
@@ -8008,7 +7999,7 @@ impl ReadByAProgram<'_, '_> {
     };
 }
 
-impl ModuleRun<'_> {
+impl ModuleRun {
     const fn goes_on_past(&mut self, passed: HookPassed) -> Flow {
         self.last_part = match passed {
             HookPassed::On => None,

@@ -153,7 +153,7 @@ pub fn object_bytes(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, 
         return Ok(NULL_POINTER);
     }
     run.charge_work(BUFFER_COPIED_INTO_WORK)?;
-    run.charge_bytes(ByteWork::Fill, bytes_in_whole_pages(wanted))?;
+    run.charge_bytes(ByteWork::BufferPageFilled, bytes_in_whole_pages(wanted))?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(wanted))?;
     let copy = run.memory.allocate(wanted)?;
     input_read_into(run, start, copy, wanted)?;

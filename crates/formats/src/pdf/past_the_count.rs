@@ -317,7 +317,7 @@ impl<'o> ReadingPastTheCount<'o> {
         if page_text_is_new {
             self.page_text = page_text;
         }
-        Ok(part_is_new.then(|| found_by_debar_alone(bytes)))
+        Ok(part_is_new.then(|| found_by_debar_alone(bytes.into())))
     }
 
     fn part_of_the_page_text(
@@ -335,7 +335,9 @@ impl<'o> ReadingPastTheCount<'o> {
         let bytes = page_text_bytes(page_text, &mut beyond);
         context.name_what_was_left_out_of(beyond);
         Ok(match self.read(bytes, context)? {
-            Read::Whole(PageTextBytes::Kept(bytes)) => Some(found_by_debar_alone(bytes)),
+            Read::Whole(PageTextBytes::Kept(text)) => {
+                Some(found_by_debar_alone(PartBytes::Kept(text)))
+            }
             Read::Whole(PageTextBytes::NotWanted | PageTextBytes::Refused)
             | Read::LeftOut
             | Read::WorkIsSpent => None,

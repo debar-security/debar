@@ -31,6 +31,7 @@ const CONTENT_KINDS_FROM: u32 = 500;
 const CONTENT_KINDS_UP_TO: u32 = 588;
 const STATE_BYTES: u64 = 1 << 20;
 const OBJECT_BYTES: usize = 1_109;
+const LARGE_OBJECT_BYTES: usize = 1 << 16;
 const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
     0x64, 0x66, 0x81, 0x84, 0x8b, 0x10, 0x20, 0x30, 0x40, 0x01, 0x02, 0x90,
 ];
@@ -40,6 +41,7 @@ const LARGEST_FRAME: u32 = 65_535;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const SET_UP_STATE_BYTES: u32 = 1_048_000;
 const BUFFER_BYTES: u64 = 1 << 16;
+const LARGE_DOCUMENT_OBJECT_BYTES: u64 = 1 << 15;
 const DOCUMENT_OBJECT_SOUGHT: u32 = 7;
 const EXECUTABLE_FACTS_BYTES: u32 = 648;
 
@@ -50,7 +52,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes,\n  document-object-search, document-object-size, document-object-bytes,\n  document-hook-points, which repeats runs that do nothing at a point of a document, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes,\n  document-object-search, document-object-size, document-object-bytes,\n  document-object-pages,\n  document-hook-points, which repeats runs that do nothing at a point of a document, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -85,6 +87,10 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         ),
         "document-object-size" => document_call_loop(HostCall::DocumentObjectSize, vec![0]),
         "document-object-bytes" => document_call_loop(HostCall::DocumentObjectBytes, vec![0, 1]),
+        "document-object-pages" => document_call_loop(
+            HostCall::DocumentObjectBytes,
+            vec![0, LARGE_DOCUMENT_OBJECT_BYTES],
+        ),
         "document-hook-points" => doing_nothing(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
@@ -101,7 +107,15 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         .program(SignatureProgramId(0))
         .and_then(|program| program.code.as_ref())
         .ok_or("the program has no code")?;
-    let mut object = vec![b'A'; OBJECT_BYTES];
+    let large = kind == "document-object-pages";
+    let mut object = vec![
+        b'A';
+        if large {
+            LARGE_OBJECT_BYTES
+        } else {
+            OBJECT_BYTES
+        }
+    ];
     if kind == "instruction-decoding" {
         object.splice(
             ..LONGEST_ADDRESS_INSTRUCTION.len(),
@@ -113,7 +127,11 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     }
     let counts = [1u32; SUBSIGNATURE_FACTS];
     let offsets = [Some(0u32); SUBSIGNATURE_FACTS];
-    let document = document();
+    let document = if large {
+        document_of_one_large_object()
+    } else {
+        document()
+    };
     let place = WhereAProgramRuns {
         document: kind.starts_with("document").then_some(DocumentHookPoint {
             phase: DocumentPhase::ItsObjectsAreFound,
@@ -245,6 +263,12 @@ fn facts_beside_the_length() -> [FactRegion; 3] {
 fn document() -> DocumentInMemory {
     let mut document = DocumentInMemory::holding([(DOCUMENT_OBJECT_SOUGHT, 16, 0), (8, 512, 0)]);
     document.length_from_its_header = 1_024;
+    document
+}
+
+fn document_of_one_large_object() -> DocumentInMemory {
+    let mut document = DocumentInMemory::holding([(DOCUMENT_OBJECT_SOUGHT, 16, 0)]);
+    document.length_from_its_header = 1 << 16;
     document
 }
 

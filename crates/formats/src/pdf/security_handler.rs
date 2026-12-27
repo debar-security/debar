@@ -5,7 +5,9 @@ use crate::pdf::ciphers::{Decryption, Method};
 use crate::pdf::encryption_settings::{
     EncryptionSettings, Methods, WRAPPED_KEY_BYTES, settings_every_program_reads,
 };
-use crate::pdf::file_key::{KeyMaterial, Revision, file_key_of_the_empty_password};
+use crate::pdf::file_key::{
+    KeyMaterial, KeyOfTheEmptyPassword, Revision, file_key_of_the_empty_password,
+};
 use crate::pdf::object_dictionary::HintTable;
 use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
@@ -50,7 +52,7 @@ impl StatedEncryption {
         let mut stated = Self::default();
         if let Some(read) = trailer.read() {
             let whole = Window::before(read.length(), read.length());
-            stated.replace_by_what_is_stated_in(read, whole);
+            stated.is_stated = stated.replaced_by_what_is_stated_in(read, whole);
         }
         stated
     }
@@ -59,24 +61,23 @@ impl StatedEncryption {
         self.is_stated
     }
 
-    pub fn replace_by_the_trailer_before<T: Searchable + ?Sized>(
+    pub fn replaced_by_the_trailer_before<T: Searchable + ?Sized>(
         &mut self,
         hint_table: HintTable,
         document: &T,
-    ) {
-        self.replace_by_what_is_stated_in(document, Window::before_the(hint_table));
+    ) -> bool {
+        self.replaced_by_what_is_stated_in(document, Window::before_the(hint_table))
     }
 
-    fn replace_by_what_is_stated_in<T: Searchable + ?Sized>(
+    fn replaced_by_what_is_stated_in<T: Searchable + ?Sized>(
         &mut self,
         document: &T,
         trailer_window: Window,
-    ) {
+    ) -> bool {
         let Window { start, end } = trailer_window;
         if !states_an_encryption(document, trailer_window) {
-            return;
+            return false;
         }
-        self.is_stated = true;
         if let Some(handler_id) = encrypt_reference(document, start, end) {
             self.handler_id = Some(handler_id);
         }
@@ -85,25 +86,26 @@ impl StatedEncryption {
         if let Some(document_id) = string_start(document, start, length, DOCUMENT_ID_KEY, kept) {
             self.document_id = Some(document_id.bytes);
         }
+        true
     }
 
-    pub fn decryption<T: Searchable + ?Sized>(
+    pub fn tried_with_the_empty_password<T: Searchable + ?Sized>(
         &self,
         document: &T,
         table: &ObjectTable,
         work: &WorkMeter,
-    ) -> Result<Option<OpenedEncryption>, InputError> {
+    ) -> Result<EncryptionTried, InputError> {
         let (Some(handler_id), Some(document_id)) = (self.handler_id, &self.document_id) else {
-            return Ok(None);
+            return Ok(EncryptionTried::WithoutAKey);
         };
         let Some(chosen) = table.find_from(0, handler_id) else {
-            return Ok(None);
+            return Ok(EncryptionTried::WithoutAKey);
         };
         let Some(handler) = table.get(chosen) else {
-            return Ok(None);
+            return Ok(EncryptionTried::WithoutAKey);
         };
         let Some(settings) = Dictionary::of(handler).settings(document) else {
-            return Ok(None);
+            return Ok(EncryptionTried::WithoutAKey);
         };
         let Some(file_key) = file_key_of_the_empty_password(
             &KeyMaterial {
@@ -118,11 +120,20 @@ impl StatedEncryption {
             work,
         )?
         else {
-            return Ok(None);
+            return Ok(EncryptionTried::WithoutAKey);
+        };
+        let file_key = match file_key {
+            KeyOfTheEmptyPassword::Opens(file_key) => file_key,
+            KeyOfTheEmptyPassword::OpensNothing(file_key) => {
+                return Ok(EncryptionTried::KeptByItsKey(Decryption {
+                    file_key,
+                    methods: settings.methods,
+                }));
+            }
         };
         let is_confirmed = file_key.is_the_only_one
             && settings_every_program_reads(document, handler.start).as_ref() == Some(&settings);
-        Ok(Some(OpenedEncryption {
+        Ok(EncryptionTried::Opened(OpenedEncryption {
             decryption: Decryption {
                 file_key: file_key.bytes,
                 methods: settings.methods,
@@ -131,6 +142,12 @@ impl StatedEncryption {
             is_confirmed,
         }))
     }
+}
+
+pub enum EncryptionTried {
+    WithoutAKey,
+    KeptByItsKey(Decryption),
+    Opened(OpenedEncryption),
 }
 
 pub struct OpenedEncryption {
@@ -445,7 +462,7 @@ mod tests {
         let hint_table = HintTable {
             at: head.as_bytes().length(),
         };
-        stated.replace_by_the_trailer_before(hint_table, document);
+        stated.replaced_by_the_trailer_before(hint_table, document);
         (stated.handler_id, stated.document_id)
     }
 

@@ -22,6 +22,7 @@ mod nspack_packed;
 #[path = "../../formats/tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
@@ -33,16 +34,17 @@ use debar_formats::{
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
-    ContentScannedAs, ContentSubsignature, Digest, EmbeddedObject, EngineFeature, Expression, Fact,
-    FactField, FactRegion, FoundAtAnOffset, FoundBy, GlobalSpan, HandBackAnswers, HashPurpose,
-    HashSignature, HashedSize, HeldStarts, HookRules, HostAnswers, HostCall, Hosts, Image,
-    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers,
-    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
-    TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
+    ContentScannedAs, ContentSubsignature, Digest, DocumentPhaseAnswers, EmbeddedObject,
+    EngineAlert, EngineFeature, Expression, Fact, FactField, FactRegion, FoundAtAnOffset, FoundBy,
+    GlobalSpan, HandBackAnswers, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules,
+    HostAnswers, HostCall, Hosts, Image, ImageBuilder, Indicator, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses,
+    ObjectKind, OffsetsRecorded, Operand, OriginAnswers, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
+    ProgramRules, RecognitionRank, SectionRecord, SettingBits, SettingInForce, SettingsAnswer,
+    SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding, TypingRules,
+    Width, X86Operation, build_program_section,
 };
 use debar_matching::{UnwantedCategories, WorkMeter};
 use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
@@ -5799,4 +5801,728 @@ fn content_refused_while_it_is_read_can_no_longer_be_read(requirement: &str) {
         "{requirement}: content past `limits.depth`: {}",
         scanned.native_line()
     );
+}
+
+const PHASES: DocumentPhaseAnswers = DocumentPhaseAnswers {
+    before_its_objects_are_found: 4,
+    its_objects_are_found: 1,
+    an_object_is_extracted: 2,
+    its_extraction_ended: 3,
+};
+const BEFORE_ITS_OBJECTS: u32 = PHASES.before_its_objects_are_found;
+const ONCE_ITS_OBJECTS_ARE_FOUND: u32 = PHASES.its_objects_are_found;
+const AFTER_AN_OBJECT: u32 = PHASES.an_object_is_extracted;
+const AT_ITS_END: u32 = PHASES.its_extraction_ended;
+const EVERY_POINT_OF_A_PDF: [u32; 4] = [
+    BEFORE_ITS_OBJECTS,
+    ONCE_ITS_OBJECTS_ARE_FOUND,
+    AFTER_AN_OBJECT,
+    AT_ITS_END,
+];
+const ESCAPED_NAME_FLAG: u64 = 1 << 11;
+const ENCRYPTED_FLAG: u64 = 1 << 17;
+const DECRYPTABLE_FLAG: u64 = 1 << 19;
+const STREAM_MARK: u64 = 1;
+const EXTRACTED_WHATEVER_IT_IS_MARK: u64 = 1 << 20;
+const PAGE_TEXT_MARK: u64 = 1 << 24;
+const FIRST_OF_THE_STREAMS: &[u8] = b"words of the first stream";
+const SECOND_OF_THE_STREAMS: &[u8] = b"BT\n[(words drawn in) ( two pieces)] TJ\nET";
+const NOTE_NOTHING_REFERS_TO: &[u8] = b"<< /Note (words of a note) >>";
+const FIRST_STREAM_NAME: &str = "Test.FirstStream";
+const PAGE_TEXT_NAME: &str = "Test.PageText";
+const OBFUSCATED_NAMES_NAME: &str = "Test.ObfuscatedNames";
+const OBJECTS_A_PROGRAM_SEES_AT_MOST: u64 = 65_536;
+
+#[derive(Clone, Copy)]
+enum Given<'a> {
+    Number(u64),
+    Text(&'a [u8]),
+}
+
+type CallOfAPdfProgram<'a> = (HostCall, &'a [Given<'a>]);
+
+#[derive(Clone, Copy)]
+struct PdfProgram<'a> {
+    at: u32,
+    only_where: Option<(CallOfAPdfProgram<'a>, u64)>,
+    calls: &'a [CallOfAPdfProgram<'a>],
+    stops: bool,
+}
+
+const DOING_NOTHING_AT_ITS_END: PdfProgram<'static> = PdfProgram {
+    at: AT_ITS_END,
+    only_where: None,
+    calls: &[],
+    stops: false,
+};
+
+fn stopping_at(at: u32) -> PdfProgram<'static> {
+    PdfProgram {
+        at,
+        stops: true,
+        ..DOING_NOTHING_AT_ITS_END
+    }
+}
+
+fn calling_at<'a>(at: u32, calls: &'a [CallOfAPdfProgram<'a>]) -> PdfProgram<'a> {
+    PdfProgram {
+        at,
+        calls,
+        ..DOING_NOTHING_AT_ITS_END
+    }
+}
+
+fn body_of_a_pdf_program(program: PdfProgram<'_>) -> ProgramBody {
+    let mut texts = Vec::new();
+    let mut constants = vec![u64::from(program.at), u64::from(RESULT_THAT_STOPS)];
+    let mut arguments = Vec::new();
+    let mut instructions = Vec::new();
+    let mut calls = |(call, given): CallOfAPdfProgram<'_>, constants: &mut Vec<u64>| {
+        let first = u32::try_from(arguments.len()).unwrap();
+        let mut pass = |value, width| {
+            arguments.push(passing(
+                frame_constant(u32::try_from(constants.len()).unwrap()),
+                width,
+            ));
+            constants.push(value);
+        };
+        for given in given {
+            match given {
+                Given::Number(number) => pass(*number, Width::Word),
+                Given::Text(text) => {
+                    let at = u32::try_from(texts.len()).unwrap();
+                    pass(pointer_into(GLOBALS_REGION, at), Width::Double);
+                    pass(u64::try_from(text.len()).unwrap(), Width::Word);
+                    texts.extend_from_slice(text);
+                    texts.push(0);
+                }
+            }
+        }
+        let count = u32::try_from(arguments.len()).unwrap() - first;
+        I::Host {
+            call,
+            width: Width::Word,
+            destination: 0,
+            arguments: ArgumentRange { first, count },
+        }
+    };
+    let unless_it_answers = |call: I, answer, instructions: &mut Vec<I>| {
+        let at = u32::try_from(instructions.len()).unwrap();
+        instructions.extend([
+            call,
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 8,
+                left: Operand::Frame(0),
+                right: answer,
+            },
+            I::Branch {
+                condition: Operand::Frame(8),
+                if_set: at + 4,
+                if_clear: at + 3,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Zero,
+            },
+        ]);
+    };
+    let asking_the_phase = calls((HostCall::DocumentPhase, &[]), &mut constants);
+    unless_it_answers(asking_the_phase, frame_constant(0), &mut instructions);
+    if let Some((asked, answer)) = program.only_where {
+        let asking = calls(asked, &mut constants);
+        let expected = frame_constant(u32::try_from(constants.len()).unwrap());
+        constants.push(answer);
+        unless_it_answers(asking, expected, &mut instructions);
+    }
+    for call in program.calls {
+        instructions.push(calls(*call, &mut constants));
+    }
+    instructions.push(I::Return {
+        width: Width::Word,
+        value: if program.stops {
+            frame_constant(1)
+        } else {
+            Operand::Zero
+        },
+    });
+    texts.push(0);
+    let globals = ProgramGlobals {
+        length: u32::try_from(texts.len()).unwrap(),
+        spans: vec![GlobalSpan {
+            offset: 0,
+            bytes: texts,
+        }],
+    };
+    body(globals, constants, instructions, arguments)
+}
+
+fn image_running_in_a_pdf(programs: &[PdfProgram<'_>]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    let mut rules = rules();
+    rules.hooks.result_that_stops = Some(RESULT_THAT_STOPS);
+    rules.hooks.name_classes = rules.name_classes.clone();
+    rules.hooks.host_answers.document_phases = PHASES;
+    builder.set_program_rules(rules);
+    builder
+        .name_engine_alert(
+            EngineAlert::ObfuscatedNames,
+            OBFUSCATED_NAMES_NAME,
+            Indicator::Strong,
+        )
+        .unwrap();
+    for (name, text) in [
+        (FIRST_STREAM_NAME, FIRST_OF_THE_STREAMS),
+        (PAGE_TEXT_NAME, b"words drawn in two pieces".as_slice()),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(text),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    for (number, program) in (1..).zip(programs) {
+        builder
+            .add_signature_program(SignatureProgram {
+                body: Some(body_of_a_pdf_program(*program)),
+                ..triggerless(&pdf_program_numbered(number), false)
+            })
+            .unwrap();
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn pdf_program_numbered(number: usize) -> String {
+    format!("in-a-pdf-{number}.cbc")
+}
+
+fn encoded_stream(text: &[u8]) -> Vec<u8> {
+    let mut encoded = String::new();
+    for byte in text {
+        write!(encoded, "{byte:02x}").unwrap();
+    }
+    encoded.push('>');
+    format!(
+        "<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{encoded}\nendstream",
+        encoded.len()
+    )
+    .into_bytes()
+}
+
+fn pdf_of_objects(objects: &[&[u8]], trailer: &str) -> Vec<u8> {
+    let mut file = b"%PDF-1.4\n".to_vec();
+    for (number, object) in (1..).zip(objects) {
+        file.extend(format!("{number} 0 obj\n").bytes());
+        file.extend_from_slice(object);
+        file.extend_from_slice(b"\nendobj\n");
+    }
+    let table = file.len();
+    file.extend(
+        format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< {trailer} >>\nstartxref\n{table}\n%%EOF\n"
+        )
+        .bytes(),
+    );
+    file
+}
+
+fn pdf_of_two_streams_and_a_note(also: &[u8]) -> Vec<u8> {
+    pdf_of_objects(
+        &[
+            &encoded_stream(FIRST_OF_THE_STREAMS),
+            &encoded_stream(SECOND_OF_THE_STREAMS),
+            NOTE_NOTHING_REFERS_TO,
+            also,
+        ],
+        "/Root 1 0 R",
+    )
+}
+
+fn scanned_running_in_a_pdf(
+    programs: &[PdfProgram<'_>],
+    file: &[u8],
+    settings: &ScanSettings<'_>,
+) -> Scanned {
+    let image = image_running_in_a_pdf(programs);
+    Scanned::under(&Image::open(&image).unwrap(), file, settings)
+}
+
+fn left_out_by_a_stop(program: usize) -> Value {
+    json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": pdf_program_numbered(program),
+        "cause": "program-stop",
+    })
+}
+
+const NAMING_AT_EVERY_POINT: [PdfProgram<'static>; 4] = [
+    PdfProgram {
+        at: AT_ITS_END,
+        calls: &[(HostCall::ReportDetection, &[Given::Text(b"Test.AtItsEnd")])],
+        ..DOING_NOTHING_AT_ITS_END
+    },
+    PdfProgram {
+        at: AFTER_AN_OBJECT,
+        calls: &[(
+            HostCall::ReportDetection,
+            &[Given::Text(b"Test.AfterAnObject")],
+        )],
+        ..DOING_NOTHING_AT_ITS_END
+    },
+    PdfProgram {
+        at: ONCE_ITS_OBJECTS_ARE_FOUND,
+        calls: &[(HostCall::ReportDetection, &[Given::Text(b"Test.Found")])],
+        ..DOING_NOTHING_AT_ITS_END
+    },
+    PdfProgram {
+        at: BEFORE_ITS_OBJECTS,
+        calls: &[(HostCall::ReportDetection, &[Given::Text(b"Test.Before")])],
+        ..DOING_NOTHING_AT_ITS_END
+    },
+];
+
+fn names_running_in_a_pdf(
+    programs: &[PdfProgram<'_>],
+    file: &[u8],
+    settings: &ScanSettings<'_>,
+) -> Vec<String> {
+    let mut names: Vec<String> =
+        names_reported(&scanned_running_in_a_pdf(programs, file, settings))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect();
+    names.dedup();
+    names
+}
+
+fn a_run_is_answered(at: u32, asked: CallOfAPdfProgram<'_>, answer: u64, file: &[u8]) -> bool {
+    let name = [Given::Text(b"Test.Asked")];
+    let calls = [(HostCall::ReportDetection, name.as_slice())];
+    let program = PdfProgram {
+        at,
+        only_where: Some((asked, answer)),
+        calls: &calls,
+        stops: false,
+    };
+    names_running_in_a_pdf(&[program], file, &every_match())
+        .iter()
+        .any(|name| name == "Test.Asked")
+}
+
+#[test]
+fn the_programs_of_a_pdf_run_at_four_points_of_its_reading_and_see_its_flags_and_objects() {
+    let requirement =
+        "The Programs Of A PDF Run At Four Points Of Its Reading And See Its Flags And Objects";
+    let without_a_flag = pdf_of_two_streams_and_a_note(b"<< /Type /Catalog >>");
+    let with_a_flag = pdf_of_two_streams_and_a_note(b"<< /OpenAction 77 0 R >>");
+    let raw_only = ScanSettings {
+        object_steps: ObjectSteps::RawOnly,
+        ..ScanSettings::default()
+    };
+    let up_to_the_last_object = [
+        "Test.Before",
+        "Test.Found",
+        FIRST_STREAM_NAME,
+        "Test.AfterAnObject",
+    ];
+    let to_its_end = [up_to_the_last_object.as_slice(), &["Test.AtItsEnd"]].concat();
+    for (happening, file, settings, names) in [
+        (
+            "a PDF with no flag set has no point at its end",
+            &without_a_flag,
+            &every_match(),
+            up_to_the_last_object.as_slice(),
+        ),
+        (
+            "a PDF with a flag set has a point at its end",
+            &with_a_flag,
+            &every_match(),
+            &to_its_end,
+        ),
+        (
+            "a strong name ends the scan",
+            &with_a_flag,
+            &ScanSettings::default(),
+            &["Test.Before"],
+        ),
+        ("a raw-only scan reaches none", &with_a_flag, &raw_only, &[]),
+    ] {
+        assert_eq!(
+            names_running_in_a_pdf(&NAMING_AT_EVERY_POINT, file, settings),
+            names,
+            "{requirement}: {happening}"
+        );
+    }
+    a_run_sees_the_pdf_and_its_objects(requirement, &with_a_flag);
+    objects_debar_alone_reads_have_no_point(requirement);
+    work_at_the_points_grows_with_the_objects_and_the_programs(requirement);
+}
+
+fn a_run_sees_the_pdf_and_its_objects(requirement: &str, file: &[u8]) {
+    let found = ONCE_ITS_OBJECTS_ARE_FOUND;
+    for (seen, at, asked, answer) in [
+        (
+            "no object before they are found",
+            BEFORE_ITS_OBJECTS,
+            (HostCall::DocumentObjectCount, [].as_slice()),
+            0,
+        ),
+        (
+            "every object once they are found",
+            found,
+            (HostCall::DocumentObjectCount, &[]),
+            4,
+        ),
+        (
+            "an object's number",
+            found,
+            (HostCall::DocumentObjectId, &[Given::Number(1)]),
+            2 * 256,
+        ),
+        (
+            "the marks of an object",
+            found,
+            (HostCall::DocumentObjectFlags, &[Given::Number(2)]),
+            2,
+        ),
+        (
+            "the PDF itself once its objects are found",
+            found,
+            (HostCall::FindInObject, &[Given::Text(b"%PDF-1.4")]),
+            0,
+        ),
+        (
+            "the bytes of the object after it was extracted",
+            AFTER_AN_OBJECT,
+            (
+                HostCall::FindInObject,
+                &[Given::Text(SECOND_OF_THE_STREAMS)],
+            ),
+            0,
+        ),
+    ] {
+        assert!(
+            a_run_is_answered(at, asked, answer, file),
+            "{requirement}: a run sees {seen}"
+        );
+        assert!(
+            !a_run_is_answered(at, asked, answer + 1, file),
+            "{requirement}: a run sees {seen}"
+        );
+    }
+}
+
+fn objects_debar_alone_reads_have_no_point(requirement: &str) {
+    let mut file = b"%PDF-1.4\n".to_vec();
+    for number in 1..=OBJECTS_A_PROGRAM_SEES_AT_MOST {
+        file.extend(format!("{number} 0 obj<<>>endobj\n").bytes());
+    }
+    file.extend_from_slice(b"70000 0 obj\n");
+    file.extend_from_slice(&encoded_stream(FIRST_OF_THE_STREAMS));
+    file.extend_from_slice(b"\nendobj\n");
+    let past_the_count = scanned_running_in_a_pdf(&[], &file, &every_match());
+    assert_eq!(
+        names_reported(&past_the_count),
+        json!([FIRST_STREAM_NAME]),
+        "{requirement}: the object is scanned"
+    );
+    let the_stream = [Given::Text(FIRST_OF_THE_STREAMS)];
+    assert!(
+        !a_run_is_answered(
+            AFTER_AN_OBJECT,
+            (HostCall::FindInObject, &the_stream),
+            0,
+            &file
+        ),
+        "{requirement}: no program runs over an object past those it sees"
+    );
+    for at in [ONCE_ITS_OBJECTS_ARE_FOUND, AT_ITS_END] {
+        assert!(
+            a_run_is_answered(
+                at,
+                (HostCall::DocumentObjectCount, &[]),
+                OBJECTS_A_PROGRAM_SEES_AT_MOST,
+                &file
+            ),
+            "{requirement}: a run sees 65,536 objects at most"
+        );
+    }
+}
+
+fn least_program_time(objects: usize, programs: usize) -> u64 {
+    let streams: Vec<Vec<u8>> = (0..objects)
+        .map(|number| encoded_stream(format!("stream {number}").as_bytes()))
+        .collect();
+    let streams: Vec<&[u8]> = streams.iter().map(Vec::as_slice).collect();
+    let file = pdf_of_objects(&streams, "/Root 1 0 R");
+    let image = image_running_in_a_pdf(&vec![DOING_NOTHING_AT_ITS_END; programs]);
+    let image = Image::open(&image).unwrap();
+    let suffices = |milliseconds| {
+        let settings = ScanSettings {
+            limits: Limits {
+                longest_program_time: Some(ScanTime::from_milliseconds(milliseconds)),
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        };
+        Scanned::under(&image, &file, &settings).verdict == Verdict::NothingFound
+    };
+    let mut enough = 1;
+    while !suffices(enough) {
+        enough *= 2;
+    }
+    let mut too_little = enough / 2;
+    while enough - too_little > 1 {
+        let between = too_little.midpoint(enough);
+        if suffices(between) {
+            enough = between;
+        } else {
+            too_little = between;
+        }
+    }
+    enough
+}
+
+fn work_at_the_points_grows_with_the_objects_and_the_programs(requirement: &str) {
+    let time = least_program_time(500, 20);
+    assert!(
+        time >= 4,
+        "{requirement}: {time} ms is too short to compare"
+    );
+    for (objects, programs) in [(1_000, 20), (500, 40)] {
+        let doubled = least_program_time(objects, programs);
+        assert!(
+            (time * 2).abs_diff(doubled) <= 2 + time / 4,
+            "{requirement}: {time} ms for 500 objects and 20 programs, {doubled} ms for {objects} and {programs}"
+        );
+    }
+}
+
+#[test]
+fn what_a_program_of_a_pdf_changes_there_decides_what_is_extracted_and_told() {
+    let requirement = "What A Program Of A PDF Changes There Decides What Is Extracted And Told";
+    let file = pdf_of_two_streams_and_a_note(b"<< /Type /Catalog >>");
+    let runs_over = |text: &[u8], change: PdfProgram<'_>, file: &[u8]| {
+        let name = [Given::Text(b"Test.RanOverIt")];
+        let calls = [(HostCall::ReportDetection, name.as_slice())];
+        let sought = [Given::Text(text)];
+        let looking = PdfProgram {
+            at: AFTER_AN_OBJECT,
+            only_where: Some(((HostCall::FindInObject, &sought), 0)),
+            calls: &calls,
+            stops: false,
+        };
+        let scanned = scanned_running_in_a_pdf(&[change, looking], file, &every_match());
+        names_reported(&scanned)
+            .as_array()
+            .unwrap()
+            .contains(&json!("Test.RanOverIt"))
+    };
+    let marking = |index, marks| [Given::Number(index), Given::Number(marks)];
+    let found = ONCE_ITS_OBJECTS_ARE_FOUND;
+    let nothing = DOING_NOTHING_AT_ITS_END;
+
+    let note = b"\n<< /Note (words of a note)";
+    let extracted = marking(2, EXTRACTED_WHATEVER_IT_IS_MARK);
+    let extracted = [(HostCall::SetDocumentObjectFlags, extracted.as_slice())];
+    assert!(!runs_over(note, nothing, &file), "{requirement}");
+    assert!(
+        runs_over(note, calling_at(found, &extracted), &file),
+        "{requirement}: an object marked for extraction is extracted"
+    );
+
+    let unmarked = marking(0, 0);
+    let unmarked = [(HostCall::SetDocumentObjectFlags, unmarked.as_slice())];
+    assert!(runs_over(FIRST_OF_THE_STREAMS, nothing, &file));
+    assert!(
+        !runs_over(FIRST_OF_THE_STREAMS, calling_at(found, &unmarked), &file),
+        "{requirement}: an object whose mark was taken away is not extracted for programs"
+    );
+    let scanned = scanned_running_in_a_pdf(&[calling_at(found, &unmarked)], &file, &every_match());
+    assert_eq!(
+        names_reported(&scanned),
+        json!([FIRST_STREAM_NAME]),
+        "{requirement}: what Debar's own reading finds in it is scanned all the same"
+    );
+
+    let page = marking(1, STREAM_MARK | PAGE_TEXT_MARK);
+    let page = [(HostCall::SetDocumentObjectFlags, page.as_slice())];
+    let scanned = |programs: &[PdfProgram<'_>], file: &[u8]| {
+        scanned_running_in_a_pdf(programs, file, &every_match())
+    };
+    assert_eq!(
+        names_reported(&scanned(&[calling_at(AFTER_AN_OBJECT, &page)], &file)),
+        json!([FIRST_STREAM_NAME, PAGE_TEXT_NAME]),
+        "{requirement}: an object marked at its own point as a page's content has its text scanned"
+    );
+
+    let encoded = b"776f726473206f662074686520666972737420";
+    let decryptable = [Given::Number(DECRYPTABLE_FLAG)];
+    let decryptable = [(HostCall::SetDocumentFlags, decryptable.as_slice())];
+    assert!(!runs_over(encoded, nothing, &file));
+    assert!(
+        runs_over(encoded, calling_at(found, &decryptable), &file),
+        "{requirement}: a PDF with no key said to be decryptable has its streams left encoded"
+    );
+
+    the_flags_as_programs_left_them_are_told(requirement, &scanned);
+}
+
+fn the_flags_as_programs_left_them_are_told(
+    requirement: &str,
+    scanned: &dyn Fn(&[PdfProgram<'_>], &[u8]) -> Scanned,
+) {
+    let file = pdf_of_two_streams_and_a_note(b"<< /Type /Catalog >>");
+    let escaped = pdf_of_two_streams_and_a_note(b"<< /S /J#61vaScript >>");
+    let found = ONCE_ITS_OBJECTS_ARE_FOUND;
+    let cleared = [Given::Number(0)];
+    let cleared = [(HostCall::SetDocumentFlags, cleared.as_slice())];
+    let set = [Given::Number(ESCAPED_NAME_FLAG)];
+    let set = [(HostCall::SetDocumentFlags, set.as_slice())];
+    for (happening, programs, file, told) in [
+        ("an escaped name", vec![], &escaped, true),
+        (
+            "its flag taken away",
+            vec![calling_at(found, &cleared)],
+            &escaped,
+            false,
+        ),
+        (
+            "its flag taken away at the end",
+            vec![calling_at(AT_ITS_END, &cleared)],
+            &escaped,
+            false,
+        ),
+        ("its flag set", vec![calling_at(found, &set)], &file, true),
+    ] {
+        let names = names_reported(&scanned(&programs, file));
+        assert_eq!(
+            names
+                .as_array()
+                .unwrap()
+                .contains(&json!(OBFUSCATED_NAMES_NAME)),
+            told,
+            "{requirement}: {happening}: {names}"
+        );
+    }
+    let encrypted = pdf_of_objects(
+        &[&encoded_stream(FIRST_OF_THE_STREAMS)],
+        "/Root 1 0 R /Encrypt 9 0 R",
+    );
+    let set = [Given::Number(ENCRYPTED_FLAG)];
+    let set = [(HostCall::SetDocumentFlags, set.as_slice())];
+    for (happening, programs, file, told) in [
+        ("an encrypted PDF", vec![], &encrypted, true),
+        (
+            "a PDF called encrypted before its objects are found",
+            vec![calling_at(BEFORE_ITS_OBJECTS, &set)],
+            &file,
+            true,
+        ),
+        (
+            "a PDF called encrypted later",
+            vec![calling_at(found, &set)],
+            &file,
+            false,
+        ),
+        (
+            "an encrypted PDF called open before its objects are found",
+            vec![calling_at(BEFORE_ITS_OBJECTS, &cleared)],
+            &encrypted,
+            false,
+        ),
+        (
+            "an encrypted PDF called open later",
+            vec![calling_at(found, &cleared)],
+            &encrypted,
+            true,
+        ),
+    ] {
+        let line = scanned(&programs, file).native_line();
+        assert_eq!(
+            line["findings"].to_string().contains("encrypted-document"),
+            told,
+            "{requirement}: {happening}: {line}"
+        );
+        if std::ptr::eq(file, &raw const encrypted) {
+            assert_ne!(
+                scanned(&programs, file).verdict,
+                Verdict::NothingFound,
+                "{requirement}: {happening} is never clean: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_program_of_a_pdf_that_ends_its_reading_leaves_the_file_incomplete_naming_the_program() {
+    let requirement =
+        "A Program Of A PDF That Ends Its Reading Leaves The File Incomplete, Naming The Program";
+    let file = pdf_of_two_streams_and_a_note(b"<< /S /J#61vaScript >>");
+    let later_name = [Given::Text(b"Test.Later")];
+    let later_name = [(HostCall::ReportDetection, later_name.as_slice())];
+    let every_later_point = EVERY_POINT_OF_A_PDF.map(|at| calling_at(at, &later_name));
+    for (at, runs_before_the_stop_ends) in
+        [(BEFORE_ITS_OBJECTS, 0), (ONCE_ITS_OBJECTS_ARE_FOUND, 1)]
+    {
+        let scanned = scanned_running_in_a_pdf(&[stopping_at(at)], &file, &every_match());
+        let line = scanned.native_line();
+        assert_eq!(scanned.verdict, Verdict::NotWhollyScanned, "{requirement}");
+        assert_eq!(line["detections"], json!([]), "{requirement}: {line}");
+        assert_eq!(
+            line["findings"],
+            json!([left_out_by_a_stop(1)]),
+            "{requirement}: {line}"
+        );
+        let later = every_later_point
+            .get(runs_before_the_stop_ends + 1..)
+            .unwrap();
+        let programs = [&[stopping_at(at)], later].concat();
+        let scanned = scanned_running_in_a_pdf(&programs, &file, &every_match());
+        assert_eq!(
+            names_reported(&scanned),
+            json!([]),
+            "{requirement}: no later point is reached"
+        );
+        let naming = calling_at(at, &later_name);
+        let naming_and_stopping = PdfProgram {
+            stops: true,
+            ..naming
+        };
+        for (happening, programs, is_heeded) in [
+            ("of a program with a name", vec![naming_and_stopping], false),
+            ("after a name", vec![naming, stopping_at(at)], false),
+            ("before a name", vec![stopping_at(at), naming], true),
+        ] {
+            let names = names_running_in_a_pdf(&programs, &file, &every_match());
+            assert_eq!(
+                !names.iter().any(|name| name == FIRST_STREAM_NAME),
+                is_heeded,
+                "{requirement}: a stop {happening}: {names:?}"
+            );
+        }
+    }
+    let whole = json!([FIRST_STREAM_NAME, OBFUSCATED_NAMES_NAME]);
+    for (at, names) in [
+        (AFTER_AN_OBJECT, whole),
+        (AT_ITS_END, json!([FIRST_STREAM_NAME])),
+    ] {
+        let scanned = scanned_running_in_a_pdf(&[stopping_at(at)], &file, &every_match());
+        let line = scanned.native_line();
+        assert_eq!(names_reported(&scanned), names, "{requirement}: {line}");
+        assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+    }
 }

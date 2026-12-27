@@ -34,7 +34,7 @@ name = "MOST_FILTERS"
 observed = "knowledge/format-modules-documents.md"
 
 [[bound]]
-path = "crates/formats/src/pdf/document_parts.rs"
+path = "crates/formats/src/pdf/opening.rs"
 name = "HEADER_SEARCHED_WITHIN"
 observed = "knowledge/format-modules-documents.md"
 

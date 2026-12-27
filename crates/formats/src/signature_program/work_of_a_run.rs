@@ -7,6 +7,7 @@ const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
 #[derive(Debug, Clone, Copy)]
 pub enum ByteWork {
     Fill,
+    BufferPageFilled,
     Copy,
     Compare,
     BufferReached,
@@ -21,6 +22,7 @@ impl ByteWork {
     pub const fn bytes_per_unit(self) -> u64 {
         match self {
             Self::Fill => 293,
+            Self::BufferPageFilled => 48,
             Self::Copy => 235,
             Self::Compare | Self::BufferReached => 159,
             Self::ObjectRead => 123,

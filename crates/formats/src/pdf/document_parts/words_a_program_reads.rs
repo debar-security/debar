@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 use std::io::Write as _;
 
@@ -6,19 +6,35 @@ use debar_matching::WorkMeter;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-use super::tests::context_within;
-use super::{Next, OpenDocument, Waiting, open};
+use super::DocumentParts;
+use super::tests::context_after;
+use crate::BoundedMemory;
+use crate::byte_store::StoreInMemory;
+use crate::context::{
+    HookPoints, PartOutcome, ScannedFor, UnprovedExtraContent, WorkBeyondTheReference,
+};
+use crate::document_at_a_hook_point::DocumentPhase::{
+    AnObjectIsExtracted, BeforeItsObjectsAreFound, ItsExtractionEnded, ItsObjectsAreFound,
+};
+use crate::document_at_a_hook_point::{DocumentAtAHookPoint, DocumentPhase};
+use crate::facts::Fact;
 use crate::held_bytes::ProducedBytesHeld;
-use crate::module::{ModuleOutput, PartBytes};
+use crate::module::{ModuleOutput, PartBytes, PartSource};
 use crate::object::Object;
 use crate::pdf::document_flags::DocumentFlags;
-use crate::pdf::objects::{Marks, ObjectTable};
+use crate::pdf::objects::Marks;
 
+const COMPARED: ScannedFor = ScannedFor::AComparisonReport(UnprovedExtraContent::LeftOut);
 const ROOM: u64 = 16 * 1024 * 1024;
 const OBJECTS_OF_THE_COUNT: usize = 64 * 1024;
 const FORCED: u32 = 1 << 20;
 const STREAM: u32 = 1;
 const URI: u32 = 1 << 25;
+const CONTENTS: u32 = 1 << 24;
+const UNKNOWN_FLAG: u32 = 1 << 30;
+const ENCRYPTED: u32 = 1 << 17;
+const DECRYPTABLE: u32 = 1 << 19;
+const ESCAPED: u32 = 1 << 11;
 
 type Words = (u32, Vec<u32>);
 
@@ -29,49 +45,143 @@ struct Seen {
     ended: Words,
 }
 
-fn words(open: &OpenDocument<'_>) -> Words {
-    (u32::from(open.flags), marks_of(&open.table))
+struct Read {
+    points: Vec<(DocumentPhase, Words)>,
+    parts: Vec<Vec<u8>>,
+    facts: Vec<Fact>,
 }
 
-fn marks_of(table: &ObjectTable) -> Vec<u32> {
-    table
-        .objects()
-        .iter()
-        .map(|object| u32::from(object.marks))
-        .collect()
-}
+struct ExtraWork(WorkMeter);
 
-fn holds_bytes(bytes: &PartBytes<'_>) -> bool {
-    match bytes {
-        PartBytes::Window { length, .. } => *length > 0,
-        PartBytes::Kept(kept) => kept.length() > 0,
-        _ => false,
+impl WorkBeyondTheReference for ExtraWork {
+    fn meter(&self) -> WorkMeter {
+        self.0.clone()
     }
 }
 
-fn seen_after(document: &[u8], change: impl FnOnce(&mut ObjectTable)) -> Seen {
+type AtAPoint<'c> = &'c mut dyn FnMut(DocumentPhase, &dyn DocumentAtAHookPoint) -> Told;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    GoOn,
+    Stop,
+}
+
+fn words(document: &dyn DocumentAtAHookPoint) -> Words {
+    let marks = (0..document.object_count())
+        .map(|index| document.object(index).unwrap().flags)
+        .collect();
+    (document.flags(), marks)
+}
+
+fn bytes_of(part: PartBytes<'_>, document: &[u8]) -> Vec<u8> {
+    match part {
+        PartBytes::Window { offset, length } => {
+            let start = usize::try_from(offset).unwrap();
+            let end = start.saturating_add(usize::try_from(length).unwrap());
+            document.get(start..end).unwrap().to_vec()
+        }
+        PartBytes::Kept(kept) => {
+            let mut bytes = vec![0; usize::try_from(kept.length()).unwrap()];
+            kept.read_at(0, &mut bytes).unwrap();
+            bytes
+        }
+        _ => panic!("a PDF hands on no other part"),
+    }
+}
+
+fn read(document: &[u8], given: HookPoints, at_a_point: AtAPoint<'_>) -> Read {
+    read_for(COMPARED, document, given, at_a_point)
+}
+
+fn read_for(
+    scanned_for: ScannedFor,
+    document: &[u8],
+    given: HookPoints,
+    at_a_point: AtAPoint<'_>,
+) -> Read {
+    let extra_work = ExtraWork(WorkMeter::unlimited());
     let held = ProducedBytesHeld::default();
-    let mut context = context_within(&held, None, ROOM, WorkMeter::unlimited());
-    let object = Object::held(document.to_vec(), WorkMeter::unlimited());
-    let mut open = open(&object, true, &mut context).unwrap().unwrap();
-    let found = words(&open);
-    change(&mut open.table);
-    let mut after_each = Vec::new();
+    let work = WorkMeter::unlimited();
+    let mut parts = DocumentParts::Unopened(Object::held(document.to_vec(), work.clone()));
+    let mut read = Read {
+        points: Vec::new(),
+        parts: Vec::new(),
+        facts: Vec::new(),
+    };
+    let mut last_part = None;
     loop {
-        match open.next_output(&mut context).unwrap() {
-            Next::Output(ModuleOutput::Part(part)) => {
-                if matches!(open.waiting, Waiting::ForTheObject(_)) && holds_bytes(&part.bytes) {
-                    after_each.push(words(&open));
+        let mut context = context_after(&held, last_part, ROOM, work.clone())
+            .giving_its_hook_points(given)
+            .reading_beyond_the_reference_within(BoundedMemory::default())
+            .keeping_bytes_beyond_the_reference_in(&StoreInMemory)
+            .metering_work_beyond_the_reference_by(&extra_work)
+            .scanned_for(scanned_for);
+        let Some(output) = parts.next(&mut context).unwrap() else {
+            return read;
+        };
+        last_part = None;
+        match output {
+            ModuleOutput::Part(part) => {
+                read.parts.push(bytes_of(part.bytes, document));
+                last_part = Some(PartOutcome::Scanned);
+            }
+            ModuleOutput::Fact(fact) => read.facts.push(fact),
+            ModuleOutput::DocumentHookPoint { reached, document } => {
+                let phase = reached.phase();
+                read.points.push((phase, words(&*document)));
+                if at_a_point(phase, &*document) == Told::Stop {
+                    last_part = Some(PartOutcome::StoppedByAProgram);
                 }
             }
-            Next::Output(_) => {}
-            Next::Stopped | Next::Ended => break,
+            _ => panic!("a PDF gives nothing else"),
         }
     }
+}
+
+fn read_changing(
+    document: &[u8],
+    change: impl FnMut(DocumentPhase, &dyn DocumentAtAHookPoint),
+) -> Read {
+    let mut change = change;
+    read(document, HookPoints::Given, &mut |phase, document| {
+        change(phase, document);
+        Told::GoOn
+    })
+}
+
+fn flags_before_the_end_is_known(document: &[u8]) -> Words {
+    let left_with_a_flag = |phase, document: &dyn DocumentAtAHookPoint| {
+        if phase == ItsObjectsAreFound {
+            document.set_flags(document.flags() | UNKNOWN_FLAG);
+        }
+    };
+    let (_, (flags, marks)) = read_changing(document, left_with_a_flag)
+        .points
+        .pop()
+        .unwrap();
+    (flags & !UNKNOWN_FLAG, marks)
+}
+
+fn seen_after(document: &[u8], change: impl FnOnce(&dyn DocumentAtAHookPoint)) -> Seen {
+    let mut change = Some(change);
+    let read = read_changing(document, |phase, document| {
+        if phase == ItsObjectsAreFound {
+            change.take().unwrap()(document);
+        }
+    });
+    let at = |wanted| {
+        read.points
+            .iter()
+            .filter(move |(phase, _)| *phase == wanted)
+            .map(|(_, words)| words.clone())
+    };
     Seen {
-        found,
-        after_each,
-        ended: words(&open),
+        found: at(ItsObjectsAreFound).next().unwrap(),
+        after_each: at(AnObjectIsExtracted).collect(),
+        ended: at(ItsExtractionEnded)
+            .next()
+            .unwrap_or_else(|| flags_before_the_end_is_known(document)),
     }
 }
 
@@ -406,13 +516,47 @@ fn what_lies_past_the_count_changes_no_word() {
     }
     document.extend_from_slice(b"70000 0 obj<</OpenAction<</S/L#61unch>>>>endobj\n");
 
-    assert_eq!(seen(&document).ended.0, 1 << 2 | 1 << 3);
+    for scanned_for in [COMPARED, ScannedFor::NativeMode] {
+        let read = read_for(scanned_for, &document, HookPoints::Given, &mut |_, _| {
+            Told::GoOn
+        });
+        let (phase, (flags, marks)) = read.points.last().unwrap();
+        assert_eq!(*phase, ItsExtractionEnded);
+        assert_eq!(*flags, 1 << 2 | 1 << 3);
+        assert_eq!(marks.len(), OBJECTS_OF_THE_COUNT);
+    }
+}
+
+#[test]
+fn a_stop_at_the_end_leaves_an_escaped_name_past_the_count_untold() {
+    let mut document = b"%PDF-1.4\n".to_vec();
+    for number in 1..=OBJECTS_OF_THE_COUNT {
+        document.extend(format!("{number} 0 obj<<>>endobj\n").bytes());
+    }
+    document.extend_from_slice(b"70000 0 obj<</S/J#61vaScript/JS(a script)>>endobj\n");
+    let facts = |told| {
+        read_for(
+            ScannedFor::NativeMode,
+            &document,
+            HookPoints::Given,
+            &mut |phase, _| {
+                if phase == ItsExtractionEnded {
+                    told
+                } else {
+                    Told::GoOn
+                }
+            },
+        )
+        .facts
+    };
+    assert_eq!(facts(Told::GoOn), [Fact::ObfuscatedNames]);
+    assert_eq!(facts(Told::Stop), []);
 }
 
 fn runs_after_marking(object: &[u8], change: impl Fn(u32) -> u32) -> usize {
-    seen_after(&pdf(&[object]), |table| {
-        let object = table.get_mut(0).unwrap();
-        object.marks = Marks::from(change(u32::from(object.marks)));
+    seen_after(&pdf(&[object]), |document| {
+        let marks = document.object(0).unwrap().flags;
+        document.set_object_flags(0, change(marks)).unwrap();
     })
     .after_each
     .len()
@@ -447,4 +591,268 @@ fn a_word_keeps_the_bits_no_one_knows() {
         assert_eq!(u32::from(Marks::from(word)), word);
         assert_eq!(u32::from(DocumentFlags::from(word)), word);
     }
+}
+
+fn phases(read: &Read) -> Vec<DocumentPhase> {
+    read.points.iter().map(|(phase, _)| *phase).collect()
+}
+
+fn two_streams_and_an_escaped_name() -> Vec<u8> {
+    pdf(&[
+        &stream("", b"first stream"),
+        &stream("", b"second stream"),
+        b"<< /S /J#61vaScript >>",
+    ])
+}
+
+#[test]
+fn a_document_reaches_its_points_in_order_and_its_end_only_with_a_flag() {
+    let with_a_flag = two_streams_and_an_escaped_name();
+    assert_eq!(
+        phases(&read_changing(&with_a_flag, |_, _| {})),
+        [
+            BeforeItsObjectsAreFound,
+            ItsObjectsAreFound,
+            AnObjectIsExtracted,
+            AnObjectIsExtracted,
+            ItsExtractionEnded,
+        ]
+    );
+    let without_one = pdf(&[&stream("", b"first stream")]);
+    let up_to_the_object = [
+        BeforeItsObjectsAreFound,
+        ItsObjectsAreFound,
+        AnObjectIsExtracted,
+    ];
+    assert_eq!(
+        phases(&read_changing(&without_one, |_, _| {})),
+        up_to_the_object
+    );
+    let cleared = read_changing(&with_a_flag, |phase, document| {
+        if phase == AnObjectIsExtracted {
+            document.set_flags(0);
+        }
+    });
+    assert_eq!(cleared.points.len(), 4);
+    assert_eq!(cleared.facts, []);
+}
+
+#[test]
+fn a_document_whose_points_are_not_wanted_gives_none_and_the_same_parts() {
+    for (name, document, _) in documents_and_what_is_seen() {
+        let without = read(&document, HookPoints::Passed, &mut |_, _| {
+            panic!("no point is wanted")
+        });
+        let with = read_changing(&document, |_, _| {});
+        assert_eq!(without.parts, with.parts, "{name}");
+        assert_eq!(without.facts, with.facts, "{name}");
+    }
+}
+
+#[test]
+fn before_its_objects_are_found_a_document_shows_what_its_header_and_trailer_tell() {
+    let document = Written {
+        before: b"before\n".to_vec(),
+        header: b"%PDF-2.0\n",
+        trailer: b"<< /Encrypt 9 0 R >>",
+        start_of_the_table: Some(b"99999"),
+        ..Written::default()
+    }
+    .with(&[b"<< /S /J#61vaScript >>"]);
+
+    let read = read_changing(&document, |_, _| {});
+
+    let told = 1 | 1 << 1 | 1 << 2 | ENCRYPTED;
+    assert_eq!(read.points[0], (BeforeItsObjectsAreFound, (told, vec![])));
+    assert_eq!(read.points[1].1.0, told | ESCAPED);
+}
+
+#[test]
+fn a_stop_before_or_after_the_objects_are_found_leaves_the_rest_unread() {
+    for stopped_at in [BeforeItsObjectsAreFound, ItsObjectsAreFound] {
+        let mut stop = |phase, _: &dyn DocumentAtAHookPoint| {
+            if phase == stopped_at {
+                Told::Stop
+            } else {
+                Told::GoOn
+            }
+        };
+        let read = read(
+            &two_streams_and_an_escaped_name(),
+            HookPoints::Given,
+            &mut stop,
+        );
+        assert_eq!(read.points.last().unwrap().0, stopped_at);
+        assert_eq!(read.parts, <[Vec<u8>; 0]>::default());
+        assert_eq!(read.facts, []);
+    }
+}
+
+#[test]
+fn a_stop_at_the_end_leaves_the_escaped_name_untold() {
+    let facts = |told| {
+        read(
+            &two_streams_and_an_escaped_name(),
+            HookPoints::Given,
+            &mut |phase, _| {
+                if phase == ItsExtractionEnded {
+                    told
+                } else {
+                    Told::GoOn
+                }
+            },
+        )
+        .facts
+    };
+    assert_eq!(facts(Told::GoOn), [Fact::ObfuscatedNames]);
+    assert_eq!(facts(Told::Stop), []);
+}
+
+#[test]
+fn the_escaped_name_is_told_as_programs_left_its_flag() {
+    let changed_at = |document: &[u8], at, change: fn(u32) -> u32| {
+        read_changing(document, |phase, document| {
+            if phase == at {
+                document.set_flags(change(document.flags()));
+            }
+        })
+        .facts
+    };
+    let escaped = two_streams_and_an_escaped_name();
+    let plain = pdf(&[&stream("", b"first stream")]);
+    let cleared: fn(u32) -> u32 = |flags| flags & !ESCAPED;
+    let set: fn(u32) -> u32 = |flags| flags | ESCAPED;
+    for at in [ItsObjectsAreFound, AnObjectIsExtracted, ItsExtractionEnded] {
+        assert_eq!(changed_at(&escaped, at, cleared), [], "{at:?}");
+    }
+    assert_eq!(
+        changed_at(&escaped, BeforeItsObjectsAreFound, cleared),
+        [Fact::ObfuscatedNames]
+    );
+    for at in [
+        BeforeItsObjectsAreFound,
+        ItsObjectsAreFound,
+        AnObjectIsExtracted,
+    ] {
+        assert_eq!(changed_at(&plain, at, set), [Fact::ObfuscatedNames]);
+    }
+}
+
+#[test]
+fn a_program_at_an_objects_own_point_decides_whether_its_page_text_is_read() {
+    let text = b"BT (words of a page) Tj ET";
+    let document = pdf(&[&stream("", text), b"<< /Type /Page /Contents 1 0 R >>"]);
+    let parts_with = |change: fn(u32) -> u32| {
+        read_changing(&document, |phase, document| {
+            if phase == AnObjectIsExtracted {
+                let marks = document.object(0).unwrap().flags;
+                document.set_object_flags(0, change(marks)).unwrap();
+            }
+        })
+        .parts
+        .len()
+    };
+    let all = parts_with(|marks| marks);
+    assert_eq!(parts_with(|marks| marks & !CONTENTS), all - 1);
+    let unmarked = pdf(&[&stream("", text)]);
+    let marked = read_changing(&unmarked, |phase, document| {
+        if phase == AnObjectIsExtracted {
+            document.set_object_flags(0, STREAM | CONTENTS).unwrap();
+        }
+    });
+    assert_eq!(marked.parts.len(), 2);
+}
+
+#[test]
+fn without_a_key_a_decryptable_flag_leaves_streams_encoded_and_undoes_the_escapes_of_scripts() {
+    let encoded = flate(b"compressed text");
+    let document = pdf(&[
+        &stream("/Filter /FlateDecode", &encoded),
+        b"<< /S /JavaScript /JS (a \\(script\\)) >>",
+    ]);
+    let as_read = read_changing(&document, |_, _| {});
+    assert_eq!(
+        as_read.parts,
+        [b"compressed text".to_vec(), b"a \\(script\\)".to_vec()]
+    );
+    for at in [BeforeItsObjectsAreFound, ItsObjectsAreFound] {
+        let decryptable = read_changing(&document, |phase, document| {
+            if phase == at {
+                document.set_flags(document.flags() | DECRYPTABLE);
+            }
+        });
+        assert_eq!(decryptable.parts, [encoded.clone(), b"a (script)".to_vec()]);
+    }
+}
+
+#[test]
+fn a_program_may_have_scripts_deciphered_by_a_key_the_password_check_refuses() {
+    let hex = "41".repeat(32);
+    let handler =
+        format!("<< /Filter /Standard /V 2 /R 3 /Length 128 /O <{hex}> /U <{hex}> /P -4 >>");
+    let ciphertext = b"bytes enciphered with another key".as_slice();
+    let document = Written {
+        trailer: b"<< /Root 1 0 R /Encrypt 2 0 R /ID [<0123456789abcdef> <0123456789abcdef>] >>",
+        ..Written::default()
+    }
+    .with(&[
+        &[b"<< /S /JavaScript /JS (", ciphertext, b") >>"].concat(),
+        handler.as_bytes(),
+    ]);
+    let parts_when = |change: fn(u32) -> u32| {
+        read_changing(&document, |phase, document| {
+            if phase == ItsObjectsAreFound {
+                document.set_flags(change(document.flags()));
+            }
+        })
+        .parts
+    };
+    assert_eq!(parts_when(|flags| flags), [ciphertext.to_vec()]);
+    let [deciphered] = parts_when(|flags| flags | DECRYPTABLE).try_into().unwrap();
+    assert_eq!(deciphered.len(), ciphertext.len());
+    assert_ne!(deciphered, ciphertext);
+}
+
+#[test]
+fn an_encryption_is_told_as_a_program_left_the_flags_before_the_objects_are_found() {
+    let told = |document: &[u8], at, change: fn(u32) -> u32| {
+        read_changing(document, |phase, document| {
+            if phase == at {
+                document.set_flags(change(document.flags()));
+            }
+        })
+        .facts
+        .iter()
+        .any(|fact| matches!(fact, Fact::Encrypted { .. }))
+    };
+    let encrypted = Written {
+        trailer: b"<< /Root 1 0 R /Encrypt 9 0 R >>",
+        ..Written::default()
+    }
+    .with(&[&stream("", b"ciphertext")]);
+    let plain = pdf(&[&stream("", b"plain")]);
+    for at in [ItsObjectsAreFound, ItsExtractionEnded] {
+        assert!(told(&encrypted, at, |_| 0));
+        assert!(!told(&plain, at, |_| ENCRYPTED));
+    }
+    let before = BeforeItsObjectsAreFound;
+    assert!(told(&encrypted, before, |flags| flags));
+    assert!(told(&encrypted, before, |flags| flags | UNKNOWN_FLAG));
+    assert!(!told(&encrypted, before, |flags| flags & !ENCRYPTED));
+    assert!(!told(&encrypted, before, |flags| flags | DECRYPTABLE));
+    assert!(told(&plain, before, |flags| flags | ENCRYPTED));
+    assert!(!told(&plain, before, |flags| flags
+        | ENCRYPTED
+        | DECRYPTABLE));
+}
+
+#[test]
+fn an_object_of_no_bytes_has_no_point() {
+    let document = [pdf(&[]).as_slice(), b"8 0 obj"].concat();
+    let read = read_changing(&document, |phase, document| {
+        if phase == ItsObjectsAreFound {
+            document.set_object_flags(0, FORCED).unwrap();
+        }
+    });
+    assert!(!phases(&read).contains(&AnObjectIsExtracted));
 }

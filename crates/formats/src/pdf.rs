@@ -4,6 +4,7 @@ mod cross_reference;
 mod document;
 mod document_flags;
 mod document_parts;
+mod document_seen_by_programs;
 #[cfg(test)]
 mod drawn_texts;
 mod encryption;
@@ -22,6 +23,7 @@ mod object_members;
 mod object_streams;
 mod objects;
 mod objects_by_the_format;
+mod opening;
 mod page_text;
 mod past_the_count;
 mod reading_by_the_format;

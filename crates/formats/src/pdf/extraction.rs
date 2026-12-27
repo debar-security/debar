@@ -3,10 +3,11 @@ use std::rc::Rc;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
+use crate::document_at_a_hook_point::ObjectExtracted;
 use crate::limits::Limit;
-use crate::module::{ModuleError, PartBytes};
+use crate::module::ModuleError;
 use crate::object::Object;
-use crate::pdf::ciphers::{Deciphering, Decryption};
+use crate::pdf::ciphers::{Deciphering, Decryption, KeyInUse};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::filter_chain::{
@@ -51,7 +52,7 @@ pub enum Extracted<'o> {
     Nothing,
     Refused,
     Part {
-        bytes: PartBytes<'o>,
+        bytes: ObjectExtracted,
         page_text: PageText<'o>,
     },
 }
@@ -61,6 +62,12 @@ pub enum Wanted {
     EveryPart,
     ThePageTextAlone,
     EveryPartAtAnotherLength { is_a_content_since: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTextWanted {
+    WhereMarkedBeforeExtraction,
+    WhereMarkedOnceProgramsRan,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +106,8 @@ pub struct Extraction<'d, 'o> {
     pub streams: &'d mut ObjectStreams<'o>,
     pub flags: &'d mut DocumentFlags,
     pub decryption: Option<&'d Decryption>,
+    pub key: KeyInUse<'d>,
+    pub page_text_wanted: PageTextWanted,
     pub still_encrypted: bool,
     pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
     pub by_the_format: &'d mut ReadingByTheFormat<'o>,
@@ -216,7 +225,7 @@ impl<'o> Extraction<'_, 'o> {
                 Some(Content::Raw | Content::Decoded { .. })
             )
         });
-        let wants_page_text = object.marks.has(Mark::Contents);
+        let wants_page_text = self.may_want_page_text(object);
         Ok(match measured.verdict.scanned {
             Content::Nothing => {
                 context.charge_noting_any_refusal(0);
@@ -230,7 +239,7 @@ impl<'o> Extraction<'_, 'o> {
                     return Ok(Extracted::Nothing);
                 }
                 Extracted::Part {
-                    bytes: PartBytes::Window {
+                    bytes: ObjectExtracted::WhereItLies {
                         offset: self.header.saturating_add(stream.start),
                         length,
                     },
@@ -370,12 +379,14 @@ impl<'o> Extraction<'_, 'o> {
         context: &ModuleContext,
     ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
         let filters = object.filters.in_order();
-        let window =
-            match stream_deciphering(self.decryption, self.document, object, dictionary_length) {
-                Deciphering::Copied => window,
-                Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
-                Deciphering::Refused => return Ok((window, refused_deciphering())),
-            };
+        let window = match stream_deciphering(self.key, self.document, object, dictionary_length) {
+            Deciphering::Copied => window,
+            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
+            Deciphering::Refused => {
+                let left_encoded = self.key == KeyInUse::Missing && !filters.is_empty();
+                return Ok((window, refused_deciphering(left_encoded)));
+            }
+        };
         let measured = measure(&window, &filters, keeping, context)?;
         self.flags
             .set_every_one_of(damage_told_of(object.marks, &measured.verdict));
@@ -383,10 +394,18 @@ impl<'o> Extraction<'_, 'o> {
     }
 
     fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
-        self.decryption
-            .map_or(ScriptStrings::AsStored, |decryption| {
+        match self.key {
+            KeyInUse::NotUsed => ScriptStrings::AsStored,
+            KeyInUse::Known(decryption) => {
                 ScriptStrings::Decrypted(decryption.of_a_string(object.id))
-            })
+            }
+            KeyInUse::Missing => ScriptStrings::Decrypted(Deciphering::Refused),
+        }
+    }
+
+    fn may_want_page_text(&self, object: &PdfObject) -> bool {
+        self.page_text_wanted == PageTextWanted::WhereMarkedOnceProgramsRan
+            || object.marks.has(Mark::Contents)
     }
 
     fn length_telling_of_a_short_one(
@@ -477,7 +496,7 @@ impl<'o> Extraction<'_, 'o> {
             return Ok(Extracted::Nothing);
         }
         let part = admitted(production.finished(), length, context);
-        Ok(kept_part(part, object.marks.has(Mark::Contents), context))
+        Ok(kept_part(part, self.may_want_page_text(object), context))
     }
 
     fn whole_object(
@@ -488,21 +507,21 @@ impl<'o> Extraction<'_, 'o> {
         if context.admit(0).is_err() {
             return Ok(Extracted::Nothing);
         }
+        let wants_page_text = self.may_want_page_text(object);
         let Home::ObjectStream(stream) = object.home else {
-            let page_text = if object.marks.has(Mark::Contents) {
+            let page_text = if wants_page_text {
                 page_text_read_again(self.document.object().clone(), object.start, object.size)
             } else {
                 PageText::NotWanted
             };
             return Ok(Extracted::Part {
-                bytes: PartBytes::Window {
+                bytes: ObjectExtracted::WhereItLies {
                     offset: self.header.saturating_add(object.start),
                     length: object.size,
                 },
                 page_text,
             });
         };
-        let wants_page_text = object.marks.has(Mark::Contents);
         let part = match self
             .streams
             .text_of(stream, object.start, object.size, context.work())
@@ -611,13 +630,15 @@ fn kept_from_a_reading_again(
 }
 
 pub fn stream_deciphering(
-    decryption: Option<&Decryption>,
+    key: KeyInUse<'_>,
     document: &DocumentBytes<'_>,
     object: &PdfObject,
     dictionary_length: u64,
 ) -> Deciphering {
-    let Some(decryption) = decryption else {
-        return Deciphering::Copied;
+    let decryption = match key {
+        KeyInUse::NotUsed => return Deciphering::Copied,
+        KeyInUse::Known(decryption) => Some(decryption),
+        KeyInUse::Missing => None,
     };
     let names_a_cross_reference_stream = document
         .find(
@@ -629,7 +650,9 @@ pub fn stream_deciphering(
     if object.marks.has(Mark::Crypt) || names_a_cross_reference_stream {
         return Deciphering::Copied;
     }
-    decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
+    decryption.map_or(Deciphering::Refused, |decryption| {
+        decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
+    })
 }
 
 fn pulled_into_the_store(
@@ -663,27 +686,27 @@ fn kept_part<'o>(part: Kept, wants_page_text: bool, context: &ModuleContext) -> 
         PageText::NotWanted
     };
     Extracted::Part {
-        bytes: PartBytes::Kept(part),
+        bytes: ObjectExtracted::Kept(part),
         page_text,
     }
 }
 
-pub enum PageTextBytes<'o> {
+pub enum PageTextBytes {
     NotWanted,
     Refused,
-    Kept(PartBytes<'o>),
+    Kept(Rc<dyn ObjectBytes>),
 }
 
-pub fn page_text_bytes<'o>(
-    page_text: PageText<'o>,
+pub fn page_text_bytes(
+    page_text: PageText<'_>,
     context: &mut ModuleContext,
-) -> Result<PageTextBytes<'o>, ModuleError> {
+) -> Result<PageTextBytes, ModuleError> {
     let PageText::Wanted(factory) = page_text else {
         return Ok(PageTextBytes::NotWanted);
     };
     let mut text = factory();
     Ok(match kept_from_a_pull(text.as_mut(), context)? {
-        Kept::Part(part) => PageTextBytes::Kept(PartBytes::Kept(part)),
+        Kept::Part(part) => PageTextBytes::Kept(part),
         Kept::Refused => PageTextBytes::Refused,
     })
 }
@@ -696,14 +719,14 @@ struct DecodedObjectStream<'w, 'o> {
     layout: ObjectStreamLayout,
 }
 
-fn refused_deciphering() -> Measured {
+fn refused_deciphering(left_encoded: bool) -> Measured {
     Measured {
         verdict: ChainVerdict {
             scanned: Content::Raw,
             object_stream: None,
             needed_beyond_the_limit: None,
             ends: EndOfTheData::Marked,
-            first_filter_damaged: None,
+            first_filter_damaged: left_encoded.then_some(0),
             decoded_from: 0,
             refused_by: None,
             is_refused_before_a_byte: false,

@@ -51,6 +51,32 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A name that starts with `BC.Heuristics`, whether or not a dot follows, is potentially unwanted at a hook point.
 - A program that asks there for the reading of the object to end leaves nothing out, and is not named.
 
+## The Programs Of A PDF Run At Four Points Of Its Reading And See Its Flags And Objects
+
+- A PDF has four points: before its objects are found, once they are found, after each object that was extracted and scanned, and at the end of the extraction. A raw-only scan reaches none.
+- The last is reached only when a flag of the PDF is set then, and none is reached after a stop that ended the reading or a limit that ended the extraction.
+- At each, the programs attached to PDFs run in the databases' order: those with no trigger, and those whose trigger matched in the PDF or in a view of it. A strong name ends a scan that stops at the first detection.
+- A run reads the PDF itself, and after an extracted object that object's bytes in its place.
+- It sees which point it runs at, the PDF's flags, and each object's number, marks, place and size: none before they are found, and at most 65,536 of the PDF's own.
+- What Debar alone reads in a PDF, such as an object past those, is scanned and has no point, and the last point comes before it.
+- The runs count against `limits.all-programs-work` as any other: their work grows in proportion to the objects extracted and to the programs.
+
+## What A Program Of A PDF Changes There Decides What Is Extracted And Told
+
+- A run may change the PDF's flags and the marks of an object; the reading goes on with them, and later runs see them.
+- An object marked for extraction is extracted, and one whose marks were taken away is not extracted for programs. What Debar's own reading finds in it is scanned all the same, so taking a mark away loses no detection.
+- Whether the text of a page is drawn from an object is decided by its marks after its own point.
+- A PDF said to be decryptable has its strings and streams deciphered with the key its encryption gives for no password; where it gives none, they are left as they are stored.
+- Obfuscated names are told where their flag is set at the end, and not where a program took it away.
+- A PDF that is not encrypted is told as encrypted where a program sets that flag before the objects are found. An encrypted one is not told as encrypted where a program takes it away there, and is then `incomplete`, never `clean`. A change of that flag at a later point tells nothing else.
+
+## A Program Of A PDF That Ends Its Reading Leaves The File Incomplete, Naming The Program
+
+- A program that asks for the reading of the PDF to end, before or once its objects are found, is heeded once the others at that point have run, unless it or a program before it at that point left a name: no object is extracted after it, nor read by Debar alone, and no later point is reached.
+- A file with no detection is then `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
+- A program that asks for it after an object changes nothing.
+- A program that asks for it at the end leaves nothing out and is not named, but obfuscated names are not told.
+
 ## A Name Left By A Program That Failed At A Hook Point Is Reported When The Next There Ends Without One
 
 - Where a run at a hook point fails after it chose a name, and a later run at the same hook point ends without a name of its own, that name is reported once, then.

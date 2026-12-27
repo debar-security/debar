@@ -177,7 +177,8 @@ pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use document_at_a_hook_point::{
-    DocumentAtAHookPoint, DocumentHookPoint, DocumentObject, DocumentPhase, NoSuchObject,
+    DocumentAtAHookPoint, DocumentHookPoint, DocumentObject, DocumentPhase, DocumentPointReached,
+    NoSuchObject, ObjectExtracted,
 };
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{

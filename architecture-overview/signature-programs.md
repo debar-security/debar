@@ -187,7 +187,7 @@ The pinned programs, each with inputs built from its trigger, seed the corpus. F
 
 ## The build, in slices
 
-Every slice is built: 80 of the 82 programs run, and the two PDF hooks are inert.
+Every slice is built: 80 of the 82 programs run, and the two of a PDF are inert.
 
 Ordered by the detections each makes possible, from the survey in the study folder's note on signature programs ("Groups by what a runtime must provide"). Equal gains go to the smaller effort first. Each slice is one issue, created when it is claimed, and checked end to end.
 
@@ -202,7 +202,9 @@ Ordered by the detections each makes possible, from the survey in the study fold
 | 6 (built) | The call that asks whether a program's icons are like a group's, answered as the format's scanner answers it: never alike, or a failure for an object with no entry point or a name past 127 bytes | 1 | 0 | Account; requirement tests; harness |
 | 7 (built) | The hook point of ELF and Mach-O executables, content scanned as a kind the program chooses, and reading back what was written | 0: none of the 82 needs them; programs of an operator's own do | 0 | Requirement tests; the runtime fuzz target; harness |
 
-**The PDF hook points are not built yet.** Both pinned PDF hook programs end without effect at the functionality level Debar implements, at every hook point measured, so running them changes no result. No pinned database holds a PDF hook program that does something. Until these points are built, as with the points of every file before its kind is known and of the loading of the databases, and with every call not answered yet, an operator's own program that needs one refuses the compile.
+**The points of a PDF.** The PDF module gives four, and only when a program the image holds would act at one: before the objects are found (header, version and trailer read), once they are found, after each extracted object the scan core scanned, and at the end of the extraction when a flag is set. The object table and the flags lie in a cell the module and the point share; the table is moved into it for a point and back after it, so a point costs the same whatever the number of objects. After an object the point carries the extracted bytes themselves, in the kinds a part can have, so no kind of part lacks its point. The module then goes on with the flags as the programs left them: they decide what is extracted, what is deciphered and what is told. Where programs set the encrypted or decryptable flag before the objects are found, that word decides whether the PDF is told as encrypted; where none did, Debar's own finding does, which is wider. What Debar alone reads in a PDF comes after the last point and has none of its own. A stop at the first two points ends that reading too.
+
+Both pinned programs of a PDF end without effect at the functionality level Debar implements, at every point measured, so no pinned database gives a PDF a point. Until the points of every file before its kind is known and of the loading of the databases are built, and with every call not answered yet, an operator's own program that needs one refuses the compile.
 
 What makes this a rule rather than a list of programs: the part marks a program **inert** when no path through it, with the format's fixed answers folded in as constants, reaches a name, new content, a flag change or a stop. A path that never ends reaches none of them: such a run fails at the scan work limit, and a failed hook run has no effect. An inert program needs no hook point and is never reported. A hook program that is not inert, and whose hook point Debar does not build, is not yet runnable, and is reported as above at every object whose scan reaches its hook (by the kind it was typed as or given, outside a raw-only scan), trigger or none ("Not yet runnable").
 

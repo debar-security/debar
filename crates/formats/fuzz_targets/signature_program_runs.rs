@@ -384,7 +384,7 @@ fn rules() -> ProgramRules {
     }
 }
 
-fn document(bytes: &mut Bytes<'_>) -> Option<(DocumentPhase, DocumentInMemory)> {
+fn document_at_a_point(bytes: &mut Bytes<'_>) -> Option<(DocumentPhase, DocumentInMemory)> {
     let phase = bytes.pick(&[
         None,
         Some(DocumentPhase::BeforeItsObjectsAreFound),
@@ -433,7 +433,7 @@ fn fuzzed(data: &[u8]) {
             functions: vec![first, second],
         }),
     };
-    let document = document(&mut bytes);
+    let document = document_at_a_point(&mut bytes);
     let Ok(section) = build_program_section(&rules(), &[program]) else {
         return;
     };

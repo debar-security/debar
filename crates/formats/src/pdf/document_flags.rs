@@ -71,6 +71,11 @@ impl DocumentFlags {
         Self(self.0 & !flag.bit())
     }
 
+    pub const fn differ_on(self, others: Self, flags: [DocumentFlag; 2]) -> bool {
+        let [first, second] = flags;
+        (self.0 ^ others.0) & (first.bit() | second.bit()) != 0
+    }
+
     pub const fn set_every_one_of(&mut self, others: Self) {
         self.0 |= others.0;
     }
