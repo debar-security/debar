@@ -1398,6 +1398,71 @@ fn message_of_parts_named(names: &[usize]) -> Vec<u8> {
 }
 
 #[test]
+fn a_parts_long_header_is_held_within_the_regenerated_reading_memory() -> Outcome {
+    const READING_MEMORY: usize = 4 * MEBIBYTE;
+    const HELD_WITHOUT_ROOM_ASKED_FOR: usize = 2 * MEBIBYTE;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(READING_MEMORY)?)),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(
+        &MAIL_MESSAGES,
+        message_of_parts_named(&[5, 8 * MEBIBYTE, 5]),
+        &settings,
+    )?;
+
+    assert_eq!((walked.parts, walked.names), (3, 0));
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once
+            <= READING_MEMORY + HELD_WITHOUT_ROOM_ASKED_FOR + WORKING_STATE_BYTES,
+        "{} bytes held at once",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn names_give_way_to_a_parts_long_header() -> Outcome {
+    const READING_MEMORY: usize = 8 * MEBIBYTE;
+    let mut names = [200 * KIBIBYTE; 39];
+    names[38] = 600 * KIBIBYTE;
+    let file = message_of_parts_named(&names);
+    let within = |names_of_mail_parts| -> Result<Settings, Box<dyn std::error::Error>> {
+        Ok(Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(READING_MEMORY)?)),
+            names_of_mail_parts,
+            ..Settings::unbounded(ObjectKind::Mail)
+        })
+    };
+
+    let not_tested = walked(
+        &MAIL_MESSAGES,
+        file.clone(),
+        &within(NamesOfMailParts::NotTested)?,
+    )?;
+    let tested = walked(&MAIL_MESSAGES, file, &within(NamesOfMailParts::Tested)?)?;
+
+    assert!(
+        !not_tested.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        not_tested.refusals
+    );
+    assert_eq!((tested.parts, tested.names), (names.len(), 0));
+    assert!(
+        tested.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        tested.refusals
+    );
+    Ok(())
+}
+
+#[test]
 fn names_of_a_messages_parts_leave_the_parts_the_room_they_need() -> Outcome {
     const NAME: usize = 1000;
     const READING_MEMORY: usize = 256 * KIBIBYTE;

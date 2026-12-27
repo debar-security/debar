@@ -167,6 +167,7 @@ pub struct PartHeaders {
     parameters: Box<Parameters>,
     parameters_read_before_the_media_type: BTreeSet<Vec<u8>>,
     pub limits_reached: Vec<Limit>,
+    cut_short: bool,
     work_of_comparing_names_in_bytes: usize,
 }
 
@@ -186,6 +187,15 @@ impl PartHeaders {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
         }
+    }
+
+    pub fn cut_short_for_want_of_room(&mut self) {
+        self.cut_short = true;
+        self.reached(Limit::RegeneratedReadingMemory);
+    }
+
+    pub const fn are_cut_short(&self) -> bool {
+        self.cut_short
     }
 
     pub fn take_work_of_comparing_names_in_bytes(&mut self) -> usize {

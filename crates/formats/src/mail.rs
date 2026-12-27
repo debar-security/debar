@@ -23,6 +23,7 @@ mod notable_lines;
 mod open_sections;
 mod output;
 mod places_once_decoded;
+mod room_for_a_header;
 mod similarity;
 mod stated_boundaries;
 mod stored;

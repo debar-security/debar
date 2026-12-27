@@ -19,6 +19,7 @@ use crate::mail::message::{
 use crate::mail::named_parts::{NamesHeld, PartName};
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
+use crate::mail::room_for_a_header::RoomForAHeader;
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };
@@ -753,7 +754,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn read_part(
-        &self,
+        &mut self,
         lines: &mut StoredLines<'_>,
         first: StoredLine,
         boundary: &[u8],
@@ -788,7 +789,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn part_header_line(
-        &self,
+        &mut self,
         lines: &mut StoredLines<'_>,
         line: StoredLine,
         part: &mut PartHeaders,
@@ -818,6 +819,8 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         }
         let mut full = crate::mail::header_text::without_comments_or_as_is(text);
+        let mut room = RoomForAHeader::within(&self.memory);
+        let mut cut_short = false;
         let mut current = line;
         while is_folded_into(current.text(), lines.peek()?) {
             let Some(next) = lines.next_line()? else {
@@ -827,8 +830,16 @@ impl<'r, 'o> Walker<'r, 'o> {
                 *in_headers = false;
                 break;
             }
-            full.extend_from_slice(next.text());
+            let length = full.len().saturating_add(next.text().len());
+            cut_short =
+                cut_short || !(room.holds(length) || (self.names_give_way() && room.holds(length)));
+            if !cut_short {
+                full.extend_from_slice(next.text());
+            }
             current = next;
+        }
+        if cut_short {
+            part.cut_short_for_want_of_room();
         }
         read_a_header(self.object, part, &full)?;
         Ok(())
@@ -996,7 +1007,12 @@ impl<'r, 'o> Walker<'r, 'o> {
                     part.message.headers.filename()
                 };
                 charge_work_on(self.object, stated.map_or(0, <[u8]>::len))?;
-                if !self.names.held_as_stated(stated) {
+                let is_held = if !named_by_its_yenc_line && part.message.headers.are_cut_short() {
+                    self.names.held(PartName::NotHeld)
+                } else {
+                    self.names.held_as_stated(stated)
+                };
+                if !is_held {
                     self.reached(Limit::RegeneratedReadingMemory);
                 }
             }
