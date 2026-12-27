@@ -27,6 +27,11 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - A text larger than the signature format's scanner checks, and an attached one, give their images only where they are web pages themselves.
 - Where the databases switch the check of links off, or list the message's own hash, none is reported so.
 
+## A Message Whose Text Has An Image In Its Style Left Unread Is Not Wholly Scanned
+
+- Where the style of a message's text that is no web page holds a `data:` after data that is not decoded, the message is not wholly scanned, naming `web-page-style-after-undecodable-data`.
+- Where `memory.regenerated-reading` has no room to read such a text again, it is not wholly scanned, naming that limit.
+
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own
 
 - A `message/rfc822` part whose body names a transfer encoding other than 7bit is an object typed as mail, and its own parts are objects below it.

@@ -2158,11 +2158,12 @@ fn message_attaching(page: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
-fn found_in_the_style_of(
+fn mail_with_a_style_scanned(
     message: &[u8],
     trusted: &[u8],
     added: &[(&str, &str)],
-) -> (Vec<String>, String) {
+    settings: &[&str],
+) -> Value {
     let directory = scratch_directory("mail-style-images").unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -2182,8 +2183,16 @@ fn found_in_the_style_of(
     let input = directory.join("message");
     write_file(&input, message).unwrap();
 
-    let scanned = native_scan(&compiled.image, &["--matching.every-match=true"], &input).unwrap();
+    let settings = [settings, &["--matching.every-match=true"]].concat();
+    native_scan(&compiled.image, &settings, &input).unwrap()
+}
 
+fn found_in_the_style_of(
+    message: &[u8],
+    trusted: &[u8],
+    added: &[(&str, &str)],
+) -> (Vec<String>, String) {
+    let scanned = mail_with_a_style_scanned(message, trusted, added, &[]);
     let mut names: Vec<String> = scanned["detections"]
         .as_array()
         .unwrap()
@@ -2291,4 +2300,39 @@ fn an_image_in_the_style_of_a_messages_text_is_scanned_as_a_part_of_the_message(
             "{REQUIREMENT}: {case}"
         );
     }
+}
+
+#[test]
+fn a_message_whose_text_has_an_image_in_its_style_left_unread_is_not_wholly_scanned() {
+    const REQUIREMENT: &str =
+        "A Message Whose Text Has An Image In Its Style Left Unread Is Not Wholly Scanned";
+    const UNDECODABLE: &str = "words <style>a{b:url(data:;base64,QR==)}</style>";
+    let image = text_with_an_image_in_its_style(" more ", b"image bytes  ", " words\n");
+    let whole = message_of("text/plain", &image);
+    let cut = message_of("text/plain", &[UNDECODABLE.as_bytes(), &image].concat());
+    let last = message_of("text/plain", UNDECODABLE.as_bytes());
+    let scanned = |message: &[u8], settings: &[&str]| {
+        mail_with_a_style_scanned(message, b"nothing here", &[], settings)
+    };
+    let little: &[&str] = &["--memory.regenerated-reading=1KiB"];
+
+    let stopped = scanned(&cut, &[]);
+    assert_eq!(stopped["verdict"], "not-wholly-scanned", "{REQUIREMENT}");
+    assert_eq!(
+        stopped["not_scanned"][0]["what"], "web-page-style-after-undecodable-data",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(scanned(&last, &[])["verdict"], "clean", "{REQUIREMENT}");
+    let without_room = scanned(&whole, little);
+    assert_eq!(
+        without_room["verdict"], "not-wholly-scanned",
+        "{REQUIREMENT}: {without_room}"
+    );
+    assert!(
+        without_room
+            .to_string()
+            .contains("memory.regenerated-reading"),
+        "{REQUIREMENT}: {without_room}"
+    );
+    assert_eq!(scanned(&whole, &[])["verdict"], "detected", "{REQUIREMENT}");
 }
