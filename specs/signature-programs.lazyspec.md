@@ -109,6 +109,18 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An ELF section gives its address, place and length; a Mach-O section gives its address, size, place and length rounded up to its alignment, or zero for a zero-filled section; every other field of either reads zero.
 - On any other object, or an executable whose headers do not parse, each of these facts reads zero and every section answers failure.
 
+## A Signature Program Is Told The Settings Of The Scan It Runs In
+
+- A run may ask which options its scan was started with and which its databases were loaded with; both are answered from the scan's own settings, as the words the signature format has for them.
+- `matching.every-match`, `matching.heuristic-precedence`, `matching.raw-only`, `matching.potentially-unwanted` and `matching.unsigned-programs` each change an answer; an option no setting of Debar stands for has the value the format's scanner gives it by default.
+- Two scans with different settings that share an image each answer by their own.
+
+## A Signature Program Is Told Whether Its Object Was Given, Found Inside Another Or Unpacked
+
+- An object is one that was given, one found as an executable at some offset inside another object, or one an unpacker rebuilt from a packed executable.
+- Whatever is found or written in an object, by a format, by a program or only by Debar, answers as that object does, unless it is itself found so or unpacked: the nearest answers.
+- The answer does not depend on `memory.produced-bytes`, nor on whether the object waited for the rest of the scan.
+
 ## A Signature Program Decodes The x86 Instruction At Its Position In The Object
 
 - A run gets the operation, the prefixes and up to three operands of the instruction at its position, each operand with its kind, its size or register, and its value or address, and where the next instruction starts; its position does not move.
@@ -144,4 +156,4 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
 - A run reads the bytes of the object it runs on, and a read past that object's end fails.
-- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.

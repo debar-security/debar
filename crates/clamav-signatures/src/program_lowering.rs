@@ -1,8 +1,9 @@
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HandBackAnswers, HookRules, HostCall, MOST_OPERAND_OFFSET, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered,
-    ProgramKind, ProgramRules, SectionRecord, Shift, Width,
+    GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
+    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules, SectionRecord,
+    SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -28,6 +29,11 @@ const DYNAMIC_CONFIGURATION_LEVEL_ANSWER: u32 = FUNCTIONALITY_LEVEL_ANSWER;
 pub(crate) const LITTLE_ENDIAN_ANSWER: u32 = 0;
 const BYTE_ORDER_ANSWER_WIDTH: Width = Width::Byte;
 const QUIET_ANSWER: u32 = 0;
+const NO_METADATA_COLLECTED: u32 = 0;
+const NOT_COMPILED_TO_NATIVE_CODE: u32 = 0;
+const REFUSED: u32 = u32::MAX;
+const OUTSIDE_EVERY_PDF_PHASE: u32 = 0;
+const SIZE_OF_NO_PDF_OBJECT: u32 = 0;
 const HOST_RESULT_WIDTH: Width = Width::Word;
 const HOST_POINTER_RESULT_WIDTH: Width = Width::Double;
 const MEMORY_COMPARISON_WIDTH: Width = Width::Word;
@@ -73,6 +79,25 @@ const HOST_DESCRIPTION: [(usize, &[u8]); 13] = [
     (486, &[0x0a]),
     (488, &[1]),
 ];
+
+const SCAN_OPTIONS: [(SettingInForce, u32); 4] = [
+    (SettingInForce::EveryMatch, 0x0020_0000),
+    (SettingInForce::HeuristicPrecedence, 0x0008_0000),
+    (SettingInForce::AlertsOnLimits, 0x0000_0100),
+    (SettingInForce::ObjectsOpened, 0x0340_6237),
+];
+const DATABASE_OPTIONS_ALWAYS_GIVEN: u32 = 0x240a;
+const DATABASE_OPTIONS: [(SettingInForce, u32); 4] = [
+    (SettingInForce::PotentiallyUnwanted, 0x0010),
+    (SettingInForce::UnwantedCategoriesChosen, 0x0100),
+    (SettingInForce::UnwantedCategoriesLeftOut, 0x0200),
+    (SettingInForce::UnsignedPrograms, 0x8000),
+];
+const RELIABILITY: OriginAnswers = OriginAnswers {
+    as_given: 0,
+    found_inside_another: 1,
+    unpacked: 2,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProgramNeed {
@@ -159,7 +184,35 @@ pub fn program_rules() -> ProgramRules {
             result_that_stops: Some(RESULT_THAT_STOPS),
             hand_back_answers: HAND_BACK_ANSWERS,
             host_description: host_description(),
+            host_answers: HostAnswers {
+                scan_settings: settings_answer(0, SCAN_OPTIONS),
+                database_settings: settings_answer(DATABASE_OPTIONS_ALWAYS_GIVEN, DATABASE_OPTIONS),
+                origins: RELIABILITY,
+                number: NumbersRecognised {
+                    numbers: vec![0xf00d],
+                    recognised: 0xd00f,
+                    otherwise: 0x5555,
+                },
+                number_pair: NumbersRecognised {
+                    numbers: vec![0xf00d_beef, 0xbeef_f00d],
+                    recognised: 0x1234_5678,
+                    otherwise: 0x55,
+                },
+            },
         },
+    }
+}
+
+fn settings_answer(
+    always: u32,
+    options: impl IntoIterator<Item = (SettingInForce, u32)>,
+) -> SettingsAnswer {
+    SettingsAnswer {
+        always,
+        in_force: options
+            .into_iter()
+            .map(|(setting, bits)| SettingBits { setting, bits })
+            .collect(),
     }
 }
 
@@ -235,7 +288,7 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
         needs.push(ProgramNeed::HookPoint(program.kind));
     }
     for api in &program.apis {
-        if let Some(name) = missing_host_call(*api) {
+        if let Some(name) = missing_host_call(*api, program.kind) {
             needs.push(ProgramNeed::HostCall(name));
         }
     }
@@ -248,7 +301,7 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
         needs.push(ProgramNeed::LayoutBeyondForm);
         return Lowering::NotYetRunnable(needs);
     };
-    let lowered = lower_functions(&types, &globals, &program.functions);
+    let lowered = lower_functions(&types, &globals, program.kind, &program.functions);
     match lowered {
         Ok(functions) if needs.is_empty() => Lowering::Runnable(ProgramBody {
             globals: globals.starting,
@@ -267,10 +320,10 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
 enum CallMapping {
     Host(HostCall),
     Answer(u32),
-    AnswerWithDebugOutputOff(u32),
+    AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 23] = [
+const HOST_CALLS: [(&str, CallMapping); 47] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -301,7 +354,7 @@ const HOST_CALLS: [(&str, CallMapping); 23] = [
     ),
     (
         "debug_print_uint",
-        CallMapping::AnswerWithDebugOutputOff(QUIET_ANSWER),
+        CallMapping::AnswerInTheModeDebarRuns(QUIET_ANSWER),
     ),
     ("malloc", CallMapping::Host(HostCall::AllocateBuffer)),
     ("memstr", CallMapping::Host(HostCall::FindInMemory)),
@@ -321,6 +374,99 @@ const HOST_CALLS: [(&str, CallMapping); 23] = [
         "matchicon",
         CallMapping::Host(HostCall::CheckIconGroupNames),
     ),
+    (
+        "engine_scan_options",
+        CallMapping::Host(HostCall::DescribeScanSettings),
+    ),
+    (
+        "engine_db_options",
+        CallMapping::Host(HostCall::DescribeDatabaseSettings),
+    ),
+    (
+        "engine_scan_options_ex",
+        CallMapping::Host(HostCall::CheckText),
+    ),
+    (
+        "get_file_reliability",
+        CallMapping::Host(HostCall::DescribeOrigin),
+    ),
+    ("test1", CallMapping::Host(HostCall::RecogniseNumberPair)),
+    ("test2", CallMapping::Host(HostCall::RecogniseNumber)),
+    ("trace_directory", CallMapping::Host(HostCall::CheckText)),
+    ("trace_scope", CallMapping::Host(HostCall::CheckText)),
+    ("trace_source", CallMapping::Host(HostCall::CheckText)),
+    ("trace_op", CallMapping::Host(HostCall::CheckText)),
+    ("trace_value", CallMapping::Host(HostCall::CheckText)),
+    ("trace_ptr", CallMapping::Host(HostCall::CheckText)),
+    (
+        "disable_bytecode_if",
+        CallMapping::Host(HostCall::CheckTextAndRefuse),
+    ),
+    (
+        "disable_jit_if",
+        CallMapping::Host(HostCall::CheckTextAndRefuse),
+    ),
+    (
+        "json_get_object",
+        CallMapping::Host(HostCall::CheckTextAndRefuse),
+    ),
+    (
+        "json_get_string",
+        CallMapping::Host(HostCall::CheckTextAndRefuse),
+    ),
+    (
+        "running_on_jit",
+        CallMapping::AnswerInTheModeDebarRuns(NOT_COMPILED_TO_NATIVE_CODE),
+    ),
+    (
+        "json_is_active",
+        CallMapping::AnswerInTheModeDebarRuns(NO_METADATA_COLLECTED),
+    ),
+    (
+        "json_get_type",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+    (
+        "json_get_array_length",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+    (
+        "json_get_array_idx",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+    (
+        "json_get_string_length",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+    (
+        "json_get_boolean",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+    (
+        "json_get_int",
+        CallMapping::AnswerInTheModeDebarRuns(REFUSED),
+    ),
+];
+
+const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
+    ("pdf_get_obj_num", CallMapping::Answer(REFUSED)),
+    ("pdf_get_flags", CallMapping::Answer(REFUSED)),
+    ("pdf_set_flags", CallMapping::Answer(REFUSED)),
+    ("pdf_lookupobj", CallMapping::Answer(REFUSED)),
+    ("pdf_getobjid", CallMapping::Answer(REFUSED)),
+    ("pdf_getobjflags", CallMapping::Answer(REFUSED)),
+    ("pdf_setobjflags", CallMapping::Answer(REFUSED)),
+    ("pdf_get_offset", CallMapping::Answer(REFUSED)),
+    ("pdf_get_dumpedobjid", CallMapping::Answer(REFUSED)),
+    ("pdf_getobjsize", CallMapping::Answer(SIZE_OF_NO_PDF_OBJECT)),
+    (
+        "pdf_get_phase",
+        CallMapping::Answer(OUTSIDE_EVERY_PDF_PHASE),
+    ),
+    (
+        "pdf_getobj",
+        CallMapping::Host(HostCall::DocumentObjectBytes),
+    ),
 ];
 
 pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
@@ -329,23 +475,34 @@ pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
         .copied()
 }
 
-fn mapping_of(name: &str) -> Option<&'static CallMapping> {
-    HOST_CALLS
+fn mapping_in(
+    table: &'static [(&'static str, CallMapping)],
+    name: &str,
+) -> Option<&'static CallMapping> {
+    table
         .iter()
         .find(|(known, _)| *known == name)
         .map(|(_, mapping)| mapping)
 }
 
+fn mapping_of(name: &str, called_by: ProgramKind) -> Option<&'static CallMapping> {
+    mapping_in(&HOST_CALLS, name).or_else(|| {
+        (called_by != ProgramKind::Pdf)
+            .then(|| mapping_in(&PDF_CALLS_OUTSIDE_A_PDF_HOOK, name))
+            .flatten()
+    })
+}
+
 pub(crate) fn answer_in_every_mode(name: &str) -> Option<u32> {
-    match mapping_of(name)? {
+    match mapping_in(&HOST_CALLS, name)? {
         CallMapping::Answer(value) => Some(*value),
-        CallMapping::AnswerWithDebugOutputOff(_) | CallMapping::Host(_) => None,
+        CallMapping::AnswerInTheModeDebarRuns(_) | CallMapping::Host(_) => None,
     }
 }
 
-fn missing_host_call(api: u16) -> Option<&'static str> {
+fn missing_host_call(api: u16, called_by: ProgramKind) -> Option<&'static str> {
     let (name, _) = interface_function(api)?;
-    mapping_of(name).is_none().then_some(name)
+    mapping_of(name, called_by).is_none().then_some(name)
 }
 
 #[derive(Clone, Copy)]
@@ -784,6 +941,7 @@ impl FrameLayout {
 fn lower_functions(
     types: &Types<'_>,
     globals: &GlobalLayout,
+    kind: ProgramKind,
     functions: &[ParsedFunction],
 ) -> Result<Vec<ProgramFunction>, ProgramNeed> {
     let frames = functions
@@ -797,6 +955,7 @@ fn lower_functions(
             FunctionLowering {
                 types,
                 globals,
+                kind,
                 functions,
                 frames: &frames,
                 function,
@@ -825,6 +984,7 @@ fn block_starts(function: &ParsedFunction) -> Result<Vec<u32>, ProgramNeed> {
 struct FunctionLowering<'l> {
     types: &'l Types<'l>,
     globals: &'l GlobalLayout,
+    kind: ProgramKind,
     functions: &'l [ParsedFunction],
     frames: &'l [FrameLayout],
     function: &'l ParsedFunction,
@@ -1375,8 +1535,8 @@ impl FunctionLowering<'_> {
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
         let (name, prototype) = interface_function(api).ok_or(ProgramNeed::LayoutBeyondForm)?;
         let destination = self.destination(instruction)?;
-        let call = match mapping_of(name).ok_or(ProgramNeed::HostCall(name))? {
-            CallMapping::Answer(value) | CallMapping::AnswerWithDebugOutputOff(value) => {
+        let call = match mapping_of(name, self.kind).ok_or(ProgramNeed::HostCall(name))? {
+            CallMapping::Answer(value) | CallMapping::AnswerInTheModeDebarRuns(value) => {
                 return Ok(Lowered::Constant {
                     width,
                     destination,
@@ -1424,14 +1584,18 @@ impl FunctionLowering<'_> {
 mod tests {
     #![allow(clippy::panic, clippy::indexing_slicing)]
 
-    use super::{Lowering, ProgramNeed, lower, program_rules};
+    use super::{
+        INTERFACE_TYPES, Lowering, PDF_CALLS_OUTSIDE_A_PDF_HOOK, ProgramNeed, answer_in_every_mode,
+        interface_function, lower, program_rules,
+    };
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
         ProgramOperation, ProgramType, ProgramValue,
     };
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        HostCall, Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, Width,
+        HostCall, Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, SettingInForce,
+        SettingsAnswer, Width,
     };
 
     const I8: u16 = 8;
@@ -1446,6 +1610,76 @@ mod tests {
         assert_eq!(hooks.result_that_stops, Some(0xc_ea5e));
         assert_eq!(hooks.hand_back_answers.scanned, 0);
         assert_eq!(hooks.hand_back_answers.too_deep, 23);
+    }
+
+    #[test]
+    fn a_program_is_told_the_words_the_signature_format_has_for_a_scans_settings() {
+        let told = |answer: &SettingsAnswer, settings: &[SettingInForce]| {
+            answer
+                .in_force
+                .iter()
+                .filter(|told| settings.contains(&told.setting))
+                .fold(answer.always, |word, told| word | told.bits)
+        };
+        let answers = program_rules().hooks.host_answers;
+        let opened = SettingInForce::ObjectsOpened;
+        for (settings, scan, database) in [
+            (vec![], 0, 0x240a),
+            (vec![opened], 0x0340_6237, 0x240a),
+            (
+                vec![opened, SettingInForce::EveryMatch],
+                0x0360_6237,
+                0x240a,
+            ),
+            (vec![SettingInForce::EveryMatch], 0x0020_0000, 0x240a),
+            (
+                vec![opened, SettingInForce::HeuristicPrecedence],
+                0x0348_6237,
+                0x240a,
+            ),
+            (
+                vec![opened, SettingInForce::AlertsOnLimits],
+                0x0340_6337,
+                0x240a,
+            ),
+            (
+                vec![opened, SettingInForce::UnsignedPrograms],
+                0x0340_6237,
+                0xa40a,
+            ),
+            (
+                vec![opened, SettingInForce::PotentiallyUnwanted],
+                0x0340_6237,
+                0x241a,
+            ),
+            (
+                vec![
+                    SettingInForce::PotentiallyUnwanted,
+                    SettingInForce::UnwantedCategoriesChosen,
+                ],
+                0,
+                0x251a,
+            ),
+            (
+                vec![
+                    SettingInForce::PotentiallyUnwanted,
+                    SettingInForce::UnwantedCategoriesLeftOut,
+                ],
+                0,
+                0x261a,
+            ),
+        ] {
+            assert_eq!(
+                told(&answers.scan_settings, &settings),
+                scan,
+                "{settings:?}"
+            );
+            assert_eq!(
+                told(&answers.database_settings, &settings),
+                database,
+                "{settings:?}"
+            );
+        }
     }
 
     fn value(type_id: u16, stack_allocated: bool) -> ProgramValue {
@@ -1697,6 +1931,121 @@ mod tests {
             widths,
             [Width::Double, Width::Word, Width::Double, Width::Word]
         );
+    }
+
+    fn calling(name: &str, kind: ProgramKind) -> ParsedProgram<'static> {
+        let place = crate::program_interface::INTERFACE_FUNCTIONS
+            .iter()
+            .position(|(known, _)| *known == name)
+            .unwrap();
+        let callee = u16::try_from(place).unwrap();
+        let api = callee.checked_add(1).unwrap();
+        let (_, prototype) = interface_function(api).unwrap();
+        let [result, parameters @ ..] = INTERFACE_TYPES[usize::from(prototype)].contained else {
+            panic!("{name} has no prototype");
+        };
+        ParsedProgram {
+            kind,
+            apis: vec![api],
+            ..program(
+                Vec::new(),
+                Vec::new(),
+                vec![returning(
+                    vec![value(*result, false)],
+                    vec![ProgramInstruction {
+                        callee: Some(u32::from(callee)),
+                        ..operation(
+                            ProgramOperation::CallApi,
+                            *result,
+                            0,
+                            vec![ProgramOperand::Constant(0); parameters.len()],
+                        )
+                    }],
+                )],
+            )
+        }
+    }
+
+    fn first_instruction(name: &str) -> Lowered {
+        runnable(&calling(name, ProgramKind::Logical)).functions[0].instructions[0]
+    }
+
+    #[test]
+    fn a_call_with_one_answer_in_the_mode_debar_runs_in_is_lowered_to_that_answer() {
+        const MINUS_ONE: u32 = u32::MAX;
+        for (name, answer) in [
+            ("running_on_jit", 0),
+            ("json_is_active", 0),
+            ("json_get_type", MINUS_ONE),
+            ("json_get_array_length", MINUS_ONE),
+            ("json_get_array_idx", MINUS_ONE),
+            ("json_get_string_length", MINUS_ONE),
+            ("json_get_boolean", MINUS_ONE),
+            ("json_get_int", MINUS_ONE),
+            ("pdf_get_obj_num", MINUS_ONE),
+            ("pdf_get_flags", MINUS_ONE),
+            ("pdf_set_flags", MINUS_ONE),
+            ("pdf_lookupobj", MINUS_ONE),
+            ("pdf_getobjsize", 0),
+            ("pdf_getobjid", MINUS_ONE),
+            ("pdf_getobjflags", MINUS_ONE),
+            ("pdf_setobjflags", MINUS_ONE),
+            ("pdf_get_offset", MINUS_ONE),
+            ("pdf_get_phase", 0),
+            ("pdf_get_dumpedobjid", MINUS_ONE),
+        ] {
+            let lowered = first_instruction(name);
+            assert!(
+                matches!(lowered, Lowered::Constant { value, .. } if value == answer),
+                "{name}: {lowered:?}"
+            );
+            assert_eq!(answer_in_every_mode(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_whose_answer_depends_on_the_run_is_lowered_to_the_call_that_answers_it() {
+        for (name, answers) in [
+            ("engine_scan_options", HostCall::DescribeScanSettings),
+            ("engine_db_options", HostCall::DescribeDatabaseSettings),
+            ("engine_scan_options_ex", HostCall::CheckText),
+            ("get_file_reliability", HostCall::DescribeOrigin),
+            ("test1", HostCall::RecogniseNumberPair),
+            ("test2", HostCall::RecogniseNumber),
+            ("trace_directory", HostCall::CheckText),
+            ("trace_scope", HostCall::CheckText),
+            ("trace_source", HostCall::CheckText),
+            ("trace_op", HostCall::CheckText),
+            ("trace_value", HostCall::CheckText),
+            ("trace_ptr", HostCall::CheckText),
+            ("disable_bytecode_if", HostCall::CheckTextAndRefuse),
+            ("disable_jit_if", HostCall::CheckTextAndRefuse),
+            ("json_get_object", HostCall::CheckTextAndRefuse),
+            ("json_get_string", HostCall::CheckTextAndRefuse),
+            ("pdf_getobj", HostCall::DocumentObjectBytes),
+        ] {
+            let lowered = first_instruction(name);
+            let expected = if name == "pdf_getobj" {
+                Width::Double
+            } else {
+                Width::Word
+            };
+            assert!(
+                matches!(lowered, Lowered::Host { call, width, .. } if call == answers && width == expected),
+                "{name}: {lowered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pdf_program_asking_about_its_document_is_not_yet_runnable() {
+        for (name, _) in &PDF_CALLS_OUTSIDE_A_PDF_HOOK {
+            let Lowering::NotYetRunnable(needs) = lower(&calling(name, ProgramKind::Pdf), true)
+            else {
+                panic!("{name} was lowered in a PDF program");
+            };
+            assert!(needs.contains(&ProgramNeed::HostCall(name)), "{name}");
+        }
     }
 
     #[test]

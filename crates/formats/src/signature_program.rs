@@ -4,7 +4,7 @@ mod memory;
 
 use debar_image::{
     ArgumentRange, Fact, FactField, FunctionView, InstructionKind, InstructionRecord, Operand,
-    ProgramCode, ProgramRules, Width,
+    ProgramCode, ProgramRules, SettingInForce, Width,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -109,8 +109,18 @@ pub struct ExecutableSectionFacts {
     pub declared_length: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectOrigin {
+    #[default]
+    AsGiven,
+    FoundInsideAnother,
+    Unpacked,
+}
+
 pub struct ProgramHost<'h> {
     pub executable: Option<&'h ExecutableFacts>,
+    pub origin: ObjectOrigin,
+    pub settings: &'h [SettingInForce],
     pub buffers: &'h dyn ProgramBuffers,
     pub content: &'h mut dyn ProgramContent,
 }
@@ -217,6 +227,8 @@ pub fn run_program(
         },
         ProgramHost {
             executable: None,
+            origin: ObjectOrigin::AsGiven,
+            settings: &[],
             buffers: &buffers,
             content: &mut content,
         },
@@ -234,6 +246,8 @@ pub fn run_program_charged(
 ) -> Result<ProgramRun, RunFailure> {
     let ProgramHost {
         executable,
+        origin,
+        settings,
         buffers,
         content,
     } = host;
@@ -244,6 +258,8 @@ pub fn run_program_charged(
         object,
         object_length: object.length(),
         executable,
+        origin,
+        settings,
         content,
         memory: Memory::unheld(rules.pointers, buffers),
         search_chunk: Vec::new(),
@@ -302,6 +318,8 @@ struct Run<'r> {
     object: &'r dyn ObjectBytes,
     object_length: u64,
     executable: Option<&'r ExecutableFacts>,
+    origin: ObjectOrigin,
+    settings: &'r [SettingInForce],
     content: &'r mut dyn ProgramContent,
     memory: Memory<'r>,
     search_chunk: Vec<u8>,

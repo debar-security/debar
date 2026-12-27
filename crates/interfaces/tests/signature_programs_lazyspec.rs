@@ -27,15 +27,18 @@ use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line,
 use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentSubsignature,
-    Digest, EngineFeature, Expression, Fact, FactField, FactRegion, GlobalSpan, HashPurpose,
-    HashSignature, HashedSize, HookRules, HostCall, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, Operand, OwnBytes, PartMemory, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
-    TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
+    Digest, EmbeddedObject, EngineFeature, Expression, Fact, FactField, FactRegion,
+    FoundAtAnOffset, FoundBy, GlobalSpan, HashPurpose, HashSignature, HashedSize, HeldStarts,
+    HookRules, HostAnswers, HostCall, Hosts, Image, ImageBuilder, Indicator, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses,
+    ObjectKind, OffsetsRecorded, Operand, OriginAnswers, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
+    ProgramRules, RecognitionRank, SectionRecord, SettingBits, SettingInForce, SettingsAnswer,
+    SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding, TypingRules,
+    Width, X86Operation, build_program_section,
 };
+use debar_matching::UnwantedCategories;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     Limit, Limits, Matching, ObjectSteps, SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport,
@@ -1980,6 +1983,7 @@ enum Reach {
     TheObjectsFacts,
     TheNameItReports,
     TheContentItWrites,
+    TheScansSettings,
     AFixedAnswer,
 }
 
@@ -1994,14 +1998,22 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::DecodeInstruction => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextNotEmpty
+        | HostCall::CheckTextAndRefuse
+        | HostCall::RecogniseNumber
+        | HostCall::RecogniseNumberPair
         | HostCall::AllocateBuffer
         | HostCall::FindInMemory => Reach::ItsOwnMemory,
         HostCall::ExecutableSection
         | HostCall::ExecutableOffsetOfAnAddress
-        | HostCall::CheckIconGroupNames => Reach::TheObjectsFacts,
+        | HostCall::CheckIconGroupNames
+        | HostCall::DescribeOrigin
+        | HostCall::DocumentObjectBytes => Reach::TheObjectsFacts,
         HostCall::ReportDetection => Reach::TheNameItReports,
         HostCall::WriteContent | HostCall::HandBackContent => Reach::TheContentItWrites,
         HostCall::DescribeHost => Reach::AFixedAnswer,
+        HostCall::DescribeScanSettings | HostCall::DescribeDatabaseSettings => {
+            Reach::TheScansSettings
+        }
     }
 }
 
@@ -2028,6 +2040,13 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::ExecutableOffsetOfAnAddress,
         HostCall::DescribeHost,
         HostCall::CheckIconGroupNames,
+        HostCall::CheckTextAndRefuse,
+        HostCall::RecogniseNumber,
+        HostCall::RecogniseNumberPair,
+        HostCall::DescribeScanSettings,
+        HostCall::DescribeDatabaseSettings,
+        HostCall::DescribeOrigin,
+        HostCall::DocumentObjectBytes,
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2047,6 +2066,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
             | Reach::TheObjectsFacts
             | Reach::TheNameItReports
             | Reach::TheContentItWrites
+            | Reach::TheScansSettings
             | Reach::AFixedAnswer => assert!(
                 reads.is_empty(),
                 "{requirement}: {call:?} reads nothing of the object: {reads:?}"
@@ -2100,10 +2120,15 @@ impl ObjectBytes for ReadsRecorded<'_> {
 
 fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
     let (first, count) = match call {
-        HostCall::SeekObject => (3, 2),
+        HostCall::SeekObject | HostCall::RecogniseNumberPair => (3, 2),
+        HostCall::DocumentObjectBytes => (4, 2),
         HostCall::ObjectByteAt
         | HostCall::HandBackContent
-        | HostCall::ExecutableOffsetOfAnAddress => (3, 1),
+        | HostCall::ExecutableOffsetOfAnAddress
+        | HostCall::RecogniseNumber => (3, 1),
+        HostCall::DescribeScanSettings
+        | HostCall::DescribeDatabaseSettings
+        | HostCall::DescribeOrigin => (0, 0),
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
         HostCall::AllocateBuffer => (7, 1),
@@ -2114,7 +2139,8 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::FindInObjectWithin
         | HostCall::ReportDetection
         | HostCall::CheckText
-        | HostCall::CheckTextNotEmpty => (0, 3),
+        | HostCall::CheckTextNotEmpty
+        | HostCall::CheckTextAndRefuse => (0, 3),
     };
     let program = body(
         globals_holding_a_name(CONFINED_NAME),
@@ -4263,4 +4289,394 @@ fn what_a_signature_program_writes_is_scanned_as_an_object_inside_its_own() {
         scanned.native_line()
     );
     a_write_past_a_limit_is_refused_and_one_within_it_is_paid_for(&image, requirement);
+}
+
+const RUNNING_NAME: &str = "Test.Program.ToldItsSettings";
+const ASKING_MARK: &[u8] = b"ASKS-HOW-ITS-OBJECT-CAME-TO-BE-MARK";
+const FOUND_BEYOND_THE_REFERENCE_MARK: &[u8] = b"FOUND-BEYOND-THE-REFERENCE-MARK";
+const AS_GIVEN: &str = "Test.Origin.AsGiven";
+const FOUND_INSIDE_ANOTHER: &str = "Test.Origin.FoundInsideAnother";
+const UNPACKED: &str = "Test.Origin.Unpacked";
+
+fn naming_when_answered(call: HostCall, answer: u32, name: &str) -> ProgramBody {
+    body(
+        globals_holding_a_name(name),
+        vec![
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(name.len()).unwrap(),
+            u64::from(answer),
+        ],
+        vec![
+            I::Host {
+                call,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first: 0, count: 0 },
+            },
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 12,
+                left: Operand::Frame(8),
+                right: frame_constant(2),
+            },
+            I::Branch {
+                condition: Operand::Frame(12),
+                if_set: 3,
+                if_clear: 4,
+            },
+            report_name_at(0),
+            I::ReturnNothing,
+        ],
+        vec![
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+        ],
+    )
+}
+
+fn describe_found_inside(
+    builder: &mut ImageBuilder,
+    kind: ObjectKind,
+    found_by: FoundBy,
+    hosts: Hosts,
+) {
+    builder.describe_object_kind(
+        kind,
+        KindDescription {
+            format_name: format!("{kind:?}"),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                priority: if found_by == FoundBy::DebarAlone {
+                    4
+                } else {
+                    3
+                },
+                found_by,
+                left_for_the_full_scan: found_by == FoundBy::DebarAlone,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: kind == ObjectKind::WindowsExecutable,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: if found_by == FoundBy::DebarAlone {
+                        ObjectKind::BinaryData
+                    } else {
+                        kind
+                    },
+                    starts_before_the_match: 0,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::InTheOrderHeld,
+                },
+                hosts,
+            }),
+            executable: kind == ObjectKind::WindowsExecutable,
+        },
+    );
+}
+
+fn image_asking_how_an_object_came_to_be() -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: Some(RECOGNITION),
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 8,
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+    });
+    builder.set_engine_features(&[EngineFeature::UnpackFsg]);
+    describe_found_inside(
+        &mut builder,
+        ObjectKind::WindowsExecutable,
+        FoundBy::TheReference,
+        Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable]),
+    );
+    describe_found_inside(
+        &mut builder,
+        ObjectKind::Rar5SelfExtracting,
+        FoundBy::DebarAlone,
+        Hosts::Any,
+    );
+    for (mark, found) in [
+        (WINDOWS_EXECUTABLE_MAGIC, ObjectKind::WindowsExecutable),
+        (
+            FOUND_BEYOND_THE_REFERENCE_MARK,
+            ObjectKind::Rar5SelfExtracting,
+        ),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(mark),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found,
+                    required: None,
+                }),
+            })
+            .unwrap();
+    }
+    let mut rules = rules();
+    rules.hooks.host_answers.origins = OriginAnswers {
+        as_given: 0,
+        found_inside_another: 1,
+        unpacked: 2,
+    };
+    builder.set_program_rules(rules);
+    for (name, answer) in [(AS_GIVEN, 0), (FOUND_INSIDE_ANOTHER, 1), (UNPACKED, 2)] {
+        let id = builder
+            .add_signature_program(hook_program(
+                &format!("{name}.cbc"),
+                ProgramKind::Logical,
+                naming_when_answered(HostCall::DescribeOrigin, answer, name),
+            ))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), ASKING_MARK);
+    }
+    let writes = builder
+        .add_signature_program(hook_program(
+            "writes.cbc",
+            ProgramKind::Logical,
+            writing(ASKING_MARK, vec![I::ReturnNothing], &[]),
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(writes),
+        WRITES_MARK,
+    );
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn after(host: Vec<u8>, inside: &[u8]) -> Vec<u8> {
+    let mut file = host;
+    file.extend_from_slice(inside);
+    file
+}
+
+fn packed(content: &[u8]) -> Vec<u8> {
+    let mut packed = Fsg20::of(fsg_packed::stream(content));
+    packed.first_memory = 0x8000;
+    packed.bytes()
+}
+
+#[test]
+fn a_signature_program_is_told_whether_its_object_was_given_found_inside_another_or_unpacked() {
+    let requirement = "A Signature Program Is Told Whether Its Object Was Given, Found Inside Another Or Unpacked";
+    let image = image_asking_how_an_object_came_to_be();
+    let image = Image::open(&image).unwrap();
+    let executable = || windows_executable_holding(&[], 2);
+    let asking = windows_executable_holding(&[ASKING_MARK], 2);
+    let writing_one = windows_executable_holding(&[WRITES_MARK], 2);
+    let holds_more = after(
+        FOUND_BEYOND_THE_REFERENCE_MARK.to_vec(),
+        &file_holding(&[ASKING_MARK]),
+    );
+    for (case, file, names) in [
+        ("a file", asking.clone(), vec![AS_GIVEN]),
+        (
+            "an executable inside another, and the one around it",
+            after(executable(), &asking),
+            vec![AS_GIVEN, FOUND_INSIDE_ANOTHER],
+        ),
+        (
+            "what a program in an executable inside another wrote",
+            after(executable(), &writing_one),
+            vec![AS_GIVEN, FOUND_INSIDE_ANOTHER],
+        ),
+        (
+            "content only Debar finds, in a file",
+            holds_more.clone(),
+            vec![AS_GIVEN],
+        ),
+        (
+            "content only Debar finds, which waits, in an unpacked executable",
+            packed(&holds_more),
+            vec![UNPACKED],
+        ),
+        ("what was unpacked", packed(ASKING_MARK), vec![UNPACKED]),
+        (
+            "what a program in an unpacked executable wrote",
+            packed(WRITES_MARK),
+            vec![UNPACKED],
+        ),
+        (
+            "an executable inside an unpacked one: the nearest answers",
+            packed(&asking),
+            vec![FOUND_INSIDE_ANOTHER, UNPACKED],
+        ),
+        (
+            "an executable unpacked inside another: the nearest answers",
+            after(executable(), &packed(ASKING_MARK)),
+            vec![UNPACKED],
+        ),
+    ] {
+        for produced_bytes_held in [
+            ScanSettings::default().limits.most_produced_bytes_held,
+            Some(0),
+        ] {
+            let mut settings = every_match();
+            settings.limits.most_produced_bytes_held = produced_bytes_held;
+            let scanned = Scanned::under(&image, &file, &settings);
+            let mut reported: Vec<String> =
+                serde_json::from_value(names_reported(&scanned)).unwrap();
+            reported.sort_unstable();
+            reported.dedup();
+            assert_eq!(
+                reported,
+                names,
+                "{requirement}: {case}, {produced_bytes_held:?} bytes held: {}",
+                scanned.native_line()
+            );
+        }
+    }
+}
+
+const EVERY_MATCH_BIT: u32 = 1;
+const PRECEDENCE_BIT: u32 = 2;
+const LIMITS_BIT: u32 = 4;
+const OPENED_BIT: u32 = 8;
+const UNWANTED_BIT: u32 = 16;
+const CHOSEN_BIT: u32 = 32;
+const LEFT_OUT_BIT: u32 = 64;
+const UNSIGNED_BIT: u32 = 128;
+
+fn image_naming_the_settings_told(call: HostCall, described: u32) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    let answer = SettingsAnswer {
+        always: 0,
+        in_force: [
+            (SettingInForce::EveryMatch, EVERY_MATCH_BIT),
+            (SettingInForce::HeuristicPrecedence, PRECEDENCE_BIT),
+            (SettingInForce::AlertsOnLimits, LIMITS_BIT),
+            (SettingInForce::ObjectsOpened, OPENED_BIT),
+            (SettingInForce::PotentiallyUnwanted, UNWANTED_BIT),
+            (SettingInForce::UnwantedCategoriesChosen, CHOSEN_BIT),
+            (SettingInForce::UnwantedCategoriesLeftOut, LEFT_OUT_BIT),
+            (SettingInForce::UnsignedPrograms, UNSIGNED_BIT),
+        ]
+        .map(|(setting, bits)| SettingBits { setting, bits })
+        .to_vec(),
+    };
+    let mut rules = rules();
+    rules.hooks.host_answers = HostAnswers {
+        scan_settings: answer.clone(),
+        database_settings: answer,
+        ..HostAnswers::default()
+    };
+    builder.set_program_rules(rules);
+    let id = builder
+        .add_signature_program(hook_program(
+            "asks.cbc",
+            ProgramKind::Logical,
+            naming_when_answered(call, described, RUNNING_NAME),
+        ))
+        .unwrap();
+    add_trigger(&mut builder, LogicalOutcome::RunProgram(id), ASKING_MARK);
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_signature_program_is_told_the_settings_of_the_scan_it_runs_in() {
+    let requirement = "A Signature Program Is Told The Settings Of The Scan It Runs In";
+    let plain = ScanSettings::default;
+    let unwanted = |categories| ScanSettings {
+        potentially_unwanted: true,
+        unwanted_categories: categories,
+        ..plain()
+    };
+    let cases = [
+        ("the defaults", plain(), OPENED_BIT),
+        ("every match", every_match(), OPENED_BIT | EVERY_MATCH_BIT),
+        (
+            "heuristic precedence",
+            ScanSettings {
+                heuristic_precedence: true,
+                ..plain()
+            },
+            OPENED_BIT | PRECEDENCE_BIT,
+        ),
+        (
+            "alerts on limits",
+            ScanSettings {
+                alert_on_limits: true,
+                ..plain()
+            },
+            OPENED_BIT | LIMITS_BIT,
+        ),
+        (
+            "raw bytes only",
+            ScanSettings {
+                object_steps: ObjectSteps::RawOnly,
+                ..plain()
+            },
+            0,
+        ),
+        (
+            "potentially unwanted software",
+            unwanted(UnwantedCategories::Every),
+            OPENED_BIT | UNWANTED_BIT,
+        ),
+        (
+            "some of its categories",
+            unwanted(UnwantedCategories::Containing("Tool")),
+            OPENED_BIT | UNWANTED_BIT | CHOSEN_BIT,
+        ),
+        (
+            "all but some of its categories",
+            unwanted(UnwantedCategories::NotContaining("Tool")),
+            OPENED_BIT | UNWANTED_BIT | LEFT_OUT_BIT,
+        ),
+        (
+            "categories without potentially unwanted software",
+            ScanSettings {
+                potentially_unwanted: false,
+                ..unwanted(UnwantedCategories::Containing("Tool"))
+            },
+            OPENED_BIT,
+        ),
+        (
+            "unsigned programs",
+            ScanSettings {
+                unsigned_programs: UnsignedPrograms::Run,
+                ..plain()
+            },
+            OPENED_BIT | UNSIGNED_BIT,
+        ),
+    ];
+    let file = file_holding(&[ASKING_MARK]);
+    for call in [
+        HostCall::DescribeScanSettings,
+        HostCall::DescribeDatabaseSettings,
+    ] {
+        for (_, _, described) in &cases {
+            let image = image_naming_the_settings_told(call, *described);
+            let image = Image::open(&image).unwrap();
+            for (case, settings, told) in &cases {
+                let scanned = Scanned::under(&image, &file, settings);
+                let names = if told == described {
+                    json!([RUNNING_NAME])
+                } else {
+                    json!([])
+                };
+                assert_eq!(
+                    names_reported(&scanned),
+                    names,
+                    "{requirement}: {call:?} with {case}, asked for {described:#x}: {}",
+                    scanned.native_line()
+                );
+            }
+        }
+    }
 }

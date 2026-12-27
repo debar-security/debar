@@ -7,15 +7,16 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ContentCollected, ExecutableFacts, ProgramBounds, ProgramBuffer, ProgramBuffers,
+    ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
     ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
     RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    SectionRecord, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
+    HookRules, HostAnswers, HostCall, Indicator, NameClasses, NumbersRecognised, Operand,
+    OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce,
+    SettingsAnswer, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
     build_program_section,
 };
 use debar_matching::WorkMeter;
@@ -30,7 +31,10 @@ const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            host_answers: host_answers(),
+            ..HookRules::default()
+        },
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,
@@ -58,6 +62,45 @@ fn rules() -> ProgramRules {
             by_prefix: Vec::new(),
             otherwise: Indicator::Strong,
         },
+    }
+}
+
+const ALWAYS_TOLD: u32 = 0x40;
+const TOLD_OF_EVERY_MATCH: u32 = 1;
+const TOLD_OF_UNSIGNED_PROGRAMS: u32 = 2;
+const RECOGNISED: u32 = 0x1111;
+const NOT_RECOGNISED: u32 = 0x2222;
+const NUMBER_SOUGHT: u32 = 0xf00d;
+const PAIR_SOUGHT: [u32; 2] = [0xf00d_beef, 7];
+
+fn host_answers() -> HostAnswers {
+    let recognised = |numbers| NumbersRecognised {
+        numbers,
+        recognised: RECOGNISED,
+        otherwise: NOT_RECOGNISED,
+    };
+    HostAnswers {
+        scan_settings: SettingsAnswer {
+            always: 0,
+            in_force: vec![SettingBits {
+                setting: SettingInForce::EveryMatch,
+                bits: TOLD_OF_EVERY_MATCH,
+            }],
+        },
+        database_settings: SettingsAnswer {
+            always: ALWAYS_TOLD,
+            in_force: vec![SettingBits {
+                setting: SettingInForce::UnsignedPrograms,
+                bits: TOLD_OF_UNSIGNED_PROGRAMS,
+            }],
+        },
+        origins: OriginAnswers {
+            as_given: 5,
+            found_inside_another: 6,
+            unpacked: 7,
+        },
+        number: recognised(vec![NUMBER_SOUGHT]),
+        number_pair: recognised(PAIR_SOUGHT.to_vec()),
     }
 }
 
@@ -131,6 +174,8 @@ impl Program {
             charge,
             ProgramHost {
                 executable: None,
+                origin: ObjectOrigin::AsGiven,
+                settings: &[],
                 buffers,
                 content: &mut ContentCollected::default(),
             },
@@ -1915,6 +1960,8 @@ fn asking_whether_icons_are_alike(
             },
             ProgramHost {
                 executable,
+                origin: ObjectOrigin::AsGiven,
+                settings: &[],
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
             },
@@ -1964,6 +2011,212 @@ fn asking_whether_icons_are_alike_costs_the_same_whatever_the_names() {
     };
     let work = |lengths| asking_whether_icons_are_alike(Some(&entered), lengths).work;
     assert_eq!(work([0, 0]), work([127, 127]));
+}
+
+fn asking_with(call: HostCall, constants: &[u64], widths: &[Width]) -> Program {
+    Program {
+        globals: starting_with(b"text".to_vec()),
+        frame_bytes: 0,
+        constants: constants.to_vec(),
+        ..host_then_return(
+            call,
+            (0u32..)
+                .zip(widths)
+                .map(|(index, width)| argument(Program::constant(index), *width))
+                .collect(),
+            Vec::new(),
+        )
+    }
+}
+
+fn answer_hosted_by(
+    program: &Program,
+    origin: ObjectOrigin,
+    settings: &[SettingInForce],
+) -> ProgramRun {
+    program
+        .run_hosted_by(
+            &b"object".as_slice(),
+            SEARCH_ALLOWANCE,
+            ScanTimeCharge {
+                meter: &WorkMeter::unlimited(),
+                units_for_program_work: 1,
+            },
+            ProgramHost {
+                executable: None,
+                origin,
+                settings,
+                buffers: &ProgramBuffersInMemory::bounded_by(None),
+                content: &mut ContentCollected::default(),
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn numbers_are_recognised_only_when_every_one_is_the_one_sought() {
+    let recognising = |call, given: &[u32]| {
+        let constants: Vec<u64> = given.iter().map(|number| u64::from(*number)).collect();
+        let program = asking_with(call, &constants, &vec![Width::Word; given.len()]);
+        returning(program.run_over(b"", SEARCH_ALLOWANCE))
+    };
+    let [first, second] = PAIR_SOUGHT;
+    for (call, given, answer) in [
+        (HostCall::RecogniseNumber, vec![NUMBER_SOUGHT], RECOGNISED),
+        (HostCall::RecogniseNumber, vec![0], NOT_RECOGNISED),
+        (
+            HostCall::RecogniseNumber,
+            vec![NUMBER_SOUGHT | 0x1_0000],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![first, second],
+            RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![second, first],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![first, 0],
+            NOT_RECOGNISED,
+        ),
+        (
+            HostCall::RecogniseNumberPair,
+            vec![0, second],
+            NOT_RECOGNISED,
+        ),
+    ] {
+        assert_eq!(recognising(call, &given), answer, "{call:?} {given:?}");
+    }
+}
+
+#[test]
+fn a_program_is_told_the_settings_in_force_by_the_rules_bits() {
+    let told = |call, settings: &[SettingInForce]| {
+        returning(
+            answer_hosted_by(
+                &asking_with(call, &[], &[]),
+                ObjectOrigin::AsGiven,
+                settings,
+            )
+            .end,
+        )
+    };
+    let every_match = [SettingInForce::EveryMatch];
+    let both = [SettingInForce::UnsignedPrograms, SettingInForce::EveryMatch];
+    for (call, settings, answer) in [
+        (HostCall::DescribeScanSettings, [].as_slice(), 0),
+        (
+            HostCall::DescribeScanSettings,
+            &every_match,
+            TOLD_OF_EVERY_MATCH,
+        ),
+        (HostCall::DescribeScanSettings, &both, TOLD_OF_EVERY_MATCH),
+        (
+            HostCall::DescribeDatabaseSettings,
+            [].as_slice(),
+            ALWAYS_TOLD,
+        ),
+        (
+            HostCall::DescribeDatabaseSettings,
+            &every_match,
+            ALWAYS_TOLD,
+        ),
+        (
+            HostCall::DescribeDatabaseSettings,
+            &both,
+            ALWAYS_TOLD | TOLD_OF_UNSIGNED_PROGRAMS,
+        ),
+    ] {
+        assert_eq!(told(call, settings), answer, "{call:?} {settings:?}");
+    }
+}
+
+#[test]
+fn a_program_is_told_how_its_object_came_to_be() {
+    let asking = asking_with(HostCall::DescribeOrigin, &[], &[]);
+    for (origin, answer) in [
+        (ObjectOrigin::AsGiven, 5),
+        (ObjectOrigin::FoundInsideAnother, 6),
+        (ObjectOrigin::Unpacked, 7),
+    ] {
+        assert_eq!(
+            returning(answer_hosted_by(&asking, origin, &[]).end),
+            answer,
+            "{origin:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_refused_whatever_its_text_still_faults_on_a_text_outside_the_programs_memory() {
+    let refused = |pointer, length| {
+        asking_with(
+            HostCall::CheckTextAndRefuse,
+            &[pointer, length],
+            &[Width::Double, Width::Word],
+        )
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    for (offset, length) in [(0, 0), (0, 1), (0, 4), (3, 0), (3, 1)] {
+        assert_eq!(
+            returning(refused(pointer_to_global(offset), length)),
+            u32::MAX,
+            "{length} bytes at {offset}"
+        );
+    }
+    let minus_one = u64::from(u32::MAX);
+    for (pointer, length) in [
+        (0, 0),
+        (0, 1),
+        (pointer_to_global(4), 0),
+        (pointer_to_global(3), 2),
+        (pointer_to_global(0), 5),
+        (pointer_to_global(0), minus_one),
+        (pointer_to_global(0), 0x7fff_ffff),
+    ] {
+        assert_eq!(
+            refused(pointer, length),
+            RunEnd::Fault(ProgramFault::OutsideRegion),
+            "{length} bytes at {pointer:#x}"
+        );
+    }
+    let of_a_frame_variable = Program {
+        constants: vec![1],
+        ..host_then_return(
+            HostCall::CheckTextAndRefuse,
+            vec![
+                argument(Operand::FrameAddress(0), Width::Double),
+                argument(Program::constant(0), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    assert_eq!(
+        of_a_frame_variable.run_over(b"", SEARCH_ALLOWANCE),
+        RunEnd::Fault(ProgramFault::OutsideRegion),
+        "a frame variable"
+    );
+}
+
+#[test]
+fn bytes_of_a_document_object_are_nowhere_outside_a_document_and_none_of_them_is_a_fault() {
+    let asked = |bytes| {
+        asking_with(
+            HostCall::DocumentObjectBytes,
+            &[0, bytes],
+            &[Width::Word, Width::Word],
+        )
+        .run_over(b"", SEARCH_ALLOWANCE)
+    };
+    for bytes in [1, 0x7fff_ffff, u64::from(u32::MAX)] {
+        assert_eq!(returning(asked(bytes)), 0, "{bytes}");
+    }
+    assert_eq!(asked(0), RunEnd::Fault(ProgramFault::OutsideRegion));
 }
 
 struct LargestAccessRecorded {

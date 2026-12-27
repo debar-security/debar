@@ -161,6 +161,13 @@ pub enum HostCall {
     ExecutableOffsetOfAnAddress,
     DescribeHost,
     CheckIconGroupNames,
+    CheckTextAndRefuse,
+    RecogniseNumber,
+    RecogniseNumberPair,
+    DescribeScanSettings,
+    DescribeDatabaseSettings,
+    DescribeOrigin,
+    DocumentObjectBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,11 +467,59 @@ pub struct HandBackAnswers {
     pub too_deep: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingInForce {
+    EveryMatch,
+    HeuristicPrecedence,
+    AlertsOnLimits,
+    ObjectsOpened,
+    PotentiallyUnwanted,
+    UnwantedCategoriesChosen,
+    UnwantedCategoriesLeftOut,
+    UnsignedPrograms,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingBits {
+    pub setting: SettingInForce,
+    pub bits: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsAnswer {
+    pub always: u32,
+    pub in_force: Vec<SettingBits>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OriginAnswers {
+    pub as_given: u32,
+    pub found_inside_another: u32,
+    pub unpacked: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NumbersRecognised {
+    pub numbers: Vec<u32>,
+    pub recognised: u32,
+    pub otherwise: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostAnswers {
+    pub scan_settings: SettingsAnswer,
+    pub database_settings: SettingsAnswer,
+    pub origins: OriginAnswers,
+    pub number: NumbersRecognised,
+    pub number_pair: NumbersRecognised,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookRules {
     pub result_that_stops: Option<u32>,
     pub hand_back_answers: HandBackAnswers,
     pub host_description: Vec<u8>,
+    pub host_answers: HostAnswers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -557,7 +612,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 18] = [
+const HOST_CALLS: [HostCall; 25] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -576,6 +631,23 @@ const HOST_CALLS: [HostCall; 18] = [
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
     HostCall::CheckIconGroupNames,
+    HostCall::CheckTextAndRefuse,
+    HostCall::RecogniseNumber,
+    HostCall::RecogniseNumberPair,
+    HostCall::DescribeScanSettings,
+    HostCall::DescribeDatabaseSettings,
+    HostCall::DescribeOrigin,
+    HostCall::DocumentObjectBytes,
+];
+const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
+    SettingInForce::EveryMatch,
+    SettingInForce::HeuristicPrecedence,
+    SettingInForce::AlertsOnLimits,
+    SettingInForce::ObjectsOpened,
+    SettingInForce::PotentiallyUnwanted,
+    SettingInForce::UnwantedCategoriesChosen,
+    SettingInForce::UnwantedCategoriesLeftOut,
+    SettingInForce::UnsignedPrograms,
 ];
 const FACTS: [Fact; 22] = [
     Fact::SubsignatureCount,
@@ -1403,6 +1475,34 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
         .u32(answers.scanned)
         .u32(answers.too_deep)
         .bytes(&rules.hooks.host_description)?;
+    put_host_answers(fields, &rules.hooks.host_answers)
+}
+
+fn put_host_answers(
+    fields: &mut RecordFields,
+    answers: &HostAnswers,
+) -> Result<(), RecordTooLarge> {
+    for settings in [&answers.scan_settings, &answers.database_settings] {
+        fields
+            .u32(settings.always)
+            .count_of(settings.in_force.len())?;
+        for in_force in &settings.in_force {
+            fields
+                .byte(position(&SETTINGS_IN_FORCE, &in_force.setting))
+                .u32(in_force.bits);
+        }
+    }
+    fields
+        .u32(answers.origins.as_given)
+        .u32(answers.origins.found_inside_another)
+        .u32(answers.origins.unpacked);
+    for test in [&answers.number, &answers.number_pair] {
+        fields.count_of(test.numbers.len())?;
+        for number in &test.numbers {
+            fields.u32(*number);
+        }
+        fields.u32(test.recognised).u32(test.otherwise);
+    }
     Ok(())
 }
 
@@ -1744,6 +1844,43 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
             too_deep: fields.u32()?,
         },
         host_description: fields.bytes()?.to_vec(),
+        host_answers: HostAnswers {
+            scan_settings: settings_answer_of(fields)?,
+            database_settings: settings_answer_of(fields)?,
+            origins: OriginAnswers {
+                as_given: fields.u32()?,
+                found_inside_another: fields.u32()?,
+                unpacked: fields.u32()?,
+            },
+            number: numbers_recognised_of(fields)?,
+            number_pair: numbers_recognised_of(fields)?,
+        },
+    })
+}
+
+fn settings_answer_of(fields: &mut FieldReader<'_>) -> Result<SettingsAnswer, ProgramsMalformed> {
+    let always = fields.u32()?;
+    let mut in_force = Vec::new();
+    for _ in 0..fields.count(5)? {
+        in_force.push(SettingBits {
+            setting: decoded(&SETTINGS_IN_FORCE, fields.byte()?)?,
+            bits: fields.u32()?,
+        });
+    }
+    Ok(SettingsAnswer { always, in_force })
+}
+
+fn numbers_recognised_of(
+    fields: &mut FieldReader<'_>,
+) -> Result<NumbersRecognised, ProgramsMalformed> {
+    let mut numbers = Vec::new();
+    for _ in 0..fields.count(4)? {
+        numbers.push(fields.u32()?);
+    }
+    Ok(NumbersRecognised {
+        numbers,
+        recognised: fields.u32()?,
+        otherwise: fields.u32()?,
     })
 }
 

@@ -5,17 +5,26 @@ use std::collections::BTreeSet;
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DetectsOnlyWith, DivisionOverflow, Fact,
-    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Image, ImageBuilder, ImageError,
-    Indicator, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord, Shift,
+    FactField, FactRegion, GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, Image,
+    ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses,
+    NumbersRecognised, ObjectKind, Operand, OriginAnswers, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    ProgramsNotBuilt, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
     SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86_OPERATIONS,
     X86InstructionRecord, build_program_section,
 };
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            result_that_stops: Some(0xc_ea5e),
+            hand_back_answers: HandBackAnswers {
+                scanned: 0,
+                too_deep: 23,
+            },
+            host_description: b"a host".to_vec(),
+            host_answers: host_answers(),
+        },
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -40,6 +49,51 @@ fn rules() -> ProgramRules {
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: name_classes(),
+    }
+}
+
+fn host_answers() -> HostAnswers {
+    let every_setting = [
+        SettingInForce::EveryMatch,
+        SettingInForce::HeuristicPrecedence,
+        SettingInForce::AlertsOnLimits,
+        SettingInForce::ObjectsOpened,
+        SettingInForce::PotentiallyUnwanted,
+        SettingInForce::UnwantedCategoriesChosen,
+        SettingInForce::UnwantedCategoriesLeftOut,
+        SettingInForce::UnsignedPrograms,
+    ];
+    HostAnswers {
+        scan_settings: SettingsAnswer {
+            always: 0x100,
+            in_force: every_setting
+                .into_iter()
+                .zip(0u32..)
+                .map(|(setting, place)| SettingBits {
+                    setting,
+                    bits: 1 << place,
+                })
+                .collect(),
+        },
+        database_settings: SettingsAnswer {
+            always: 0x240a,
+            in_force: Vec::new(),
+        },
+        origins: OriginAnswers {
+            as_given: 5,
+            found_inside_another: 6,
+            unpacked: 7,
+        },
+        number: NumbersRecognised {
+            numbers: vec![0xf00d],
+            recognised: 8,
+            otherwise: 9,
+        },
+        number_pair: NumbersRecognised {
+            numbers: vec![0xf00d_beef, 1],
+            recognised: 10,
+            otherwise: 11,
+        },
     }
 }
 

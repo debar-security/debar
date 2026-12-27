@@ -123,12 +123,13 @@ pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
     Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison,
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DivisionOverflow, Fact, FactField, FactRegion,
-    FunctionView, GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules, HostCall,
-    IndexedProgram, Instruction as ProgramInstruction, InstructionKind, InstructionRecord,
-    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering,
-    PrefixClass, ProgramBody, ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex,
-    ProgramKind, ProgramProofBounds, ProgramRecord, ProgramRules, ProgramsMalformed,
-    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignaturePrograms, Width,
+    FunctionView, GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules, HostAnswers,
+    HostCall, IndexedProgram, Instruction as ProgramInstruction, InstructionKind,
+    InstructionRecord, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, NumbersRecognised,
+    Operand, OriginAnswers, PointerNumbering, PrefixClass, ProgramBody, ProgramCode,
+    ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord,
+    ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, SettingBits, SettingInForce,
+    SettingsAnswer, Shift, SignatureProgram, SignaturePrograms, Width,
     build as build_program_section,
 };
 pub use signatures_left_out::{LeftOutBecause, SignaturesLeftOut, first_and_how_many_more};

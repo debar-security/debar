@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectOrigin, ObjectWindow,
     PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
@@ -147,6 +147,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) parent: Option<LayerId>,
     pub(crate) depth: u32,
     pub(crate) arrival: Arrival,
+    pub(crate) origin: ObjectOrigin,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
@@ -193,6 +194,7 @@ pub(crate) struct PlaceInTheTree {
     parent: LayerId,
     pub(crate) parent_depth: u32,
     nearest_object: LayerId,
+    origin: ObjectOrigin,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
     within: Within,
@@ -215,6 +217,7 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
+    pub(crate) origin: Option<ObjectOrigin>,
 }
 
 pub(crate) struct FoundChild<'o> {
@@ -236,7 +239,11 @@ impl<'o> FoundChild<'o> {
             kind: Some(kind),
             bytes: opened.into_bytes(),
             held: None,
-            begins: Begins::default(),
+            begins: Begins {
+                origin: (kind == ObjectKind::WindowsExecutable)
+                    .then_some(ObjectOrigin::FoundInsideAnother),
+                ..Begins::default()
+            },
         }
     }
 }
@@ -248,6 +255,7 @@ impl<'o> Layer<'o> {
             parent: parent.map(|parent| parent.id),
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
+            origin: parent.map_or(ObjectOrigin::AsGiven, |parent| parent.origin),
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
@@ -421,6 +429,7 @@ impl<'o> Layers<'o> {
         child.depth = place.parent_depth.saturating_add(1);
         child.reading_of_other_parts = place.reading_of_other_parts;
         child.within = place.within;
+        child.origin = place.origin;
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -467,13 +476,14 @@ impl<'o> Layers<'o> {
         self.current().arrival == Arrival::Embedded(Embedding::InBytesAPartWasScannedFrom)
     }
 
-    pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
+    pub(crate) fn place_of_a_child(&self, origin: Option<ObjectOrigin>) -> PlaceInTheTree {
         let current = self.current();
         let chain = self.chain();
         PlaceInTheTree {
             parent: current.id,
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
+            origin: origin.unwrap_or(current.origin),
             kinds_above: chain.kinds_holding_each_other_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
             within: current.within.of_a_part(),

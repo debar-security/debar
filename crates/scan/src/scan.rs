@@ -6,8 +6,8 @@ use debar_formats::{
     FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
     JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
     ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
-    ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    ModuleOutput, NormalisedText, Object, ObjectOrigin, ObjectWindow, PageScripts, Part, PartBytes,
+    PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
     ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
     SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
@@ -443,6 +443,7 @@ struct ModuleRun {
     blocked: BlockedCertificates,
     trust: Option<Rc<SignatureTrust>>,
     handed_on: Option<PlacesHandedOn>,
+    origin_of_its_parts: Option<ObjectOrigin>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1190,6 +1191,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if begins.reading_of_other_parts.is_some() {
             self.current_mut().reading_of_other_parts = begins.reading_of_other_parts;
         }
+        if let Some(origin) = begins.origin {
+            self.current_mut().origin = origin;
+        }
         self.the_current_is(begins.text);
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -1392,7 +1396,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             bytes,
             room,
             tables_read: begins.tables_read,
-            place: Rc::new(self.layers.place_of_a_child()),
+            place: Rc::new(self.layers.place_of_a_child(begins.origin)),
             read_from,
             text: begins.text,
         });
@@ -2012,6 +2016,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             blocked: BlockedCertificates::default(),
             trust,
             handed_on: None,
+            origin_of_its_parts: module.origin_of_its_parts(),
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
@@ -2226,7 +2231,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             Child::Aborted
         } else {
-            self.part_scanned_or_contained(part, room)?
+            self.part_scanned_or_contained(part, run.origin_of_its_parts, room)?
         };
         run.last_part = child.of_part_in(self.current());
         if !child.is_scanned_or_answered_for_by_the_queue() {
@@ -2921,9 +2926,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn part_scanned_or_contained(
         &mut self,
         part: Part<'o>,
+        origin: Option<ObjectOrigin>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
-        match (self.content, self.scan_part(part, room)) {
+        match (self.content, self.scan_part(part, origin, room)) {
             (Content::Extra, Err(failure)) if failure.ends_only_the_object_it_came_from() => {
                 self.record_the_limit(Limit::ExtraContentFailed);
                 Ok(Child::FailedOnItsOwn)
@@ -2935,6 +2941,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_part(
         &mut self,
         mut part: Part<'o>,
+        origin: Option<ObjectOrigin>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
@@ -2948,6 +2955,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut places = self.places_of(&part, &its_own_windows);
         places.begins.text = self.text_read_in(&part);
+        places.begins.origin = origin;
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
@@ -4207,6 +4215,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .unwrap_or(u64::MAX)
                 .saturating_sub(state_held_by_others),
         };
+        let origin = self.current().origin;
+        let settings = self.settings.in_force();
         let buffers = self.kept;
         let blocks_read = Rc::clone(
             self.current_mut()
@@ -4233,6 +4243,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
                 ProgramHost {
                     executable,
+                    origin,
+                    settings: &settings,
                     buffers,
                     content: &mut content,
                 },
@@ -6970,7 +6982,7 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
                 found_by: FoundBy::TheReference,
             },
         };
-        let child = self.scan.part_scanned_or_contained(part, &room)?;
+        let child = self.scan.part_scanned_or_contained(part, None, &room)?;
         Ok(match child {
             Child::Aborted => None,
             Child::Refused(Limit::DeepestLevel) => Some(HandedBack::TooDeep),

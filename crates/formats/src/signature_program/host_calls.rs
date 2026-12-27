@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use debar_image::{
-    Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand, Width,
+    Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, NumbersRecognised,
+    Operand, SettingsAnswer, Width,
 };
 
 use crate::instruction_decoding::{LONGEST_INSTRUCTION, instruction_record};
@@ -10,7 +11,8 @@ use crate::program_content::{Admitted, HandedBack};
 
 use super::memory::Pointer;
 use super::{
-    ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed, stopped_by_the_store,
+    ByteWork, FactSources, ObjectOrigin, ProgramFault, Run, RunStop, fill_fields, malformed,
+    stopped_by_the_store,
 };
 
 const FAILED: u32 = u32::MAX;
@@ -94,25 +96,11 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             Ok(0)
         }
         HostCall::CheckText => {
-            let length = integer(run, arguments, 1)?;
-            checked_pointer(
-                run,
-                arguments,
-                0,
-                length,
-                PointerCheck::LengthUnlessFrameVariable,
-            )?;
+            checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
             Ok(0)
         }
         HostCall::CheckTextNotEmpty => {
-            let length = integer(run, arguments, 1)?;
-            checked_pointer(
-                run,
-                arguments,
-                0,
-                length,
-                PointerCheck::LengthUnlessFrameVariable,
-            )?;
+            let length = checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
             Ok(if length == 0 { FAILED } else { 0 })
         }
         HostCall::AllocateBuffer => {
@@ -127,6 +115,24 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::ExecutableOffsetOfAnAddress => executable_offset_of(run, arguments),
         HostCall::DescribeHost => describe_host(run, arguments),
         HostCall::CheckIconGroupNames => check_icon_group_names(run, arguments),
+        HostCall::CheckTextAndRefuse => {
+            checked_text(run, arguments, PointerCheck::Length)?;
+            Ok(FAILED)
+        }
+        HostCall::RecogniseNumber => {
+            recognised(run, arguments, &run.rules.hooks.host_answers.number)
+        }
+        HostCall::RecogniseNumberPair => {
+            recognised(run, arguments, &run.rules.hooks.host_answers.number_pair)
+        }
+        HostCall::DescribeScanSettings => {
+            settings_described(run, &run.rules.hooks.host_answers.scan_settings)
+        }
+        HostCall::DescribeDatabaseSettings => {
+            settings_described(run, &run.rules.hooks.host_answers.database_settings)
+        }
+        HostCall::DescribeOrigin => Ok(origin_described(run)),
+        HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
     })
 }
 
@@ -153,6 +159,16 @@ fn operand(arguments: Arguments<'_>, index: usize) -> Result<Operand, RunStop> {
 fn integer(run: &Run<'_>, arguments: Arguments<'_>, index: usize) -> Result<u32, RunStop> {
     let value = run.value(operand(arguments, index)?, Width::Word)?;
     Ok(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0))
+}
+
+fn checked_text(
+    run: &Run<'_>,
+    arguments: Arguments<'_>,
+    check: PointerCheck,
+) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    checked_pointer(run, arguments, 0, length, check)?;
+    Ok(length)
 }
 
 fn checked_pointer(
@@ -733,4 +749,42 @@ fn check_icon_group_names(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32
     } else {
         FAILED
     })
+}
+
+fn recognised(
+    run: &Run<'_>,
+    arguments: Arguments<'_>,
+    sought: &NumbersRecognised,
+) -> Result<u32, RunStop> {
+    for (index, number) in sought.numbers.iter().enumerate() {
+        if integer(run, arguments, index)? != *number {
+            return Ok(sought.otherwise);
+        }
+    }
+    Ok(sought.recognised)
+}
+
+fn settings_described(run: &mut Run<'_>, answer: &SettingsAnswer) -> Result<u32, RunStop> {
+    run.charge_work(u64::try_from(answer.in_force.len()).unwrap_or(u64::MAX))?;
+    Ok(answer
+        .in_force
+        .iter()
+        .filter(|told| run.settings.contains(&told.setting))
+        .fold(answer.always, |described, told| described | told.bits))
+}
+
+const fn origin_described(run: &Run<'_>) -> u32 {
+    let answers = run.rules.hooks.host_answers.origins;
+    match run.origin {
+        ObjectOrigin::AsGiven => answers.as_given,
+        ObjectOrigin::FoundInsideAnother => answers.found_inside_another,
+        ObjectOrigin::Unpacked => answers.unpacked,
+    }
+}
+
+fn document_object_bytes(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
+    if integer(run, arguments, 1)? == 0 {
+        return Err(RunStop::Fault(ProgramFault::OutsideRegion));
+    }
+    Ok(NULL_POINTER)
 }
