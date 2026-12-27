@@ -2510,7 +2510,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn matched_groups(&self, each_group_logical: Vec<LogicalFindings>) -> MatchedGroups {
         let whole =
             !self.unlisted.kinds.any() && each_group_logical.iter().all(LogicalFindings::is_whole);
-        if self.layout_need != LayoutNeed::NotExecutable || !whole {
+        if self.layout_need != LayoutNeed::NotExecutable
+            || !whole
+            || self.parts_beside == PartsBeside::SeenByMacros
+        {
             return MatchedGroups::default();
         }
         let groups = self
