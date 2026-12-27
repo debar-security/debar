@@ -42,6 +42,7 @@ pub struct OneStream<'o> {
     known_already: u64,
     every_reading_before_is_damaged: bool,
     stated_past_its_end: u64,
+    a_limit_left_out_up_to: Option<u64>,
     script: Option<NamedByTheScript>,
     left: Option<LeftByTheWalk>,
     read_at_named_places: ReadAtNamedPlaces,
@@ -86,6 +87,7 @@ impl<'o> OneStream<'o> {
             known_already: 0,
             every_reading_before_is_damaged: true,
             stated_past_its_end: 0,
+            a_limit_left_out_up_to: None,
             script: None,
             left: None,
             read_at_named_places: ReadAtNamedPlaces::none_yet(),
@@ -209,7 +211,11 @@ impl<'o> OneStream<'o> {
     ) -> Result<StreamWalk<'o>, ModuleError> {
         if self.left.is_none() {
             let next = self.next_file(installer, header, header_block, context, ready);
-            if self.contained(next, context)?.unwrap_or(false) {
+            let next = self.contained(next, context)?;
+            if next.is_none() {
+                self.a_limit_left_out_up_to = Some(self.at);
+            }
+            if next.unwrap_or(false) {
                 if let Some(script) = &mut self.script
                     && !script
                         .the_walk_handed_on(&handed_on(ready, installer)?, &installer.work())?
@@ -461,6 +467,7 @@ impl<'o> OneStream<'o> {
             }
         }
         if self.is_refused(length, context) {
+            self.a_limit_left_out_up_to = Some(ends);
             return Ok(false);
         }
         self.holds_no_file_in(ObjectWindow {
@@ -620,9 +627,11 @@ impl<'o> OneStream<'o> {
         };
         let left_over = self.run.end().saturating_sub(self.at);
         let ended = self.run.stream().ended();
-        let is_whole = left_over == 0
-            && self.stated_past_its_end == 0
-            && matches!(ended, Some(StreamEnd::WhereItSaysSo));
+        let is_sound_as_far_as_read = match self.a_limit_left_out_up_to {
+            Some(left_out_up_to) => left_out_up_to <= self.run.end(),
+            None => left_over == 0 && self.stated_past_its_end == 0,
+        };
+        let is_whole = is_sound_as_far_as_read && matches!(ended, Some(StreamEnd::WhereItSaysSo));
         if left_over < WORD_BYTES {
             let window = ObjectWindow {
                 offset: self.at,
