@@ -189,7 +189,7 @@ impl Rar3Decoder {
         let until = output.decoded_until();
         let work = packed.work();
         let decoded = (|| {
-            rar15.entry_started(bits, until, packed)?;
+            rar15.entry_started();
             let mut decoded = 0u64;
             while decoded < until {
                 if bits.beyond_the_data() {
