@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod certificate_chains;
 mod certificate_dates;
+mod certificate_limits;
+#[cfg(test)]
+#[path = "tests/database_certificates_lazyspec.rs"]
+mod database_certificates_lazyspec;
 mod database_names;
 mod detached_signature_file;
 mod header;
@@ -13,10 +18,12 @@ mod signed_index;
 mod tar_header;
 mod whole_databases;
 
+pub use certificate_chains::CertificateAgainstItsLimit;
 pub use certificate_dates::{
     CertificateDatesRule, DatabaseAllowedOutOfDate, DatabaseValidityMoment, ExpiredCertificates,
     OutOfDateCertificate,
 };
+pub use certificate_limits::CertificateLimit;
 pub use database_names::{DATABASE_EXTENSIONS, NamedAs, named_as};
 pub use detached_signature_file::{
     DetachedSignatureFile, DetachedSignatureFileTooLong, LONGEST_DETACHED_SIGNATURE_FILE,
