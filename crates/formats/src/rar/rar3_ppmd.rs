@@ -15,8 +15,7 @@ const CODER_START_BYTES: usize = 4;
 const RESET_FLAG: u8 = 0x20;
 const ESCAPE_FLAG: u8 = 0x40;
 const ORDER_BITS: u8 = 0x1f;
-const DIRECT_ORDERS: u32 = 16;
-const ORDER_STEP_ABOVE_THE_DIRECT: u32 = 3;
+const LAST_ORDER_FIELD_BY_ONES: u32 = 15;
 const ORDER_THAT_FAILS: u32 = 1;
 const MEGABYTE_SHIFT: u32 = 20;
 const ORDER_AFTER_AN_ERROR: u32 = 2;
@@ -291,14 +290,12 @@ impl RangeCoding for CoderOverBits<'_, '_> {
 }
 
 fn order_of(flags: u8) -> u32 {
-    let field = u32::from(flags & ORDER_BITS).wrapping_add(1);
-    if field > DIRECT_ORDERS {
-        DIRECT_ORDERS.wrapping_add(
-            ORDER_STEP_ABOVE_THE_DIRECT.wrapping_mul(field.wrapping_sub(DIRECT_ORDERS)),
-        )
-    } else {
-        field
-    }
+    let field = u32::from(flags & ORDER_BITS);
+    let steps_of_three = field.saturating_sub(LAST_ORDER_FIELD_BY_ONES);
+    let steps_of_one = field.saturating_sub(steps_of_three);
+    steps_of_one
+        .saturating_add(steps_of_three.saturating_mul(3))
+        .saturating_add(1)
 }
 
 #[inline]

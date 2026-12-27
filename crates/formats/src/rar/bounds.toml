@@ -100,11 +100,6 @@ observed = "knowledge/format-modules-rar15-20-decoder.md"
 
 [[bound]]
 path = "crates/formats/src/rar/rar3_transforms.rs"
-name = "LARGEST_PREDICTED_BLOCK"
-observed = "knowledge/format-modules-rar3-decoder.md"
-
-[[bound]]
-path = "crates/formats/src/rar/rar3_transforms.rs"
 name = "MOST_AUDIO_CHANNELS"
 observed = "knowledge/format-modules-rar3-decoder.md"
 
