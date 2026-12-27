@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T06:46:07Z",
+ "generatedAt": "2026-12-27T07:29:23Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -293,9 +293,9 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 3,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -362,7 +362,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1166,
+     "title": "Decipher PDF streams that name their own crypt filter",
+     "url": "https://github.com/debar-security/debar/pull/1166",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-archives",
@@ -834,7 +847,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1020,7 +1033,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1288,7 +1301,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     }
@@ -1311,9 +1324,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 26,
+    "open": 27,
     "closed14d": 40,
-    "active": 9,
+    "active": 10,
     "waiting": 1
    },
    "measurement": null,
@@ -1468,7 +1481,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2047,6 +2060,18 @@
       "review": "pass",
       "harness": "pending"
      }
+    },
+    {
+     "number": 1167,
+     "title": "Compare the whole of what an object of a PDF is extracted as",
+     "url": "https://github.com/debar-security/debar/pull/1167",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -2144,7 +2169,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2892,7 +2917,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -3085,7 +3110,7 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 8,
     "closed14d": 6,
     "active": 3,
     "waiting": 0
@@ -3138,20 +3163,9 @@
      "url": "https://github.com/debar-security/debar/issues/1164",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "Open",
      "claim": null,
-     "pr": {
-      "number": 1165,
-      "title": "Compare the work itself where a fuzzed scan stops sooner for reading the spill",
-      "url": "https://github.com/debar-security/debar/pull/1165",
-      "draft": true,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "pending",
-       "harness": "none"
-      }
-     }
+     "pr": null
     },
     {
      "number": 871,
@@ -3231,6 +3245,18 @@
      "number": 1116,
      "title": "Refuse an update whose own-databases folder holds no database, and say which own databases an image is published without",
      "url": "https://github.com/debar-security/debar/pull/1116",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1165,
+     "title": "Compare the work itself where a fuzzed scan stops sooner for reading the spill",
+     "url": "https://github.com/debar-security/debar/pull/1165",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -3531,7 +3557,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 155,
+    "open": 157,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
@@ -5094,6 +5120,26 @@
      "number": 1163,
      "title": "Read a shift without a named character set in ISO-2022-CN as GB 2312",
      "url": "https://github.com/debar-security/debar/issues/1163",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1168,
+     "title": "Version information shared by many resources is read once for each",
+     "url": "https://github.com/debar-security/debar/issues/1168",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1169,
+     "title": "Damage in a slice of a universal binary is named once more when fewer bytes are held",
+     "url": "https://github.com/debar-security/debar/issues/1169",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
