@@ -111,6 +111,11 @@ impl<'o> LineReader<'o> {
         )
     }
 
+    pub fn held_between(&self, from: u64, to: u64) -> Option<&[u8]> {
+        let index = |place: u64| usize::try_from(place.checked_sub(self.chunk_start)?).ok();
+        self.chunk.get(index(from)?..index(to)?)
+    }
+
     pub fn byte_at_position(&mut self) -> Result<Option<u8>, InputError> {
         self.byte(self.at)
     }

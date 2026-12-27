@@ -15,7 +15,7 @@ use crate::limits::Limit;
 use crate::lines_read::ReadBecause;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
-    ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
+    ContentLeft, Decoded, Irregular, announces_an_encoded_block, as_written_in, first_line_of,
 };
 use crate::mail::decoded_text::{DecodedLast, DecodedText};
 use crate::mail::encoded_blocks::{
@@ -445,6 +445,29 @@ impl<'o> GenerousReader<'o> {
             return Ok(false);
         }
         self.is_a_message_by_its_own_header(left)
+    }
+
+    fn header_is_opened_as_mail(
+        &self,
+        header: &ContentLeft,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        let Some(held) = self.lines.held_between(header.from, header.to) else {
+            return Ok(self.typed_as_mail(header, context)?
+                || self.is_a_message_by_its_own_header(header)?);
+        };
+        charge_work_on(&self.object, held.len())?;
+        let held = Object::held(held.to_vec(), self.object.work());
+        let whole = ContentLeft {
+            from: 0,
+            to: held.length(),
+            ..*header
+        };
+        if self.line_typed_as_mail(&first_line_of(&held, &whole)?, context)? {
+            return Ok(true);
+        }
+        let as_it_is_read = Object::held(as_written_in(&held, &whole)?, self.object.work());
+        Ok(message_an_ordinary_reader_opens(&as_it_is_read)?.is_some())
     }
 
     fn is_a_message_by_its_own_header(&self, left: &ContentLeft) -> Result<bool, InputError> {
@@ -1284,9 +1307,7 @@ impl<'o> GenerousReader<'o> {
             is_a_message: true,
             because: ReadBecause::ItMayBeReadSoToo,
         };
-        if self.typed_as_mail(&its_header, context)?
-            || self.is_a_message_by_its_own_header(&its_header)?
-        {
+        if self.header_is_opened_as_mail(&its_header, context)? {
             return Ok(());
         }
         if !self.has_room_for_another_around() {
