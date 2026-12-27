@@ -904,12 +904,12 @@ pub fn encode(segment: &Segment, place: &ProgramPlace) -> Result<Vec<u8>, Patter
     for test in [&segment.before, &segment.after].into_iter().flatten() {
         encode_context(&mut bytes, test)?;
     }
+    for step in &segment.steps {
+        encode_step(&mut bytes, step)?;
+    }
     if let Some(step) = placing_step {
         let step = u32::try_from(step).map_err(|_| PatternNotCompiled::ElementTooLarge)?;
         bytes.extend_from_slice(U32::new(step).as_bytes());
-    }
-    for step in &segment.steps {
-        encode_step(&mut bytes, step)?;
     }
     Ok(bytes)
 }
@@ -1152,7 +1152,6 @@ pub struct ProgramView<'m> {
     pub header: &'m ProgramHeader,
     pub before: Option<ContextView<'m>>,
     pub after: Option<ContextView<'m>>,
-    pub placing_step: Option<u32>,
     steps: &'m [u8],
 }
 
@@ -1173,17 +1172,10 @@ impl<'m> ProgramView<'m> {
             (view, rest) = read_context(rest)?;
             after = Some(view);
         }
-        let mut placing_step = None;
-        if flags & HAS_PLACING_STEP != 0 {
-            let step;
-            (step, rest) = read_u32(rest)?;
-            placing_step = Some(step);
-        }
         Ok(Self {
             header,
             before,
             after,
-            placing_step,
             steps: rest,
         })
     }
@@ -1196,6 +1188,15 @@ impl<'m> ProgramView<'m> {
             (step, rest) = read_step(rest)?;
             Ok(step)
         })
+    }
+
+    #[must_use]
+    pub fn placing_step(&self) -> Option<u32> {
+        if self.header.context_flags.get() & HAS_PLACING_STEP == 0 {
+            return None;
+        }
+        let (_, step) = U32::ref_from_suffix(self.steps).ok()?;
+        Some(step.get()).filter(|step| *step < self.header.step_count.get())
     }
 
     #[must_use]
@@ -1594,11 +1595,39 @@ mod tests {
                 view.steps().flatten().count(),
                 usize::try_from(view.header.step_count.get()).unwrap()
             );
-            view.placing_step
+            view.placing_step()
         };
         assert_eq!(kept(&of_several, 1, 2), Some(1));
         assert_eq!(kept(&of_several, 1, 3), None);
         assert_eq!(kept(&of_several, 0, 2), None);
         assert_eq!(kept(&of_one_length, 1, 2), None);
+    }
+
+    #[test]
+    fn a_step_that_places_a_part_is_refused_when_the_program_has_no_such_step() {
+        let body = Pattern {
+            before: None,
+            elements: vec![
+                PatternElement::Byte(MaskedByte::exactly(b'a')),
+                PatternElement::Choice(vec![
+                    vec![MaskedByte::exactly(b'x')],
+                    vec![MaskedByte::exactly(b'y'); 2],
+                ]),
+            ],
+            after: None,
+        };
+        let segments = segments_of(&body, MatchedContent::AnyBytes).unwrap();
+        let place = ProgramPlace {
+            segment: 1,
+            segment_count: 2,
+            ..ProgramPlace::on_its_own(0)
+        };
+        let mut program = encode(&segments[0], &place).unwrap();
+        let steps = ProgramView::read(&program).unwrap().header.step_count.get();
+        for (step, read) in [(steps - 1, Some(steps - 1)), (steps, None)] {
+            let word = program.len() - 4;
+            program[word..].copy_from_slice(&step.to_le_bytes());
+            assert_eq!(ProgramView::read(&program).unwrap().placing_step(), read);
+        }
     }
 }

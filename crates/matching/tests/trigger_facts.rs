@@ -569,7 +569,7 @@ fn a_body_ending_in_several_lengths_holds_no_more_places_than_its_expression_cou
     assert_eq!(state_after(500), (all, 1));
 }
 
-fn in_two_forms_placed_alike() -> Subsignature {
+fn in_forms_placed_alike(lasts: &[&[u8]]) -> Subsignature {
     let form = |last: &[u8]| {
         let mut body = pattern(bytes(b"AB"));
         body.elements.push(PatternElement::PartBreak {
@@ -587,24 +587,43 @@ fn in_two_forms_placed_alike() -> Subsignature {
     Subsignature::Content(ContentSubsignature {
         in_either_case: false,
         placement: Placement::Anywhere,
-        patterns: vec![form(b"E"), form(b"EF")],
+        patterns: lasts.iter().map(|last| form(last)).collect(),
     })
 }
 
 #[test]
 fn two_forms_of_a_body_placed_at_one_point_count_twice() {
     let object = b"..AB..xyzEEF..";
-    let triggered = trigger_image(&leaf(0), &[in_two_forms_placed_alike()]);
+    let triggered = trigger_image(&leaf(0), &[in_forms_placed_alike(&[b"E", b"EF"])]);
     assert_eq!(facts(&triggered, object)[0].count, 2);
     for (more, detections) in [(1, 1), (2, 0)] {
         let counted = image_of(
             LogicalOutcome::Detection,
             &more_than(0, more),
-            &[in_two_forms_placed_alike()],
+            &[in_forms_placed_alike(&[b"E", b"EF"])],
         );
         let found = outcomes_of(&counted, object).logical.detections().count();
         assert_eq!(found, detections, "more than {more}");
     }
+}
+
+#[test]
+fn a_body_of_more_than_two_forms_is_refused() {
+    let expression = more_than(0, 1);
+    let subsignatures = [in_forms_placed_alike(&[b"E", b"EF", b"EG"])];
+    let refused = ImageBuilder::new()
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            expression: &expression,
+            subsignatures: &subsignatures,
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap_err();
+    assert!(refused.to_string().contains("too many forms"), "{refused}");
 }
 
 #[test]
