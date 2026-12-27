@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
@@ -29,6 +29,7 @@ pub fn bytes_in_whole_pages(length: u32) -> u64 {
 
 pub struct ProgramBuffersInMemory {
     most_bytes: Option<u64>,
+    bytes_held: Cell<u64>,
     buffers: RefCell<Vec<PagesInMemory>>,
 }
 
@@ -42,14 +43,9 @@ impl ProgramBuffersInMemory {
     pub fn bounded_by(most_bytes: Option<u64>) -> Self {
         Self {
             most_bytes,
+            bytes_held: Cell::new(0),
             buffers: RefCell::new(Vec::new()),
         }
-    }
-
-    fn bytes_held(buffers: &[PagesInMemory]) -> u64 {
-        buffers.iter().fold(0u64, |held, buffer| {
-            held.saturating_add(bytes_in_whole_pages(buffer.length))
-        })
     }
 }
 
@@ -71,7 +67,10 @@ fn refused() -> StoreError {
 impl ProgramBuffers for ProgramBuffersInMemory {
     fn allocate(&self, length: u32) -> Result<ProgramBuffer, StoreError> {
         let mut buffers = self.buffers.borrow_mut();
-        let held = Self::bytes_held(&buffers).saturating_add(bytes_in_whole_pages(length));
+        let held = self
+            .bytes_held
+            .get()
+            .saturating_add(bytes_in_whole_pages(length));
         if self.most_bytes.is_some_and(|most| held > most) {
             return Err(refused());
         }
@@ -82,6 +81,7 @@ impl ProgramBuffers for ProgramBuffersInMemory {
             length,
             pages: (0..pages).map(|_| None).collect(),
         });
+        self.bytes_held.set(held);
         Ok(ProgramBuffer(index))
     }
 
@@ -133,8 +133,14 @@ impl ProgramBuffers for ProgramBuffersInMemory {
     }
 
     fn free_from(&self, first: ProgramBuffer) {
-        self.buffers
-            .borrow_mut()
-            .truncate(usize::try_from(first.0).unwrap_or(usize::MAX));
+        let mut buffers = self.buffers.borrow_mut();
+        let first = usize::try_from(first.0)
+            .unwrap_or(usize::MAX)
+            .min(buffers.len());
+        let freed = buffers.drain(first..).fold(0u64, |freed, buffer| {
+            freed.saturating_add(bytes_in_whole_pages(buffer.length))
+        });
+        self.bytes_held
+            .set(self.bytes_held.get().saturating_sub(freed));
     }
 }
