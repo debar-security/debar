@@ -4792,6 +4792,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let state_held_by_others = self.state_held_by_waiting_programs;
         let hooks = &self.program_rules()?.hooks;
         let mut stopped_by = None;
+        let mut a_name_was_reported = false;
         let mut named_by_a_failed_run: Option<Vec<u8>> = None;
         for (program, asks) in programs {
             let code = match (asks, &named_by_a_failed_run) {
@@ -4801,6 +4802,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         return Ok(HookPassed::ScanEnded);
                     }
                     named_by_a_failed_run = None;
+                    a_name_was_reported = true;
                     continue;
                 }
                 (HookProgram::Runs(code) | HookProgram::HasNoEffect(Some(code)), _) => code,
@@ -4825,11 +4827,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 (_, None) => None,
             };
+            a_name_was_reported |= match &run.end {
+                RunEnd::Finished { detection, .. } => detection.is_some() || name_left.is_some(),
+                _ => false,
+            };
             let ended = self.program_run_ended(program, run, &hooks.name_classes, name_left)?;
             if ended.flow == Flow::Abort {
                 return Ok(HookPassed::ScanEnded);
             }
-            if ended.result.is_some() && ended.result == hooks.result_that_stops {
+            let asks_to_stop = ended.result.is_some() && ended.result == hooks.result_that_stops;
+            if asks_to_stop && !a_name_was_reported {
                 stopped_by = Some(program);
             }
         }

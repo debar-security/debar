@@ -36,7 +36,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - At each, the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
 - A run there sees the executable's headers as they are stored, its data directories, where its data after the last section starts and how long it is, its entry point and its sections, and a count and an offset of zero for each part of its trigger.
 - A strong name ends a scan that stops at the first detection, so no later program runs and nothing is unpacked.
-- A program at the first that asks for the reading of the executable to end, and reports no name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
+- A program at the first that asks for the reading of the executable to end, where neither it nor one before it there reports a name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
 - A program at the second that asks for it leaves nothing out, and is not named.
 - When an unpacker unpacks the executable, the programs of the second do not run on it; they run on what was unpacked.
 - A 64-bit executable reaches neither, so a program attached to them neither runs nor is named for it.

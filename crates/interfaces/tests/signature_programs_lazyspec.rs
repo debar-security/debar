@@ -3622,6 +3622,82 @@ fn the_second_hook_point_is_reached_only_when_nothing_was_unpacked(requirement: 
     }
 }
 
+fn a_stop_after_a_name_at_the_same_hook_point_is_not_heeded(requirement: &str) {
+    let named = || naming(FIRST_HOOK_NAME);
+    let failing = || naming_then_dividing_by_zero(FAILING_NAME);
+    for (case, first, names) in [
+        (
+            "a name, then a stop",
+            vec![named(), stopping()],
+            json!([FIRST_HOOK_NAME, LAST_HOOK_NAME]),
+        ),
+        (
+            "a name, a run without one, then a stop",
+            vec![named(), silent(), stopping()],
+            json!([FIRST_HOOK_NAME, LAST_HOOK_NAME]),
+        ),
+        (
+            "a name left by a failed run, reported, then a stop",
+            vec![failing(), silent(), stopping()],
+            json!([FAILING_NAME, LAST_HOOK_NAME]),
+        ),
+        (
+            "a name left by a failed run, then two stops",
+            vec![failing(), stopping(), stopping()],
+            json!([FAILING_NAME, LAST_HOOK_NAME]),
+        ),
+        (
+            "a stop, then a name",
+            vec![stopping(), named()],
+            json!([FIRST_HOOK_NAME]),
+        ),
+        (
+            "a stop, a name, then a stop",
+            vec![stopping(), named(), stopping()],
+            json!([FIRST_HOOK_NAME]),
+        ),
+        (
+            "a stop, then a name left by a failed run",
+            vec![stopping(), failing()],
+            json!([]),
+        ),
+    ] {
+        let mut builder = builder_with_kinds();
+        describe_executable_kinds(&mut builder);
+        builder.set_program_rules(rules_with_the_facts_of_a_hook_point());
+        for (number, body) in first.into_iter().enumerate() {
+            builder
+                .add_signature_program(SignatureProgram {
+                    triggered: false,
+                    ..hook_program(&format!("{number}.cbc"), ProgramKind::EveryExecutable, body)
+                })
+                .unwrap();
+        }
+        builder
+            .add_signature_program(SignatureProgram {
+                triggered: false,
+                ..hook_program(
+                    "last.cbc",
+                    ProgramKind::ExecutableUnpacker,
+                    naming(LAST_HOOK_NAME),
+                )
+            })
+            .unwrap();
+        let image = builder.finish().unwrap();
+        let scanned = Scanned::under(
+            &Image::open(&image).unwrap(),
+            &hooked_executable(&[]),
+            &every_match(),
+        );
+        assert_eq!(
+            names_reported(&scanned),
+            names,
+            "{requirement}: at the first hook point {case}: {}",
+            scanned.native_line()
+        );
+    }
+}
+
 fn a_stop_at_the_second_hook_point_leaves_nothing_out(requirement: &str) {
     let image = image_naming_at_each_hook_point(true);
     let image = Image::open(&image).unwrap();
@@ -3959,6 +4035,7 @@ fn the_programs_of_a_windows_executables_two_hook_points_run_there_and_see_its_h
     }
     the_second_hook_point_is_reached_only_when_nothing_was_unpacked(requirement);
     a_stop_beside_a_name_is_not_heeded(requirement);
+    a_stop_after_a_name_at_the_same_hook_point_is_not_heeded(requirement);
     a_stop_at_the_second_hook_point_leaves_nothing_out(requirement);
     a_trigger_matched_in_a_view_of_the_executable_runs_its_program(requirement);
     programs_switched_off_do_not_run_at_a_hook_point(requirement);
