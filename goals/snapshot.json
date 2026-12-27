@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T11:13:42Z",
+ "generatedAt": "2026-12-27T11:55:27Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -727,11 +727,11 @@
    ],
    "gaps": [],
    "label": "goal: Detection: executables",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 1,
     "closed14d": 1,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -742,9 +742,20 @@
      "url": "https://github.com/debar-security/debar/issues/1040",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1192,
+      "title": "Report the marks of old file infectors and misshapen animated cursors",
+      "url": "https://github.com/debar-security/debar/pull/1192",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 628,
@@ -794,7 +805,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1005,7 +1016,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1372,7 +1383,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1900,7 +1911,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -2669,7 +2680,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -3240,7 +3251,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 204,
+    "open": 205,
     "closed14d": 0,
     "active": 14,
     "waiting": 1
@@ -5333,7 +5344,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -5373,6 +5384,16 @@
      "number": 1185,
      "title": "Reading a file inside an NSIS installer in place starts from its beginning each time",
      "url": "https://github.com/debar-security/debar/issues/1185",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1193,
+     "title": "Mail nested to the recursion limit is opened one level less deep than by the reference",
+     "url": "https://github.com/debar-security/debar/issues/1193",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
