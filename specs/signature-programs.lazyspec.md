@@ -22,7 +22,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A file with no detection holding an object whose scan reaches a hook program's hook, where the program has no trigger and does not run, is `incomplete`, never `clean`.
 - Its result names the program in a `not-scanned` finding, as a triggered program that does not run is named.
-- A program is inert when no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A path that never ends reaches none of them. An inert program is never named.
+- A program is inert when no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A path that never ends reaches none of them. An inert program is never named, unless a limit stops it where a name left before it waits for a run that ends.
 - An object's scan reaches the hooks of the kind it was typed as or given, even when its full scan retypes it.
 - A Windows executable reaches both hooks for Windows executables, a PDF the PDF hook and an ELF file the ELF hook.
 - A Mach-O file and a universal Mach-O binary each reach the Mach-O hook, a universal binary whether or not it holds a slice.
@@ -55,7 +55,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - Where a run at a hook point fails after it chose a name, and a later run at the same hook point ends without a name of its own, that name is reported once, then.
 - Where the later run chose a name, only the later name is reported.
-- Where no later run there ends, the name is not reported.
+- Where no later run there ends, the name is not reported. An inert program that fails there does not end, and is not named.
 
 ## What A Program Writes As A Kind It Chooses Is Scanned As That Kind Within The Same Limits
 

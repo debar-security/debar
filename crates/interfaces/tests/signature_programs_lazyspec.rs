@@ -5038,6 +5038,7 @@ fn a_name_left_by_a_program_that_failed_at_a_hook_point_is_reported_when_the_nex
     };
     let file = elf_holding(&[AFTER_HOOK_MARK]);
     a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement, &file);
+    a_name_left_before_a_program_proven_to_do_nothing_waits_until_a_run_ends(requirement, &file);
     let aborting = || {
         let mut body = naming_then_dividing_by_zero(OTHER_FAILING_NAME);
         body.functions[0].instructions[1] = I::Abort;
@@ -5141,6 +5142,93 @@ fn a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement: &s
     }
 }
 
+fn a_name_left_before_a_program_proven_to_do_nothing_waits_until_a_run_ends(
+    requirement: &str,
+    file: &[u8],
+) {
+    let failing_unnamed = || {
+        let mut body = naming_then_dividing_by_zero(FAILING_NAME);
+        body.functions[0].instructions.remove(0);
+        body
+    };
+    let failing = || (false, naming_then_dividing_by_zero(FAILING_NAME));
+    for (case, bodies, names, named) in [
+        (
+            "one that fails",
+            vec![failing(), (true, failing_unnamed())],
+            json!([]),
+            json!(["0.cbc"]),
+        ),
+        (
+            "one that ends",
+            vec![failing(), (true, silent())],
+            json!([FAILING_NAME]),
+            json!(["0.cbc"]),
+        ),
+        (
+            "one that fails, then one that ends",
+            vec![failing(), (true, failing_unnamed()), (true, silent())],
+            json!([FAILING_NAME]),
+            json!(["0.cbc"]),
+        ),
+        (
+            "one that fails, with no name waiting",
+            vec![(true, failing_unnamed()), (false, silent())],
+            json!([]),
+            json!([]),
+        ),
+    ] {
+        for triggered in [true, false] {
+            let image = image_of_programs_at_a_hook_point(triggered, &bodies);
+            let scanned = Scanned::of(&Image::open(&image).unwrap(), file);
+            let case = format!("{requirement}: {case}, triggered {triggered}");
+            assert_eq!(names_reported(&scanned), names, "{case}");
+            assert_eq!(json!(programs_named(&scanned)), named, "{case}");
+        }
+    }
+    let image = image_of_programs_at_a_hook_point(false, &[failing(), (true, endless())]);
+    let scanned = Scanned::under(
+        &Image::open(&image).unwrap(),
+        file,
+        &with_limits(&Limits {
+            longest_program_time: Some(ScanTime::from_milliseconds(1)),
+            ..Limits::default()
+        }),
+    );
+    let line = scanned.native_line();
+    assert_eq!(names_reported(&scanned), json!([]), "{requirement}: {line}");
+    assert!(
+        line["findings"]
+            .as_array()
+            .unwrap()
+            .contains(&left_out_for_a_limit("1.cbc")),
+        "{requirement}: one stopped by a limit is named: {line}"
+    );
+}
+
+fn image_of_programs_at_a_hook_point(triggered: bool, programs: &[(bool, ProgramBody)]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules_of_a_hook_after_an_object());
+    for (number, (proven_inert, body)) in programs.iter().enumerate() {
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                triggered,
+                proven_inert: *proven_inert,
+                body: Some(body.clone()),
+                ..program(&format!("{number}.cbc"), ProgramKind::ElfUnpacker)
+            })
+            .unwrap();
+        if triggered {
+            add_trigger(
+                &mut builder,
+                LogicalOutcome::HookTriggered(id),
+                AFTER_HOOK_MARK,
+            );
+        }
+    }
+    builder.finish().unwrap()
+}
+
 fn a_name_left_counts_with_the_state_of_the_runs_after_it(requirement: &str) {
     const NAME_BYTES: usize = 30_000;
     const STATE_OF_THE_RUN_AFTER_IT: u32 = 50_000;
@@ -5170,6 +5258,46 @@ fn a_name_left_counts_with_the_state_of_the_runs_after_it(requirement: &str) {
             "{requirement}: {case} left before a run that holds {STATE_OF_THE_RUN_AFTER_IT} bytes"
         );
     }
+    let mut aborting_unnamed = silent();
+    aborting_unnamed.functions[0].instructions[0] = I::Abort;
+    let mut builder = builder_with_kinds();
+    describe_executable_kinds(&mut builder);
+    builder.set_program_rules(rules_with_the_facts_of_a_hook_point());
+    for (identifier, kind, body) in [
+        (
+            "first-hook.cbc",
+            ProgramKind::EveryExecutable,
+            naming_then_dividing_by_zero(&long_name),
+        ),
+        (
+            "fails-beside-the-name.cbc",
+            ProgramKind::EveryExecutable,
+            aborting_unnamed,
+        ),
+        ("last-hook.cbc", ProgramKind::ExecutableUnpacker, holding()),
+    ] {
+        builder
+            .add_signature_program(SignatureProgram {
+                triggered: false,
+                ..hook_program(identifier, kind, body)
+            })
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let scanned = Scanned::under(
+        &Image::open(&image).unwrap(),
+        &hooked_executable(&[]),
+        &with_limits(&Limits {
+            largest_program_state: Some(MOST_STATE),
+            ..Limits::default()
+        }),
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([AFTER_HOOK_NAME]),
+        "{requirement}: a name left at one hook point holds nothing at the next: {}",
+        scanned.native_line()
+    );
 }
 
 #[derive(Default)]

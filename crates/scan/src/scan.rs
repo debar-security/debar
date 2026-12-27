@@ -4760,7 +4760,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
             .filter_map(|(_, program)| {
                 let asks = match &program.code {
-                    _ if program.proven_inert => HookProgram::EndsWithNoEffect,
+                    code if program.proven_inert => HookProgram::HasNoEffect(code.as_ref()),
                     Some(code) => HookProgram::Runs(code),
                     None => return None,
                 };
@@ -4794,13 +4794,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut stopped_by = None;
         let mut named_by_a_failed_run: Option<Vec<u8>> = None;
         for (program, asks) in programs {
-            let HookProgram::Runs(code) = asks else {
-                if let Some(name) = named_by_a_failed_run.take()
-                    && self.named_by_a_program(&name, &hooks.name_classes)? == Flow::Abort
-                {
-                    return Ok(HookPassed::ScanEnded);
+            let code = match (asks, &named_by_a_failed_run) {
+                (HookProgram::HasNoEffect(_), None) => continue,
+                (HookProgram::HasNoEffect(None), Some(name)) => {
+                    if self.named_by_a_program(name, &hooks.name_classes)? == Flow::Abort {
+                        return Ok(HookPassed::ScanEnded);
+                    }
+                    named_by_a_failed_run = None;
+                    continue;
                 }
-                continue;
+                (HookProgram::Runs(code) | HookProgram::HasNoEffect(Some(code)), _) => code,
             };
             if self.ledger.program_work().has_none_left_for(program.id) {
                 if self.left_out_for_the_program_time(program)? == Flow::Abort {
@@ -4969,6 +4972,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     None => Flow::Continue,
                 }
             }
+            RunEnd::Fault(_) if program.proven_inert => Flow::Continue,
             RunEnd::Fault(_) => {
                 self.record_not_scanned(
                     WhatWasNotScanned::SignatureProgram(program.identifier.to_owned()),
@@ -8026,7 +8030,7 @@ impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
 
 enum HookProgram<'i, 'm> {
     Runs(&'i ProgramCode<'m>),
-    EndsWithNoEffect,
+    HasNoEffect(Option<&'i ProgramCode<'m>>),
 }
 
 enum TriggerAsks<'i, 'm> {
