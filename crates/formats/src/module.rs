@@ -118,6 +118,10 @@ pub trait FormatModule: Sync {
 
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+
+    fn its_first_bytes_are_its_mark(&self) -> bool {
+        false
+    }
 }
 
 pub trait PartSource<'o> {
@@ -367,10 +371,20 @@ impl ObjectWindow {
     }
 
     #[must_use]
-    pub fn up_to(&self, end: u64) -> Self {
+    pub fn behind(&self, bytes: u64) -> Self {
+        let passed_over = bytes.min(self.length);
         Self {
-            offset: self.offset,
-            length: end.min(self.end()).saturating_sub(self.offset),
+            offset: self.offset.saturating_add(passed_over),
+            length: self.length.saturating_sub(passed_over),
+        }
+    }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        let offset = self.offset.min(end);
+        Self {
+            offset,
+            length: end.min(self.end()).saturating_sub(offset),
         }
     }
 }

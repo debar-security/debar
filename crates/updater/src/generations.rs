@@ -3,7 +3,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::{CertificateDatesRule, NamedAs, named_as};
+use debar_clamav_update_rules::{
+    CertificateDatesRule, DetachedSignatureFile, LONGEST_DETACHED_SIGNATURE_FILE, NamedAs,
+    detached_signature_is_refused_unread, is_a_detached_signature_file, named_as,
+};
 use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
@@ -89,6 +92,15 @@ impl Generations {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn newest_published(&self) -> Result<Option<Generation>, UpdateError> {
+        let names = names_that_are_text_in(&self.root)?;
+        Ok(self
+            .finished()?
+            .into_iter()
+            .filter(|generation| names.contains(&format!("{}{PUBLISHED_SUFFIX}", generation.name)))
+            .max_by(|older, newer| older.name.cmp(&newer.name)))
     }
 
     pub(crate) fn image_of(&self, name: &str) -> Option<PathBuf> {
@@ -258,6 +270,11 @@ impl Generations {
     }
 }
 
+pub(crate) struct HeldDatabase {
+    pub(crate) record: DatabaseRecord,
+    pub(crate) refused_signature: Option<PathBuf>,
+}
+
 pub(crate) struct Generation {
     folder: PathBuf,
     name: String,
@@ -302,6 +319,26 @@ impl Generation {
             .collect()
     }
 
+    pub(crate) fn held_databases(
+        &self,
+        settings: &UpdateSettings,
+    ) -> Result<Vec<HeldDatabase>, UpdateError> {
+        let folder = self.databases_folder();
+        Ok(self
+            .records(settings)?
+            .into_iter()
+            .map(|record| HeldDatabase {
+                refused_signature: record
+                    .files
+                    .iter()
+                    .filter(|name| is_a_detached_signature_file(name))
+                    .map(|name| folder.join(name))
+                    .find(|signature| !holds_a_readable_signature(signature)),
+                record,
+            })
+            .collect())
+    }
+
     pub(crate) fn own_databases_match(&self, own: &OwnDatabases) -> Result<bool, UpdateError> {
         let folder = self.own_databases_folder();
         let held_names = text_names_in(&folder)?;
@@ -320,6 +357,24 @@ impl Generation {
         }
         Ok(true)
     }
+
+    pub(crate) fn own_databases_absent_from(
+        &self,
+        own: &OwnDatabases,
+    ) -> Result<Vec<String>, UpdateError> {
+        Ok(text_names_in(&self.own_databases_folder())?
+            .into_iter()
+            .filter(|held| named_as(held) == NamedAs::ADatabase)
+            .filter(|held| !own.files.iter().any(|(name, _)| name == held))
+            .collect())
+    }
+}
+
+fn holds_a_readable_signature(path: &Path) -> bool {
+    read_file_of_at_most(path, LONGEST_DETACHED_SIGNATURE_FILE).is_ok_and(|contents| {
+        DetachedSignatureFile::new(&path.to_string_lossy(), &contents)
+            .is_ok_and(|signature| !detached_signature_is_refused_unread(signature))
+    })
 }
 
 fn still_in_use_on_a_shared_folder(
@@ -407,8 +462,14 @@ impl OwnDatabases {
 
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
         let mut intake = Intake::of_one_source(settings);
+        let names = intake.names_in(folder)?;
+        if !names.iter().any(|name| is_meant_as_a_database(name)) {
+            return Err(UpdateError::NoOwnDatabases {
+                folder: folder.to_path_buf(),
+            });
+        }
         let mut files = Vec::new();
-        for name in intake.names_in(folder)? {
+        for name in names {
             let contents = intake.read(&folder.join(&name))?;
             files.push((name, contents));
         }
@@ -429,6 +490,13 @@ impl OwnDatabases {
             .iter()
             .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
             .fold(0, u64::saturating_add)
+    }
+}
+
+fn is_meant_as_a_database(name: &str) -> bool {
+    match named_as(name) {
+        NamedAs::ADatabase | NamedAs::AMisnamedDatabase => true,
+        NamedAs::ADetachedSignature | NamedAs::NoDatabase => false,
     }
 }
 

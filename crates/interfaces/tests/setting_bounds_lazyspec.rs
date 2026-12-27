@@ -68,8 +68,9 @@ use debar::for_the_crates_own_tests::{
 };
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_formats::{
-    AccountsForItself, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError, ModuleOutput,
-    Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage, executable_icons,
+    AccountsForItself, BoundedMemory, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError,
+    ModuleOutput, Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage,
+    executable_icons,
 };
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
@@ -5239,13 +5240,54 @@ fn icon_entries_scanned(
     (found, limits)
 }
 
+fn icons_past_the_room_to_remember_them_are_not_compared(requirement: &str) {
+    let first = icon_bitmap([0, 0, 0xff]);
+    let second = icon_bitmap([0xff, 0xff, 0xff]);
+    let alone = program_with_one_icon_group(&[Some(second.clone())]);
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
+    let image = icon_image(icon_signature_of(&measured.icons[0]));
+    let image = Image::open(&image).unwrap();
+    let both = program_with_one_icon_group(&[Some(first), Some(second)]);
+
+    for (program, room, found, verdict) in [
+        (&both, "1KiB", 0, Verdict::NotWhollyScanned),
+        (&alone, "1KiB", 1, Verdict::StrongIndicator),
+        (&both, "8KiB", 1, Verdict::StrongIndicator),
+    ] {
+        let report = scanned_reading_within(&image, program, &[("memory.container-reading", room)]);
+        assert_eq!(
+            (report.reported.len(), report.verdict),
+            (found, verdict),
+            "{requirement}: icons within {room}: {:?}",
+            report.limits
+        );
+        assert_eq!(
+            regenerated_reading_named(&report),
+            room == "1KiB",
+            "{requirement}: icons within {room}"
+        );
+    }
+}
+
 #[test]
 fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compared() {
     const REQUIREMENT: &str =
         "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
     let last_icon = icon_bitmap([0, 0, 0xff]);
     let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
-    let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
     let image = icon_image(icon_signature_of(&measured.icons[0]));
     let image = Image::open(&image).unwrap();
     let program = program_with_one_icon_group(&[
@@ -5298,7 +5340,7 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
 }
 
 const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
-const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
+const ONE_COLOURS_MEASURING_UNITS: u64 = 1_772;
 
 fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &str) {
     let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)
@@ -5605,9 +5647,14 @@ fn image_of_two_signatures_like_one_icon(
 fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) {
     let icon_bytes = icon_bitmap([0, 0, 0xff]);
     let mut program = program_with_one_icon_group(&[Some(icon_bytes)]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons[0];
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
     program.resize(
         program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
         0,
@@ -6438,9 +6485,14 @@ fn memory_results_bounds_what_one_scan_lists_and_never_turns_a_detection_into_cl
 fn icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(requirement: &str) {
     let program =
         program_with_one_icon_group(&vec![Some(icon_bitmap([0, 0, 0xff])); ICONS_OF_THE_PROGRAM]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons[0];
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
     let image = image_of_two_signatures_like_one_icon(&icon, None, true);
     let image = Image::open(&image).unwrap();
     let within = |room: &str| {
@@ -6472,10 +6524,15 @@ fn icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(requi
 
 fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
     let program = program_with_one_icon_group(&[Some(icon_bitmap([200, 30, 30]))]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons
-        .swap_remove(0);
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons
+    .swap_remove(0);
     for (outcome, verdict_with_room) in [
         (LogicalOutcome::Detection, Verdict::StrongIndicator),
         (
@@ -9588,6 +9645,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
     an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
     containers_in_little_room::what_volumes_documents_and_archives_keep_is_held(REQUIREMENT);
+    icons_past_the_room_to_remember_them_are_not_compared(REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
@@ -9775,7 +9833,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 11] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -9787,6 +9845,7 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
         counts.program_trigger_subsignatures,
         counts.armed_programs,
         counts.armed_at_one_position,
+        counts.part_ends_in_reach,
     ]
 }
 
@@ -9922,7 +9981,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 11]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -9934,6 +9993,7 @@ const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
         program_trigger_subsignatures: fields[7],
         armed_programs: fields[8],
         armed_at_one_position: fields[9],
+        part_ends_in_reach: fields[10],
     }
 }
 
@@ -9943,9 +10003,11 @@ const ARMED_ANCHOR: &[u8] = b"BB";
 const PROGRAMS_AT_ONE_POSITION_IN_THE_HEADER: usize = 52;
 const ARMED_PROGRAMS_IN_THE_HEADER: usize = 56;
 const ARMED_AT_ONE_POSITION_IN_THE_HEADER: usize = 60;
+const PART_ENDS_IN_REACH_IN_THE_HEADER: usize = 64;
 const PROGRAMS_AT_ONE_POSITION_FIELD: usize = 1;
 const ARMED_PROGRAMS_FIELD: usize = 8;
 const ARMED_AT_ONE_POSITION_FIELD: usize = 9;
+const PART_ENDS_IN_REACH_FIELD: usize = 10;
 
 fn first_anchor_of(index: u32) -> [u8; 4] {
     (index | 0x8000_0000).to_be_bytes()
@@ -9964,9 +10026,9 @@ fn image_whose_positions_pass_one_pass(armed: bool) -> Vec<u8> {
             Pattern {
                 before: None,
                 elements: exact_bytes(&first_anchor_of(index))
-                    .chain([PatternElement::Gap {
+                    .chain([PatternElement::PartBreak {
                         minimum: 0,
-                        maximum: None,
+                        maximum: Some(8 * SIGNATURES_PAST_ONE_PASS),
                     }])
                     .chain(exact_bytes(ARMED_ANCHOR))
                     .collect(),
@@ -10065,6 +10127,13 @@ fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requiremen
             &armed_object,
             ARMED_AT_ONE_POSITION_IN_THE_HEADER,
             ARMED_AT_ONE_POSITION_FIELD,
+        ),
+        (
+            "the part ends a later part can reach",
+            &armed,
+            &armed_object,
+            PART_ENDS_IN_REACH_IN_THE_HEADER,
+            PART_ENDS_IN_REACH_FIELD,
         ),
     ] {
         let forged = with_the_group_declaring(compiled, in_the_header, field);

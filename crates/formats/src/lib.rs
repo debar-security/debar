@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod active_mime;
 mod after_an_archives_end;
 mod alz;
 mod any_partition;
@@ -157,7 +158,7 @@ pub use accounts::{
 };
 pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
-pub use authenticode::HELD_CERTIFICATE_BYTES;
+pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
@@ -215,6 +216,7 @@ pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
 pub use udf::{UDF_IMAGES, UdfImages};
 
+pub use active_mime::{ACTIVE_MIME_FILES, ActiveMimeFiles};
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
@@ -291,4 +293,5 @@ pub use xml_documents::{
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
-pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] =
+    &[&DISKS_OF_ANY_KIND, &ACTIVE_MIME_FILES];

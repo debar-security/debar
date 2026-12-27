@@ -13,15 +13,15 @@ use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
 use debar_platform::walk::{ScansOwnDirectory, Walk, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
-    Completion, DetectionName, LayerId, Limit, OmittedContent, ScanFailure, ScanReport,
-    ScanSettings, StopReason, StoreFault, SwitchedOff, Unobserved, Verdict, scan,
-    scan_unless_stopped,
+    Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
+    StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
 };
 use serde_json::{Map, Value, json};
 
 use crate::admission::{Admission, AdmittedPeak};
 use crate::comparison_report::{self, lowercase_hex};
 use crate::confinement::ConfinementInForce;
+use crate::detection_name::DetectionName;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
 use crate::walking::{Continue, SkipReason, ThreadsError};
@@ -558,8 +558,10 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     };
     let mut as_made = report.reported;
     as_made.sort_by_key(|reported| reported.made);
-    let detections: Vec<DetectionName> =
-        as_made.into_iter().map(|reported| reported.name).collect();
+    let detections: Vec<DetectionName> = as_made
+        .into_iter()
+        .map(|reported| DetectionName::shared_with(reported.name))
+        .collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {

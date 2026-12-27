@@ -8,7 +8,7 @@ use flate2::write::ZlibEncoder;
 
 use super::pictures::chunk;
 
-pub const PARTS_ARMED: u32 = 100_000;
+pub const PARTS_ARMED: u32 = 200_000;
 const FOLLOWING_PART: &[u8] = &[0x01; 10];
 const PICTURE_SIDE: usize = 8_000;
 const STATEMENTS_OF_THE_SCRIPT: usize = 2 * 1024 * 1024;

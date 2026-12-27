@@ -322,6 +322,9 @@ impl Recognised<'_, '_, '_, '_> {
                 return Ok(Some(Shown::ByMarksOfItsOwn));
             }
         }
+        if self.modules.starts_with_a_mark_of_no_kind(&rest)? {
+            return Ok(Some(Shown::ByMarksOfItsOwn));
+        }
         let (kind, first_bytes) = self.kind_of(&rest)?;
         if kind_left_unopened(kind).is_some() {
             return Ok(Some(Shown::AsAKind(kind)));

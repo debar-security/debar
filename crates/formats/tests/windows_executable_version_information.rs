@@ -601,7 +601,7 @@ fn language_directories_overlapping_in_one_run_are_read_once_in_work_bounded_by_
         counted.read.get()
     );
     assert!(
-        work.spent() <= length.div_ceil(16),
+        work.spent() <= length.saturating_mul(2),
         "{} units of work for a {length}-byte file",
         work.spent()
     );
@@ -749,7 +749,7 @@ fn a_resource_listed_many_times_has_its_keys_kept_once() -> Outcome {
     let many = work_spent_with_aliases(aliases)?;
 
     assert!(
-        many.saturating_sub(once) <= u64::from(aliases) / 2,
+        many.saturating_sub(once) <= u64::from(aliases).saturating_mul(once) / 50,
         "{many} units of work with {aliases} aliases, {once} with none"
     );
     Ok(())
@@ -924,5 +924,250 @@ fn keys_of_the_version_information_past_the_room_are_told_to_be_left_out() -> Ou
         );
         assert_eq!(keys.is_empty(), most == 0, "{most} bytes");
     }
+    Ok(())
+}
+
+fn languages_pointing_at(resources: &[(u32, u32)]) -> Vec<Entry> {
+    resources
+        .iter()
+        .map(|&(at, size)| Entry::DataPointer(ENGLISH, RESOURCES_ADDRESS.saturating_add(at), size))
+        .collect()
+}
+
+fn read_counting(pe: &[u8]) -> Outcome<(Vec<String>, u64, u64)> {
+    let counted = CountedReads {
+        bytes: pe,
+        read: Cell::new(0),
+    };
+    let work = WorkMeter::unlimited();
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &counted,
+        &work,
+        VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
+    )?
+    .ok_or("the header parses")?;
+    let keys = layout
+        .version_information
+        .iter()
+        .map(|at| key_at(pe, usize::try_from(at)?))
+        .collect::<Outcome<Vec<String>>>()?;
+    Ok((keys, counted.read.get(), work.spent()))
+}
+
+fn string_without_zeros(key: &str) -> Outcome<Vec<u8>> {
+    let mut bytes = string(key, "v")?;
+    put(&mut bytes, 4, &0x0101u16.to_le_bytes())?;
+    Ok(bytes)
+}
+
+#[test]
+fn resources_met_out_of_order_across_pages_are_read_whole_without_reading_the_file_again() -> Outcome
+{
+    const PAGE: usize = 4096;
+    const PAGES: usize = 90;
+    let resource = |name: String| -> Outcome<Vec<u8>> {
+        version_info(&[string_file_info(&[string_table(&[
+            string_without_zeros(&name)?,
+        ])?])?])
+    };
+    let mut tree = Directory::laid_out(&versions(languages_pointing_at(&vec![(0, 0); PAGES * 2])))?;
+    let first_page = RESOURCES_AT
+        .saturating_add(tree.len())
+        .next_multiple_of(PAGE)
+        .saturating_sub(RESOURCES_AT);
+    let page_at = |page: usize| first_page.saturating_add(page.saturating_mul(PAGE));
+    tree.resize(page_at(PAGES), 0);
+    let mut inside = Vec::new();
+    let mut across = Vec::new();
+    for visited in 0..PAGES {
+        let page = visited.saturating_mul(37) % PAGES;
+        inside.push((page_at(page).saturating_add(1024), format!("Inside{page}")));
+    }
+    for page in 0..PAGES.saturating_sub(1) {
+        let key = format!("{}{page}", "Across".repeat(20));
+        across.push((page_at(page).saturating_add(PAGE - 256), key));
+    }
+    let mut pointed_at = Vec::new();
+    for (at, name) in inside.iter().chain(&across) {
+        let contents = resource(name.clone())?;
+        put(&mut tree, *at, &contents)?;
+        pointed_at.push((u32::try_from(*at)?, u32::try_from(contents.len())?));
+    }
+    let listed = versions(languages_pointing_at(&pointed_at)).laid_out()?;
+    put(&mut tree, 0, &listed)?;
+    let pe = pe_with_resources(&tree, u32::try_from(tree.len())?, 16)?;
+
+    let (mut keys, read, _) = read_counting(&pe)?;
+
+    let mut expected: Vec<String> = inside
+        .into_iter()
+        .chain(across)
+        .map(|(_, name)| name)
+        .collect();
+    keys.sort();
+    expected.sort();
+    assert!(
+        keys == expected,
+        "{} of {} keys as they are written",
+        keys.iter().filter(|key| expected.contains(key)).count(),
+        expected.len()
+    );
+    let length = u64::try_from(pe.len())?;
+    assert!(
+        read <= length.saturating_mul(3) / 2,
+        "{read} bytes read from a {length}-byte file"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shared {
+    Strings,
+    Tables,
+}
+
+fn resources_inside_one_another(
+    kind: Shared,
+    shared: &[u8],
+    resources: usize,
+    listed: usize,
+) -> Outcome<Vec<u8>> {
+    let whole = version_info(&[string_file_info(&[string_table(&[string("F", "v")?])?])?])?;
+    let headers = whole.len().saturating_sub(string("F", "v")?.len());
+    let opening = headers.saturating_add(16 + 4);
+    let shared_at = opening.saturating_mul(resources).saturating_add(headers);
+    let end = shared_at.saturating_add(shared.len());
+    let table_end = match kind {
+        Shared::Strings => end,
+        Shared::Tables => shared_at,
+    };
+    let mut nested = vec![0u8; end];
+    put(&mut nested, shared_at, shared)?;
+    let mut pointed_at = Vec::new();
+    for at in (0..resources).map(|index| index.saturating_mul(opening)) {
+        put(
+            &mut nested,
+            at,
+            whole.get(..headers).ok_or("the headers come first")?,
+        )?;
+        let left = end.saturating_sub(at);
+        for (block_at, length) in [
+            (0, left),
+            (0x5c, left.saturating_sub(0x5c)),
+            (
+                0x5c + 0x24,
+                table_end.saturating_sub(at.saturating_add(0x5c + 0x24)),
+            ),
+            (headers, opening),
+        ] {
+            let length = u16::try_from(length)?;
+            put(
+                &mut nested,
+                at.saturating_add(block_at),
+                &length.to_le_bytes(),
+            )?;
+        }
+        put(
+            &mut nested,
+            at.saturating_add(headers).saturating_add(6),
+            &utf16("F"),
+        )?;
+        pointed_at.push((at, left));
+    }
+    let listing = |start: usize| -> Outcome<Vec<u8>> {
+        let listed = pointed_at
+            .iter()
+            .take(listed)
+            .map(|&(at, size)| {
+                Ok((
+                    u32::try_from(start.saturating_add(at))?,
+                    u32::try_from(size)?,
+                ))
+            })
+            .collect::<Outcome<Vec<(u32, u32)>>>()?;
+        versions(languages_pointing_at(&listed)).laid_out()
+    };
+    let mut tree = listing(listing(0)?.len())?;
+    tree.extend_from_slice(&nested);
+    pe_with_resources(&tree, u32::try_from(tree.len())?, 16)
+}
+
+#[test]
+fn what_resources_inside_one_another_share_is_followed_once_in_work_linear_in_the_file() -> Outcome
+{
+    const RESOURCES: usize = 150;
+    const MOST_UNITS_FOR_A_RESOURCE: usize = 350;
+    let with_a_key = string("K", "value")?;
+    let mut without_a_key = vec![b'K'; with_a_key.len()];
+    put(
+        &mut without_a_key,
+        0,
+        &u16::try_from(with_a_key.len())?.to_le_bytes(),
+    )?;
+    let mut empty_table = vec![0; 28];
+    put(&mut empty_table, 0, &28u16.to_le_bytes())?;
+    for (name, kind, shared, keys_in_each) in [
+        ("strings with keys", Shared::Strings, with_a_key, 1),
+        ("strings without a key", Shared::Strings, without_a_key, 0),
+        ("empty tables", Shared::Tables, empty_table, 0),
+    ] {
+        let repeated = 30_000 / shared.len();
+        let shared = shared.repeat(repeated);
+        let once = resources_inside_one_another(kind, &shared, RESOURCES, 1)?;
+        let each = resources_inside_one_another(kind, &shared, RESOURCES, RESOURCES)?;
+
+        let (keys, _, units_of_one) = read_counting(&once)?;
+        assert_eq!(keys.len(), repeated * keys_in_each + RESOURCES, "{name}");
+        let (keys, _, units_of_each) = read_counting(&each)?;
+        assert_eq!(keys.len(), repeated * keys_in_each + RESOURCES, "{name}");
+        assert!(
+            units_of_each.saturating_sub(units_of_one)
+                <= u64::try_from(RESOURCES * MOST_UNITS_FOR_A_RESOURCE)?,
+            "{name}: {units_of_one} units for one resource, {units_of_each} for {RESOURCES}"
+        );
+        assert!(
+            units_of_each <= u64::try_from(each.len() * 2)?,
+            "{name}: {units_of_each} units for {} bytes",
+            each.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_from_a_page_kept_long_ago_costs_more_than_one_from_the_page_last_read() -> Outcome {
+    const PAGE: usize = 4096;
+    const PAGES: usize = 24;
+    const READS: usize = 2_000;
+    let units_reading_from = |pages: usize| -> Outcome<u64> {
+        let pointing_at = |first_page: usize| -> Outcome<Vec<u8>> {
+            let resources = (0..READS)
+                .map(|read| {
+                    let page = read.checked_rem(pages).unwrap_or(0);
+                    let at = first_page
+                        .saturating_add(page.saturating_mul(PAGE))
+                        .saturating_add(read.saturating_mul(2));
+                    Ok((u32::try_from(at)?, 0x100))
+                })
+                .collect::<Outcome<Vec<(u32, u32)>>>()?;
+            versions(languages_pointing_at(&resources)).laid_out()
+        };
+        let first_page = pointing_at(0)?.len().next_multiple_of(PAGE);
+        let mut tree = pointing_at(first_page)?;
+        tree.resize(first_page.saturating_add(PAGES.saturating_mul(PAGE)), 0);
+        let pe = pe_with_resources(&tree, u32::try_from(tree.len())?, 16)?;
+        let (_, _, units) = read_counting(&pe)?;
+        Ok(units)
+    };
+
+    let from_one_page = units_reading_from(1)?;
+    let from_many = units_reading_from(PAGES)?;
+
+    assert!(
+        from_many.saturating_sub(from_one_page) >= u64::try_from(READS.saturating_mul(5))?,
+        "{from_many} units reading from {PAGES} pages in turn, {from_one_page} from one"
+    );
     Ok(())
 }

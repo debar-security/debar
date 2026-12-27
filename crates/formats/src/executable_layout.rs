@@ -5,6 +5,7 @@ mod installer_marks;
 mod mach_o;
 mod program_resources;
 mod version_information;
+mod walk_room;
 mod windows_executable;
 mod windows_executable_icons;
 

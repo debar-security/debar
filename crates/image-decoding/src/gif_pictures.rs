@@ -1,74 +1,29 @@
 use std::io::Read;
 
-use gif::{ColorOutput, DecodeOptions, Decoder};
-
 use crate::fingerprint_bits::fingerprint_of;
-use crate::pixel_colours::{PixelLayout, grey_row};
-use crate::shrinking::{PictureSize, ShrinkingPlan};
+use crate::gif_frames::{DECODER_BYTES, FirstFrame, Frame, GreyRows, UnreadableGif, first_frame};
+use crate::shrinking::ShrinkingPlan;
 use crate::{
     NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after, paid,
 };
 
 const SCREEN_BYTES_PER_PIXEL: u64 = 4;
-const LINE_BYTES_PER_PIXEL: u64 = 5;
-const DECODER_FIXED_BYTES: u64 = 64 * 1024;
-const DECODER_METADATA_CEILING: u64 = 200_000_000;
-const METADATA_GROWTH: u64 = 2;
-
-struct Frame {
-    left: u32,
-    top: u32,
-    width: u32,
-    height: u32,
-    interlaced: bool,
-}
-
-impl Frame {
-    fn pixels(&self) -> u64 {
-        u64::from(self.width).saturating_mul(u64::from(self.height))
-    }
-
-    fn row_of_screen_row(&self, screen_row: u32) -> Option<u32> {
-        let row = screen_row.wrapping_sub(self.top);
-        (row < self.height).then_some(row)
-    }
-}
 
 pub(crate) fn gif_fingerprint<R: Read, E>(
     reader: R,
-    object_length: u64,
     memory: Option<u64>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
-    let decoder_need = object_length
-        .saturating_mul(METADATA_GROWTH)
-        .min(DECODER_METADATA_CEILING)
-        .saturating_add(DECODER_FIXED_BYTES);
-    allowance_after(memory, decoder_need)?;
-
-    let mut options = DecodeOptions::new();
-    options.set_color_output(ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(reader)
-        .map_err(|_| NoFingerprint::Damaged)?;
-    let screen = PictureSize {
-        width: u32::from(decoder.width()),
-        height: u32::from(decoder.height()),
-    };
+    allowance_after(memory, DECODER_BYTES)?;
+    let FirstFrame {
+        screen,
+        frame,
+        mut rows,
+    } = first_frame(reader).map_err(|_| NoFingerprint::Damaged)?;
     let screen_bytes = screen.pixels().saturating_mul(SCREEN_BYTES_PER_PIXEL);
     if screen_bytes > REFERENCE_PICTURE_BOUND {
         return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
     }
-    let frame = match decoder.next_frame_info() {
-        Ok(Some(frame)) => Frame {
-            left: u32::from(frame.left),
-            top: u32::from(frame.top),
-            width: u32::from(frame.width),
-            height: u32::from(frame.height),
-            interlaced: frame.interlaced,
-        },
-        Ok(None) | Err(_) => return Err(NoFingerprint::Damaged),
-    };
     let fills_screen_rows = frame.left == 0
         && frame.width == screen.width
         && u64::from(frame.top).saturating_add(u64::from(frame.height)) <= u64::from(screen.height);
@@ -86,10 +41,11 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     let frame_rows_held = if frame.interlaced { frame.pixels() } else { 0 };
     let own_need = plan
         .working_bytes()
-        .saturating_add(u64::from(frame.width).saturating_mul(LINE_BYTES_PER_PIXEL))
+        .saturating_add(u64::from(frame.width))
         .saturating_add(u64::from(screen.width))
         .saturating_add(frame_rows_held)
-        .saturating_add(decoder_need);
+        .saturating_add(rows.bytes_beside_the_decoder())
+        .saturating_add(DECODER_BYTES);
     allowance_after(memory, own_need)?;
     paid(
         &mut pay,
@@ -102,12 +58,11 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     let screen_pixels = u64::from(screen.width);
 
     let frame_width = usize_of(u64::from(frame.width));
-    let mut line = vec![0_u8; frame_width.saturating_mul(4)];
     let mut frame_grey = vec![0_u8; frame_width];
     let mut screen_grey = vec![0_u8; usize_of(u64::from(screen.width))];
     let mut shrinking = plan.start();
     if frame.interlaced {
-        let held = held_frame(&mut decoder, &mut line, &frame, &mut pay)?;
+        let held = held_frame(&mut rows, &frame, &mut pay)?;
         for screen_row in 0..screen.height {
             paid(&mut pay, screen_row_work(screen_pixels, terms.next_row()))?;
             let frame_row = frame.row_of_screen_row(screen_row).and_then(|row| {
@@ -125,9 +80,8 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
         paid(&mut pay, screen_row_work(screen_pixels, terms.next_row()))?;
         let frame_row = if frame.row_of_screen_row(screen_row).is_some() {
             paid(&mut pay, frame_row_work(&frame))?;
-            fill_line(&mut decoder, &mut line)?;
+            next_row(&mut rows, &mut frame_grey, &mut pay)?;
             frame_rows_read = frame_rows_read.saturating_add(1);
-            grey_row(PixelLayout::Rgba8, &line, &mut frame_grey);
             Some(frame_grey.as_slice())
         } else {
             None
@@ -137,15 +91,14 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     }
     for _ in frame_rows_read..frame.height {
         paid(&mut pay, frame_row_work(&frame))?;
-        fill_line(&mut decoder, &mut line)?;
+        next_row(&mut rows, &mut frame_grey, &mut pay)?;
     }
     paid(&mut pay, screen_row_work(0, terms.rest()))?;
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
 fn held_frame<R: Read, E>(
-    decoder: &mut Decoder<R>,
-    line: &mut [u8],
+    rows: &mut GreyRows<R>,
     frame: &Frame,
     pay: &mut impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<Vec<u8>, NoFingerprint<E>> {
@@ -153,10 +106,9 @@ fn held_frame<R: Read, E>(
     let mut held = vec![0_u8; usize_of(frame.pixels())];
     for row in interlaced_row_order(frame.height) {
         paid(pay, frame_row_work(frame))?;
-        fill_line(decoder, line)?;
         let start = usize_of(u64::from(row)).saturating_mul(frame_width);
         if let Some(target) = held.get_mut(start..start.saturating_add(frame_width)) {
-            grey_row(PixelLayout::Rgba8, line, target);
+            next_row(rows, target, pay)?;
         }
     }
     Ok(held)
@@ -179,15 +131,27 @@ fn screen_row_work(screen_pixels: u64, shrinking_terms: u64) -> PictureWork {
     }
 }
 
-fn fill_line<R: Read, E>(
-    decoder: &mut Decoder<R>,
-    line: &mut [u8],
+fn next_row<R: Read, E>(
+    rows: &mut GreyRows<R>,
+    grey: &mut [u8],
+    pay: &mut impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<(), NoFingerprint<E>> {
-    line.fill(0);
-    match decoder.fill_buffer(line) {
-        Ok(true) => Ok(()),
-        Ok(false) | Err(_) => Err(NoFingerprint::Damaged),
+    let Err(why) = rows.next_row(grey) else {
+        return Ok(());
+    };
+    if let UnreadableGif::Refused {
+        pixels_perhaps_decoded,
+    } = why
+    {
+        paid(
+            pay,
+            PictureWork {
+                picture_pixels: pixels_perhaps_decoded,
+                ..PictureWork::NONE
+            },
+        )?;
     }
+    Err(NoFingerprint::Damaged)
 }
 
 fn compose_screen_row(frame: &Frame, frame_row: Option<&[u8]>, screen_grey: &mut [u8]) {

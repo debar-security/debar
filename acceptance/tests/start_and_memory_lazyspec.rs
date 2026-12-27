@@ -1455,7 +1455,8 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     }
     let mut files = files_measured_against_their_peak();
     files.extend(worst_cases_measured_against_their_peak());
-    let documents = documents_measured_against_their_peak();
+    let mut documents = documents_measured_against_their_peak();
+    documents.push(mail_looked_up_in_many_address_expressions());
     let held_positions = held_positions_measured_against_their_peak();
     let mut passed_the_peak = Vec::new();
     for (profile, settings) in [
@@ -1547,7 +1548,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
     };
     let arming = bytes_arming_every_part();
     let armed_alone = measured(
-        "a file arming 100,000 parts",
+        "a file arming 200,000 parts",
         &[b"\x00\x01", &arming[..]].concat(),
     );
     let picture_alone = measured("a picture decoded whole", &picture_decoded_whole(b""));
@@ -1557,7 +1558,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
     for (larger, name, contents) in [
         (
             picture_alone,
-            "that picture, itself arming the 100,000 parts",
+            "that picture, itself arming the 200,000 parts",
             armed_picture.clone(),
         ),
         (
@@ -1572,7 +1573,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
         ),
         (
             script_alone,
-            "that page, itself arming the 100,000 parts",
+            "that page, itself arming the 200,000 parts",
             armed_page.clone(),
         ),
         (
@@ -2343,6 +2344,60 @@ fn program_listing_version_strings(resources: usize, strings: usize) -> Vec<u8> 
         .map(|_| VersionResource::Strings(&strings))
         .collect();
     program_with_versions(&resources)
+}
+
+fn mail_looked_up_in_many_address_expressions() -> MeasuredFile {
+    let directory = scratch_directory("peak-from-settings-addresses").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(&databases.join("monitored.pdb"), b"R:.*[.]org\n").unwrap();
+    let mut allowed = String::new();
+    for index in 0..200 {
+        writeln!(
+            allowed,
+            "X:.*:.*b[a-y]{{{}}}z{index}[.]org",
+            200usize.saturating_add(index % 50)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("allowed.wdb"), allowed.as_bytes()).unwrap();
+    write_file(
+        &databases.join("hash.hdb"),
+        b"00000000000000000000000000000000:9:Test.Unused\n",
+    )
+    .unwrap();
+    let mut state = 1u32;
+    let mut letters = || {
+        (0..50)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(b'a'.wrapping_add(u8::try_from(state >> 16 & 7).unwrap()))
+            })
+            .collect::<String>()
+    };
+    let mut mail = String::from(
+        "From: a@b.example\r\nTo: c@d.example\r\nMIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n",
+    );
+    for link in 0..200 {
+        writeln!(
+            mail,
+            "<a href=\"http://elsewhere{link}.test/{}\">www.{}.org</a>",
+            letters(),
+            letters()
+        )
+        .unwrap();
+    }
+    let input = directory.join("links.eml");
+    write_file(&input, mail.as_bytes()).unwrap();
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    MeasuredFile {
+        name: "a mail message of 200 links looked up in 200 address expressions",
+        image: compile(&databases, &directory, "addresses").unwrap().image,
+        input,
+        unscanned,
+        directory: std::sync::Arc::new(directory),
+    }
 }
 
 fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {

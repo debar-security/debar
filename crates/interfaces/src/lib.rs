@@ -6,6 +6,7 @@ mod command_output;
 mod comparison_report;
 pub mod confinement;
 mod database_versions;
+mod detection_name;
 pub mod directory;
 mod effective_settings;
 mod file_results;
@@ -46,7 +47,7 @@ pub use auto_from_the_environment::{
     MemoryThisProcessMayUse, READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare,
     SpillShareBelowOneStep, ThisProcess,
 };
-pub use debar_scan::DetectionName;
+pub use detection_name::DetectionName;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,
     SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
