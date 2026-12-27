@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T02:48:21Z",
+ "generatedAt": "2026-12-27T03:01:15Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1199,7 +1199,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 19,
+    "open": 20,
     "closed14d": 40,
     "active": 8,
     "waiting": 0
@@ -1423,6 +1423,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1144,
+     "title": "A file stated to be an attached message can stay unopened and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/1144",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 92,
