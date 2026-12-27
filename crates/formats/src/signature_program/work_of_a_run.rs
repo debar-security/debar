@@ -28,12 +28,11 @@ impl ByteWork {
             Self::Compare | Self::BufferReached => 159,
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
-            Self::ReadingThrough => 4,
+            Self::ReadingThrough | Self::KeyMix => 4,
             Self::NumberParse => 3,
             Self::NeedlePrepared => 2,
             Self::TableWrite => 128,
             Self::PlacesLookedThrough => 64,
-            Self::KeyMix => 4,
         }
     }
 
