@@ -3,20 +3,24 @@ use std::fmt;
 use debar_platform::threads;
 use debar_platform::walk;
 
+use crate::written_enum::written_enum;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Continue {
     Next,
     Stop,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkipReason {
-    Link,
-    NotAFile,
-    Excluded,
-    OtherFilesystem,
-    Loop,
-    TheScansOwnSpillDirectory,
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SkipReason {
+        Link => "link",
+        NotAFile => "not-a-file",
+        Excluded => "excluded",
+        OtherFilesystem => "other-filesystem",
+        Loop => "loop",
+        TheScansOwnSpillDirectory => "own-spill-directory",
+    }
 }
 
 #[derive(Debug)]

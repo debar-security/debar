@@ -3,7 +3,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::{Outcome, release_binaries, write_file};
+use crate::result_schema::result_line;
+use crate::{Failure, Outcome, release_binaries, write_file};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeScan {
@@ -38,8 +39,9 @@ pub fn native_scan(
         .args(settings)
         .arg(&input)
         .output()?;
-    let record: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&output.stderr)))?;
+    let record = result_line(&output.stdout).map_err(|Failure(reason)| {
+        format!("{reason}: {}", String::from_utf8_lossy(&output.stderr))
+    })?;
     let texts = |field: &str, keys: &[&str]| -> Vec<String> {
         record
             .get(field)

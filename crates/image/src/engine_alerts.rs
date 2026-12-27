@@ -18,6 +18,15 @@ pub enum EngineAlert {
     LinkShownAsAMonitoredDomain,
     LinkShownAsSecure,
     LinkHoldingANullByte,
+    InfectedByParite,
+    InfectedByKriz,
+    InfectedByMagistrA,
+    InfectedByMagistrADamaged,
+    InfectedByMagistrB,
+    InfectedByMagistrBDamaged,
+    InfectedByPolipos,
+    CursorHeaderOfAnotherSize,
+    UnpackingReadsPastTheFile,
 }
 
 impl EngineAlert {
@@ -36,6 +45,15 @@ impl EngineAlert {
             Self::LinkShownAsAMonitoredDomain => 11,
             Self::LinkShownAsSecure => 12,
             Self::LinkHoldingANullByte => 13,
+            Self::InfectedByParite => 14,
+            Self::InfectedByKriz => 15,
+            Self::InfectedByMagistrA => 16,
+            Self::InfectedByMagistrADamaged => 17,
+            Self::InfectedByMagistrB => 18,
+            Self::InfectedByMagistrBDamaged => 19,
+            Self::InfectedByPolipos => 20,
+            Self::CursorHeaderOfAnotherSize => 21,
+            Self::UnpackingReadsPastTheFile => 22,
         }
     }
 }
