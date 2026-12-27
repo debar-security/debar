@@ -45,8 +45,14 @@ fn fuzzed(data: &[u8]) {
         Some(found) => found,
         None => (data, &b"an object to scan"[..]),
     };
+    for name in ["fuzzed.ndb", "fuzzed.sdb", "fuzzed.db"] {
+        compiled_and_matched(name, database, object);
+    }
+}
+
+fn compiled_and_matched(name: &str, database: &[u8], object: &[u8]) {
     let files = [DatabaseFile {
-        name: "fuzzed.ndb",
+        name,
         contents: database,
     }];
     let mut builder = ImageBuilder::new();

@@ -164,6 +164,7 @@ fn image(modules: &[Opened]) -> Vec<u8> {
             real_size: SizeCondition::Any,
             encrypted: None,
             position: SizeCondition::Any,
+            stated_check: None,
         })
         .unwrap();
     builder.finish().unwrap()
@@ -209,6 +210,7 @@ impl Opened {
             real_size: ENTRY_SIZE.into(),
             encrypted: false,
             position: 1,
+            stated_check: None,
         });
         self
     }
