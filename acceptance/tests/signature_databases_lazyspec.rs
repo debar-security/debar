@@ -3437,6 +3437,71 @@ fn unsigned_executable_of(length: usize) -> Vec<u8> {
     executable
 }
 
+fn catalogue_signed_by(
+    entries: &[Vec<u8>],
+    certificate: &Certificate,
+    stamped_at: Option<&'static str>,
+) -> Vec<u8> {
+    let stamper = signed_certificate(
+        "Debar Test Stamper",
+        CATALOGUE_ROOT,
+        STAMPING_KEY,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[TIME_STAMPING]),
+        ],
+    );
+    let countersigning =
+        stamped_at.map(|moment| Countersigning::by(&stamper, STAMPING_KEY, (UTC_TIME, moment)));
+    security_catalogue(
+        entries,
+        &[certificate, &stamper],
+        &Signing {
+            countersigning,
+            ..Signing::by(certificate, LEAF_KEY)
+        },
+    )
+}
+
+fn with_the_listed_digest_changed(catalogue: &[u8], program: &[u8]) -> Vec<u8> {
+    let listed = acceptance::signed_executable::authenticode_sha256(program);
+    let at = catalogue
+        .windows(listed.len())
+        .rposition(|bytes| bytes == listed)
+        .unwrap();
+    let mut changed = catalogue.to_vec();
+    changed[at] ^= 1;
+    changed
+}
+
+fn a_catalogue_in_a_container_trusts_nothing(
+    run: &WithCatalogues,
+    rule: &str,
+    good: &[u8],
+    program: &[u8],
+    requirement: &str,
+) {
+    let container = unsigned_container("own", 1, &[("own.cat", good)], 1);
+    let said = run.compiled(
+        "container",
+        &[],
+        &[("own.crb", rule.as_bytes()), ("own.cud", &container)],
+    );
+    assert!(
+        String::from_utf8_lossy(&said.stderr).contains(
+            "own.cat in own.cud trusts nothing: a security catalogue inside a container is not read"
+        ),
+        "{requirement}: {said:?}"
+    );
+    assert_eq!(
+        run.verdict("container", &[], program),
+        "detected",
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
     const REQUIREMENT: &str =
@@ -3452,39 +3517,13 @@ fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
     let program = unsigned_executable();
     let entries = [program_entry(&program)];
     let good = signers.catalogue(&entries);
-    let mut changed = good.clone();
-    let listed = acceptance::signed_executable::authenticode_sha256(&program);
-    let at = changed
-        .windows(listed.len())
-        .rposition(|bytes| bytes == listed)
-        .unwrap();
-    changed[at] ^= 1;
+    let changed = with_the_listed_digest_changed(&good, &program);
     let mut expired = signers.leaf.clone();
     expired.not_after = (UTC_TIME, "210101000000Z");
     let mut not_yet = signers.leaf.clone();
     not_yet.not_before = (UTC_TIME, "290101000000Z");
-    let stamper = signed_certificate(
-        "Debar Test Stamper",
-        CATALOGUE_ROOT,
-        STAMPING_KEY,
-        ROOT_KEY,
-        vec![
-            basic_constraints(false),
-            key_usage(DIGITAL_SIGNATURE),
-            extended_key_usage(&[TIME_STAMPING]),
-        ],
-    );
     let signed_by = |certificate: &Certificate, stamped_at: Option<&'static str>| {
-        let countersigning =
-            stamped_at.map(|moment| Countersigning::by(&stamper, STAMPING_KEY, (UTC_TIME, moment)));
-        security_catalogue(
-            &entries,
-            &[certificate, &stamper],
-            &Signing {
-                countersigning,
-                ..Signing::by(certificate, LEAF_KEY)
-            },
-        )
+        catalogue_signed_by(&entries, certificate, stamped_at)
     };
     let (rule, no_rule) = (signers.rule(), String::new());
     let blocking = [
@@ -3561,24 +3600,7 @@ fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
             "{REQUIREMENT}: {case}: {record}"
         );
     }
-
-    let container = unsigned_container("own", 1, &[("own.cat", &good)], 1);
-    let said = run.compiled(
-        "container",
-        &[],
-        &[("own.crb", rule.as_bytes()), ("own.cud", &container)],
-    );
-    assert!(
-        String::from_utf8_lossy(&said.stderr).contains(
-            "own.cat in own.cud trusts nothing: a security catalogue inside a container is not read"
-        ),
-        "{REQUIREMENT}: {said:?}"
-    );
-    assert_eq!(
-        run.verdict("container", &[], &program),
-        "detected",
-        "{REQUIREMENT}"
-    );
+    a_catalogue_in_a_container_trusts_nothing(&run, &rule, &good, &program, REQUIREMENT);
 }
 
 #[test]

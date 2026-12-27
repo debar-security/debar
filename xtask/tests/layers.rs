@@ -251,6 +251,7 @@ deny = [
         expected: vec![
             "cost-search".to_owned(),
             "debar".to_owned(),
+            "debar-certificates".to_owned(),
             "debar-clamav-signatures".to_owned(),
             "debar-compiler".to_owned(),
             "debar-formats".to_owned(),
@@ -339,6 +340,7 @@ fn a_layer_using_a_signature_format_part_is_reported() {
 
 fn fuzz_members() -> Vec<WorkspaceMember> {
     [
+        ("debar-certificates", "crates/certificates"),
         ("debar-clamav-signatures", "crates/clamav-signatures"),
         ("debar-clamav-update-rules", "crates/clamav-update-rules"),
         ("debar-formats", "crates/formats"),
