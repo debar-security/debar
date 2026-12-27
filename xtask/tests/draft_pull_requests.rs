@@ -20,6 +20,7 @@ const CHECKS: &str = "checks.yml";
 const STARTS_UNLESS_CANCELLED: &str = "!cancelled() && ";
 const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
 
+const UPLOADS: &str = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
 const JUDGE_OF_AMD64: &str = "check-amd64";
 const TESTS_THE_SCRIPTS_ONCE: &str =
     "      - name: Test the goals dashboard's script and those of the workflows
@@ -429,6 +430,11 @@ fn a_merge_needs_every_test_to_have_run_in_exactly_one_share() {
             name_left_out_of_drafts(&format!("cargo xtask check ({runner})"))
         );
         assert!(judge.waits_for.contains(&shares.key));
+        let others = job(format!("other-tests-{architecture}"));
+        assert!(judge.waits_for.contains(&others.key));
+        assert!(others.text.trim_end().ends_with(&format!(
+            "      - run: ./in-toolchain cargo xtask tests --but-those-of-acceptance\n      - uses: {UPLOADS}\n        with:\n          name: tests-of-the-share-{architecture}-others\n          path: |\n            target/tests-of-the-share/listed.json\n            target/tests-of-the-share/junit.xml\n          if-no-files-found: error"
+        )));
         assert!(shares.text.contains(&format!(
             "          name: tests-of-the-share-{architecture}-${{{{ strategy.job-index }}}}\n          path: |\n            target/tests-of-the-share/listed.json\n            target/tests-of-the-share/junit.xml\n          if-no-files-found: error\n"
         )));

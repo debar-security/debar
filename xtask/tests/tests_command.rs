@@ -324,6 +324,18 @@ fn the_tests_built_apart_from_those_of_acceptance_are_all_the_others() {
     assert!(!failed.status.success());
 }
 
+#[test]
+fn the_tests_are_built_with_every_assertion_and_overflow_check() {
+    let workspace = read("Cargo.toml");
+    let (_, profile) = workspace.split_once("\n[profile.dev]\n").unwrap();
+    let profile = profile.split("\n[").next().unwrap();
+
+    for checked in ["debug-assertions = true", "overflow-checks = true"] {
+        assert!(profile.lines().any(|line| line == checked), "{checked}");
+    }
+    assert!(!workspace.contains("[profile.dev.package") && !workspace.contains("[profile.test"));
+}
+
 fn crates_with_their_features(packages: &[&str]) -> BTreeSet<String> {
     let tree = Command::new(env!("CARGO"))
         .args(["tree", "--locked", "--offline", "--prefix", "none"])
@@ -358,6 +370,7 @@ fn what_is_built_apart_has_the_features_it_has_in_the_whole() {
     let differ: Vec<&String> = others.difference(&whole).collect();
     assert_eq!(differ.len(), 1, "{differ:?}");
     assert!(differ[0].starts_with("debar-platform "), "{differ:?}");
+    assert!(xtask::test_shares::BUILT_WITH_ACCEPTANCE.contains(&"debar-platform"));
     assert!(whole.iter().any(|package| {
         package.starts_with("debar-platform ") && package.ends_with(" processor-work")
     }));
