@@ -1,3 +1,5 @@
+mod documents;
+
 use std::ops::Range;
 
 use debar_image::{
@@ -57,22 +59,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             let whence = integer(run, arguments, 1)?;
             Ok(seek(run, offset, whence))
         }
-        HostCall::FindInObject => {
-            let length = integer(run, arguments, 1)?;
-            let needle = checked_needle(
-                run,
-                arguments,
-                length,
-                PointerCheck::LengthUnlessFrameVariable,
-            )?;
-            if length == 0 {
-                return Ok(u64::from(FAILED));
-            }
-            let limit = u32::try_from(run.input_length & u64::from(u32::MAX))
-                .unwrap_or(0)
-                .cast_signed();
-            find(run, needle, length, limit)
-        }
+        HostCall::FindInObject => find_in_object(run, arguments),
         HostCall::FindInObjectWithin => {
             let length = integer(run, arguments, 1)?;
             let needle = checked_needle(run, arguments, length, PointerCheck::Length)?;
@@ -84,18 +71,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             let radix = integer(run, arguments, 0)?;
             read_number(run, radix)
         }
-        HostCall::ReportDetection => {
-            let length = integer(run, arguments, 1)?;
-            let name = checked_pointer(
-                run,
-                arguments,
-                0,
-                length,
-                PointerCheck::LengthUnlessFrameVariable,
-            )?;
-            run.detection = Some(name);
-            Ok(0)
-        }
+        HostCall::ReportDetection => report_detection(run, arguments),
         HostCall::CheckText => {
             checked_text(run, arguments, PointerCheck::LengthUnlessFrameVariable)?;
             Ok(0)
@@ -133,10 +109,53 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             settings_described(run, &run.rules.hooks.host_answers.database_settings)
         }
         HostCall::DescribeOrigin => Ok(origin_described(run)),
-        HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
+        HostCall::DocumentObjectBytes => return documents::object_bytes(run, arguments),
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
+        HostCall::DocumentObjectCount => documents::object_count(run),
+        HostCall::DocumentFlags => documents::flags(run),
+        HostCall::SetDocumentFlags => documents::set_flags(run, arguments),
+        HostCall::FindDocumentObject => documents::find_object(run, arguments),
+        HostCall::DocumentObjectSize => documents::object_size(run, arguments),
+        HostCall::DocumentObjectId => documents::object_id(run, arguments),
+        HostCall::DocumentObjectFlags => documents::object_flags(run, arguments),
+        HostCall::SetDocumentObjectFlags => documents::set_object_flags(run, arguments),
+        HostCall::DocumentObjectStart => documents::object_start(run, arguments),
+        HostCall::DocumentPhase => documents::phase(run),
+        HostCall::ExtractedDocumentObject => documents::extracted_object(run),
     })
+}
+
+#[inline]
+fn find_in_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let needle = checked_needle(
+        run,
+        arguments,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    if length == 0 {
+        return Ok(FAILED);
+    }
+    let limit = u32::try_from(run.input_length & u64::from(u32::MAX))
+        .unwrap_or(0)
+        .cast_signed();
+    find(run, needle, length, limit)
+}
+
+#[inline]
+fn report_detection(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let name = checked_pointer(
+        run,
+        arguments,
+        0,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    run.detection = Some(name);
+    Ok(0)
 }
 
 fn object_byte_at(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
@@ -209,11 +228,20 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
     run.charge_work(OBJECT_READ_WORK)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let position = run.position;
+    input_read_into(run, position, buffer, count)?;
+    run.position = position.saturating_add(u64::from(count));
+    Ok(count)
+}
+
+fn input_read_into(
+    run: &mut Run<'_>,
+    from: u64,
+    buffer: Pointer,
+    count: u32,
+) -> Result<(), RunStop> {
     if let Some(into) = run.memory.held_bytes_mut(buffer, count)? {
-        run.input
-            .read_at(run.object, &*run.content, position, into)?;
-        run.position = position.saturating_add(u64::from(count));
-        return Ok(count);
+        run.input.read_at(run.object, &*run.content, from, into)?;
+        return Ok(());
     }
     let mut piece = [0u8; OBJECT_READ_PIECE];
     let mut moved = 0u32;
@@ -222,13 +250,12 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
         let held = piece
             .get_mut(..usize::try_from(length).map_err(|_| malformed())?)
             .ok_or_else(malformed)?;
-        run.read_input(position.saturating_add(u64::from(moved)), held)?;
+        run.read_input(from.saturating_add(u64::from(moved)), held)?;
         run.memory
             .write(buffer.moved_within_region(moved.cast_signed()), held)?;
         moved = moved.saturating_add(length);
     }
-    run.position = position.saturating_add(u64::from(count));
-    Ok(count)
+    Ok(())
 }
 
 fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
@@ -630,7 +657,7 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         PointerCheck::LengthUnlessFrameVariable,
     )?;
     let number = integer(run, arguments, 1)?;
-    let Some(executable) = run.executable else {
+    let Some(executable) = run.place.executable else {
         return Ok(FAILED);
     };
     let Some(section) = usize::try_from(number)
@@ -740,7 +767,7 @@ fn switch_input(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunS
 
 fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let address = integer(run, arguments, 0)?;
-    let Some(executable) = run.executable else {
+    let Some(executable) = run.place.executable else {
         return Ok(FAILED);
     };
     if address < executable.header_bytes {
@@ -786,6 +813,7 @@ fn check_icon_group_names(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u32
         names_fit &= length <= LONGEST_ICON_GROUP_NAME;
     }
     let is_entered = run
+        .place
         .executable
         .is_some_and(|executable| executable.entry_point != 0);
     Ok(if is_entered && names_fit {
@@ -813,22 +841,15 @@ fn settings_described(run: &mut Run<'_>, answer: &SettingsAnswer) -> Result<u32,
     Ok(answer
         .in_force
         .iter()
-        .filter(|told| run.settings.contains(&told.setting))
+        .filter(|told| run.place.settings.contains(&told.setting))
         .fold(answer.always, |described, told| described | told.bits))
 }
 
 const fn origin_described(run: &Run<'_>) -> u32 {
     let answers = run.rules.hooks.host_answers.origins;
-    match run.origin {
+    match run.place.origin {
         ObjectOrigin::AsGiven => answers.as_given,
         ObjectOrigin::FoundInsideAnother => answers.found_inside_another,
         ObjectOrigin::Unpacked => answers.unpacked,
     }
-}
-
-fn document_object_bytes(run: &Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
-    if integer(run, arguments, 1)? == 0 {
-        return Err(RunStop::Fault(ProgramFault::OutsideRegion));
-    }
-    Ok(NULL_POINTER)
 }

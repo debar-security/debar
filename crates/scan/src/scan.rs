@@ -2,21 +2,22 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
-    ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
-    LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
-    MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectOrigin,
-    ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
-    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
-    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
+    DecoderHistoryHeld, DocumentAtAHookPoint, DocumentHookPoint, DocumentPhase, EncodedDataInAText,
+    EncodedText, ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, GrowingRoom,
+    HandedBack, HeaderCheck, HookPoints, ImportsDigested, ImportsWanted, ItsMember,
+    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
+    ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
+    ModuleOutput, NormalisedText, Object, ObjectOrigin, ObjectWindow, ObjectWindows, PageScripts,
+    Part, PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
+    PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
+    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd,
+    RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAProgramRuns,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of,
+    ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
     office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
     run_program_charged, stands_unopened, unopened_format,
@@ -506,12 +507,13 @@ enum ModuleRunFor {
     SignatureTrustAlone,
 }
 
-struct ModuleRun {
+struct ModuleRun<'o> {
     last_part: Option<PartOutcome>,
     blocked: BlockedCertificates,
     trust: Option<Rc<SignatureTrust>>,
     handed_on: Option<PlacesHandedOn>,
     origin_of_its_parts: Option<ObjectOrigin>,
+    last_part_scanned: Option<Object<'o>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2381,7 +2383,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Abort);
         }
         for hook in HOOK_POINTS_AFTER_AN_OBJECT {
-            if self.hook_point_reached(hook, None)? == HookPassed::ScanEnded {
+            if self.hook_point_reached(&PointReached::OfAnExecutable {
+                kind: hook,
+                executable: None,
+            })? == HookPassed::ScanEnded
+            {
                 return Ok(Flow::Abort);
             }
         }
@@ -2503,6 +2509,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             trust,
             handed_on: None,
             origin_of_its_parts: module.origin_of_its_parts(),
+            last_part_scanned: None,
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
@@ -2524,7 +2531,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn gone_on_with_what_was_set_aside(
         &self,
         handled: Result<Stepped<()>, ScanFailure>,
-        run: &mut ModuleRun,
+        run: &mut ModuleRun<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Stepped<()>, ScanFailure> {
         let ended = matches!(handled, Ok(Stepped::Ended(Flow::Abort)));
@@ -2600,7 +2607,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn module_output_handled(
         &mut self,
         parts: &mut dyn PartSource<'o>,
-        run: &mut ModuleRun,
+        run: &mut ModuleRun<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Stepped<()>, ScanFailure> {
         let output =
@@ -2659,17 +2666,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::ListedMember(member))) => self.listed_member_scanned(member)?,
             Ok(Some(ModuleOutput::HookPoint { kind, executable })) => {
-                match self.hook_point_reached(kind, Some(&executable))? {
-                    HookPassed::On => {
-                        run.last_part = None;
-                        Flow::Continue
-                    }
-                    HookPassed::Stopped => {
-                        run.last_part = Some(PartOutcome::StoppedByAProgram);
-                        Flow::Continue
-                    }
-                    HookPassed::ScanEnded => Flow::Abort,
-                }
+                run.goes_on_past(self.hook_point_reached(&PointReached::OfAnExecutable {
+                    kind,
+                    executable: Some(&executable),
+                })?)
+            }
+            Ok(Some(ModuleOutput::DocumentHookPoint { phase, document })) => {
+                self.document_hook_point_reached(run, phase, &*document)?
             }
             Ok(Some(ModuleOutput::MemberHandedOnFrom { starts_at })) => {
                 self.note_a_member_scanned_where_it_starts(starts_at);
@@ -2703,10 +2706,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn document_hook_point_reached(
+        &mut self,
+        run: &mut ModuleRun<'o>,
+        phase: DocumentPhase,
+        document: &dyn DocumentAtAHookPoint,
+    ) -> Result<Flow, ScanFailure> {
+        let last_part = run.last_part_scanned.take();
+        let extracted = last_part
+            .as_ref()
+            .filter(|_| phase == DocumentPhase::AnObjectIsExtracted);
+        if phase == DocumentPhase::AnObjectIsExtracted && extracted.is_none() {
+            return Ok(Flow::Continue);
+        }
+        let point = PointReached::OfADocument {
+            point: DocumentHookPoint { phase, document },
+            extracted,
+        };
+        Ok(run.goes_on_past(self.hook_point_reached(&point)?))
+    }
+
     fn part_of_a_module_scanned(
         &mut self,
         part: Part<'o>,
-        run: &mut ModuleRun,
+        run: &mut ModuleRun<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let child = if matches!(
@@ -2721,13 +2744,41 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             Child::Aborted
         } else {
-            self.part_scanned_or_contained(part, run.origin_of_its_parts, room)?
+            let read_by_programs = self.part_a_waiting_program_reads(&part)?;
+            let child = self.part_scanned_or_contained(part, run.origin_of_its_parts, room)?;
+            run.last_part_scanned =
+                read_by_programs.filter(|_| matches!(child, Child::Scanned | Child::Trusted));
+            child
         };
         run.last_part = child.of_part_in(self.current());
         if !child.is_scanned_or_answered_for_by_the_queue() {
             self.the_module_named_what_it_left_out();
         }
         Ok(child)
+    }
+
+    fn part_a_waiting_program_reads(
+        &self,
+        part: &Part<'o>,
+    ) -> Result<Option<Object<'o>>, ScanFailure> {
+        if !matches!(part.role, PartRole::Child { .. })
+            || !self.a_program_waits_at([ProgramKind::Pdf])
+        {
+            return Ok(None);
+        }
+        Ok(match &part.bytes {
+            PartBytes::Window { offset, length } => {
+                Some(self.window_of_the_current(*offset, *length)?)
+            }
+            PartBytes::Kept(kept)
+            | PartBytes::KeptCopy { kept, .. }
+            | PartBytes::Decoded { kept, .. } => {
+                Some(Object::kept(Rc::clone(kept), self.ledger.shared_work()))
+            }
+            PartBytes::Produced(_)
+            | PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_) => None,
+        })
     }
 
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
@@ -2769,6 +2820,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
             | ModuleOutput::ListedMember(_)
             | ModuleOutput::HookPoint { .. }
+            | ModuleOutput::DocumentHookPoint { .. }
             | ModuleOutput::MemberHandedOnFrom { .. } => false,
         }
     }
@@ -2796,7 +2848,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn every_embedded_certificate_read(
         &mut self,
-        run: &mut ModuleRun,
+        run: &mut ModuleRun<'o>,
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
     ) -> Result<Flow, ScanFailure> {
         let none_blocked = run.blocked.is_empty();
@@ -2875,6 +2927,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::ExecutableSections(_)
                     | ModuleOutput::ExecutableImports(_)
                     | ModuleOutput::HookPoint { .. }
+                    | ModuleOutput::DocumentHookPoint { .. }
                     | ModuleOutput::TextWithLinks(_)
                     | ModuleOutput::ListedMember(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
@@ -4714,7 +4767,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
-        let run = self.program_run(program, code, facts.facts(), executable.as_deref())?;
+        let run = self.program_run(
+            program,
+            code,
+            facts.facts(),
+            ReadByAProgram {
+                executable: executable.as_deref(),
+                ..ReadByAProgram::THE_CURRENT_OBJECT
+            },
+        )?;
         let named_by = &self.program_rules()?.name_classes;
         self.program_run_ended(program, run, named_by, None)
             .map(|ended| ended.flow)
@@ -4729,15 +4790,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn hook_points_given(&self) -> HookPoints {
-        let a_program_waits = HOOK_POINTS_OF_AN_EXECUTABLE.into_iter().any(|kind| {
-            self.programs_waiting_at(kind)
-                .any(|(_, asks)| matches!(asks, HookProgram::Runs(_)))
-        });
-        if a_program_waits {
+        if self.a_program_waits_at(HOOK_POINTS_A_MODULE_GIVES) {
             HookPoints::Given
         } else {
             HookPoints::Passed
         }
+    }
+
+    fn a_program_waits_at(&self, points: impl IntoIterator<Item = ProgramKind>) -> bool {
+        let Some(reached_as) = self.current().hooks_reached_as else {
+            return false;
+        };
+        points
+            .into_iter()
+            .filter(|kind| kind.hooks_into(reached_as))
+            .any(|kind| {
+                self.programs_waiting_at(kind)
+                    .any(|(_, asks)| matches!(asks, HookProgram::Runs(_)))
+            })
     }
 
     fn programs_waiting_at(
@@ -4770,15 +4840,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn hook_point_reached(
         &mut self,
-        kind: ProgramKind,
-        executable: Option<&ExecutableFacts>,
+        point: &PointReached<'_, 'o>,
     ) -> Result<HookPassed, ScanFailure> {
-        let programs: Vec<_> = self.programs_waiting_at(kind).collect();
+        let programs: Vec<_> = self.programs_waiting_at(point.kind()).collect();
         if programs.is_empty() {
             return Ok(HookPassed::On);
         }
         let hooks = &self.program_rules()?.hooks;
         let mut stopped_by = None;
+        let mut named_here = false;
         let mut named_by_a_failed_run: Option<Vec<u8>> = None;
         for (program, asks) in programs {
             let HookProgram::Runs(code) = asks else {
@@ -4795,7 +4865,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 continue;
             }
-            let mut run = self.program_run(program, code, NO_TRIGGER, executable)?;
+            let mut run = self.program_run(program, code, NO_TRIGGER, point.read_by_a_program())?;
+            named_here |= run.left_a_name();
             let name_left = match (&run.end, run.named_before_its_fault.take()) {
                 (RunEnd::Finished { .. }, _) => named_by_a_failed_run.take(),
                 (_, Some(name)) => {
@@ -4808,14 +4879,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if ended.flow == Flow::Abort {
                 return Ok(HookPassed::ScanEnded);
             }
-            if ended.result.is_some() && ended.result == hooks.result_that_stops {
+            if ended.result.is_some()
+                && ended.result == hooks.result_that_stops
+                && !(named_here && point.a_name_outweighs_a_later_stop())
+            {
                 stopped_by = Some(program);
             }
         }
-        let Some(program) = stopped_by.filter(|_| kind == ProgramKind::EveryExecutable) else {
+        let Some(program) = stopped_by else {
             return Ok(HookPassed::On);
         };
-        self.record_a_program_not_run(program.identifier, NotScannedCause::ProgramStop);
+        match point.what_a_stop_ends() {
+            StopEnds::Nothing => return Ok(HookPassed::On),
+            StopEnds::WhatIsStillUnread => {
+                self.record_a_program_not_run(program.identifier, NotScannedCause::ProgramStop);
+            }
+            StopEnds::OnlyWhatTheModuleConcludes => {}
+        }
         Ok(HookPassed::Stopped)
     }
 
@@ -4824,7 +4904,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         program: &IndexedProgram<'_>,
         code: &'i ProgramCode<'m>,
         facts: TriggerFacts<'_>,
-        executable: Option<&ExecutableFacts>,
+        reads: ReadByAProgram<'_, 'o>,
     ) -> Result<EndOfARun, ScanFailure> {
         let rules = self.program_rules()?;
         let program_work = self.ledger.program_work();
@@ -4832,7 +4912,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.most_program_work,
             program_work.most_for_a_run_of(program.id),
         );
-        let object = self.current().bytes.clone();
+        let object = reads
+            .instead_of_the_current
+            .unwrap_or(&self.current().bytes);
+        let object = object.clone();
         let scan_work = self.ledger.shared_work();
         let state_held_by_others = self.state_held_by_waiting_programs;
         let bounds = ProgramBounds {
@@ -4844,14 +4927,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .unwrap_or(u64::MAX)
                 .saturating_sub(state_held_by_others),
         };
-        let origin = self.current().origin;
         let settings = self.settings.in_force();
+        let place = WhereAProgramRuns {
+            executable: reads.executable,
+            document: reads.document,
+            origin: self.current().origin,
+            settings: &settings,
+        };
         let buffers = self.kept;
-        let blocks_read = Rc::clone(
-            self.current_mut()
-                .blocks_programs_read
-                .get_or_insert_default(),
-        );
+        let blocks_read = match reads.instead_of_the_current {
+            Some(_) => Rc::default(),
+            None => Rc::clone(
+                self.current_mut()
+                    .blocks_programs_read
+                    .get_or_insert_default(),
+            ),
+        };
         let mut content = ContentOfARun {
             scan: self,
             scan_work: scan_work.clone(),
@@ -4874,9 +4965,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
                 },
                 ProgramHost {
-                    executable,
-                    origin,
-                    settings: &settings,
+                    place: &place,
                     buffers,
                     content: &mut content,
                 },
@@ -7806,9 +7895,10 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
     }
 }
 
-const HOOK_POINTS_OF_AN_EXECUTABLE: [ProgramKind; 2] = [
+const HOOK_POINTS_A_MODULE_GIVES: [ProgramKind; 3] = [
     ProgramKind::EveryExecutable,
     ProgramKind::ExecutableUnpacker,
+    ProgramKind::Pdf,
 ];
 const HOOK_POINTS_AFTER_AN_OBJECT: [ProgramKind; 2] =
     [ProgramKind::ElfUnpacker, ProgramKind::MachOUnpacker];
@@ -7823,6 +7913,105 @@ enum HookPassed {
     On,
     Stopped,
     ScanEnded,
+}
+
+enum PointReached<'p, 'o> {
+    OfAnExecutable {
+        kind: ProgramKind,
+        executable: Option<&'p ExecutableFacts>,
+    },
+    OfADocument {
+        point: DocumentHookPoint<'p>,
+        extracted: Option<&'p Object<'o>>,
+    },
+}
+
+enum StopEnds {
+    Nothing,
+    WhatIsStillUnread,
+    OnlyWhatTheModuleConcludes,
+}
+
+impl<'p, 'o> PointReached<'p, 'o> {
+    const fn kind(&self) -> ProgramKind {
+        match self {
+            Self::OfAnExecutable { kind, .. } => *kind,
+            Self::OfADocument { .. } => ProgramKind::Pdf,
+        }
+    }
+
+    const fn read_by_a_program(&self) -> ReadByAProgram<'p, 'o> {
+        match self {
+            Self::OfAnExecutable { executable, .. } => ReadByAProgram {
+                executable: *executable,
+                ..ReadByAProgram::THE_CURRENT_OBJECT
+            },
+            Self::OfADocument { point, extracted } => ReadByAProgram {
+                document: Some(*point),
+                instead_of_the_current: *extracted,
+                ..ReadByAProgram::THE_CURRENT_OBJECT
+            },
+        }
+    }
+
+    const fn a_name_outweighs_a_later_stop(&self) -> bool {
+        matches!(self, Self::OfADocument { .. })
+    }
+
+    const fn what_a_stop_ends(&self) -> StopEnds {
+        match self {
+            Self::OfAnExecutable {
+                kind: ProgramKind::EveryExecutable,
+                ..
+            } => StopEnds::WhatIsStillUnread,
+            Self::OfAnExecutable { .. } => StopEnds::Nothing,
+            Self::OfADocument { point, .. } => match point.phase {
+                DocumentPhase::BeforeItsObjectsAreFound | DocumentPhase::ItsObjectsAreFound => {
+                    StopEnds::WhatIsStillUnread
+                }
+                DocumentPhase::AnObjectIsExtracted => StopEnds::Nothing,
+                DocumentPhase::ItsExtractionEnded => StopEnds::OnlyWhatTheModuleConcludes,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReadByAProgram<'p, 'o> {
+    executable: Option<&'p ExecutableFacts>,
+    document: Option<DocumentHookPoint<'p>>,
+    instead_of_the_current: Option<&'p Object<'o>>,
+}
+
+impl ReadByAProgram<'_, '_> {
+    const THE_CURRENT_OBJECT: Self = Self {
+        executable: None,
+        document: None,
+        instead_of_the_current: None,
+    };
+}
+
+impl ModuleRun<'_> {
+    const fn goes_on_past(&mut self, passed: HookPassed) -> Flow {
+        self.last_part = match passed {
+            HookPassed::On => None,
+            HookPassed::Stopped => Some(PartOutcome::StoppedByAProgram),
+            HookPassed::ScanEnded => return Flow::Abort,
+        };
+        Flow::Continue
+    }
+}
+
+impl EndOfARun {
+    const fn left_a_name(&self) -> bool {
+        matches!(
+            self.end,
+            RunEnd::Finished {
+                detection: Some(_),
+                ..
+            }
+        ) || self.named_before_its_fault.is_some()
+    }
 }
 
 struct EndOfARun {

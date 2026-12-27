@@ -170,6 +170,17 @@ pub enum HostCall {
     DocumentObjectBytes,
     ChooseContentKind,
     SwitchInput,
+    DocumentObjectCount,
+    DocumentFlags,
+    SetDocumentFlags,
+    FindDocumentObject,
+    DocumentObjectSize,
+    DocumentObjectId,
+    DocumentObjectFlags,
+    SetDocumentObjectFlags,
+    DocumentObjectStart,
+    DocumentPhase,
+    ExtractedDocumentObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,6 +548,14 @@ pub struct OriginAnswers {
     pub unpacked: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DocumentPhaseAnswers {
+    pub before_its_objects_are_found: u32,
+    pub its_objects_are_found: u32,
+    pub an_object_is_extracted: u32,
+    pub its_extraction_ended: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NumbersRecognised {
     pub numbers: Vec<u32>,
@@ -549,6 +568,7 @@ pub struct HostAnswers {
     pub scan_settings: SettingsAnswer,
     pub database_settings: SettingsAnswer,
     pub origins: OriginAnswers,
+    pub document_phases: DocumentPhaseAnswers,
     pub number: NumbersRecognised,
     pub number_pair: NumbersRecognised,
 }
@@ -662,7 +682,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 27] = [
+const HOST_CALLS: [HostCall; 38] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -690,6 +710,17 @@ const HOST_CALLS: [HostCall; 27] = [
     HostCall::DocumentObjectBytes,
     HostCall::ChooseContentKind,
     HostCall::SwitchInput,
+    HostCall::DocumentObjectCount,
+    HostCall::DocumentFlags,
+    HostCall::SetDocumentFlags,
+    HostCall::FindDocumentObject,
+    HostCall::DocumentObjectSize,
+    HostCall::DocumentObjectId,
+    HostCall::DocumentObjectFlags,
+    HostCall::SetDocumentObjectFlags,
+    HostCall::DocumentObjectStart,
+    HostCall::DocumentPhase,
+    HostCall::ExtractedDocumentObject,
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,
@@ -1585,7 +1616,11 @@ fn put_host_answers(
     fields
         .u32(answers.origins.as_given)
         .u32(answers.origins.found_inside_another)
-        .u32(answers.origins.unpacked);
+        .u32(answers.origins.unpacked)
+        .u32(answers.document_phases.before_its_objects_are_found)
+        .u32(answers.document_phases.its_objects_are_found)
+        .u32(answers.document_phases.an_object_is_extracted)
+        .u32(answers.document_phases.its_extraction_ended);
     for test in [&answers.number, &answers.number_pair] {
         fields.count_of(test.numbers.len())?;
         for number in &test.numbers {
@@ -1947,6 +1982,12 @@ fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalf
                 as_given: fields.u32()?,
                 found_inside_another: fields.u32()?,
                 unpacked: fields.u32()?,
+            },
+            document_phases: DocumentPhaseAnswers {
+                before_its_objects_are_found: fields.u32()?,
+                its_objects_are_found: fields.u32()?,
+                an_object_is_extracted: fields.u32()?,
+                its_extraction_ended: fields.u32()?,
             },
             number: numbers_recognised_of(fields)?,
             number_pair: numbers_recognised_of(fields)?,

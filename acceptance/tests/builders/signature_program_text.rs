@@ -1,5 +1,5 @@
 pub const TRIGGERED: u64 = 256;
-pub const PDF_HOOK: u64 = 258;
+pub const HOOK_OF_EVERY_FILE: u64 = 260;
 
 pub struct Unbuilt {
     pub number: u64,
@@ -16,17 +16,13 @@ pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     needs: "calls up to number 200, where this Debar knows 107",
 };
 
-pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
+pub const PLACES_NOT_BUILT_YET: [Unbuilt; 2] = [
     Unbuilt {
         number: 1,
         needs: "running programs when the databases are loaded",
     },
     Unbuilt {
-        number: PDF_HOOK,
-        needs: "running programs on PDF documents",
-    },
-    Unbuilt {
-        number: 260,
+        number: HOOK_OF_EVERY_FILE,
         needs: "running programs on every file before its kind is known",
     },
 ];
@@ -170,7 +166,7 @@ fn stopping_what_runs_it(
     ])
 }
 
-pub fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
+pub fn triggerless_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
     let locals: String = (0..blocks)
         .map(|_| [number(I32), fixed(0, 1)].concat())
         .collect();
@@ -183,7 +179,7 @@ pub fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) 
         number(blocks.wrapping_add(1))
     );
     let mut lines = vec![
-        header(PDF_HOOK, FIRST_LEVEL_WITH_PROGRAMS, 0),
+        header(HOOK_OF_EVERY_FILE, FIRST_LEVEL_WITH_PROGRAMS, 0),
         String::new(),
         format!("T{}", fixed(FIRST_DEFINED_TYPE, 2)),
         format!("E{}{}", number(0), number(0)),

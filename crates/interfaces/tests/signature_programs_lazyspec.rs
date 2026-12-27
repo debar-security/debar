@@ -5,6 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../formats/tests/modules/document_in_memory.rs"]
+mod document_in_memory;
 #[path = "../../../acceptance/tests/builders/fsg_packed.rs"]
 #[allow(dead_code)]
 mod fsg_packed;
@@ -24,7 +26,10 @@ use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
-use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
+use debar_formats::{
+    ContentCollected, DocumentHookPoint, DocumentPhase, ProgramBounds, ProgramBuffersInMemory,
+    ProgramHost, RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
+};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
     ContentScannedAs, ContentSubsignature, Digest, EmbeddedObject, EngineFeature, Expression, Fact,
@@ -38,13 +43,14 @@ use debar_image::{
     SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
     TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
 };
-use debar_matching::UnwantedCategories;
+use debar_matching::{UnwantedCategories, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
     SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, SignaturePrograms,
     Unobserved, UnsignedPrograms, Verdict, scan,
 };
+use document_in_memory::DocumentInMemory;
 use fsg_packed::Fsg20;
 use mew_packed::Mew;
 use serde_json::{Value, json};
@@ -1996,7 +2002,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::FindInObjectWithin
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber
-        | HostCall::DecodeInstruction => Reach::TheObject,
+        | HostCall::DecodeInstruction
+        | HostCall::DocumentObjectBytes => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse
@@ -2008,7 +2015,17 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::ExecutableOffsetOfAnAddress
         | HostCall::CheckIconGroupNames
         | HostCall::DescribeOrigin
-        | HostCall::DocumentObjectBytes => Reach::TheObjectsFacts,
+        | HostCall::DocumentObjectCount
+        | HostCall::DocumentFlags
+        | HostCall::SetDocumentFlags
+        | HostCall::FindDocumentObject
+        | HostCall::DocumentObjectSize
+        | HostCall::DocumentObjectId
+        | HostCall::DocumentObjectFlags
+        | HostCall::SetDocumentObjectFlags
+        | HostCall::DocumentObjectStart
+        | HostCall::DocumentPhase
+        | HostCall::ExtractedDocumentObject => Reach::TheObjectsFacts,
         HostCall::ReportDetection => Reach::TheNameItReports,
         HostCall::WriteContent
         | HostCall::HandBackContent
@@ -2053,6 +2070,17 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::DocumentObjectBytes,
         HostCall::ChooseContentKind,
         HostCall::SwitchInput,
+        HostCall::DocumentObjectCount,
+        HostCall::DocumentFlags,
+        HostCall::SetDocumentFlags,
+        HostCall::FindDocumentObject,
+        HostCall::DocumentObjectSize,
+        HostCall::DocumentObjectId,
+        HostCall::DocumentObjectFlags,
+        HostCall::SetDocumentObjectFlags,
+        HostCall::DocumentObjectStart,
+        HostCall::DocumentPhase,
+        HostCall::ExtractedDocumentObject,
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2126,16 +2154,28 @@ impl ObjectBytes for ReadsRecorded<'_> {
 
 fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
     let (first, count) = match call {
-        HostCall::SeekObject | HostCall::RecogniseNumberPair => (3, 2),
+        HostCall::SeekObject | HostCall::RecogniseNumberPair | HostCall::SetDocumentObjectFlags => {
+            (3, 2)
+        }
         HostCall::DocumentObjectBytes => (4, 2),
         HostCall::ObjectByteAt
         | HostCall::HandBackContent
         | HostCall::ChooseContentKind
         | HostCall::ExecutableOffsetOfAnAddress
-        | HostCall::RecogniseNumber => (3, 1),
+        | HostCall::RecogniseNumber
+        | HostCall::SetDocumentFlags
+        | HostCall::FindDocumentObject
+        | HostCall::DocumentObjectSize
+        | HostCall::DocumentObjectId
+        | HostCall::DocumentObjectFlags
+        | HostCall::DocumentObjectStart => (3, 1),
         HostCall::DescribeScanSettings
         | HostCall::DescribeDatabaseSettings
-        | HostCall::DescribeOrigin => (0, 0),
+        | HostCall::DescribeOrigin
+        | HostCall::DocumentObjectCount
+        | HostCall::DocumentFlags
+        | HostCall::DocumentPhase
+        | HostCall::ExtractedDocumentObject => (0, 0),
         HostCall::SwitchInput => (1, 1),
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
@@ -2177,6 +2217,10 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
             passing(frame_constant(3), Width::Word),
         ],
     );
+    run_beside_a_document(program, object)
+}
+
+fn run_beside_a_document(program: ProgramBody, object: &dyn ObjectBytes) -> RunEnd {
     let section = build_program_section(
         &rules(),
         &[SignatureProgram {
@@ -2197,7 +2241,9 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         .code
         .as_ref()
         .unwrap();
-    run_program(
+    let mut document = DocumentInMemory::holding([(7, 0, 0)]);
+    document.length_from_its_header = u32::try_from(object.length()).unwrap();
+    run_program_charged(
         index.rules(),
         code,
         object,
@@ -2208,6 +2254,21 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         ProgramBounds {
             work: 1_000_000,
             state_bytes: 1 << 20,
+        },
+        ScanTimeCharge {
+            meter: &WorkMeter::unlimited(),
+            units_for_program_work: 1,
+        },
+        ProgramHost {
+            place: &WhereAProgramRuns {
+                document: Some(DocumentHookPoint {
+                    phase: DocumentPhase::ItsObjectsAreFound,
+                    document: &document,
+                }),
+                ..WhereAProgramRuns::ANYWHERE
+            },
+            buffers: &ProgramBuffersInMemory::bounded_by(None),
+            content: &mut ContentCollected::default(),
         },
     )
     .unwrap()

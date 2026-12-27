@@ -1,0 +1,662 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "../../formats/tests/modules/document_in_memory.rs"]
+mod document_in_memory;
+#[path = "modules/test_container.rs"]
+#[allow(dead_code)]
+mod test_container;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use debar_formats::{
+    AccountsForItself, DocumentAtAHookPoint, DocumentPhase, FormatModule, ModuleContext,
+    ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource, Stage,
+};
+use debar_image::{
+    Argument, ArgumentRange, Comparison, DocumentPhaseAnswers, FoundBy, GlobalSpan, HookRules,
+    HostAnswers, HostCall, Image, Indicator, MagicTable, NameClasses, ObjectKind, Operand,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I,
+    ProgramKind, ProgramRules, SectionRecord, SignatureProgram, Width, X86InstructionRecord,
+};
+use debar_platform::input::ObjectBytes;
+use debar_scan::{
+    DeepestLevel, FormatModules, Limits, Matching, NotScannedCause, NotScannedRecords, ScanReport,
+    ScanSettings, Unobserved, Verdict, WhatWasNotScanned, scan_with_modules,
+};
+use document_in_memory::DocumentInMemory;
+use test_container::{add_body, describe, test_container_image_builder};
+
+const MAGIC: &[u8] = b"%PDF";
+const BEFORE: u8 = 4;
+const FOUND: u8 = 1;
+const EXTRACTED: u8 = 2;
+const ENDED: u8 = 3;
+const WINDOW: u8 = b'W';
+const KEPT: u8 = b'K';
+const KEPT_AFTER_A_MEGABYTE: u8 = b'L';
+const STOPS: u32 = 77;
+const BODY_OF_A_VIRUS: &[u8] = b"a body looked for";
+const NAME_OF_THE_BODY: &str = "Test.Body";
+const GLOBALS: i32 = 7;
+const CONSTANTS_AT: u32 = 16;
+
+thread_local! {
+    static SEEN: RefCell<Vec<(u8, Option<PartOutcome>)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct PdfOfATest;
+
+struct Steps<'o> {
+    object: Object<'o>,
+    at: u64,
+    document: Rc<dyn DocumentAtAHookPoint>,
+    step_before: Option<u8>,
+}
+
+impl FormatModule for PdfOfATest {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Pdf]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let mut document = DocumentInMemory::holding([(7, 4, 0)]);
+        document.length_from_its_header = u32::try_from(object.length()).unwrap();
+        Ok(Box::new(Steps {
+            object,
+            at: 4,
+            document: Rc::new(document),
+            step_before: None,
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for Steps<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(step) = self.step_before.take() {
+            SEEN.with_borrow_mut(|seen| seen.push((step, context.last_part())));
+        }
+        while self.at < self.object.length() {
+            let mut step = [0u8; 1];
+            self.object.read_at(self.at, &mut step)?;
+            self.at += 1;
+            let phase = match step[0] {
+                BEFORE => DocumentPhase::BeforeItsObjectsAreFound,
+                FOUND => DocumentPhase::ItsObjectsAreFound,
+                EXTRACTED => DocumentPhase::AnObjectIsExtracted,
+                ENDED => DocumentPhase::ItsExtractionEnded,
+                kind => return self.part(kind, context).map(Some),
+            };
+            if context.gives_its_hook_points() {
+                self.step_before = Some(step[0]);
+                return Ok(Some(ModuleOutput::DocumentHookPoint {
+                    phase,
+                    document: Rc::clone(&self.document),
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<'o> Steps<'o> {
+    fn part(
+        &mut self,
+        kind: u8,
+        context: &mut ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let mut length = [0u8; 1];
+        self.object.read_at(self.at, &mut length)?;
+        let offset = self.at + 1;
+        let length = u64::from(length[0]);
+        self.at = offset + length;
+        self.step_before = Some(kind);
+        let bytes = if kind == WINDOW {
+            PartBytes::Window { offset, length }
+        } else {
+            let mut bytes = vec![0; usize::try_from(length).unwrap()];
+            self.object.read_at(offset, &mut bytes)?;
+            let mut production = context.produce()?;
+            if kind == KEPT_AFTER_A_MEGABYTE {
+                production.write(&vec![b' '; 1 << 20])?;
+            }
+            production.write(&bytes)?;
+            PartBytes::Kept(production.finished())
+        };
+        Ok(ModuleOutput::Part(Part {
+            bytes,
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
+        }))
+    }
+}
+
+fn pdf(steps: &[&[u8]]) -> Vec<u8> {
+    [MAGIC, &steps.concat()].concat()
+}
+
+fn part(kind: u8, bytes: &[u8]) -> Vec<u8> {
+    [&[kind, u8::try_from(bytes.len()).unwrap()], bytes].concat()
+}
+
+fn rules() -> ProgramRules {
+    ProgramRules {
+        hooks: HookRules {
+            result_that_stops: Some(STOPS),
+            host_answers: HostAnswers {
+                document_phases: DocumentPhaseAnswers {
+                    before_its_objects_are_found: u32::from(BEFORE),
+                    its_objects_are_found: u32::from(FOUND),
+                    an_object_is_extracted: u32::from(EXTRACTED),
+                    its_extraction_ended: u32::from(ENDED),
+                },
+                ..HostAnswers::default()
+            },
+            name_classes: strong(),
+            ..HookRules::default()
+        },
+        pointers: PointerNumbering {
+            globals: GLOBALS,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
+        largest_buffer: 1 << 30,
+        most_active_frames: 16,
+        largest_frame: 65_535,
+        name_classes: strong(),
+    }
+}
+
+fn strong() -> NameClasses {
+    NameClasses {
+        by_prefix: Vec::new(),
+        otherwise: Indicator::Strong,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Act<'a> {
+    Name(&'a [u8]),
+    NameThenFail(&'a [u8]),
+    NameWhereTheBytesHold(&'a [u8]),
+    Write(&'a [u8]),
+    WriteThenStop(&'a [u8]),
+    Stop,
+    SetTheDocumentsFlags,
+    NameWhereTheDocumentHasFlags(&'a [u8]),
+}
+
+fn instructions_acting(act: Act<'_>) -> Vec<I> {
+    let host = |call, first, count| I::Host {
+        call,
+        width: Width::Word,
+        destination: 0,
+        arguments: ArgumentRange { first, count },
+    };
+    let return_the = |value| I::Return {
+        width: Width::Word,
+        value,
+    };
+    let of_the_text = |call| host(call, 0, 2);
+    let mut instructions = vec![
+        host(HostCall::DocumentPhase, 0, 0),
+        I::Compare {
+            comparison: Comparison::Equal,
+            width: Width::Word,
+            destination: 8,
+            left: Operand::Frame(0),
+            right: constant(2),
+        },
+        I::Branch {
+            condition: Operand::Frame(8),
+            if_set: 4,
+            if_clear: 3,
+        },
+        return_the(Operand::Zero),
+    ];
+    let unless_it_answered = |answer| {
+        [
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 8,
+                left: Operand::Frame(0),
+                right: answer,
+            },
+            I::Branch {
+                condition: Operand::Frame(8),
+                if_set: 3,
+                if_clear: 7,
+            },
+        ]
+    };
+    match act {
+        Act::Name(_) => instructions.push(of_the_text(HostCall::ReportDetection)),
+        Act::NameThenFail(_) => {
+            instructions.extend([of_the_text(HostCall::ReportDetection), I::Abort]);
+        }
+        Act::NameWhereTheBytesHold(_) => {
+            instructions.push(of_the_text(HostCall::FindInObject));
+            instructions.extend(unless_it_answered(constant(4)));
+            instructions.push(of_the_text(HostCall::ReportDetection));
+        }
+        Act::NameWhereTheDocumentHasFlags(_) => {
+            instructions.push(host(HostCall::DocumentFlags, 0, 0));
+            instructions.extend(unless_it_answered(Operand::Zero));
+            instructions.push(of_the_text(HostCall::ReportDetection));
+        }
+        Act::Write(_) => instructions.push(of_the_text(HostCall::WriteContent)),
+        Act::WriteThenStop(_) => {
+            instructions.extend([of_the_text(HostCall::WriteContent), return_the(constant(3))]);
+        }
+        Act::Stop => instructions.push(return_the(constant(3))),
+        Act::SetTheDocumentsFlags => instructions.push(host(HostCall::SetDocumentFlags, 2, 1)),
+    }
+    instructions.push(return_the(Operand::Zero));
+    instructions
+}
+
+const fn constant(index: u32) -> Operand {
+    Operand::Frame(CONSTANTS_AT + index * 8)
+}
+
+fn acting_at(phase: u8, act: Act<'_>) -> ProgramBody {
+    let text = match act {
+        Act::Name(text)
+        | Act::NameThenFail(text)
+        | Act::NameWhereTheBytesHold(text)
+        | Act::Write(text)
+        | Act::WriteThenStop(text)
+        | Act::NameWhereTheDocumentHasFlags(text) => text,
+        Act::Stop | Act::SetTheDocumentsFlags => b"",
+    };
+    let globals = [text, b"\0"].concat();
+    let argument = |value, width| Argument {
+        value,
+        width,
+        to: 0,
+    };
+    let constants = vec![
+        u64::from(GLOBALS.cast_unsigned()) << 32,
+        u64::try_from(text.len()).unwrap(),
+        u64::from(phase),
+        u64::from(STOPS),
+        u64::from(u32::MAX),
+    ];
+    ProgramBody {
+        globals: ProgramGlobals {
+            length: u32::try_from(globals.len()).unwrap(),
+            spans: vec![GlobalSpan {
+                offset: 0,
+                bytes: globals,
+            }],
+        },
+        functions: vec![ProgramFunction {
+            frame_bytes: CONSTANTS_AT + 40,
+            constants_at: CONSTANTS_AT,
+            constants,
+            instructions: instructions_acting(act),
+            arguments: vec![
+                argument(constant(0), Width::Double),
+                argument(constant(1), Width::Word),
+                argument(constant(3), Width::Word),
+            ],
+        }],
+    }
+}
+
+struct Seen {
+    report: ScanReport,
+    steps: Vec<(u8, Option<PartOutcome>)>,
+}
+
+impl Seen {
+    fn names(&self) -> Vec<&str> {
+        self.report
+            .reported
+            .iter()
+            .map(|found| found.name.as_str())
+            .collect()
+    }
+
+    fn programs_left_out(&self) -> Vec<(&str, NotScannedCause)> {
+        self.report
+            .not_scanned
+            .iter()
+            .filter_map(|left| match &left.what {
+                WhatWasNotScanned::SignatureProgram(name) => Some((name.as_str(), left.cause)),
+                WhatWasNotScanned::Content(_) | WhatWasNotScanned::Fact(_) => None,
+            })
+            .collect()
+    }
+
+    fn told_after(&self, step: u8) -> Option<PartOutcome> {
+        self.steps.iter().find(|(seen, _)| *seen == step).unwrap().1
+    }
+}
+
+fn scanned(file: &[u8], programs: &[(ProgramKind, ProgramBody)]) -> Seen {
+    scanned_with(file, programs, false, &Limits::default())
+}
+
+fn scanned_with(
+    file: &[u8],
+    programs: &[(ProgramKind, ProgramBody)],
+    inert: bool,
+    limits: &Limits,
+) -> Seen {
+    let mut builder = test_container_image_builder().unwrap();
+    builder.add_type_magic(MagicTable::Files, 0, MAGIC, ObjectKind::Pdf);
+    describe(&mut builder, ObjectKind::Pdf, None);
+    add_body(&mut builder, NAME_OF_THE_BODY, BODY_OF_A_VIRUS).unwrap();
+    builder.set_program_rules(rules());
+    for ((kind, body), number) in programs.iter().zip(1..) {
+        builder
+            .add_signature_program(SignatureProgram {
+                identifier: format!("{number}.cbc"),
+                kind: *kind,
+                from_signed_container: true,
+                triggered: false,
+                proven_inert: inert,
+                body: (!inert).then(|| body.clone()),
+            })
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let modules: &[&dyn FormatModule] = &[&PdfOfATest];
+    SEEN.take();
+    let report = scan_with_modules(
+        &image,
+        &file,
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            not_scanned: NotScannedRecords::Kept,
+            limits: *limits,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+    Seen {
+        report,
+        steps: SEEN.take(),
+    }
+}
+
+fn at(phase: u8, act: Act<'_>) -> (ProgramKind, ProgramBody) {
+    (ProgramKind::Pdf, acting_at(phase, act))
+}
+
+fn every_point() -> Vec<u8> {
+    pdf(&[
+        &[BEFORE],
+        &[FOUND],
+        &part(WINDOW, b"first object"),
+        &[EXTRACTED],
+        &part(KEPT, b"second object"),
+        &[EXTRACTED],
+        &[ENDED],
+    ])
+}
+
+#[test]
+fn a_program_names_a_detection_at_each_of_the_four_points() {
+    for phase in [BEFORE, FOUND, EXTRACTED, ENDED] {
+        let seen = scanned(&every_point(), &[at(phase, Act::Name(b"Test.Named"))]);
+        assert!(seen.names().contains(&"Test.Named"), "{phase}");
+        assert_eq!(seen.report.verdict, Verdict::StrongIndicator, "{phase}");
+    }
+}
+
+#[test]
+fn a_program_reads_the_document_at_its_own_points_and_the_object_where_one_was_extracted() {
+    let file = every_point();
+    for text in [&b"first object"[..], b"second object"] {
+        let seen = scanned(&file, &[at(EXTRACTED, Act::NameWhereTheBytesHold(text))]);
+        assert_eq!(seen.names().len(), 1, "{}", String::from_utf8_lossy(text));
+    }
+    let of_the_document = |phase| {
+        !scanned(&file, &[at(phase, Act::NameWhereTheBytesHold(MAGIC))])
+            .names()
+            .is_empty()
+    };
+    assert_eq!(
+        [BEFORE, FOUND, EXTRACTED, ENDED].map(of_the_document),
+        [true, true, false, true]
+    );
+}
+
+#[test]
+fn content_written_at_a_point_is_scanned() {
+    for phase in [BEFORE, FOUND, EXTRACTED, ENDED] {
+        let seen = scanned(&every_point(), &[at(phase, Act::Write(BODY_OF_A_VIRUS))]);
+        assert!(seen.names().contains(&NAME_OF_THE_BODY), "{phase}");
+    }
+}
+
+#[test]
+fn a_stop_before_or_after_the_objects_are_found_is_recorded_and_told_to_the_module() {
+    for phase in [BEFORE, FOUND] {
+        let seen = scanned(&every_point(), &[at(phase, Act::Stop)]);
+        assert_eq!(
+            seen.told_after(phase),
+            Some(PartOutcome::StoppedByAProgram),
+            "{phase}"
+        );
+        assert_eq!(
+            seen.programs_left_out(),
+            [("1.cbc", NotScannedCause::ProgramStop)],
+            "{phase}"
+        );
+        assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned, "{phase}");
+    }
+}
+
+#[test]
+fn a_stop_after_an_extracted_object_is_ignored() {
+    let seen = scanned(&every_point(), &[at(EXTRACTED, Act::Stop)]);
+    assert_eq!(seen.told_after(EXTRACTED), None);
+    assert_eq!(seen.programs_left_out(), []);
+    assert_eq!(seen.report.verdict, Verdict::NothingFound);
+}
+
+#[test]
+fn a_stop_once_the_extraction_ended_is_told_to_the_module_and_leaves_nothing_out() {
+    let seen = scanned(&every_point(), &[at(ENDED, Act::Stop)]);
+    assert_eq!(seen.told_after(ENDED), Some(PartOutcome::StoppedByAProgram));
+    assert_eq!(seen.programs_left_out(), []);
+    assert_eq!(seen.report.verdict, Verdict::NothingFound);
+}
+
+#[test]
+fn a_stop_counts_only_before_a_program_at_the_same_point_left_a_name() {
+    let naming = || at(FOUND, Act::Name(b"Test.Named"));
+    let failing = || at(FOUND, Act::NameThenFail(b"Test.Named"));
+    let stopping = || at(FOUND, Act::Stop);
+    let elsewhere = || at(BEFORE, Act::Name(b"Test.Named"));
+    for (programs, stops) in [
+        (vec![naming(), stopping()], false),
+        (vec![failing(), stopping()], false),
+        (vec![stopping(), naming()], true),
+        (vec![stopping(), failing()], true),
+        (vec![elsewhere(), stopping()], true),
+    ] {
+        let seen = scanned(&every_point(), &programs);
+        assert_eq!(
+            seen.told_after(FOUND) == Some(PartOutcome::StoppedByAProgram),
+            stops
+        );
+    }
+}
+
+#[test]
+fn content_written_by_a_program_whose_stop_is_ignored_is_scanned() {
+    let seen = scanned(
+        &every_point(),
+        &[
+            at(FOUND, Act::Name(b"Test.Named")),
+            at(FOUND, Act::WriteThenStop(BODY_OF_A_VIRUS)),
+        ],
+    );
+    assert_eq!(seen.told_after(FOUND), None);
+    let names = seen.names();
+    assert!(names.contains(&NAME_OF_THE_BODY), "{names:?}");
+    assert!(names.contains(&"Test.Named"), "{names:?}");
+}
+
+#[test]
+fn a_name_left_by_a_run_that_failed_is_reported_by_the_next_run_that_ends() {
+    let failing = || at(FOUND, Act::NameThenFail(b"Test.Named"));
+    let alone = scanned(&every_point(), &[failing()]);
+    assert_eq!(alone.names(), <[&str; 0]>::default());
+    assert_eq!(
+        alone.programs_left_out(),
+        [("1.cbc", NotScannedCause::ProgramFault)]
+    );
+    let followed = scanned(&every_point(), &[failing(), at(ENDED, Act::Stop)]);
+    assert_eq!(followed.names(), ["Test.Named"]);
+}
+
+#[test]
+fn flags_a_program_set_at_one_point_are_there_at_the_next() {
+    let seen = scanned(
+        &every_point(),
+        &[
+            at(BEFORE, Act::SetTheDocumentsFlags),
+            at(ENDED, Act::NameWhereTheDocumentHasFlags(b"Test.Named")),
+        ],
+    );
+    assert_eq!(seen.names(), ["Test.Named"]);
+}
+
+#[test]
+fn a_program_runs_over_the_object_extracted_last_even_after_the_scan_went_into_another() {
+    let nested = pdf(&[&part(WINDOW, b"inner object"), &[EXTRACTED]]);
+    let file = pdf(&[&part(WINDOW, &nested), &[EXTRACTED]]);
+    let outer = scanned(&file, &[at(EXTRACTED, Act::NameWhereTheBytesHold(MAGIC))]);
+    assert_eq!(outer.names().len(), 1);
+}
+
+#[test]
+fn an_object_as_short_as_those_left_unscanned_has_its_point_too() {
+    for kind in [WINDOW, KEPT] {
+        let file = pdf(&[&part(kind, b"abc"), &[EXTRACTED]]);
+        let seen = scanned(&file, &[at(EXTRACTED, Act::NameWhereTheBytesHold(b"abc"))]);
+        assert_eq!(seen.names().len(), 1);
+    }
+}
+
+#[test]
+fn no_program_runs_at_the_point_of_an_object_no_part_was_scanned_for() {
+    let seen = scanned(
+        &pdf(&[&[EXTRACTED]]),
+        &[at(EXTRACTED, Act::Name(b"Test.Named"))],
+    );
+    assert_eq!(seen.names(), <[&str; 0]>::default());
+}
+
+#[test]
+fn a_document_gives_no_points_when_no_program_of_its_kind_would_act() {
+    let naming = [at(FOUND, Act::Name(b"Test.Named"))];
+    let points = |seen: &Seen| {
+        seen.steps
+            .iter()
+            .filter(|(step, _)| *step != WINDOW && *step != KEPT)
+            .count()
+    };
+    let no_points = |programs: &[_], inert| {
+        let seen = scanned_with(&every_point(), programs, inert, &Limits::default());
+        assert_eq!(points(&seen), 0);
+        assert_eq!(seen.report.verdict, Verdict::NothingFound);
+    };
+    no_points(&[], false);
+    no_points(&naming, true);
+    no_points(
+        &[(
+            ProgramKind::EveryExecutable,
+            acting_at(FOUND, Act::Name(b"Test.Named")),
+        )],
+        false,
+    );
+    assert_eq!(points(&scanned(&every_point(), &naming)), 5);
+}
+
+#[test]
+fn an_object_a_limit_refused_has_no_run_of_its_own_and_none_over_the_object_before_it() {
+    let file = pdf(&[
+        &part(WINDOW, b"abc"),
+        &part(WINDOW, b"an object past the depth"),
+        &[EXTRACTED],
+        &[ENDED],
+    ]);
+    let programs = [
+        at(EXTRACTED, Act::Name(b"Test.Extracted")),
+        at(ENDED, Act::Name(b"Test.Ended")),
+    ];
+    let limits = Limits {
+        deepest_level: DeepestLevel::new(0).unwrap(),
+        ..Limits::default()
+    };
+    let names = |limits: &Limits| {
+        scanned_with(&file, &programs, false, limits)
+            .names()
+            .iter()
+            .filter(|name| !name.starts_with("Test.Limits"))
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&limits), ["Test.Ended"]);
+    assert_eq!(names(&Limits::default()), ["Test.Extracted", "Test.Ended"]);
+}
+
+#[test]
+fn a_program_reads_an_extracted_object_that_no_longer_lies_in_memory() {
+    let file = pdf(&[
+        &part(KEPT_AFTER_A_MEGABYTE, b"kept out of memory"),
+        &[EXTRACTED],
+    ]);
+    let seen = scanned_with(
+        &file,
+        &[at(
+            EXTRACTED,
+            Act::NameWhereTheBytesHold(b"kept out of memory"),
+        )],
+        false,
+        &Limits {
+            most_produced_bytes_held: Some(1 << 18),
+            ..Limits::default()
+        },
+    );
+    assert!(seen.report.pages_opened_from_the_spill > 0);
+    assert_eq!(seen.names().len(), 1);
+}

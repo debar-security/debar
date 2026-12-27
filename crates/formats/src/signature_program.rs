@@ -10,6 +10,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{StoreError, StoreFault};
+use crate::document_at_a_hook_point::DocumentHookPoint;
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
@@ -118,10 +119,24 @@ pub enum ObjectOrigin {
     Unpacked,
 }
 
-pub struct ProgramHost<'h> {
+pub struct WhereAProgramRuns<'h> {
     pub executable: Option<&'h ExecutableFacts>,
+    pub document: Option<DocumentHookPoint<'h>>,
     pub origin: ObjectOrigin,
     pub settings: &'h [SettingInForce],
+}
+
+impl WhereAProgramRuns<'_> {
+    pub const ANYWHERE: Self = Self {
+        executable: None,
+        document: None,
+        origin: ObjectOrigin::AsGiven,
+        settings: &[],
+    };
+}
+
+pub struct ProgramHost<'h> {
+    pub place: &'h WhereAProgramRuns<'h>,
     pub buffers: &'h dyn ProgramBuffers,
     pub content: &'h mut dyn ProgramContent,
 }
@@ -227,9 +242,7 @@ pub fn run_program(
             units_for_program_work: 1,
         },
         ProgramHost {
-            executable: None,
-            origin: ObjectOrigin::AsGiven,
-            settings: &[],
+            place: &WhereAProgramRuns::ANYWHERE,
             buffers: &buffers,
             content: &mut content,
         },
@@ -246,9 +259,7 @@ pub fn run_program_charged(
     host: ProgramHost<'_>,
 ) -> Result<ProgramRun, RunFailure> {
     let ProgramHost {
-        executable,
-        origin,
-        settings,
+        place,
         buffers,
         content,
     } = host;
@@ -259,9 +270,7 @@ pub fn run_program_charged(
         object,
         input: ProgramInput::TheObject,
         input_length: object.length(),
-        executable,
-        origin,
-        settings,
+        place,
         content,
         memory: Memory::unheld(rules.pointers, buffers),
         search_chunk: Vec::new(),
@@ -324,6 +333,8 @@ fn end_of(stop: RunStop) -> Result<RunEnd, RunFailure> {
     }
 }
 
+const RUN_AT_A_DOCUMENT_POINT_WORK: u64 = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProgramInput {
     TheObject,
@@ -351,9 +362,7 @@ struct Run<'r> {
     object: &'r dyn ObjectBytes,
     input: ProgramInput,
     input_length: u64,
-    executable: Option<&'r ExecutableFacts>,
-    origin: ObjectOrigin,
-    settings: &'r [SettingInForce],
+    place: &'r WhereAProgramRuns<'r>,
     content: &'r mut dyn ProgramContent,
     memory: Memory<'r>,
     search_chunk: Vec<u8>,
@@ -766,13 +775,23 @@ impl<'r> Run<'r> {
     }
 
     fn fact_setup_work(&self) -> u64 {
-        let at_a_hook_point = self.executable.is_some_and(|facts| facts.headers.is_some());
+        let at_a_document = self.place.document.is_some();
+        let at_a_hook_point = at_a_document
+            || self
+                .place
+                .executable
+                .is_some_and(|facts| facts.headers.is_some());
+        let work_of_the_point = if at_a_document {
+            RUN_AT_A_DOCUMENT_POINT_WORK
+        } else {
+            0
+        };
         self.rules
             .facts
             .iter()
             .flat_map(|region| &region.fields)
             .filter(|field| at_a_hook_point || !field.fact.is_known_only_at_a_hook_point())
-            .fold(0u64, |work, field| {
+            .fold(work_of_the_point, |work, field| {
                 work.saturating_add(u64::from(field.count))
             })
     }
@@ -781,7 +800,7 @@ impl<'r> Run<'r> {
         let sources = FactSources {
             trigger: facts,
             object_length: self.input_length,
-            executable: self.executable,
+            executable: self.place.executable,
             section: None,
         };
         for (region_index, region) in self.rules.facts.iter().enumerate() {

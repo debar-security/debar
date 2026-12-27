@@ -9,15 +9,16 @@ use std::cell::Cell;
 use debar_formats::{
     ContentCollected, ExecutableFacts, ObjectOrigin, ProgramBounds, ProgramBuffer, ProgramBuffers,
     ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
-    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
+    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, WhereAProgramRuns, run_program,
+    run_program_charged,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HookRules, HostAnswers, HostCall, Indicator, NameClasses, NumbersRecognised, Operand,
-    OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce,
-    SettingsAnswer, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, DivisionOverflow, DocumentPhaseAnswers, Fact, FactField,
+    FactRegion, GlobalSpan, HookRules, HostAnswers, HostCall, Indicator, NameClasses,
+    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord, SettingBits,
+    SettingInForce, SettingsAnswer, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
+    X86Operation, build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -99,6 +100,7 @@ fn host_answers() -> HostAnswers {
             found_inside_another: 6,
             unpacked: 7,
         },
+        document_phases: DocumentPhaseAnswers::default(),
         number: recognised(vec![NUMBER_SOUGHT]),
         number_pair: recognised(PAIR_SOUGHT.to_vec()),
     }
@@ -173,9 +175,12 @@ impl Program {
             work,
             charge,
             ProgramHost {
-                executable: None,
-                origin: ObjectOrigin::AsGiven,
-                settings: &[],
+                place: &WhereAProgramRuns {
+                    executable: None,
+                    document: None,
+                    origin: ObjectOrigin::AsGiven,
+                    settings: &[],
+                },
                 buffers,
                 content: &mut ContentCollected::default(),
             },
@@ -1971,9 +1976,12 @@ fn asking_about_icons_named_at(
                 units_for_program_work: 1,
             },
             ProgramHost {
-                executable,
-                origin: ObjectOrigin::AsGiven,
-                settings: &[],
+                place: &WhereAProgramRuns {
+                    executable,
+                    document: None,
+                    origin: ObjectOrigin::AsGiven,
+                    settings: &[],
+                },
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
             },
@@ -2075,9 +2083,12 @@ fn answer_hosted_by(
                 units_for_program_work: 1,
             },
             ProgramHost {
-                executable: None,
-                origin,
-                settings,
+                place: &WhereAProgramRuns {
+                    executable: None,
+                    document: None,
+                    origin,
+                    settings,
+                },
                 buffers: &ProgramBuffersInMemory::bounded_by(None),
                 content: &mut ContentCollected::default(),
             },

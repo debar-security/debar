@@ -10,8 +10,8 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory, ProgramFault,
-    ProgramHost, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramRun,
+    RunEnd, ScanTimeCharge, TriggerFacts, WhereAProgramRuns, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, ContentKinds, ContentScannedAs, Fact, FactField, FactRegion,
@@ -284,9 +284,7 @@ fn run_over(object: &[u8], steps: &[Step], content: &mut ContentCollected) -> Pr
             units_for_program_work: 1,
         },
         ProgramHost {
-            executable: None,
-            origin: ObjectOrigin::AsGiven,
-            settings: &[],
+            place: &WhereAProgramRuns::ANYWHERE,
             buffers: &ProgramBuffersInMemory::bounded_by(None),
             content,
         },

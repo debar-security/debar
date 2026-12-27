@@ -10,6 +10,7 @@ use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
+use crate::document_at_a_hook_point::{DocumentAtAHookPoint, DocumentPhase};
 use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
@@ -267,6 +268,10 @@ pub enum ModuleOutput<'o> {
     HookPoint {
         kind: ProgramKind,
         executable: Rc<ExecutableFacts>,
+    },
+    DocumentHookPoint {
+        phase: DocumentPhase,
+        document: Rc<dyn DocumentAtAHookPoint>,
     },
     TextWithLinks(Vec<u8>),
 }
