@@ -7,13 +7,14 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::{DecoderHistory, HistoryCharged};
-use crate::folder_kept::joined;
+use crate::folder_kept::JoinedWindows;
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::help_file::compressed::{CompressedFrom, SectionFrom};
 use crate::help_file::section::{FRAME, Section};
 use crate::help_file::stood_aside::{self, StoodAside};
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
-use crate::lzx::{LzxFrames, LzxStanding, StartsAnLzxFolder};
+use crate::lzx::{LZX_DECODER_HELD_BYTES, LzxFrames, LzxStanding, StartsAnLzxFolder};
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
@@ -24,7 +25,7 @@ const HELD_FOR_A_STRETCH: u64 = 256;
 pub struct Intervals<'o> {
     decoded: BTreeMap<u64, Interval>,
     stretches: BTreeMap<u64, StretchKept>,
-    set_aside: Option<Decoding<'o>>,
+    set_aside: Option<SetAside<'o>>,
     stood_aside: StoodAside,
     held: Option<HistoryCharged>,
     within_the_solid_blocks: SolidBlockKept,
@@ -55,6 +56,11 @@ struct StretchKept {
     kept: Rc<dyn ObjectBytes>,
     kept_at: u64,
     length: u64,
+}
+
+struct SetAside<'o> {
+    decoding: Decoding<'o>,
+    _state_charged: ChargedRoom,
 }
 
 struct Decoding<'o> {
@@ -288,9 +294,19 @@ impl<'o> Intervals<'o> {
         known.translates_calls = decoding.frames.translates_calls();
         self.decoded.insert(interval, known);
         if known.ending == Ending::NotReached && decoding.decoded == known.length {
-            match context.count_history(decoding.frames.history_mut()) {
-                Ok(()) => self.set_aside = Some(decoding),
-                Err(_) => self.stands_aside(&decoding, context),
+            let state_charged = context
+                .regenerated_reading()
+                .room_for(LZX_DECODER_HELD_BYTES);
+            match state_charged {
+                Some(state_charged)
+                    if context.count_history(decoding.frames.history_mut()).is_ok() =>
+                {
+                    self.set_aside = Some(SetAside {
+                        decoding,
+                        _state_charged: state_charged,
+                    });
+                }
+                _ => self.stands_aside(&decoding, context),
             }
         }
         Ok(known.length)
@@ -345,7 +361,7 @@ impl<'o> Intervals<'o> {
         interval: u64,
         context: &ModuleContext,
     ) -> Result<Option<Decoding<'o>>, Halt> {
-        if let Some(mut decoding) = self.set_aside.take() {
+        if let Some(SetAside { mut decoding, .. }) = self.set_aside.take() {
             decoding.frames.history_mut().counted_alone();
             if decoding.interval == interval {
                 decoding.frames.read_on_by(file.clone());
@@ -410,7 +426,12 @@ impl<'o> Intervals<'o> {
             let ends = interval
                 .saturating_mul(section.interval_bytes())
                 .saturating_add(decoded);
-            let made = self.whole_run_from(ends.saturating_sub(wanted), ends, &file.work())?;
+            let made = self.whole_run_from(
+                ends.saturating_sub(wanted),
+                ends,
+                &file.work(),
+                context.regenerated_reading(),
+            )??;
             let goes_on = match made.filter(|(_, length)| *length == wanted) {
                 Some((made, _)) => decoding
                     .frames
@@ -503,15 +524,24 @@ impl<'o> Intervals<'o> {
         offset: u64,
         end: u64,
         work: &WorkMeter,
-    ) -> Result<Option<Run>, InputError> {
-        let mut windows = Vec::new();
+        memory: &BoundedMemory,
+    ) -> Result<Result<Option<Run>, Limit>, InputError> {
+        let mut windows = JoinedWindows::within(memory);
+        let mut every_window_held = Ok(());
+        let mut crossed = 0u64;
         let at = self.kept_from(offset, end, work, &mut |stretch, window| {
-            windows.extend(KeptWindow::of(&stretch.kept, window.offset, window.length));
+            crossed = crossed.saturating_add(1);
+            if let Some(window) = KeptWindow::of(&stretch.kept, window.offset, window.length)
+                && every_window_held.is_ok()
+            {
+                every_window_held = windows.add(window);
+            }
         })?;
         work.charge_decoding_within_the_budget(DecodingWork::KeptStretchesJoined {
-            stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
+            stretches: crossed,
         })?;
-        Ok((at > offset).then(|| (joined(windows), at.saturating_sub(offset))))
+        Ok(every_window_held
+            .map(|()| (at > offset).then(|| (windows.finished(), at.saturating_sub(offset)))))
     }
 
     pub fn each_compressed_window(&self, each: &mut dyn FnMut(ObjectWindow)) {

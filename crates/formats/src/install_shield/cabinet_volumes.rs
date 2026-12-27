@@ -1,15 +1,15 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, AfterTheWindow, WhereItLies};
+use crate::gaps::what_follows;
 use crate::install_shield::cabinet_tables::{
     COMMON_HEADER_BYTES, Generation, ListedFile, common_header, long_at,
 };
-use crate::install_shield::gaps::what_follows;
 use crate::install_shield::kept_cabinets::KeptCabinets;
-use crate::install_shield::read_ahead::ReadAhead;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::read_ahead::ReadAhead;
 
 pub const FIRST_VOLUME: u32 = 1;
 const OLD_VOLUME_HEADER_BYTES: u64 = 40;

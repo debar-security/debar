@@ -422,3 +422,73 @@ pub fn shared_out_between_a_plain_and_a_raw_volume(
     }
     image
 }
+
+#[derive(Debug, Clone, Copy)]
+pub enum OrderOnTheDisc {
+    Ascending,
+    Descending,
+    Scattered,
+}
+
+pub fn a_disc_of(files: usize, order: OrderOnTheDisc, left_beside: bool) -> Vec<u8> {
+    let root_at = 24;
+    let files_at = 1000;
+    let directory = Fields {
+        flags: DIRECTORY,
+        ..Fields::default()
+    };
+    let mut stored = vec![
+        record(&[0], root_at, 0, directory),
+        record(&[1], root_at, 0, directory),
+    ];
+    for nth in 0..files {
+        let place = match order {
+            OrderOnTheDisc::Ascending => nth,
+            OrderOnTheDisc::Descending => files - 1 - nth,
+            OrderOnTheDisc::Scattered => nth * 7919 % files,
+        };
+        let length = if left_beside && place % 2 == 0 {
+            2018
+        } else {
+            1
+        };
+        let sector = u32::try_from(files_at + place).unwrap();
+        stored.push(record(
+            format!("F{nth}").as_bytes(),
+            sector,
+            length,
+            Fields::default(),
+        ));
+    }
+    let mut records = Vec::new();
+    for one in stored {
+        if records.len() % SECTOR_BYTES + one.len() > SECTOR_BYTES {
+            records.resize(records.len().next_multiple_of(SECTOR_BYTES), 0);
+        }
+        records.extend(one);
+    }
+    records.resize(records.len().next_multiple_of(SECTOR_BYTES), 0);
+    let length = u32::try_from(records.len()).unwrap();
+    let root = record(&[0], root_at, length, directory);
+    records[..34].copy_from_slice(&root);
+    records[34..68].copy_from_slice(&record(&[1], root_at, length, directory));
+    let mut disc = vec![0u8; (files_at + files + 2) * SECTOR_BYTES];
+    let volume = descriptor(PRIMARY, b"", &root);
+    disc[FIRST_DESCRIPTOR_AT..FIRST_DESCRIPTOR_AT + volume.len()].copy_from_slice(&volume);
+    let end = descriptor(TERMINATOR, b"", b"");
+    disc[17 * SECTOR_BYTES..17 * SECTOR_BYTES + end.len()].copy_from_slice(&end);
+    let root_starts_at = usize::try_from(root_at).unwrap() * SECTOR_BYTES;
+    assert!(root_starts_at + records.len() <= files_at * SECTOR_BYTES);
+    disc[root_starts_at..root_starts_at + records.len()].copy_from_slice(&records);
+    for place in 0..files {
+        let at = (files_at + place) * SECTOR_BYTES;
+        disc[at] = 1;
+        if left_beside && place % 2 == 1 {
+            for (nth, byte) in (1..).zip(&mut disc[at - 30..at + 61]) {
+                *byte = nth;
+            }
+            disc[at] = 0;
+        }
+    }
+    disc
+}

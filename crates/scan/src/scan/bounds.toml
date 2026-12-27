@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/scan/src/scan.rs"
+name = "MOST_INSTALLERS_LEFT_TO_A_SEARCH"
+security = "a program can hold an installer's mark every few bytes, so without an end to the list of those left to the search around it, a file would hold memory outside every setting in step with its length; past the tenth, the count of finds the search opens of one kind, the installer is named at once"

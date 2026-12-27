@@ -8,11 +8,14 @@ use crate::context::ModuleContext;
 use crate::decoded_folder::{DecodedFolder, FolderFrames, Frame, Progress, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::lzx::LzxFrames;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
+
+pub const LZX_DECODER_HELD_BYTES: u64 = 64 * 1024;
 
 pub trait StartsAnLzxFolder {
     type Compressed: CompressedBytes;
@@ -68,6 +71,7 @@ pub struct LzxFolder<'o, S: StartsAnLzxFolder> {
     ended: bool,
     read_up_to: u64,
     progress: Progress,
+    _decoder_charged: ChargedRoom,
 }
 
 pub enum FileKept {
@@ -86,6 +90,10 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
         read_before_up_to: u64,
         context: &ModuleContext,
     ) -> Result<Option<Self>, Limit> {
+        let decoder_charged = context
+            .regenerated_reading()
+            .room_for(LZX_DECODER_HELD_BYTES)
+            .ok_or(Limit::RegeneratedReadingMemory)?;
         let whole_window = DecoderHistory::held_alone(start.window_bytes())?;
         let Some(frames) = start.frames(object, read_before_up_to, whole_window) else {
             return Ok(None);
@@ -94,13 +102,14 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
             object: object.clone(),
             start,
             decoding: Some(Box::new(DecodedFolder::new(frames))),
-            kept: FolderKept::default(),
+            kept: FolderKept::within(context.regenerated_reading()),
             within_the_solid_blocks: context.keep_a_solid_block(),
             refused_by: None,
             repaired_from: None,
             ended: false,
             read_up_to: 0,
             progress: Progress::default(),
+            _decoder_charged: decoder_charged,
         }))
     }
 
@@ -143,12 +152,12 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
                 .is_none_or(|from| from >= offset.saturating_add(emitted));
         Ok(
             match self.kept.window(offset, emitted, &self.object.work()) {
-                Some(bytes) => FileKept::Kept {
+                Ok(bytes) => FileKept::Kept {
                     bytes,
                     whole,
                     cut: emitted == scanned && length > room,
                 },
-                None => FileKept::Lost(Limit::DamagedStructure),
+                Err(limit) => FileKept::Lost(limit),
             },
         )
     }
@@ -184,17 +193,21 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
             self.repaired_from = decoding.repaired_from();
         }
         let kept_now = kept_before.saturating_add(production.length());
-        solid_block.give_back_beyond(kept_now);
-        self.kept.extended_by(production.finished());
-        if refused {
-            self.refused_by = Some(Limit::LargestSolidBlocks);
-        }
+        let listed = self.kept.extended_by(production.finished());
+        solid_block.give_back_beyond(self.kept.end());
+        self.refused_by = match listed {
+            Err(limit) => Some(limit),
+            Ok(()) if refused => Some(Limit::LargestSolidBlocks),
+            Ok(()) => None,
+        };
         if let Some(error) = not_written {
             return Err(error.into());
         }
         decoded?;
-        self.ended = !refused && kept_now < end;
-        self.decoding = set_aside::<S>(decoding, context);
+        if self.refused_by.is_none() {
+            self.ended = kept_now < end;
+            self.decoding = set_aside::<S>(decoding, context);
+        }
         Ok(())
     }
 

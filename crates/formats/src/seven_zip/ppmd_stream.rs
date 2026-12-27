@@ -1,7 +1,7 @@
 use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::decoder_history::{DecoderHistory, DecoderMemory};
+use crate::decoder_history::{DecoderMemory, ModelMemory};
 use crate::object::Object;
 use crate::ppmd_coding::{Charging, CoderStop, Decoding, RangeCoding};
 use crate::ppmd_model::PpmdModel;
@@ -19,7 +19,7 @@ const BINARY_SCALE_BITS: u32 = 14;
 pub struct PpmdStream<'o> {
     archive: Object<'o>,
     model: PpmdModel,
-    memory: DecoderHistory,
+    memory: ModelMemory,
     coder: SevenZipCoder,
     input: PackedInput<'o>,
     packed_length: u64,
@@ -67,7 +67,7 @@ impl<'o> PpmdStream<'o> {
         decoder_memory: &DecoderMemory,
     ) -> Result<PpmdStart<'o>, InputError> {
         let length = usize::try_from(memory).unwrap_or(usize::MAX);
-        let Ok(mut held) = decoder_memory.history(length) else {
+        let Ok(mut held) = decoder_memory.model(length) else {
             return Ok(PpmdStart::HistoryOutgrown);
         };
         let mut input = PackedInput {
@@ -88,12 +88,9 @@ impl<'o> PpmdStream<'o> {
             Err(CoderStop::Input(error)) => return Err(error),
         };
         archive.charge_decoded(length)?;
-        let Some(heap) = held.bytes_mut(0..length) else {
-            return Ok(PpmdStart::Failed);
-        };
         let mut model = PpmdModel::new(memory);
         let mut charging = Charging::new(archive);
-        let started = model.started(heap, u32::from(order), &mut charging);
+        let started = model.started(held.bytes_mut(), u32::from(order), &mut charging);
         charging.finished(0)?;
         if started.is_err() {
             return Ok(PpmdStart::Failed);
@@ -114,10 +111,7 @@ impl<'o> PpmdStream<'o> {
         wanted: usize,
         reaches_the_end: bool,
     ) -> Result<PpmdStep, InputError> {
-        let heap = self.memory.bytes_mut(0..self.memory.len());
-        let Some(heap) = heap else {
-            return Ok(PpmdStep::Failed);
-        };
+        let heap = self.memory.bytes_mut();
         let mut decoding = Decoding::new(
             CoderOverThePack {
                 coder: self.coder,
@@ -267,8 +261,10 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 
     use std::io::{Read as _, Write as _};
+    use std::path::Path;
 
     use debar_matching::WorkMeter;
+    use debar_platform::filesystem;
     use ppmd_rust::{Ppmd7Decoder, Ppmd7Encoder};
 
     use super::{PpmdStart, PpmdStep, PpmdStream};
@@ -327,6 +323,53 @@ mod tests {
             contents
         );
         assert_eq!(for_the_pack_followed.spent(), for_the_pack_alone.spent());
+    }
+
+    fn resident_bytes() -> usize {
+        const PAGE_BYTES: usize = 4096;
+        let counts = filesystem::read_file(Path::new("/proc/self/statm")).unwrap();
+        String::from_utf8(counts)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            * PAGE_BYTES
+    }
+
+    #[test]
+    fn a_small_folder_that_declares_a_large_model_touches_little_of_it() {
+        const LARGEST_OF_SEVEN_ZIP: u32 = 256 << 20;
+        const MOST_TOUCHED: usize = 32 << 20;
+        let contents = b"a small file packed at the highest level";
+        let mut encoder =
+            Ppmd7Encoder::new(Vec::new(), u32::from(ORDER), LARGEST_OF_SEVEN_ZIP).unwrap();
+        encoder.write_all(contents).unwrap();
+        let pack = encoder.finish(false).unwrap();
+        let object = Object::held(pack.clone(), WorkMeter::unlimited());
+        let packed = PackedStream {
+            offset: 0,
+            length: u64::try_from(pack.len()).unwrap(),
+        };
+        let before = resident_bytes();
+        let PpmdStart::Started(mut stream) = PpmdStream::start(
+            &object,
+            packed,
+            ORDER,
+            LARGEST_OF_SEVEN_ZIP,
+            Reading::First,
+            &DecoderMemory::of_its_own(u64::from(LARGEST_OF_SEVEN_ZIP)),
+        )
+        .unwrap() else {
+            panic!("the stream did not start");
+        };
+        let mut decoded = Vec::new();
+        stream.decode(&mut decoded, contents.len(), true).unwrap();
+        let touched = resident_bytes().saturating_sub(before);
+
+        assert_eq!(decoded, contents);
+        assert!(touched < MOST_TOUCHED, "{touched} bytes of the model");
     }
 
     struct Drawn(u32);

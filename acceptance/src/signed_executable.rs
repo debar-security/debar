@@ -114,6 +114,7 @@ pub struct Certificate {
     pub outer_algorithm: &'static [u8],
     pub extensions: Option<Vec<Vec<u8>>>,
     pub signed_with: Option<TestKey>,
+    pub length_of_a_signature_by_no_key: usize,
 }
 
 impl Certificate {
@@ -138,6 +139,7 @@ impl Certificate {
             outer_algorithm: SHA256_WITH_RSA,
             extensions: None,
             signed_with: None,
+            length_of_a_signature_by_no_key: 128,
         }
     }
 
@@ -195,7 +197,10 @@ impl Certificate {
         let mut signature = vec![0u8];
         match self.signed_with {
             Some(key) => signature.extend(tbs_signature(key, self.outer_algorithm, &to_be_signed)),
-            None => signature.extend(std::iter::repeat_n(0x5a, 128)),
+            None => signature.extend(std::iter::repeat_n(
+                0x5a,
+                self.length_of_a_signature_by_no_key,
+            )),
         }
         element(
             SEQUENCE,

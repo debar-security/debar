@@ -37,6 +37,12 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 - With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `database-switch` and the switch, and one past the recorded count of objects names `object-found-past-the-recorded-count`.
 - With one byte of any header changed, a detection in a file is still made or the file is not `clean`, for an archive at the start of a file and behind a program, as long as a type signature recognises its main header, and for an archive directly behind another.
 
+## Marks Of No ARJ Past The Recorded Count Name Nothing And Hide No ARJ
+
+- A file that holds more of an ARJ's marks by chance than the recorded count of objects, as long recordings do, is `clean` when no header of an ARJ holds behind any of them, whether it is a program, a picture, a recording or other data.
+- An ARJ behind those marks, whole or with a damaged main header, leaves the file `incomplete`, naming `object-found-past-the-recorded-count`, however many marks stand behind it as well. So does an archive of another format behind them. An ARJ behind as many marks of other formats is named the same way.
+- The search for one stops at `limits.extra-content-work`, which is named.
+
 ## An ARJ File Debar Cannot Decode Is Named
 
 - An encrypted file leaves the archive `incomplete`, never `clean`, naming `encrypted` among the limits reached.

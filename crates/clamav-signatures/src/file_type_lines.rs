@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_image::{ObjectKind, Pattern, Placement};
 
-use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_type_recognition_body};
+use crate::body_pattern::{MalformedBody, ReadBody, read_type_recognition_body};
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset};
 use crate::numbers::{outside_the_functionality_level, whole_number};
 use crate::type_names::{NamedType, type_named};
@@ -56,13 +56,7 @@ pub enum ReadFileTypeLine {
     Comment,
     OutsideFunctionalityLevel,
     OtherMode,
-    BodyNotYetCompiled {
-        reason: UnsupportedBody,
-        longest_part: u32,
-    },
-    NeverReports {
-        longest_part: u32,
-    },
+    NeverReports { longest_part: u32 },
     Magic(MagicLine),
     Recognition(RecognitionLine),
 }
@@ -95,10 +89,7 @@ impl ReadFileTypeLine {
     pub const fn loads_a_type(&self) -> bool {
         match self {
             Self::Comment | Self::OutsideFunctionalityLevel | Self::OtherMode => false,
-            Self::BodyNotYetCompiled { .. }
-            | Self::NeverReports { .. }
-            | Self::Magic(_)
-            | Self::Recognition(_) => true,
+            Self::NeverReports { .. } | Self::Magic(_) | Self::Recognition(_) => true,
         }
     }
 }
@@ -157,30 +148,22 @@ pub fn read_recognition(
     required: Option<ObjectKind>,
     found: ObjectKind,
 ) -> Result<ReadFileTypeLine, MalformedFileTypeLine> {
-    match read_type_recognition_body(body).map_err(MalformedFileTypeLine::Body)? {
-        ReadBody::Pattern {
+    let ReadBody {
+        pattern,
+        plain_bytes,
+        longest_part,
+    } = read_type_recognition_body(body).map_err(MalformedFileTypeLine::Body)?;
+    Ok(match *offset {
+        Offset::Placed(placement) => ReadFileTypeLine::Recognition(RecognitionLine {
+            placement,
             pattern,
             plain_bytes,
             longest_part,
-        } => Ok(match *offset {
-            Offset::Placed(placement) => ReadFileTypeLine::Recognition(RecognitionLine {
-                placement,
-                pattern,
-                plain_bytes,
-                longest_part,
-                required,
-                found,
-            }),
-            Offset::MacroGroup => ReadFileTypeLine::NeverReports { longest_part },
+            required,
+            found,
         }),
-        ReadBody::Unsupported {
-            reason,
-            longest_part,
-        } => Ok(ReadFileTypeLine::BodyNotYetCompiled {
-            reason,
-            longest_part,
-        }),
-    }
+        Offset::SeenByMacros(_) => ReadFileTypeLine::NeverReports { longest_part },
+    })
 }
 
 fn named(field: &[u8]) -> Result<NamedType, MalformedFileTypeLine> {

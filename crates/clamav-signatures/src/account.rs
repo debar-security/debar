@@ -1,5 +1,9 @@
+use std::fmt;
+
 use debar_clamav_update_rules::DatabaseAllowedOutOfDate;
 use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine};
+
+use crate::indicator_documents::DocumentDamage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LineOutcome {
@@ -14,10 +18,11 @@ pub enum LineOutcome {
     ShadowedByDuplicate,
     NotYetCompiled,
     SwitchedOff,
+    PastDamage,
 }
 
 impl LineOutcome {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Compiled,
         Self::OutsideFunctionalityLevel,
         Self::Ignored,
@@ -29,6 +34,7 @@ impl LineOutcome {
         Self::ShadowedByDuplicate,
         Self::NotYetCompiled,
         Self::SwitchedOff,
+        Self::PastDamage,
     ];
 }
 
@@ -54,6 +60,7 @@ impl FileAccount {
                 LeftOutBecause::SwitchedOff,
                 self.count(LineOutcome::SwitchedOff),
             ),
+            (LeftOutBecause::Damaged, self.count(LineOutcome::PastDamage)),
         ]
         .into_iter()
         .filter(|(_, lines)| *lines > 0)
@@ -65,7 +72,7 @@ impl FileAccount {
                 LeftOutBecause::NotSupported => {
                     self.needs.iter().map(ProgramNeed::to_string).collect()
                 }
-                LeftOutBecause::SwitchedOff => Vec::new(),
+                LeftOutBecause::SwitchedOff | LeftOutBecause::Damaged => Vec::new(),
             },
             lines: u64::try_from(lines).unwrap_or(u64::MAX),
             signed_by_the_publisher: self.signed,
@@ -88,6 +95,30 @@ pub struct Account {
     pub programs: Vec<ProgramAccount>,
     pub switched_off: Vec<SwitchedOffByALine>,
     pub allowed_out_of_date: Vec<DatabaseAllowedOutOfDate>,
+    pub damaged: Vec<DamagedDocument>,
+    pub without_a_hash: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedDocument {
+    pub file: String,
+    pub member: Option<String>,
+    pub line: usize,
+    pub damage: DocumentDamage,
+}
+
+impl fmt::Display for DamagedDocument {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.file)?;
+        if let Some(member) = &self.member {
+            write!(formatter, ", member {member}")?;
+        }
+        write!(
+            formatter,
+            " line {}: {}; what follows is not read",
+            self.line, self.damage
+        )
+    }
 }
 
 impl Account {

@@ -169,6 +169,16 @@ fn image(hashed: &[&[u8]]) -> Vec<u8> {
         OwnBytes::NotMatched,
         None,
     );
+    builder.add_type_magic(MagicTable::Files, 0, b"ID3", ObjectKind::Ignored);
+    describe(
+        &mut builder,
+        ObjectKind::Ignored,
+        vec![GENERIC],
+        OwnBytes::MatchedByDebarAlone {
+            as_kind: ObjectKind::Other,
+        },
+        None,
+    );
     add_body(&mut builder, GENERIC, "Test.Generic", GENERIC_BODY);
     add_body(&mut builder, OTHER_DATA, "Test.OtherData", OTHER_DATA_BODY);
     for object in hashed {
@@ -243,7 +253,7 @@ fn scanned(image: &[u8], object: &[u8], matching: Matching) -> Scanned {
         names: report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect(),
     }
 }
@@ -310,6 +320,28 @@ fn a_kind_whose_own_bytes_are_never_matched_is_neither_matched_nor_hash_checked(
 }
 
 #[test]
+fn a_kind_only_debar_matches_gets_one_pass_as_the_kind_the_image_names_and_is_not_retyped() {
+    let object = holding(b"ID3", &[GENERIC_BODY, OTHER_DATA_BODY, RETYPING_MARK]);
+    let image_bytes = image(&[&object]);
+
+    let every = scanned(&image_bytes, &object, Matching::EveryMatch);
+
+    assert_eq!(every.names, ["Test.OtherData", "Test.Generic", "Test.Hash"]);
+    assert_eq!(every.verdict, Verdict::StrongIndicator);
+    let first = scanned(&image_bytes, &object, Matching::FirstMatch);
+    assert_eq!(first.names, ["Test.OtherData"]);
+    let mut kinds = FinalKinds(Vec::new());
+    let opened = Image::open(&image_bytes).unwrap();
+    scan(
+        &opened,
+        &Held(&object),
+        &ScanSettings::default(),
+        &mut kinds,
+    );
+    assert_eq!(kinds.0, [Some(ObjectKind::Ignored)]);
+}
+
+#[test]
 fn the_extra_pass_follows_the_kind_typed_from_the_first_bytes_even_when_the_object_is_retyped() {
     let mut object = binary_holding(&[OTHER_DATA_BODY]);
     object.resize(usize::try_from(TYPING_PREFIX_LENGTH).unwrap() + 64, b'.');
@@ -329,7 +361,7 @@ fn the_extra_pass_follows_the_kind_typed_from_the_first_bytes_even_when_the_obje
     let names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     assert_eq!(names, ["Test.OtherData"]);
 }

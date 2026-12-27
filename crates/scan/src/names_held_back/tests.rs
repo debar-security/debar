@@ -26,7 +26,7 @@ struct Held {
 fn message_open(text: &[u8]) -> MessageOpen<'static> {
     MessageOpen {
         object: Object::held(text.to_vec(), WorkMeter::unlimited()),
-        places: PlacesOnceDecoded::default(),
+        places: PlacesOnceDecoded::within(&BoundedMemory::bounded_by(None)),
     }
 }
 
@@ -603,5 +603,48 @@ fn a_binhex_file_opened_in_a_part_answers_for_the_message_around_it() {
         let met_in = MetIn::ATextOfAMessage(held.met_in(held.message, Some(place)));
         assert!(held.holds(met_in, Name::ABinHexFileNotOpened(left_unscanned())));
         assert_eq!(held.named(), named, "{place}");
+    }
+}
+
+#[test]
+fn a_name_takes_the_room_of_its_text_too() {
+    const TEXT: usize = 4_096;
+    let a_programs_name = || {
+        let mut text = String::with_capacity(TEXT);
+        text.push_str("a program");
+        Name::NotScanned(ContentNotScanned {
+            first: LayerId(0),
+            what: WhatWasNotScanned::SignatureProgram(text),
+            cause: NotScannedCause::ProgramFault,
+        })
+    };
+    let room = ROOM_FOR_A_NAME + u64::try_from(TEXT).unwrap();
+    let mut elsewhere = Held::of_a_message();
+    let window = ObjectWindow {
+        offset: 0,
+        length: 10,
+    };
+    let reading = elsewhere
+        .names
+        .readings
+        .one_read_from(LayerId(0), &[window], None, &elsewhere.accounts)
+        .unwrap();
+    for (short_by, held) in [(1, false), (0, true)] {
+        let accounts = Accounts::kept_apart(
+            BoundedMemory::bounded_by(Some(room - short_by)),
+            WorkMeter::unlimited(),
+        );
+        let mut names = NamesHeldBack::kept_in(&accounts, &BoundedMemory::bounded_by(Some(0)));
+        assert_eq!(
+            names
+                .hold_back(
+                    MetIn::AReadingOfOtherParts(reading),
+                    a_programs_name(),
+                    &accounts
+                )
+                .is_ok(),
+            held,
+            "{short_by} bytes short"
+        );
     }
 }

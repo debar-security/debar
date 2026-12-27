@@ -3,7 +3,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::{CertificateDatesRule, NamedAs, named_as};
+use debar_clamav_update_rules::{
+    CertificateDatesRule, DetachedSignatureFile, LONGEST_DETACHED_SIGNATURE_FILE, NamedAs,
+    detached_signature_is_refused_unread, is_a_detached_signature_file, named_as,
+};
 use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
@@ -13,7 +16,9 @@ use debar_platform::filesystem::{
 };
 
 use crate::certificate_dates::databases_allowed_out_of_date;
-use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
+use crate::compiler_child::{
+    CompileConfinement, CompileFailure, CompilerReport, compile_in_a_child,
+};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
@@ -89,6 +94,15 @@ impl Generations {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn newest_published(&self) -> Result<Option<Generation>, UpdateError> {
+        let names = names_that_are_text_in(&self.root)?;
+        Ok(self
+            .finished()?
+            .into_iter()
+            .filter(|generation| names.contains(&format!("{}{PUBLISHED_SUFFIX}", generation.name)))
+            .max_by(|older, newer| older.name.cmp(&newer.name)))
     }
 
     pub(crate) fn image_of(&self, name: &str) -> Option<PathBuf> {
@@ -258,6 +272,11 @@ impl Generations {
     }
 }
 
+pub(crate) struct HeldDatabase {
+    pub(crate) record: DatabaseRecord,
+    pub(crate) refused_signature: Option<PathBuf>,
+}
+
 pub(crate) struct Generation {
     folder: PathBuf,
     name: String,
@@ -302,6 +321,26 @@ impl Generation {
             .collect()
     }
 
+    pub(crate) fn held_databases(
+        &self,
+        settings: &UpdateSettings,
+    ) -> Result<Vec<HeldDatabase>, UpdateError> {
+        let folder = self.databases_folder();
+        Ok(self
+            .records(settings)?
+            .into_iter()
+            .map(|record| HeldDatabase {
+                refused_signature: record
+                    .files
+                    .iter()
+                    .filter(|name| is_a_detached_signature_file(name))
+                    .map(|name| folder.join(name))
+                    .find(|signature| !holds_a_readable_signature(signature)),
+                record,
+            })
+            .collect())
+    }
+
     pub(crate) fn own_databases_match(&self, own: &OwnDatabases) -> Result<bool, UpdateError> {
         let folder = self.own_databases_folder();
         let held_names = text_names_in(&folder)?;
@@ -320,6 +359,24 @@ impl Generation {
         }
         Ok(true)
     }
+
+    pub(crate) fn own_databases_absent_from(
+        &self,
+        own: &OwnDatabases,
+    ) -> Result<Vec<String>, UpdateError> {
+        Ok(text_names_in(&self.own_databases_folder())?
+            .into_iter()
+            .filter(|held| named_as(held) == NamedAs::ADatabase)
+            .filter(|held| !own.files.iter().any(|(name, _)| name == held))
+            .collect())
+    }
+}
+
+fn holds_a_readable_signature(path: &Path) -> bool {
+    read_file_of_at_most(path, LONGEST_DETACHED_SIGNATURE_FILE).is_ok_and(|contents| {
+        DetachedSignatureFile::new(&path.to_string_lossy(), &contents)
+            .is_ok_and(|signature| !detached_signature_is_refused_unread(signature))
+    })
 }
 
 fn still_in_use_on_a_shared_folder(
@@ -407,8 +464,14 @@ impl OwnDatabases {
 
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
         let mut intake = Intake::of_one_source(settings);
+        let names = intake.names_in(folder)?;
+        if !names.iter().any(|name| is_meant_as_a_database(name)) {
+            return Err(UpdateError::NoOwnDatabases {
+                folder: folder.to_path_buf(),
+            });
+        }
         let mut files = Vec::new();
-        for name in intake.names_in(folder)? {
+        for name in names {
             let contents = intake.read(&folder.join(&name))?;
             files.push((name, contents));
         }
@@ -432,6 +495,13 @@ impl OwnDatabases {
     }
 }
 
+fn is_meant_as_a_database(name: &str) -> bool {
+    match named_as(name) {
+        NamedAs::ADatabase | NamedAs::AMisnamedDatabase => true,
+        NamedAs::ADetachedSignature | NamedAs::NoDatabase => false,
+    }
+}
+
 pub(crate) struct BuildingGeneration<'a> {
     generations: &'a Generations,
     folder: PathBuf,
@@ -439,7 +509,7 @@ pub(crate) struct BuildingGeneration<'a> {
 }
 
 struct Compiled {
-    confinement: CompileConfinement,
+    report: CompilerReport,
     checked: CheckedImage,
     allowed_out_of_date: Vec<String>,
 }
@@ -459,7 +529,11 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn confinement(&self) -> &CompileConfinement {
-        &self.compiled.confinement
+        &self.compiled.report.confinement
+    }
+
+    pub(crate) fn indicators_not_read(&self) -> &[String] {
+        &self.compiled.report.indicators_not_read
     }
 
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
@@ -563,7 +637,7 @@ impl<'a> BuildingGeneration<'a> {
         .map_err(UpdateError::Filesystem)?;
         let allowed_out_of_date = databases_allowed_out_of_date(&[&databases, &own], self.dates)?;
         let image = compiled.join(IMAGE_FILE);
-        let confinement = compile_in_a_child(
+        let report = compile_in_a_child(
             &[&databases, &own],
             &image,
             &compiled.join(ACCOUNT_FILE),
@@ -585,7 +659,7 @@ impl<'a> BuildingGeneration<'a> {
         }
         seal(&self.folder)?;
         Ok(Compiled {
-            confinement,
+            report,
             checked,
             allowed_out_of_date,
         })

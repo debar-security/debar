@@ -13,8 +13,8 @@ use debar::confinement::{
     close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar::for_the_debar_program::{
-    StandardOutput, ended_with_results, run_measuring_tool, say as write_message,
-    say_the_results_are_unwritable,
+    MemoryEndedScansKeep, StandardOutput, ended_with_results, run_measuring_tool,
+    say as write_message, say_the_results_are_unwritable,
 };
 use debar::update::{
     CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
@@ -72,11 +72,12 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
   Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
   was, 2 when it finished with warnings: it published the new image but a step after the\n\
-  publishing rename failed, or a mirror failed and a later one served the update (the image is\n\
-  published or found current; each warning names what failed), 3 when every mirror asked to\n\
-  be retried later (nothing is taken and the current image stays; each mirror is left alone\n\
-  until the time it named), 4 when the options or settings are refused, and 5 when what the\n\
-  update did cannot be written to standard output, after it was done.";
+  publishing rename failed, a mirror failed and a later one served the update, or the new image\n\
+  lacks, or may lack, an own database the one before it had (the image is published or found\n\
+  current; each warning says what happened), 3 when every mirror asked to be retried later\n\
+  (nothing is taken and the current image stays; each mirror is left alone until the time it\n\
+  named), 4 when the options or settings are refused, and 5 when what the update did cannot be\n\
+  written to standard output, after it was done.";
 
 const UPDATE_REFUSED: u8 = 1;
 const UPDATE_FINISHED_WITH_WARNINGS: u8 = 2;
@@ -320,6 +321,15 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }
     };
     warn_of(&effective);
+    let kept_by_ended_scans = match MemoryEndedScansKeep::bounded_in_this_program(&effective) {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            say(&format!(
+                "memory.budget cannot be kept to, since what ended scans leave in memory cannot be bounded: {error}"
+            ));
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
     let output_format = effective.output_format();
     let named_by_the_option = image_path.is_some();
     let image_path = image_path.unwrap_or_else(|| effective.image_path());
@@ -343,7 +353,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let scanner = match Scanner::new(&image, effective) {
+    let scanner = match kept_by_ended_scans.scanner(&image, effective) {
         Ok(scanner) => scanner,
         Err(error) => {
             say(&error.to_string());
@@ -574,9 +584,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    let warn = |warning: &str| say(&format!("warning: {warning}"));
     let updated = match &from {
-        Some(from) => update_from_folder(&effective, from, unaccounted),
-        None => update_from_mirrors(&effective, unaccounted),
+        Some(from) => update_from_folder(&effective, from, unaccounted, &warn),
+        None => update_from_mirrors(&effective, unaccounted, &warn),
     };
     match updated {
         Ok(outcome) => {
@@ -587,9 +598,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
             {
                 report.extend(
                     publication
-                        .switched_off
+                        .indicators_not_read
                         .iter()
-                        .map(|switched| format!("debar: {switched}")),
+                        .chain(&publication.switched_off)
+                        .map(|said| format!("debar: {said}")),
                 );
             }
             report.extend(
@@ -603,7 +615,7 @@ fn update_command(options: &[OsString]) -> ExitCode {
                 UpdateOutcome::Published(_) | UpdateOutcome::Waiting { .. } => &[],
             };
             for warning in warnings {
-                say(&format!("warning: {warning}"));
+                warn(&warning.to_string());
             }
             let code = match &outcome {
                 UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),

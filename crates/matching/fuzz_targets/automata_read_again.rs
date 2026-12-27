@@ -137,18 +137,18 @@ fn detected(image: &Image<'_>, object: &[u8]) -> Result<Vec<String>, PatternScan
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    scan_object(image, request, || Ok(None), object).map(|scanned| {
-        scanned
-            .logical
-            .detections()
-            .map(|detection| detection.name.clone())
-            .collect()
-    })
+    let scanned = scan_object(image, request, || Ok(None), object)?;
+    scanned
+        .logical
+        .detections()
+        .map(|detection| Ok(image.signature_name(detection.name)?.text))
+        .collect()
 }
 
 fn refused_as_malformed(failure: &PatternScanError) -> Option<&ImageError> {

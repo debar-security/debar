@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<!DOCTYPE ioc [<!ENTITY a "m&b;"><!ENTITY b "d&#53;"><!ENTITY % c SYSTEM "x"><!ELEMENT Content ANY><!ATTLIST Content type (md5|sha1) "md5" id ID #IMPLIED>]>
+<ioc xmlns="http://schemas.mandiant.com/2010/ioc"><definition><Indicator operator="OR"><IndicatorItem><Content type="&a;">44d88612fea8a8f36de82e1278abb02f</Content><Content>&#x34;4d88612fea8a8f36de82e1278abb02f</Content></IndicatorItem></Indicator></definition></ioc>

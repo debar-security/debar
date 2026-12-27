@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
 use debar_image::{UrlList, UrlPattern, UrlRule, UrlVerdict};
 
+use crate::address_endings::{NoTextLookedUp, text_looked_up_by};
 use crate::ignore_list::hex_value;
 use crate::numbers::{outside_the_functionality_level, whole_number};
 use crate::posix_expression_syntax::{MalformedPosixExpression, translate_posix};
@@ -14,7 +16,7 @@ const LONGEST_LINE: usize = 8_188;
 const OPTIONAL_PATH_TAIL: &[u8] = b"([/?].*)?/";
 const PATH_TAIL: &[u8] = b"([/?].*)/";
 const SHORTEST_SUFFIX: usize = 2;
-const LARGEST_EXPANDED_CLASS: usize = 16;
+const FEWEST_BYTES_BEFORE_A_PATH_TAIL: usize = 2;
 const ALLOWED_DIGEST_TYPE: u8 = b'W';
 const FULL_DIGEST_TYPE: u8 = b'F';
 const DIGEST_PREFIX_TYPE: u8 = b'P';
@@ -32,6 +34,7 @@ pub enum MalformedUrlLine {
     KindNotAccepted(u8),
     Expression(MalformedPosixExpression),
     PatternTooShort,
+    NoTextToLookUp,
     DigestType(u8),
     DigestNotHexadecimal,
 }
@@ -49,6 +52,9 @@ impl fmt::Display for MalformedUrlLine {
             Self::Expression(reason) => write!(formatter, "the regular expression: {reason}"),
             Self::PatternTooShort => formatter
                 .write_str("the pattern leaves less than two bytes of fixed text at its end"),
+            Self::NoTextToLookUp => {
+                formatter.write_str("the pattern starts with no text to look up")
+            }
             Self::DigestType(kind) => {
                 write!(
                     formatter,
@@ -142,234 +148,40 @@ fn within_functionality_level(line: &[u8]) -> Option<&[u8]> {
 
 fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, MalformedUrlLine> {
     for tail in [OPTIONAL_PATH_TAIL, PATH_TAIL] {
-        if pattern.len() > tail.len() && pattern.ends_with(tail) {
-            pattern.truncate(pattern.len().saturating_sub(tail.len()));
+        let before_the_tail = pattern
+            .strip_suffix(tail)
+            .filter(|before| before.len() >= FEWEST_BYTES_BEFORE_A_PATH_TAIL)
+            .map(<[u8]>::len);
+        if let Some(length) = before_the_tail {
+            pattern.truncate(length);
             pattern.push(PATTERN_END);
         }
     }
     let expression = translate_posix(&pattern).map_err(MalformedUrlLine::Expression)?;
-    let never_matches = match fixed_tails(&pattern) {
-        FixedTails::EndsTheParse => true,
-        FixedTails::Tails(tails) => {
-            if tails
-                .shortest
-                .is_some_and(|length| length < SHORTEST_SUFFIX)
-            {
-                return Err(MalformedUrlLine::PatternTooShort);
-            }
-            !tails.some_without_a_brace
+    let looked_up_by = text_looked_up_by(&pattern).map_err(|reason| match reason {
+        NoTextLookedUp::NoneIsWritten => MalformedUrlLine::NoTextToLookUp,
+        NoTextLookedUp::ParenthesesNestTooDeep => {
+            MalformedUrlLine::Expression(MalformedPosixExpression::TooDeep)
         }
-    };
+    })?;
+    let shortest = looked_up_by
+        .ending
+        .as_ref()
+        .and_then(|ending| ending.properties().minimum_len());
+    if shortest.is_some_and(|length| length < SHORTEST_SUFFIX) {
+        return Err(MalformedUrlLine::PatternTooShort);
+    }
     Ok(UrlRule {
         list,
+        never_matches: looked_up_by.ending.is_none(),
         pattern: UrlPattern::Expression {
             text: pattern,
             expression,
+            ending: looked_up_by
+                .ending
+                .filter(|_| looked_up_by.is_read_otherwise),
         },
-        never_matches,
     })
-}
-
-enum FixedTails {
-    EndsTheParse,
-    Tails(TailSummary),
-}
-
-#[derive(Clone, Copy)]
-struct TailSummary {
-    shortest: Option<usize>,
-    some_without_a_brace: bool,
-}
-
-impl TailSummary {
-    const NONE: Self = Self {
-        shortest: None,
-        some_without_a_brace: false,
-    };
-    const EMPTY_TAIL: Self = Self {
-        shortest: Some(0),
-        some_without_a_brace: true,
-    };
-
-    fn extended_by_one_of(self, members: &[u8]) -> Self {
-        Self {
-            shortest: if members.is_empty() {
-                None
-            } else {
-                self.shortest.map(|length| length.saturating_add(1))
-            },
-            some_without_a_brace: self.some_without_a_brace
-                && members.iter().any(|member| !is_brace(*member)),
-        }
-    }
-
-    fn extended_by_each_of(self, continuations: Self) -> Self {
-        Self {
-            shortest: self
-                .shortest
-                .zip(continuations.shortest)
-                .map(|(before, after)| before.saturating_add(after)),
-            some_without_a_brace: self.some_without_a_brace && continuations.some_without_a_brace,
-        }
-    }
-
-    fn or_any_of(self, other: Self) -> Self {
-        Self {
-            shortest: match (self.shortest, other.shortest) {
-                (Some(left), Some(right)) => Some(left.min(right)),
-                (left, right) => left.or(right),
-            },
-            some_without_a_brace: self.some_without_a_brace || other.some_without_a_brace,
-        }
-    }
-}
-
-fn is_brace(byte: u8) -> bool {
-    matches!(byte, b'{' | b'}')
-}
-
-enum Token {
-    Fixed(u8),
-    Class(Vec<u8>),
-    Group(Vec<Vec<Token>>),
-    Stop,
-}
-
-const DEEPEST_GROUP: usize = 32;
-
-fn fixed_tails(pattern: &[u8]) -> FixedTails {
-    let body = pattern.strip_prefix(b"(?i)").unwrap_or(pattern);
-    if contains_unescaped(body, b'$') {
-        return FixedTails::EndsTheParse;
-    }
-    let mut position = 0;
-    let branches = branches_of(body, &mut position, 0);
-    FixedTails::Tails(
-        branches
-            .iter()
-            .map(|branch| branch_tails(branch, TailSummary::EMPTY_TAIL, 0))
-            .fold(TailSummary::NONE, TailSummary::or_any_of),
-    )
-}
-
-fn branch_tails(tokens: &[Token], after: TailSummary, depth: usize) -> TailSummary {
-    let mut collected = after;
-    for token in tokens.iter().rev() {
-        match token {
-            Token::Fixed(byte) => collected = collected.extended_by_one_of(&[*byte]),
-            Token::Class(members) if members.len() <= LARGEST_EXPANDED_CLASS => {
-                collected = collected.extended_by_one_of(members);
-            }
-            Token::Group(branches) if depth < DEEPEST_GROUP => {
-                let continuations = branches
-                    .iter()
-                    .map(|branch| {
-                        branch_tails(branch, TailSummary::EMPTY_TAIL, depth.saturating_add(1))
-                    })
-                    .fold(TailSummary::NONE, TailSummary::or_any_of);
-                return collected.extended_by_each_of(continuations);
-            }
-            Token::Class(_) | Token::Group(_) | Token::Stop => break,
-        }
-    }
-    collected
-}
-
-fn contains_unescaped(text: &[u8], wanted: u8) -> bool {
-    let mut escaped = false;
-    for byte in text {
-        if escaped {
-            escaped = false;
-        } else if *byte == b'\\' {
-            escaped = true;
-        } else if *byte == wanted {
-            return true;
-        }
-    }
-    false
-}
-
-fn branches_of(text: &[u8], position: &mut usize, depth: usize) -> Vec<Vec<Token>> {
-    let mut branches = vec![Vec::new()];
-    while let Some(byte) = text.get(*position) {
-        *position = position.saturating_add(1);
-        let tokens = branches.last_mut();
-        let Some(tokens) = tokens else {
-            break;
-        };
-        match byte {
-            b'\\' => {
-                if let Some(escaped) = text.get(*position) {
-                    tokens.push(Token::Fixed(*escaped));
-                    *position = position.saturating_add(1);
-                }
-            }
-            b'|' => branches.push(Vec::new()),
-            b')' if depth > 0 => return branches,
-            b'(' => {
-                let inner = branches_of(text, position, depth.saturating_add(1));
-                tokens.push(if depth < DEEPEST_GROUP {
-                    Token::Group(inner)
-                } else {
-                    Token::Stop
-                });
-            }
-            b'*' | b'?' | b'+' => {
-                tokens.pop();
-                tokens.push(Token::Stop);
-            }
-            b'.' | b')' => tokens.push(Token::Stop),
-            b'[' => {
-                let (members, length) = bracket_members(text.get(*position..).unwrap_or_default());
-                *position = position.saturating_add(length);
-                tokens.push(members.map_or(Token::Stop, Token::Class));
-            }
-            other => tokens.push(Token::Fixed(*other)),
-        }
-    }
-    branches
-}
-
-fn bracket_members(text: &[u8]) -> (Option<Vec<u8>>, usize) {
-    let negated = text.first() == Some(&b'^');
-    let mut position = usize::from(negated);
-    let mut members = Vec::new();
-    let mut first = true;
-    let mut named_class = false;
-    while let Some(byte) = text.get(position) {
-        if *byte == b']' && !first {
-            position = position.saturating_add(1);
-            break;
-        }
-        first = false;
-        if *byte == b'['
-            && matches!(
-                text.get(position.saturating_add(1)),
-                Some(b':' | b'.' | b'=')
-            )
-        {
-            named_class = true;
-        }
-        if text.get(position.saturating_add(1)) == Some(&b'-')
-            && text
-                .get(position.saturating_add(2))
-                .is_some_and(|end| *end != b']')
-        {
-            let low = *byte;
-            let high = text.get(position.saturating_add(2)).copied().unwrap_or(low);
-            members.extend(low..=high);
-            position = position.saturating_add(3);
-            continue;
-        }
-        members.push(*byte);
-        position = position.saturating_add(1);
-    }
-    if negated || named_class {
-        return (None, position);
-    }
-    members.sort_unstable();
-    members.dedup();
-    (Some(members), position)
 }
 
 fn digest_rule(
@@ -430,17 +242,59 @@ fn digest_rule(
     })
 }
 
-#[must_use]
-pub fn shadowed_by_an_allowed_digest(stored: &[UrlRule], rule: &UrlRule) -> bool {
-    let UrlPattern::Digest { digest, verdict } = &rule.pattern else {
-        return false;
-    };
-    *verdict != UrlVerdict::Allowed
-        && stored.iter().any(|existing| {
-            existing.list == rule.list
-                && matches!(
-                    &existing.pattern,
-                    UrlPattern::Digest { digest: known, verdict: UrlVerdict::Allowed } if known == digest
-                )
-        })
+#[derive(Default)]
+pub struct UrlRulesInForce {
+    rules: Vec<UrlRule>,
+    allowed_digests: BTreeSet<(UrlList, Vec<u8>)>,
+}
+
+impl UrlRulesInForce {
+    pub fn add_unless_its_digest_is_allowed(&mut self, rule: UrlRule) -> bool {
+        if let UrlPattern::Digest { digest, verdict } = &rule.pattern {
+            let named = (rule.list, digest.clone());
+            if *verdict == UrlVerdict::Allowed {
+                self.allowed_digests.insert(named);
+            } else if self.allowed_digests.contains(&named) {
+                return false;
+            }
+        }
+        self.rules.push(rule);
+        true
+    }
+
+    pub fn into_rules(self) -> Vec<UrlRule> {
+        self.rules
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_allowed_digest_keeps_out_only_later_verdicts_on_it_in_its_own_list() {
+        let rule = |list, digest, verdict| UrlRule {
+            list,
+            pattern: UrlPattern::Digest {
+                digest: vec![digest],
+                verdict,
+            },
+            never_matches: false,
+        };
+        let mut in_force = UrlRulesInForce::default();
+        let added: Vec<bool> = [
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::SuspectedPhishing),
+            rule(UrlList::Monitored, 2, UrlVerdict::Blocked),
+            rule(UrlList::Allowed, 1, UrlVerdict::Blocked),
+        ]
+        .into_iter()
+        .map(|rule| in_force.add_unless_its_digest_is_allowed(rule))
+        .collect();
+        assert_eq!(added, [true, true, true, false, false, true, true]);
+        assert_eq!(in_force.into_rules().len(), 5);
+    }
 }

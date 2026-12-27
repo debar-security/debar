@@ -9,6 +9,30 @@ const LEAST_BYTES_OF_A_NEED: usize = 4;
 pub enum LeftOutBecause {
     NotSupported,
     SwitchedOff,
+    Damaged,
+}
+
+const NOT_SUPPORTED: u8 = 0;
+const SWITCHED_OFF: u8 = 1;
+const DAMAGED: u8 = 2;
+
+impl LeftOutBecause {
+    const fn recorded(self) -> u8 {
+        match self {
+            Self::NotSupported => NOT_SUPPORTED,
+            Self::SwitchedOff => SWITCHED_OFF,
+            Self::Damaged => DAMAGED,
+        }
+    }
+
+    const fn read(recorded: u8) -> Result<Self, RecordMalformed> {
+        match recorded {
+            NOT_SUPPORTED => Ok(Self::NotSupported),
+            SWITCHED_OFF => Ok(Self::SwitchedOff),
+            DAMAGED => Ok(Self::Damaged),
+            _ => Err(RecordMalformed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +69,7 @@ impl fmt::Display for SignaturesLeftOut {
             match self.because {
                 LeftOutBecause::NotSupported => "",
                 LeftOutBecause::SwitchedOff => ", switched off by the databases",
+                LeftOutBecause::Damaged => ", not read past the damage",
             }
         )
     }
@@ -69,7 +94,7 @@ pub(crate) fn build(left_out: &[SignaturesLeftOut]) -> Result<Vec<u8>, RecordToo
             .bytes(file.holds.as_bytes())?
             .u64(file.lines)
             .flag(file.signed_by_the_publisher)
-            .flag(file.because == LeftOutBecause::SwitchedOff)
+            .byte(file.because.recorded())
             .count_of(file.needs.len())?;
         for need in &file.needs {
             fields.bytes(need.as_bytes())?;
@@ -87,11 +112,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Vec<SignaturesLeftOut>, RecordMalform
         let holds = fields.text()?.to_owned();
         let lines = fields.u64()?;
         let signed_by_the_publisher = fields.flag()?;
-        let because = if fields.flag()? {
-            LeftOutBecause::SwitchedOff
-        } else {
-            LeftOutBecause::NotSupported
-        };
+        let because = LeftOutBecause::read(fields.byte()?)?;
         let mut needs = Vec::new();
         for _ in 0..fields.count(LEAST_BYTES_OF_A_NEED)? {
             needs.push(fields.text()?.to_owned());
@@ -148,6 +169,15 @@ mod tests {
                 signed_by_the_publisher: true,
                 because: LeftOutBecause::SwitchedOff,
             },
+            SignaturesLeftOut {
+                file: "own.ioc".to_owned(),
+                member: None,
+                holds: "indicators of compromise".to_owned(),
+                needs: Vec::new(),
+                lines: 3,
+                signed_by_the_publisher: false,
+                because: LeftOutBecause::Damaged,
+            },
         ]
     }
 
@@ -159,7 +189,7 @@ mod tests {
     #[test]
     fn a_count_that_disagrees_with_the_records_is_refused_and_never_read_as_fewer_files() {
         let recorded = build(&left_out()).unwrap();
-        for count in [0_u32, 1, 2, 4, u32::MAX] {
+        for count in [0_u32, 1, 3, 5, u32::MAX] {
             let mut changed = recorded.clone();
             changed[..4].copy_from_slice(&count.to_le_bytes());
             assert_eq!(read(&changed), Err(RecordMalformed), "{count}");
@@ -170,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_file_left_out_is_written_with_what_it_needs() {
-        let [without_a_need, mut needing, switched_off] = left_out().try_into().unwrap();
+        let [without_a_need, mut needing, switched_off, damaged] = left_out().try_into().unwrap();
         assert_eq!(without_a_need.to_string(), "own.yara (YARA rules, 1 line)");
         assert_eq!(
             needing.to_string(),
@@ -179,6 +209,10 @@ mod tests {
         assert_eq!(
             switched_off.to_string(),
             "daily.ldb in daily.cvd (logical signatures, 7 lines, switched off by the databases)"
+        );
+        assert_eq!(
+            damaged.to_string(),
+            "own.ioc (indicators of compromise, 3 lines, not read past the damage)"
         );
         needing.needs = (0..12).map(|call| format!("the call {call}")).collect();
         assert!(needing.to_string().ends_with(", the call 9 and 2 more)"));
@@ -192,7 +226,7 @@ mod tests {
         assert_eq!(first_and_how_many_more(&files[..2], 10), "0.yara, 1.yara");
         assert_eq!(
             first_and_how_many_more(&left_out(), 2),
-            "own.yara (YARA rules, 1 line), own.cbc (signature programs, 8 lines, not built yet: the call one, the call two) and 1 more"
+            "own.yara (YARA rules, 1 line), own.cbc (signature programs, 8 lines, not built yet: the call one, the call two) and 2 more"
         );
     }
 }

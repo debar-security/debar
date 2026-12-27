@@ -26,6 +26,13 @@ How `spill.space` and `memory.budget` at `auto` fit what the process starting ma
 - Where that is below one scan's peak, `memory.budget` is one scan's peak, and `debar settings` and `debar scan` warn, naming the peak, the memory and how far the peak is past 7/8 of it.
 - Where one scan's peak is unbounded, `memory.budget` is `unbounded`.
 
+## debar scan Stays Within The Memory An auto memory.budget Was Sized From, However Many threads.scans Are Asked For
+
+- It is measured as the most memory the process has resident while it scans a folder of 160 files, large pictures and archives, with 64 `threads.scans` and the `memory.budget` that `auto` gives a process of 1 GiB: at settings whose budget holds one scan's peak, and at settings whose budget holds three.
+- Every file is scanned to its end.
+- `debar scan` starts no more scan threads than `memory.budget` holds of one scan's peaks.
+- The memory that ended scans freed and the process has not given back is at most an eighth of `memory.budget`, beside it: where the process holds more private memory than that and the 64 MiB of the ready process, a scan that ends gives back every free page before the next is admitted on its peak.
+
 ## A Setting Resolved From auto Is Listed In Bytes With Where They Came From, And Every Result's Settings Digest Covers Them
 
 - `debar settings` lists the resolved bytes, not `auto`, and after the source names `auto` and the free space, the memory and the scans at once it was resolved from.

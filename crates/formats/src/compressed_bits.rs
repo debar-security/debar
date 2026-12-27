@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::bytes_held_by;
 use crate::object::Object;
 
 const COMPRESSED_READ_BYTES: u64 = 16 * 1024;
@@ -19,6 +20,10 @@ impl<'o> CompressedBytes<'o> {
             chunk_used: 0,
             read_up_to: 0,
         }
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        bytes_held_by(&self.chunk)
     }
 
     pub fn next_byte(&mut self) -> Result<Option<u8>, InputError> {
@@ -166,6 +171,10 @@ impl<'o> HighBitsFirst<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bytes.taken()
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        self.bytes.bytes_held()
     }
 
     pub fn more_than_zeros_follow_the_byte_begun(&mut self) -> Result<bool, InputError> {

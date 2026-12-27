@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
     BehindTheBlanks, BoundedMemory, EndsOfAnObject, Object, ObjectWindow, WhereAVolumeIsSought,
-    behind_the_blanks, disk_layouts_of, ends_told_by_the_format_of,
-    formats_marked_away_from_the_first_byte, is_followed_behind_another,
-    starts_a_compiled_autoit_script, what_stands_behind,
+    a_program_holds_an_unopened_installer, behind_the_blanks, disk_layouts_of,
+    ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
+    is_followed_behind_another, starts_a_compiled_autoit_script, what_stands_behind,
 };
 use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
@@ -12,7 +12,7 @@ use debar_platform::input::ObjectBytes as _;
 
 use crate::format_modules::FormatModules;
 use crate::not_scanned::kind_left_unopened;
-use crate::opened_stretches::OpenedStretches;
+use crate::opened_stretches::OpenedInOrder;
 use crate::report::ScanFailure;
 use crate::scan::left_unopened_by_its_own_marks;
 use crate::typing::{TypingError, kind_from_first_bytes_and_structure};
@@ -110,7 +110,7 @@ impl Recognised<'_, '_, '_, '_> {
         kind: ObjectKind,
         ends_of_the_first: EndsOfAnObject,
         object: &Object<'_>,
-        opened: &OpenedStretches,
+        opened: &OpenedInOrder,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
         let mut asked = BTreeSet::new();
@@ -164,6 +164,28 @@ impl Recognised<'_, '_, '_, '_> {
             }
         }
         Ok(known.into_values().collect())
+    }
+
+    pub(crate) fn a_program_holds_an_unopened_installer(
+        &self,
+        object: &Object<'_>,
+        windows: &[ObjectWindow],
+        mut is_answered_for_at: impl FnMut(u64) -> bool,
+    ) -> Result<bool, ScanFailure> {
+        for window in windows {
+            let Some(rest) = object.window(window.offset, window.length) else {
+                continue;
+            };
+            if self.kind_of(&rest)?.0 != ObjectKind::WindowsExecutable {
+                continue;
+            }
+            let is_opened_at =
+                |starts_at: u64| is_answered_for_at(window.offset.saturating_add(starts_at));
+            if a_program_holds_an_unopened_installer(&rest, is_opened_at)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn ends_of_one_opened(
@@ -231,7 +253,7 @@ impl Recognised<'_, '_, '_, '_> {
         shown: Shown,
         object: &Object<'_>,
         at: ObjectWindow,
-        opened: &OpenedStretches,
+        opened: &OpenedInOrder,
     ) -> Result<Option<BTreeSet<u64>>, ScanFailure> {
         let Shown::AsAKind(kind) = shown else {
             return Ok(None);
@@ -321,6 +343,9 @@ impl Recognised<'_, '_, '_, '_> {
             if kind_shown_in(&rest)?.is_some() {
                 return Ok(Some(Shown::ByMarksOfItsOwn));
             }
+        }
+        if self.modules.starts_with_a_mark_of_no_kind(&rest)? {
+            return Ok(Some(Shown::ByMarksOfItsOwn));
         }
         let (kind, first_bytes) = self.kind_of(&rest)?;
         if kind_left_unopened(kind).is_some() {

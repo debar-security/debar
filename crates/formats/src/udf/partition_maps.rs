@@ -1,7 +1,8 @@
 use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
-use crate::held_bytes::BoundedMemory;
+use crate::charged_list::ChargedList;
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
@@ -68,7 +69,7 @@ pub struct PartitionsMapped {
     pub table_before: Option<u32>,
     pub told_apart: VolumeDigest,
     pub left_to_another_reading: Option<NthReading>,
-    pub kept_beside: Vec<KeptBeside>,
+    pub kept_beside: ChargedList<KeptBeside>,
 }
 
 pub enum KeptBeside {
@@ -91,7 +92,12 @@ pub struct MapsRead<'r, 'o> {
     pub memory: &'r BoundedMemory,
     pub left: &'r mut LeftUnread,
     pub used: &'r StructuresUsed,
-    pub kept_beside: Vec<KeptBeside>,
+    pub kept_beside: ChargedList<KeptBeside>,
+}
+
+struct SparingTable {
+    table: Vec<u8>,
+    _room: ChargedRoom,
 }
 
 struct FileFound {
@@ -133,6 +139,13 @@ impl MapsRead<'_, '_> {
         self.object
             .work()
             .charge_within_the_budget(u64::try_from(units).unwrap_or(u64::MAX))?;
+        let Some(_room) = self
+            .memory
+            .room_for(u64::try_from(length).unwrap_or(u64::MAX))
+        else {
+            self.left.for_want_of_room = true;
+            return Ok(None);
+        };
         let mut stored = vec![0u8; length];
         let maps = stored.as_mut_slice();
         let is_there =
@@ -202,7 +215,7 @@ impl MapsRead<'_, '_> {
                 .filter(|before| *before != NO_TABLE_BEFORE),
             told_apart: told_apart.finalize().into(),
             left_to_another_reading: left.to_another_one,
-            kept_beside: std::mem::take(&mut self.kept_beside),
+            kept_beside: std::mem::replace(&mut self.kept_beside, ChargedList::within(self.memory)),
         }))
     }
 
@@ -310,19 +323,19 @@ impl MapsRead<'_, '_> {
         for nth in 0..tables {
             let sector = fields.u32_at(TABLE_ADDRESSES_AT.saturating_add(nth.saturating_mul(4)));
             let address = u64::from(sector).saturating_mul(self.sequence.sector_bytes);
-            let Some(table) = self.sparing_table_at(address)? else {
-                self.left.something_was_damaged = true;
+            let Some(SparingTable { table, .. }) = &self.sparing_table_at(address)? else {
+                self.left.something_was_damaged |= !self.left.for_want_of_room;
                 continue;
             };
-            let packets = self.packets_spared_by(address, &table, home, packet_blocks)?;
+            let packets = self.packets_spared_by(address, table, home, packet_blocks)?;
             self.used.read(
-                head_of_a_sparing_table(&table),
+                head_of_a_sparing_table(table),
                 address,
                 self.volume,
                 self.object,
             )?;
-            if !Tag::of(&table).belongs_at(u64::from(sector))
-                || length_of_a_sparing_table(&table) > self.described.block_bytes
+            if !Tag::of(table).belongs_at(u64::from(sector))
+                || length_of_a_sparing_table(table) > self.described.block_bytes
             {
                 self.left.something_was_damaged = true;
                 not_read_by_every_system.get_or_insert(packets);
@@ -338,7 +351,7 @@ impl MapsRead<'_, '_> {
             .unwrap_or_else(|| SparedPackets::none(self.memory)))
     }
 
-    fn sparing_table_at(&self, address: u64) -> Result<Option<Vec<u8>>, InputError> {
+    fn sparing_table_at(&mut self, address: u64) -> Result<Option<SparingTable>, InputError> {
         let mut head = [0u8; TAG_BYTES];
         if !self
             .volume
@@ -352,6 +365,13 @@ impl MapsRead<'_, '_> {
         self.object
             .work()
             .charge_within_the_budget(units_to_check(length).saturating_mul(2))?;
+        let Some(room) = self
+            .memory
+            .room_for(u64::try_from(length).unwrap_or(u64::MAX))
+        else {
+            self.left.for_want_of_room = true;
+            return Ok(None);
+        };
         let mut table = vec![0u8; length];
         let is_there = self
             .volume
@@ -361,7 +381,7 @@ impl MapsRead<'_, '_> {
             && table
                 .get(TABLE_NAME_AT..)
                 .is_some_and(|name| name.starts_with(SPARING_TABLE));
-        Ok(is_one.then_some(table))
+        Ok(is_one.then_some(SparingTable { table, _room: room }))
     }
 
     fn packets_spared_by(
@@ -514,7 +534,7 @@ impl MapsRead<'_, '_> {
                 self.used,
                 self.object,
             )?;
-            self.kept_beside.push(KeptBeside::ABitmapOf {
+            self.left.for_want_of_room |= !self.kept_beside.pushed(KeptBeside::ABitmapOf {
                 partition: nth,
                 bitmap: found.contents,
             });
@@ -628,7 +648,10 @@ impl MapsRead<'_, '_> {
                 .contents
                 .as_far_as(found.contents.length(), self.memory)
             {
-                Some(table) => self.kept_beside.push(KeptBeside::ATable(table)),
+                Some(table) => {
+                    self.left.for_want_of_room |=
+                        !self.kept_beside.pushed(KeptBeside::ATable(table));
+                }
                 None => self.left.for_want_of_room = true,
             }
             let table = TableFound {

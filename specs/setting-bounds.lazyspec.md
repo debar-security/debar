@@ -64,6 +64,15 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A likeness of icons found before `limits.scan-work` is reached still counts after it; only measuring or comparing anew is refused.
 - It takes no `unbounded` and no 0.
 
+## limits.executable-imports Bounds The Functions Read From A Windows Program's Import Table
+
+- The import table of a program that names more functions than this, over all its libraries, is not hashed, and `executable-imports` is named among the limits reached with no limit alert, so with nothing detected the program is not wholly scanned.
+- A program that names exactly this many is hashed.
+- A function counts though its name, too near the end of the file, is left out of the text that is hashed.
+- The rest of the program is scanned as it is without the bound.
+- Reading and hashing the table is charged to `limits.scan-work`; a scan that reaches that limit while reading names `scan-work`.
+- It takes no `unbounded` and no 0.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
@@ -118,19 +127,22 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
 - A search that runs many instructions and takes few steps, such as one trying lookbehinds, stops too: from one start position it runs at most one more than the steps allowed, times one more than its program's instructions, and `regular-expression-steps` is named.
+- A repeated byte that what follows it can never begin with takes no step for the shorter lengths of its run: at the default, a match behind 200,000 of them is found, no limit is named and the scan is complete.
+- A search that with those steps, and the choices such repeats spare, is past this bound or `limits.regular-expression-choices` goes on for at most 32 units of scan work for each byte of the object and 16,384 more, then ends as one that reaches the bound does.
+- A search that reaches this bound, `limits.regular-expression-choices` or `limits.regular-expression-stack` where a byte every match needs no longer comes ends with no match: no limit is named and the scan is complete.
 - Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - `unbounded`, the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan work limit with `scan-work` named.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
 
-- A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete.
+- A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete, unless a byte every match needs no longer comes.
 - Allowed more choices, the same object is detected, no limit is named and the scan is complete when the choices allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
 
-- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete.
+- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete, unless a byte every match needs no longer comes.
 - At the default the same object is detected, no limit is named and the scan is complete.
 - It takes a whole number of at least 1; `0` and `unbounded` are refused.
 
@@ -150,6 +162,15 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
 
+## memory.results Bounds What One Scan Lists And Never Turns A Detection Into Clean
+
+- One scan holds at most this much memory for the detections it lists, the limits and the content not scanned it names, and what its signatures still ask for while an object's nested content is scanned; past it a further one is not listed, and `results` is named among the limits reached, in a `not-listed` finding.
+- A detection counts for the verdict at every value, `0B` included: a file whose detections find no room is `detected`.
+- What fits is listed the same, in the same order, as at `unbounded`.
+- Detections of a name already listed take at most half of it, so detections of other names still find room.
+- An icon comparison or a signature program a logical signature asks for past it is not run, and the result names `what-signatures-asked-for` as not scanned and `results` among the limits reached: a file only that comparison or program would detect is then `incomplete`, never `clean`.
+- Without `matching.every-match`, a scan that lists another detection than the one it found no room for names `results` too.
+
 ## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
 
 - One object's matching holds at most this many finds of types acted on at an offset beyond those recorded within the count of found objects acted on; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
@@ -157,6 +178,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
 - Finds recorded within that count never count against it while `limits.objects` is bounded, which then bounds how many of them are held; with `limits.objects` unbounded, at most this many of them are held, counted apart from those past the count, and the first beyond it names `type-finds`.
 - At every bound, `0` included, the last find of each kind is held, even past the count.
+- The objects open at once, each found in the one before, keep together at most this many finds past the count, beside the first of each kind, while what they hold is scanned; past it `type-finds` is named among the limits reached.
 - The type an object is recognised as is the same whatever this bound holds.
 - Allowed more, the same file names no limit and the scan is complete.
 - It takes a whole number, or `unbounded`.
@@ -221,7 +243,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A script that needs more memory than `memory.picture-or-script` to be normalised, what decoding or unpacking it takes included, is left out of the page's scripts; the page's other views and its other scripts are still matched.
 - Scripts of one page held at the same time share it.
 - `script` is then named among the limits reached and the scan is not wholly scanned.
-- One scan never holds memory for a picture and for a script at once, so its peak counts `memory.picture-or-script` once.
+- One scan never holds memory for a picture and for a script at once, nor for either while an object is matched, so its peak counts the larger of what matching one object holds with the whole of `memory.decoder`, and `memory.picture-or-script` with at most 64 MiB of `memory.decoder`.
+- What the decoders around a script or a picture hold past 64 MiB is taken from what it may hold: inside a 7z archive whose PPMd model takes 256 MiB, about 192 MiB less than `memory.picture-or-script`, and one that needs more is left out and named as without the archive. Neither ever gets less than what matching one object may hold, or `memory.picture-or-script` where that is less.
+- Its default is 576 MiB.
 
 ## memory.container-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 
@@ -233,12 +257,35 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.container-reading`.
 - An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `container-reading` is named among the limits reached and the scan is not wholly scanned.
-- A ZIP archive's list of members is held within `memory.container-reading` until its members are extracted.
+- A ZIP archive's list of members, and its list of the members its directory names that were not read, are held within `memory.container-reading` until its members are extracted.
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A mail message's plan of its parts is held within `memory.container-reading` until its parts are scanned.
 - A multipart mail message whose plan does not fit scans the parts that fit, and `container-reading` is named among the limits reached; the parts that do not fit are scanned as extra content.
-- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
+- The pages of a PDF kept to be read again, as many of 16 KiB as a quarter of the room left holds, from 1 to 16, its table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
+- A PDF for which not even one such page fits is not looked into for its objects; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The inflater a PDF keeps for its next stream is held within `memory.container-reading` where a quarter of the room left holds it; where it does not, each stream is read with one of its own, and nothing is left out or named.
+- The block a BinHex file's forks are decoded in is held within `memory.container-reading`; where it does not fit, the forks are read again without it, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- An RTF document's record of each group opened inside object data, and of each piece an object's bytes are kept in, is held within `memory.container-reading` while an inner object is scanned.
+- An RTF document whose records do not fit scans the objects read before they stopped fitting, and `container-reading` is named among the limits reached.
+- A web page's list of the files its data URIs hold, a part of the page at a time, and the arguments of a script's tag are held within `memory.container-reading`.
+- A web page whose list does not fit scans the files that fit, one whose script's tag does not fit is matched with the arguments that fit, and either way `container-reading` is named among the limits reached and the page's own bytes are still matched.
+- A CAB archive's catalogue of its folders and files is held within `memory.container-reading` for as long as its files are scanned.
+- A CAB archive whose catalogue does not fit scans the files that fit, and its later files are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What the reader of an XML document keeps, the text ahead, the names of the elements open and of a tag's attributes and the list of the contents in them, is held within `memory.container-reading`; the contents past where it does not fit are not scanned, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What the reader of a XAR archive's table keeps is held within `memory.container-reading`; where it does not fit the members are not listed, the archive's bytes are scanned as they lie, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The nodes read of an HFS+ volume are held within `memory.container-reading`; where one does not fit, the volume's files are read within `memory.extra-content` alone, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What decodes a file an HFS+ volume holds packed, 1 MiB for LZFSE, is held within `memory.container-reading`; a file whose decoder does not fit is not scanned, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What decodes the files a Nullsoft installer packs together, the block a bzip2 stream is in included, is held within `memory.container-reading` while they are scanned; the files behind where it does not fit are not scanned, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The list of the files of an ISO 9660 or UDF image is held within `memory.container-reading`; where it does not fit, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The directory a UDF image is read in, the block that tells of its free space, its partition maps and its sparing tables are held within `memory.container-reading`; what they lead to is not scanned where they do not fit, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The members an archive inside another file lists and no search of that file opened are held within `memory.container-reading` until they are scanned; those that do not fit are not scanned, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- Where the strings of a Windows program's version information start is held within `memory.container-reading` while the program is matched; the strings past those that fit match no signature placed at them, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What is remembered of the resources a Windows program lists, so that each is examined once while its icons or its installer's data are looked for, and the icons measured until they are compared, are held within `memory.container-reading`; where they do not fit, the icons measured by then are compared, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- The text of a mail message whose links are checked, and the list of them, are held within `memory.container-reading` while they are; where they do not fit the links past those that fit are not checked and the text is still matched, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What a CAB, 7z, RAR or help file's decoder holds between the parts it hands on, beside the history and the tables `memory.decoder` counts, is held within `memory.container-reading` until the decoder is let go.
+- A folder or file whose decoder does not fit is not decoded, and the archive's other files are still scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- 7z archives compressed with LZMA2 behind an x86 filter, each holding the next and nested 16 deep, as deep as the default `limits.depth` scans, are all decoded at the default `memory.container-reading`, and the innermost file's signature is detected.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

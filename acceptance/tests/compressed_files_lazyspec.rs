@@ -12,6 +12,9 @@ use std::process::Command;
 #[path = "builders/lzma_symbols.rs"]
 #[allow(dead_code)]
 mod lzma_symbols;
+#[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code)]
+mod randomised_bzip2;
 
 use acceptance::produced_bytes::BYTES_NO_TEXT_HOLDS;
 use acceptance::xz_files::{
@@ -27,6 +30,10 @@ use flate2::write::GzEncoder;
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 use lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, lcg};
+use randomised_bzip2::{
+    BYTES_OF_RANDOMISED_AND_ORDINARY_BLOCKS, RANDOMISED_AND_ORDINARY_BLOCKS,
+    SHA256_OF_RANDOMISED_AND_ORDINARY_BLOCKS,
+};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -348,6 +355,27 @@ fn a_bzip2_files_content_is_scanned_as_one_object() {
         sha256(&two_blocks()),
         "{REQUIREMENT}"
     );
+
+    let randomised = hex(RANDOMISED_AND_ORDINARY_BLOCKS);
+    let found = objects(&directory, &compiled.image, &randomised, &[]);
+    let content = the_child(&found);
+    assert_eq!(
+        content["size"], BYTES_OF_RANDOMISED_AND_ORDINARY_BLOCKS,
+        "{REQUIREMENT}: randomised"
+    );
+    assert_eq!(
+        content["sha256"], SHA256_OF_RANDOMISED_AND_ORDINARY_BLOCKS,
+        "{REQUIREMENT}: randomised"
+    );
+    let mut names = detections(content);
+    names.dedup();
+    assert_eq!(
+        names,
+        ["Test.Member.UNOFFICIAL"],
+        "{REQUIREMENT}: randomised"
+    );
+    let record = scanned_natively(&directory, &compiled.image, &randomised);
+    assert!(!names_damage(&record), "{REQUIREMENT}: {record}");
 }
 
 #[test]

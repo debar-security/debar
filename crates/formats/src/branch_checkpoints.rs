@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 use debar_matching::DecodingWork;
 
+use crate::held_bytes::bytes_held_by;
+
 pub const CHECKPOINT_SPACING: usize = 1024;
 pub const X86_BRANCH_BYTES: usize = 5;
 const THUMB_BRANCH_BYTES: usize = 4;
@@ -66,6 +68,16 @@ impl ScanState {
     }
 }
 
+pub fn checkpoints_held_bytes(reach: u64) -> u64 {
+    let spacing = u64::try_from(CHECKPOINT_SPACING).unwrap_or(u64::MAX);
+    reach
+        .checked_div(spacing)
+        .unwrap_or(0)
+        .saturating_add(2)
+        .checked_next_power_of_two()
+        .unwrap_or(u64::MAX)
+}
+
 impl BranchCheckpoints {
     pub fn new(conversion: SequentialConversion, dictionary: u32) -> Self {
         let reach = usize::try_from(dictionary).unwrap_or(usize::MAX);
@@ -84,6 +96,11 @@ impl BranchCheckpoints {
             most_checkpoints: (reach / CHECKPOINT_SPACING).saturating_add(2),
             every_checkpoint_held,
         }
+    }
+
+    pub fn bytes_held(&self) -> u64 {
+        let checkpoints = u64::try_from(self.checkpoints.capacity()).unwrap_or(u64::MAX);
+        checkpoints.saturating_add(bytes_held_by(&self.unscanned))
     }
 
     pub fn observe(&mut self, settled: &[u8]) -> DecodingWork {

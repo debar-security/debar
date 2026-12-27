@@ -2,9 +2,9 @@
 #![no_main]
 
 use debar_image::{
-    ByteSet, Category, ContextTest, ExecutableAnchor, Image, ImageBuilder, Indicator,
+    ByteBeside, ByteSet, Category, ContextTest, ExecutableAnchor, Image, ImageBuilder, Indicator,
     KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SignatureGroup,
+    PatternSignature, Placement, RecognitionRank, Side, SignatureGroup,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -35,15 +35,56 @@ fn mixed_elements() -> Vec<PatternElement> {
         value: 0x40,
         mask: 0xf0,
     }));
+    for side in [Side::Before, Side::After] {
+        mixed.push(PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte: MaskedByte::exactly(b'a'),
+            nearest: 0,
+            farthest: 32,
+        }));
+    }
     mixed
 }
 
-fn fixed_patterns() -> Vec<(Pattern, Placement)> {
-    let word_edge = ContextTest {
+fn line_end() -> ContextTest {
+    ContextTest {
+        sequences: vec![
+            vec![ByteSet::of(*b"\n")],
+            vec![ByteSet::of(*b"\r"), ByteSet::of(*b"\n")],
+        ],
+        negated: true,
+        satisfied_at_object_edge: false,
+        seen_where_the_object_ends_inside_it: true,
+    }
+}
+
+fn word_edge() -> ContextTest {
+    ContextTest {
         sequences: vec![vec![ByteSet::of(*b" .")]],
         negated: false,
         satisfied_at_object_edge: true,
-    };
+        seen_where_the_object_ends_inside_it: false,
+    }
+}
+
+fn tested_between_parts() -> Vec<PatternElement> {
+    let mut elements = exact(b"zeta");
+    elements.extend([
+        PatternElement::FollowedBy(line_end()),
+        PatternElement::FollowedBy(word_edge()),
+        PatternElement::PartBreak {
+            minimum: 0,
+            maximum: Some(5),
+        },
+        PatternElement::PrecededBy(word_edge()),
+    ]);
+    elements.extend(exact(b"eta"));
+    elements.push(PatternElement::FollowedBy(line_end()));
+    elements.push(PatternElement::OneOf(ByteSet::of(0..=u8::MAX)));
+    elements
+}
+
+fn fixed_patterns() -> Vec<(Pattern, Placement)> {
     let mut gapped = exact(b"MZ");
     gapped.push(PatternElement::Gap {
         minimum: 2,
@@ -66,11 +107,12 @@ fn fixed_patterns() -> Vec<(Pattern, Placement)> {
         plain(exact(b"EICAR-LIKE"), Placement::Anywhere),
         plain(gapped, Placement::Anywhere),
         plain(chained, Placement::Anywhere),
+        plain(tested_between_parts(), Placement::Anywhere),
         (
             Pattern {
-                before: Some(word_edge.clone()),
+                before: Some(word_edge()),
                 elements: mixed,
-                after: Some(word_edge),
+                after: Some(word_edge()),
             },
             Placement::Anywhere,
         ),
@@ -202,6 +244,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
@@ -222,7 +265,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
                 length: 0,
             },
         ],
-        version_information: vec![2, 40],
+        version_information: [2, 40].into_iter().collect(),
     };
     let mut scan =
         PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");
@@ -234,7 +277,12 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         .expect("the scan finishes")
         .detections
         .into_iter()
-        .map(|detection| detection.name)
+        .map(|detection| {
+            image
+                .signature_name(detection.name)
+                .expect("the image is well formed")
+                .text
+        })
         .collect()
 }
 
