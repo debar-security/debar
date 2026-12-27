@@ -2,8 +2,8 @@
 #![no_main]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, ExpressionMatches, ExpressionTree, Greed,
-    LookDirection, TreeRepetition, compile_backtracking,
+    Assertion, BacktrackingProgram, ByteSet, CaseFolding, ExpressionMatches, ExpressionTree, Greed,
+    LookDirection, TreeCondition, TreeConditional, TreeRepetition, compile_backtracking,
 };
 use debar_matching::{BacktrackingBounds, DEFAULT_STACK_ENTRIES, backtracking_search};
 use std::num::NonZeroU32;
@@ -15,7 +15,7 @@ const FUZZ_BOUNDS: BacktrackingBounds = BacktrackingBounds {
 };
 const DEEPEST: u32 = 6;
 const LONGEST_SUBJECT: usize = 256;
-const ASSERTION_COUNT: usize = 7;
+const ASSERTION_COUNT: usize = 10;
 const ASSERTIONS: [Assertion; ASSERTION_COUNT] = [
     Assertion::SubjectStart,
     Assertion::SubjectEnd,
@@ -24,6 +24,9 @@ const ASSERTIONS: [Assertion; ASSERTION_COUNT] = [
     Assertion::LineEnd,
     Assertion::WordBoundary,
     Assertion::NotWordBoundary,
+    Assertion::NotWhereTheMatchStarted,
+    Assertion::NotWhereTheSearchStarted,
+    Assertion::WhereTheSearchStarted,
 ];
 
 struct Bytes<'d> {
@@ -42,11 +45,52 @@ impl Bytes<'_> {
         }
     }
 
+    fn group(&mut self) -> Option<u32> {
+        let groups = NonZeroU32::new(self.groups)?;
+        Some((u32::from(self.next()) % groups).saturating_add(1))
+    }
+
+    fn some_groups(&mut self) -> Vec<u32> {
+        (0..=self.next() % 3)
+            .filter_map(|_| self.group())
+            .collect()
+    }
+
+    fn folding(&mut self) -> CaseFolding {
+        match self.next() % 3 {
+            0 => CaseFolding::None,
+            1 => CaseFolding::AsciiLetters,
+            _ => CaseFolding::LatinOneLetters,
+        }
+    }
+
+    fn direction(&mut self) -> LookDirection {
+        if self.next().is_multiple_of(2) {
+            LookDirection::Ahead
+        } else {
+            LookDirection::Behind
+        }
+    }
+
+    fn condition(&mut self, deeper: u32) -> TreeCondition {
+        match self.next() % 6 {
+            0 => TreeCondition::Decided(self.next().is_multiple_of(2)),
+            1 => TreeCondition::Captured(self.some_groups()),
+            2 => TreeCondition::InACall,
+            3 => TreeCondition::InACallOf(self.some_groups()),
+            _ => TreeCondition::Look {
+                direction: self.direction(),
+                negated: self.next().is_multiple_of(2),
+                item: Box::new(self.tree(deeper)),
+            },
+        }
+    }
+
     fn tree(&mut self, depth: u32) -> ExpressionTree {
         let choice = if depth >= DEEPEST {
             self.next() % 3
         } else {
-            self.next() % 14
+            self.next() % 20
         };
         let deeper = depth.saturating_add(1);
         let child = |bytes: &mut Self| Box::new(bytes.tree(deeper));
@@ -94,23 +138,36 @@ impl Bytes<'_> {
                     item: child(self),
                 }
             }
-            8 => match NonZeroU32::new(self.groups) {
-                Some(groups) => ExpressionTree::Backreference {
-                    group: (u32::from(self.next()) % groups).saturating_add(1),
-                    caseless: self.next().is_multiple_of(2),
+            8 => match self.group() {
+                Some(group) => ExpressionTree::Backreference {
+                    group,
+                    folding: self.folding(),
                 },
                 None => ExpressionTree::Empty,
             },
             9 => ExpressionTree::Lookaround {
-                direction: if self.next().is_multiple_of(2) {
-                    LookDirection::Ahead
-                } else {
-                    LookDirection::Behind
-                },
+                direction: self.direction(),
                 negated: self.next().is_multiple_of(2),
                 item: child(self),
             },
             10 => ExpressionTree::Atomic(child(self)),
+            11 | 12 => ExpressionTree::Call {
+                group: u32::from(self.next() % 4),
+            },
+            13 | 14 => ExpressionTree::Conditional(Box::new(TreeConditional {
+                condition: self.condition(deeper),
+                yes: self.tree(deeper),
+                no: self
+                    .next()
+                    .is_multiple_of(2)
+                    .then(|| self.tree(deeper)),
+            })),
+            15 => ExpressionTree::Defined(child(self)),
+            16 => ExpressionTree::BackreferenceToTheFirstCaptured {
+                groups: self.some_groups(),
+                folding: self.folding(),
+            },
+            17 => ExpressionTree::MatchStart,
             _ => ExpressionTree::Empty,
         }
     }
@@ -137,7 +194,10 @@ fn fuzzed(data: &[u8]) {
         data: shape,
         groups: 0,
     };
-    let tree = bytes.tree(0);
+    let tree = ExpressionTree::Capture {
+        group: 0,
+        item: Box::new(bytes.tree(0)),
+    };
     for matches in [
         ExpressionMatches::First,
         ExpressionMatches::EveryOneNotOverlapping,

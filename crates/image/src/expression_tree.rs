@@ -31,6 +31,10 @@ pub enum ExpressionTree {
         groups: Vec<u32>,
         folding: CaseFolding,
     },
+    Call {
+        group: u32,
+    },
+    MatchStart,
     Assertion(Assertion),
     Lookaround {
         direction: LookDirection,
@@ -52,6 +56,14 @@ pub struct TreeConditional {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeCondition {
     Decided(bool),
+    Captured(Vec<u32>),
+    InACall,
+    InACallOf(Vec<u32>),
+    Look {
+        direction: LookDirection,
+        negated: bool,
+        item: Box<ExpressionTree>,
+    },
 }
 
 impl TreeConditional {
@@ -126,6 +138,7 @@ pub enum Assertion {
     NotWordBoundary,
     NotWhereTheMatchStarted,
     NotWhereTheSearchStarted,
+    WhereTheSearchStarted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +150,9 @@ pub enum NeedsBacktracking {
     WhatFollowsTheEndBeforeAFinalNewline,
     LineStartThatMayBeTheSubjectEnd,
     PlaceOfTheSearch,
+    Call,
+    Condition,
+    MatchStart,
     WhichEmptyMatchComesFirst,
     MatchBetweenTheFinalNewlineAndTheEnd,
 }
@@ -217,7 +233,13 @@ impl ExpressionTree {
                     Some(taken) => taken.linear_form_before(following)?,
                     None => Hir::empty(),
                 },
+                TreeCondition::Captured(_)
+                | TreeCondition::InACall
+                | TreeCondition::InACallOf(_)
+                | TreeCondition::Look { .. } => return Err(NeedsBacktracking::Condition),
             },
+            Self::Call { .. } => return Err(NeedsBacktracking::Call),
+            Self::MatchStart => return Err(NeedsBacktracking::MatchStart),
             Self::Assertion(assertion) => assertion_hir(*assertion, following)?,
             Self::Lookaround { .. } => return Err(NeedsBacktracking::Lookaround),
             Self::Atomic(_) => return Err(NeedsBacktracking::AtomicGroup),
@@ -226,7 +248,7 @@ impl ExpressionTree {
 
     fn lead(&self) -> Following {
         match self {
-            Self::Empty | Self::Defined(_) => Following::NOTHING,
+            Self::Empty | Self::Defined(_) | Self::MatchStart => Following::NOTHING,
             Self::Byte(set) => Following {
                 consumes: true,
                 may_take_a_newline: set.contains(NEWLINE),
@@ -269,12 +291,14 @@ impl ExpressionTree {
                     | Assertion::WordBoundary
                     | Assertion::NotWordBoundary
                     | Assertion::NotWhereTheMatchStarted
-                    | Assertion::NotWhereTheSearchStarted => true,
+                    | Assertion::NotWhereTheSearchStarted
+                    | Assertion::WhereTheSearchStarted => true,
                 },
                 ..Following::NOTHING
             },
             Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. }
             | Self::Lookaround { .. } => Following {
                 consumes: false,
                 may_take_a_newline: true,
@@ -302,6 +326,8 @@ impl ExpressionTree {
             | Self::Byte(_)
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. }
+            | Self::MatchStart
             | Self::Assertion(_)
             | Self::Defined(_) => true,
         }
@@ -316,8 +342,11 @@ impl ExpressionTree {
             | Self::Byte(_)
             | Self::Assertion(_)
             | Self::Lookaround { .. }
+            | Self::MatchStart
             | Self::Defined(_) => true,
-            Self::Backreference { .. } | Self::BackreferenceToTheFirstCaptured { .. } => false,
+            Self::Backreference { .. }
+            | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. } => false,
             Self::Conditional(conditional) => {
                 conditional.branches().all(Self::matches_nothing_last)
             }
@@ -352,6 +381,8 @@ impl ExpressionTree {
             | Self::Byte(_)
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. }
+            | Self::MatchStart
             | Self::Defined(_) => false,
         }
     }
@@ -364,6 +395,8 @@ impl ExpressionTree {
             | Self::Lookaround { .. }
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. }
+            | Self::MatchStart
             | Self::Defined(_) => 0,
             Self::Conditional(conditional) => conditional.no.as_ref().map_or(0, |no| {
                 conditional.yes.shortest_match().min(no.shortest_match())
@@ -391,6 +424,8 @@ impl ExpressionTree {
             | Self::Lookaround { .. }
             | Self::Backreference { .. }
             | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. }
+            | Self::MatchStart
             | Self::Defined(_)
             | Self::Conditional(_) => None,
             Self::Byte(set) => set.is_one_letter_or_byte().then_some(NeededByte {
@@ -433,11 +468,15 @@ impl ExpressionTree {
     #[must_use]
     pub fn longest_match(&self) -> Option<u32> {
         match self {
-            Self::Empty | Self::Assertion(_) | Self::Lookaround { .. } | Self::Defined(_) => {
-                Some(0)
-            }
+            Self::Empty
+            | Self::Assertion(_)
+            | Self::Lookaround { .. }
+            | Self::MatchStart
+            | Self::Defined(_) => Some(0),
             Self::Byte(_) => Some(1),
-            Self::Backreference { .. } | Self::BackreferenceToTheFirstCaptured { .. } => None,
+            Self::Backreference { .. }
+            | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. } => None,
             Self::Conditional(conditional) => {
                 conditional.branches().try_fold(0u32, |longest, branch| {
                     Some(longest.max(branch.longest_match()?))
@@ -464,9 +503,15 @@ impl ExpressionTree {
     #[must_use]
     pub fn can_start_with(&self, byte: u8) -> bool {
         match self {
-            Self::Empty | Self::Assertion(_) | Self::Lookaround { .. } | Self::Defined(_) => false,
+            Self::Empty
+            | Self::Assertion(_)
+            | Self::Lookaround { .. }
+            | Self::MatchStart
+            | Self::Defined(_) => false,
             Self::Byte(set) => set.contains(byte),
-            Self::Backreference { .. } | Self::BackreferenceToTheFirstCaptured { .. } => true,
+            Self::Backreference { .. }
+            | Self::BackreferenceToTheFirstCaptured { .. }
+            | Self::Call { .. } => true,
             Self::Conditional(conditional) => conditional
                 .branches()
                 .any(|branch| branch.can_start_with(byte)),
@@ -546,7 +591,9 @@ fn assertion_hir(assertion: Assertion, following: Following) -> Result<Hir, Need
         Assertion::LineEnd => Hir::look(Look::EndLF),
         Assertion::WordBoundary => Hir::look(Look::WordAscii),
         Assertion::NotWordBoundary => Hir::look(Look::WordAsciiNegate),
-        Assertion::NotWhereTheMatchStarted | Assertion::NotWhereTheSearchStarted => {
+        Assertion::NotWhereTheMatchStarted
+        | Assertion::NotWhereTheSearchStarted
+        | Assertion::WhereTheSearchStarted => {
             return Err(NeedsBacktracking::PlaceOfTheSearch);
         }
     })

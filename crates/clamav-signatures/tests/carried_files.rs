@@ -902,7 +902,7 @@ fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
         (
             that_stops_what_runs_it(
                 TRIGGERED,
-                "Own;Engine:51-255,Target:0;0&1;41424344;0/(?(?=a)b|c)/",
+                "Own;Engine:51-255,Target:0;0&1;41424344;0/a(*COMMIT)b|c/",
                 None,
             ),
             vec!["a trigger of this form"],

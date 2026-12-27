@@ -75,6 +75,8 @@ const NESTED: [(&str, &str, usize); 24] = [
     ("(?(?C1)(*nlb:", "))", 2),
 ];
 
+const THAT_WAIT: [&str; 2] = ["(?*", "(?<*"];
+
 fn on_a_small_stack(read: impl FnOnce() + Send) {
     done_on_a_stack_of(SMALL_STACK, read).unwrap();
 }
@@ -102,7 +104,12 @@ fn every_construct_that_nests_is_read_to_the_bound_and_refused_past_it_on_a_smal
         for construct in NESTED {
             let (opening, _, nesting) = construct;
             let to_the_bound = read(&nested(&[construct], DEEPEST));
-            assert_ne!(to_the_bound, Read::Malformed, "{opening}");
+            let expected = if THAT_WAIT.contains(&opening) {
+                Read::LeftOut
+            } else {
+                Read::Compiled
+            };
+            assert_eq!(to_the_bound, expected, "{opening}");
             assert_eq!(
                 read(&nested(&[construct], DEEPEST + nesting)),
                 Read::Malformed,
@@ -165,16 +172,6 @@ fn an_expression_whose_text_nests_far_deeper_than_its_parentheses_loads() {
     on_a_small_stack(|| {
         let expression = format!("{}[cd]{}", "(?:a|b".repeat(DEEPEST), ")*".repeat(DEEPEST));
         assert_eq!(read(&expression), Read::Compiled);
-    });
-}
-
-#[test]
-fn assertions_and_atomic_groups_nested_to_the_bound_load() {
-    on_a_small_stack(|| {
-        for opening in ["(?=", "(?!", "(?<=", "(?<!", "(?>"] {
-            let expression = format!("{}a{}", opening.repeat(DEEPEST), ")".repeat(DEEPEST));
-            assert_eq!(read(&expression), Read::Compiled, "{opening}");
-        }
     });
 }
 

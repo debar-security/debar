@@ -2,7 +2,7 @@ use crate::regular_expression_items::{Condition, Conditional, Group, Item, Refer
 use crate::regular_expression_numbers::{LARGEST_GROUP_NUMBER, number_at_the_start};
 use crate::regular_expression_options::Options;
 use crate::regular_expression_reader::{Atom, GroupNumbers, Reader};
-use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
+use crate::regular_expression_syntax::MalformedRegularExpression;
 
 const LIBRARY_VERSION: (u32, u32) = (10, 46);
 const LARGEST_VERSION: u32 = 1_000;
@@ -31,11 +31,6 @@ impl<'p> Reader<'p> {
         };
         if branches.len() > most_branches {
             return Err(MalformedRegularExpression::TooManyConditionalBranches);
-        }
-        if let Asked::Whether(condition) = &asked
-            && !matches!(condition, Condition::Decided(_))
-        {
-            self.note(UnsupportedConstruct::Conditional);
         }
         Ok(Atom::Repeatable(match asked {
             Asked::ForNothing => Item::Defined(branches),

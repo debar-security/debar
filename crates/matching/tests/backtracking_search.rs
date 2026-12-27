@@ -9,7 +9,7 @@
 
 use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, CaseFolding, ExpressionMatches, ExpressionTree, Greed,
-    LookDirection, TreeRepetition, compile_backtracking,
+    LookDirection, TreeCondition, TreeConditional, TreeRepetition, compile_backtracking,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
@@ -973,4 +973,126 @@ fn a_repeat_with_a_maximum_takes_no_more_of_a_run_seen_to_be_longer() {
     let subject = [vec![b'a'; 40], b"b".to_vec()].concat();
 
     assert_eq!(found(&tree, &subject), Some((0, 20)));
+}
+
+fn call(group: u32) -> ExpressionTree {
+    ExpressionTree::Call { group }
+}
+
+fn either(first: ExpressionTree, second: ExpressionTree) -> ExpressionTree {
+    alternation(vec![first, second])
+}
+
+fn optional(item: ExpressionTree) -> ExpressionTree {
+    repeat(item, 0, Some(1), Greed::Greedy)
+}
+
+#[test]
+fn a_call_gives_back_what_the_groups_had_captured_before_it() {
+    let first_or_b = capture(1, either(capture(2, bytes(b"a")), bytes(b"b")));
+    let tree = concat(vec![first_or_b, call(1), reference(2), bytes(b"z")]);
+
+    assert_eq!(found(&tree, b"abaz"), Some((0, 4)));
+    assert_eq!(found(&tree, b"baaz"), None);
+}
+
+#[test]
+fn a_call_whose_match_does_not_go_on_is_tried_in_its_other_ways() {
+    let tree = concat(vec![
+        capture(1, either(bytes(b"a"), bytes(b"ab"))),
+        call(1),
+        bytes(b"c"),
+    ]);
+
+    assert_eq!(found(&tree, b"aabc"), Some((0, 4)));
+    assert_eq!(found(&tree, b"ababc"), Some((0, 5)));
+}
+
+#[test]
+fn a_group_that_calls_itself_matches_what_is_nested() {
+    let nested = capture(1, concat(vec![bytes(b"("), optional(call(1)), bytes(b")")]));
+    let tree = concat(vec![nested, bytes(b"z")]);
+
+    assert_eq!(found(&tree, b"((()))z"), Some((0, 7)));
+    assert_eq!(found(&tree, b"((())z"), Some((1, 6)));
+}
+
+#[test]
+fn a_group_that_calls_itself_before_it_matched_a_byte_ends_at_a_bound() {
+    let endless = capture(1, either(concat(vec![call(1), bytes(b"a")]), bytes(b"b")));
+    let program = compile_backtracking(&endless).unwrap();
+    let program = BacktrackingProgram::read(&program).unwrap();
+    let gave_up_at = |bounds| backtracking_search(&program, b"ba", 0, false, bounds).unwrap();
+
+    assert_eq!(
+        gave_up_at(BacktrackingBounds::default()),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Choices)
+    );
+    let unbounded = BacktrackingBounds {
+        steps_per_start: None,
+        live_choices: None,
+        ..BacktrackingBounds::default()
+    };
+    assert_eq!(
+        gave_up_at(unbounded),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Stack)
+    );
+}
+
+#[test]
+fn a_group_defined_where_nothing_matches_it_is_called_all_the_same() {
+    let defined = ExpressionTree::Defined(Box::new(capture(1, set(b"ab"))));
+    let tree = concat(vec![defined, bytes(b"q"), call(1), call(1)]);
+
+    assert_eq!(found(&tree, b"abqab"), Some((2, 5)));
+}
+
+#[test]
+fn a_condition_that_looks_keeps_what_its_groups_captured() {
+    let condition = TreeCondition::Look {
+        direction: LookDirection::Ahead,
+        negated: false,
+        item: Box::new(capture(1, set(b"ab"))),
+    };
+    let tree = concat(vec![
+        ExpressionTree::Conditional(Box::new(TreeConditional {
+            condition,
+            yes: any(),
+            no: Some(bytes(b"c")),
+        })),
+        reference(1),
+    ]);
+
+    assert_eq!(found(&tree, b"cabb"), Some((2, 4)));
+    assert_eq!(found(&tree, b"cc"), None);
+}
+
+#[test]
+fn a_match_starts_where_the_expression_last_said_it_does() {
+    let tree = concat(vec![
+        bytes(b"a"),
+        ExpressionTree::MatchStart,
+        optional(concat(vec![
+            bytes(b"b"),
+            ExpressionTree::MatchStart,
+            bytes(b"c"),
+        ])),
+    ]);
+
+    assert_eq!(found(&tree, b"xabc"), Some((3, 4)));
+    assert_eq!(found(&tree, b"xabd"), Some((2, 2)));
+}
+
+#[test]
+fn a_repeated_backreference_to_an_empty_group_takes_no_step() {
+    let steps = |repeated: u32| {
+        let tree = concat(vec![
+            capture(1, optional(bytes(b"x"))),
+            repeat(reference(1), 0, Some(repeated), Greed::Greedy),
+            bytes(b"a"),
+        ]);
+        steps_needed(&tree, b"a")
+    };
+
+    assert_eq!(steps(50), steps(1));
 }

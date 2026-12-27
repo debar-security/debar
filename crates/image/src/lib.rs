@@ -47,7 +47,7 @@ mod what_may_follow;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
-    BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
+    BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed, FrameInstruction,
     Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM, MOST_CAPTURE_GROUPS,
     RepeatedByte, compile_backtracking,
 };

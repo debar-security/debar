@@ -43,7 +43,7 @@ impl WhatFollows {
 
     pub(crate) fn behind(self, item: &ExpressionTree) -> Self {
         match item {
-            ExpressionTree::Empty | ExpressionTree::Defined(_) => self,
+            ExpressionTree::Empty | ExpressionTree::Defined(_) | ExpressionTree::MatchStart => self,
             ExpressionTree::Byte(set) => Self::OnlyBefore(*set),
             ExpressionTree::Concat(items) => items.iter().rev().fold(self, Self::behind),
             ExpressionTree::Alternation(branches) => branches
@@ -63,7 +63,8 @@ impl WhatFollows {
                 self.behind(item)
             }
             ExpressionTree::Backreference { .. }
-            | ExpressionTree::BackreferenceToTheFirstCaptured { .. } => Self::anything(),
+            | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
+            | ExpressionTree::Call { .. } => Self::anything(),
             ExpressionTree::Conditional(conditional) => {
                 let yes = self.behind(&conditional.yes);
                 let no = conditional.no.as_ref().map_or(self, |no| self.behind(no));
@@ -79,7 +80,8 @@ impl WhatFollows {
                 | Assertion::WordBoundary
                 | Assertion::NotWordBoundary
                 | Assertion::NotWhereTheMatchStarted
-                | Assertion::NotWhereTheSearchStarted => Self::OnlyBefore(self.next_bytes()),
+                | Assertion::NotWhereTheSearchStarted
+                | Assertion::WhereTheSearchStarted => Self::OnlyBefore(self.next_bytes()),
             },
             ExpressionTree::Lookaround {
                 direction: LookDirection::Ahead,

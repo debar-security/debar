@@ -602,7 +602,9 @@ fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_
     a_body_of_parts_in_reach_is_counted_as_the_format_counts_it(REQUIREMENT);
 }
 
-const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
+type Form = (&'static str, &'static str, &'static [u8], &'static [u8]);
+
+const FORMS_OF_REGULAR_EXPRESSIONS: &[Form] = &[
     (r"q\Qa.\E+z", "", b"qa..z", b"qa.a.z"),
     (r"q\Qa\E\Q\E{2}z", "", b"qaaz", b"qaz"),
     (r"q a (?# seen ) + z", "x", b"qaaz", b"qz"),
@@ -633,6 +635,7 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
     (r"(*CR)q$", "m", b"q\rz", b"q\nz"),
     (r"(*NO_JIT)(*LIMIT_MATCH=100000)q+z", "", b"qqz", b"qaz"),
     (r"(*NOTEMPTY)(?=qz)|xz", "", b"xz", b"qz"),
+    (r"(*NOTEMPTY)qz\K|xz", "", b"xz", b"qz"),
     (r"q(*FAIL)|a(*MARK:m)z", "", b"az", b"qz"),
     (r"q(?C7)(?C{text})z", "", b"qz", b"qaz"),
     (r"q(?=a){2}(?<!b)+az", "", b"qaz", b"qbz"),
@@ -643,12 +646,42 @@ const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
     (r"q(?J:(?<n>a)|(?<n>b))\k<n>z", "", b"qbbz", b"qabz"),
     (r"q(?(VERSION>=10.4)a|b)z", "", b"qaz", b"qbz"),
     (r"q(?(DEFINE)(a))z", "", b"qz", b"qaz"),
+    (r"\GMARK qz", "", b"qz", b"MARK qz"),
+    (r"q\Ka\Kz", "", b"qaz", b"qz"),
 ];
 
-#[test]
-fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
-    const REQUIREMENT: &str = "A Regular Expression Is Read As The Signature Format Reads It";
-    let signatures = FORMS_OF_REGULAR_EXPRESSIONS
+const CALLS_OF_GROUPS: &[Form] = &[
+    (r"q(a|b)(?1)z", "", b"qabz", b"qaz"),
+    (r"q(a|b)\g<1>z", "", b"qabz", b"qacz"),
+    (r"q(a|b)\g'-1'z", "", b"qbaz", b"qaz"),
+    (r"q(?+1)(a|b)z", "", b"qabz", b"qaz"),
+    (r"q(?<n>a|b)(?&n)(?P>n)\g<n>z", "", b"qabbaz", b"qabbz"),
+    (r"q(\((?:[^()]|(?1))*\))z", "", b"q(a(b)())z", b"q(a(b)z"),
+    (r"q(?:(?R)|a)z", "", b"qqazz", b"qqz"),
+    (r"q((a)|b)(?1)\2z", "", b"qabaz", b"qbaaz"),
+    (
+        r"q(?(DEFINE)(?<h>[0-9a-f]{2}))(?&h)-(?&h)z",
+        "",
+        b"q1f-a0z",
+        b"q1f-gz",
+    ),
+    (r"q(a|ab)(?1)bz", "", b"qaabbz", b"qaaz"),
+];
+
+const CONDITIONS: &[Form] = &[
+    (r"q(a)?(?(1)b|c)z", "", b"qabz", b"qacz"),
+    (r"q(?<n>a)?(?(<n>)b|c)z", "", b"qcz", b"qbz"),
+    (r"q(a)?(?(1)b)z", "", b"qz", b"qaz"),
+    (r"q(?(?=a)a|b)z", "", b"qbz", b"qcz"),
+    (r"q(?(?<!q)a|b)z", "", b"qbz", b"qaz"),
+    (r"q(?(?=(a))a|b)\1z", "", b"qaaz", b"qbz"),
+    (r"(?(?=(a|bc))\1|q)(?<=(?1))z", "", b"bcz", b"qz"),
+    (r"q(a(?(R)b|c)(?1)?)z", "", b"qacabz", b"qabacz"),
+    (r"q(?<n>a(?(R&n)b|c)(?&n)?)z", "", b"qacabz", b"qabz"),
+];
+
+fn each_form_is_detected_only_where_it_matches(requirement: &str, name: &str, forms: &[Form]) {
+    let signatures = forms
         .iter()
         .enumerate()
         .map(|(number, (expression, flags, _, _))| {
@@ -656,7 +689,7 @@ fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let (directory, compiled) = loose_databases("expression-forms", &[("local.ldb", &signatures)]);
+    let (directory, compiled) = loose_databases(name, &[("local.ldb", &signatures)]);
     let found = |number: usize, text: &[u8]| {
         scanned(
             &directory,
@@ -667,39 +700,63 @@ fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
         .contains(&format!("Test.Form{number}.UNOFFICIAL"))
     };
 
-    for (number, (expression, flags, matching, other)) in
-        FORMS_OF_REGULAR_EXPRESSIONS.iter().enumerate()
-    {
+    for (number, (expression, flags, matching, other)) in forms.iter().enumerate() {
         assert!(
             found(number, matching),
-            "{REQUIREMENT}: /{expression}/{flags} misses {:?}",
+            "{requirement}: /{expression}/{flags} misses {:?}",
             matching.escape_ascii().to_string()
         );
         assert!(
             !found(number, other),
-            "{REQUIREMENT}: /{expression}/{flags} matches {:?}",
+            "{requirement}: /{expression}/{flags} matches {:?}",
             other.escape_ascii().to_string()
         );
     }
 }
 
 #[test]
-fn a_call_of_a_group_is_not_read_as_a_backreference() {
-    const REQUIREMENT: &str = "A Call Of A Group Is Not Read As A Backreference";
-    let directory = scratch_directory("calls-of-groups").unwrap();
-    for (case, call) in [r"\g<1>", r"\g'1'", r"\g<-1>", r"\g<n>"].iter().enumerate() {
-        let databases = directory.join(format!("databases-{case}"));
-        std::fs::create_dir(&databases).unwrap();
-        let signature = format!("Test.Call;Target:0;0&1;4d41524b;0/(?<n>a|b){call}/\n");
-        write_file(&databases.join("local.ldb"), signature.as_bytes()).unwrap();
+fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str = "A Regular Expression Is Read As The Signature Format Reads It";
+    each_form_is_detected_only_where_it_matches(
+        REQUIREMENT,
+        "expression-forms",
+        FORMS_OF_REGULAR_EXPRESSIONS,
+    );
+}
 
-        let refused = compile(&databases, &directory, "calls").err().unwrap().0;
+#[test]
+fn a_call_of_a_group_matches_the_groups_expression_again() {
+    const REQUIREMENT: &str = "A Call Of A Group Matches The Group's Expression Again";
+    each_form_is_detected_only_where_it_matches(REQUIREMENT, "calls-of-groups", CALLS_OF_GROUPS);
 
-        assert!(
-            refused.contains("local.ldb (logical signatures, 1 line)"),
-            "{REQUIREMENT}: {call}: {refused}"
-        );
-    }
+    let (directory, compiled) = loose_databases(
+        "calls-without-an-end",
+        &[(
+            "local.ldb",
+            "Test.Endless;Target:0;0&1;4d41524b;0/((?1)a|b)/\n\
+             Test.Beside;Target:0;0;4d41524b\n",
+        )],
+    );
+    let input = directory.join("input");
+    write_file(&input, b"MARK ba").unwrap();
+    let report =
+        comparison_report_with(&compiled.image, &["--every-match"], &input, &directory).unwrap();
+    assert_eq!(
+        detections(&report),
+        ["Test.Beside.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert!(
+        report.to_string().contains("regular-expression-choices"),
+        "{REQUIREMENT}: {report}"
+    );
+}
+
+#[test]
+fn a_condition_chooses_the_branch_of_a_regular_expression_that_is_tried() {
+    const REQUIREMENT: &str =
+        "A Condition Chooses The Branch Of A Regular Expression That Is Tried";
+    each_form_is_detected_only_where_it_matches(REQUIREMENT, "conditions", CONDITIONS);
 }
 
 const EXPRESSIONS_PASSED_OVER: &str = "\

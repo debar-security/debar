@@ -14,6 +14,8 @@ pub enum Item<'p> {
     NeverMatches,
     ZeroWidth(ExpressionTree),
     Reference(Reference<'p>),
+    Call(Call<'p>),
+    MatchStart,
     Group(Group<'p>),
     Quantified(Box<Quantified<'p>>),
     Defined(Vec<Branch<'p>>),
@@ -31,6 +33,12 @@ pub enum ReferenceTarget<'p> {
 pub struct Reference<'p> {
     pub target: ReferenceTarget<'p>,
     pub folding: CaseFolding,
+    pub within_its_group: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Call<'p> {
+    pub target: ReferenceTarget<'p>,
     pub within_its_group: bool,
 }
 
@@ -63,6 +71,19 @@ pub struct Group<'p> {
 pub struct Conditional<'p> {
     pub condition: Condition<'p>,
     pub branches: Vec<Branch<'p>>,
+}
+
+impl<'p> Conditional<'p> {
+    #[must_use]
+    pub const fn look(&self) -> Option<&Group<'p>> {
+        match &self.condition {
+            Condition::Look(group) => Some(group),
+            Condition::Decided(_)
+            | Condition::Captured(_)
+            | Condition::CapturedOrInACall { .. }
+            | Condition::InACallOf(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

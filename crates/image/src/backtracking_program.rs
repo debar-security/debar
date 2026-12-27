@@ -6,7 +6,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use crate::expression_survey::ExpressionSurvey;
 use crate::expression_tree::{
     Assertion, CaseFolding, ExpressionTree, Greed, LookDirection, NeededByte, TreeCondition,
-    TreeRepetition,
+    TreeConditional, TreeRepetition,
 };
 use crate::model::ByteSet;
 use crate::what_may_follow::WhatFollows;
@@ -33,6 +33,13 @@ const OP_STEP_BACK: u8 = 13;
 const OP_CAPTURE_FROM: u8 = 14;
 const OP_JUMP_UNLESS_CAPTURED: u8 = 15;
 const OP_ENDS_WHERE_IT_LOOKS_FROM: u8 = 16;
+const OP_CALL: u8 = 17;
+const OP_KEEP: u8 = 18;
+const OP_END_OF_THE_CALLED: u8 = 19;
+const OP_JUMP_UNLESS_CALLED: u8 = 20;
+const OP_JUMP_UNLESS_IN_A_CALL: u8 = 21;
+const OP_CONDITION: u8 = 22;
+const OP_JUMP_IF_CAPTURED_EMPTY: u8 = 23;
 
 const LOOK_NEGATED: u8 = 1;
 const FOLDS_ASCII_LETTERS: u8 = 1;
@@ -81,6 +88,7 @@ pub enum BacktrackingNotCompiled {
     TooLarge,
     TooManyGroups,
     UnboundedLookbehind,
+    CallOfNoGroup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,14 +113,26 @@ pub enum Instruction {
     Assert(Assertion),
     Backreference { group: u32, folding: CaseFolding },
     RepeatByte(RepeatedByte),
-    Look { negated: bool, continuation: u32 },
-    EndsWhereItLooksFrom,
-    Atomic { continuation: u32 },
     Mark { register: u32 },
     CheckProgress { register: u32, loop_head: u32 },
     StepBack { shortest: u32, longest: u32 },
     CaptureFrom { group: u32, register: u32 },
     JumpUnlessCaptured { group: u32, to: u32 },
+    JumpIfCapturedEmpty { group: u32, to: u32 },
+    Frame(FrameInstruction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameInstruction {
+    Look { negated: bool, continuation: u32 },
+    EndsWhereItLooksFrom,
+    Atomic { continuation: u32 },
+    Call { body: u32, group: u32 },
+    Keep { first_slot: u32, count: u32 },
+    EndOfTheCalled { group: u32 },
+    JumpUnlessCalled { group: u32, to: u32 },
+    JumpUnlessInACall { to: u32 },
+    Condition { matched: u32, failed: u32 },
 }
 
 pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, BacktrackingNotCompiled> {
@@ -127,10 +147,14 @@ pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, Backtracki
         ranges: Vec::new(),
         capture_groups: survey.highest_group.saturating_add(1),
         registers: 0,
+        captured_within: CapturedWithin::NOTHING,
+        called_groups: BTreeMap::new(),
+        calls: Vec::new(),
         survey,
     };
     compiler.tree(tree, WhatFollows::SureToMatch)?;
     compiler.emit(OP_MATCH, 0, 0, 0)?;
+    compiler.join_the_calls()?;
     let shortest_match = tree.shortest_match();
     let filters = shortest_match > 0;
     let start_bytes = if filters {
@@ -176,6 +200,38 @@ fn count(length: usize) -> Result<u32, BacktrackingNotCompiled> {
     u32::try_from(length).map_err(|_| BacktrackingNotCompiled::TooLarge)
 }
 
+#[derive(Clone, Copy)]
+struct CapturedWithin {
+    lowest: u32,
+    highest: u32,
+}
+
+impl CapturedWithin {
+    const NOTHING: Self = Self {
+        lowest: u32::MAX,
+        highest: 0,
+    };
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            lowest: self.lowest.min(other.lowest),
+            highest: self.highest.max(other.highest),
+        }
+    }
+
+    const fn count(self) -> u32 {
+        self.highest.saturating_add(1).saturating_sub(self.lowest)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CalledGroup {
+    body: u32,
+    captured_within: CapturedWithin,
+    first_register: u32,
+    registers: u32,
+}
+
 struct Compiler<'t> {
     instructions: Vec<InstructionEntry>,
     sets: Vec<ByteSet>,
@@ -183,6 +239,9 @@ struct Compiler<'t> {
     ranges: Vec<RangeEntry>,
     capture_groups: u32,
     registers: u32,
+    captured_within: CapturedWithin,
+    called_groups: BTreeMap<u32, CalledGroup>,
+    calls: Vec<(u32, u32)>,
     survey: ExpressionSurvey<'t>,
 }
 
@@ -250,13 +309,15 @@ impl<'t> Compiler<'t> {
         follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         match tree {
-            ExpressionTree::Empty | ExpressionTree::Defined(_) => Ok(()),
-            ExpressionTree::Conditional(conditional) => match conditional.condition {
-                TreeCondition::Decided(holds) => match conditional.branch_taken(holds) {
-                    Some(taken) => self.tree(taken, follows),
-                    None => Ok(()),
-                },
-            },
+            ExpressionTree::Empty => Ok(()),
+            ExpressionTree::Defined(item) => self.define(&[item]),
+            ExpressionTree::Conditional(conditional) => self.conditional(conditional, follows),
+            ExpressionTree::Call { group } => {
+                let call = self.emit(OP_CALL, 0, 0, *group)?;
+                self.calls.push((call, *group));
+                Ok(())
+            }
+            ExpressionTree::MatchStart => self.emit(OP_SAVE, 0, 0, 0).map(drop),
             ExpressionTree::Byte(set) => {
                 let set = self.set(set)?;
                 self.emit(OP_BYTE, 0, set, 0).map(drop)
@@ -279,20 +340,7 @@ impl<'t> Compiler<'t> {
             }
             ExpressionTree::Alternation(branches) => self.alternation(branches, follows),
             ExpressionTree::Repetition(repetition) => self.repetition(repetition, follows),
-            ExpressionTree::Capture { group, item }
-                if self.survey.is_referred_to_from_within(*group) =>
-            {
-                let register = self.register();
-                self.emit(OP_MARK, 0, register, 0)?;
-                self.tree(item, follows)?;
-                self.emit(OP_CAPTURE_FROM, 0, *group, register).map(drop)
-            }
-            ExpressionTree::Capture { group, item } => {
-                let start = group.saturating_mul(2);
-                self.emit(OP_SAVE, 0, start, 0)?;
-                self.tree(item, follows)?;
-                self.emit(OP_SAVE, 0, start.saturating_add(1), 0).map(drop)
-            }
+            ExpressionTree::Capture { group, item } => self.capture(*group, item, follows),
             ExpressionTree::Backreference { group, folding } => {
                 self.backreference(*group, *folding).map(drop)
             }
@@ -309,15 +357,256 @@ impl<'t> Compiler<'t> {
             } => {
                 let flag = if *negated { LOOK_NEGATED } else { 0 };
                 let look = self.emit(OP_LOOK, flag, 0, 0)?;
-                match direction {
-                    LookDirection::Ahead => self.nested(item)?,
-                    LookDirection::Behind => self.behind(item)?,
-                }
+                self.looking(*direction, item)?;
                 let continuation = self.here()?;
                 self.patch(look, Some(continuation), None);
                 Ok(())
             }
             ExpressionTree::Atomic(item) => self.atomic(item),
+        }
+    }
+
+    fn capture(
+        &mut self,
+        group: u32,
+        item: &'t ExpressionTree,
+        follows: WhatFollows,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        let around = std::mem::replace(&mut self.captured_within, CapturedWithin::NOTHING);
+        let captures_where_it_ends = self.survey.is_captured_where_it_ends(group);
+        let start = group.saturating_mul(2);
+        let is_the_whole = group == 0;
+        let register = if is_the_whole {
+            0
+        } else if captures_where_it_ends {
+            let register = self.register();
+            self.emit(OP_MARK, 0, register, 0)?;
+            register
+        } else {
+            self.emit(OP_SAVE, 0, start, 0)?;
+            0
+        };
+        let is_called =
+            self.survey.is_called(group, item) && !self.called_groups.contains_key(&group);
+        if is_called {
+            let body = self.here()?;
+            let first_register = self.registers;
+            self.tree(item, WhatFollows::anything())?;
+            self.emit(OP_END_OF_THE_CALLED, 0, group, 0)?;
+            self.called_groups.insert(
+                group,
+                CalledGroup {
+                    body,
+                    captured_within: self.captured_within,
+                    first_register,
+                    registers: self.registers.saturating_sub(first_register),
+                },
+            );
+        } else {
+            self.tree(item, follows)?;
+        }
+        self.captured_within = self.captured_within.and(around);
+        if is_the_whole {
+            return Ok(());
+        }
+        self.captured_within = self.captured_within.and(CapturedWithin {
+            lowest: group,
+            highest: group,
+        });
+        if captures_where_it_ends {
+            self.emit(OP_CAPTURE_FROM, 0, group, register).map(drop)
+        } else {
+            self.emit(OP_SAVE, 0, start.saturating_add(1), 0).map(drop)
+        }
+    }
+
+    fn join_the_calls(&mut self) -> Result<(), BacktrackingNotCompiled> {
+        let mut entrances = BTreeMap::new();
+        for (call, group) in std::mem::take(&mut self.calls) {
+            let entrance = if let Some(entrance) = entrances.get(&group) {
+                *entrance
+            } else {
+                let entrance = self.entrance_of(group)?;
+                entrances.insert(group, entrance);
+                entrance
+            };
+            self.patch(call, Some(entrance), None);
+        }
+        Ok(())
+    }
+
+    fn entrance_of(&mut self, group: u32) -> Result<u32, BacktrackingNotCompiled> {
+        let called = *self
+            .called_groups
+            .get(&group)
+            .ok_or(BacktrackingNotCompiled::CallOfNoGroup)?;
+        let entrance = self.here()?;
+        let captures = called.captured_within.count();
+        if captures > 0 {
+            let first = called.captured_within.lowest.saturating_mul(2);
+            self.emit(OP_KEEP, 0, first, captures.saturating_mul(2))?;
+        }
+        if called.registers > 0 {
+            let first = self
+                .capture_groups
+                .saturating_mul(2)
+                .saturating_add(called.first_register);
+            self.emit(OP_KEEP, 0, first, called.registers)?;
+        }
+        self.emit(OP_JUMP, 0, called.body, 0)?;
+        Ok(entrance)
+    }
+
+    fn define(&mut self, items: &[&'t ExpressionTree]) -> Result<(), BacktrackingNotCompiled> {
+        if self.survey.has_no_call() {
+            return Ok(());
+        }
+        let jump = self.emit(OP_JUMP, 0, 0, 0)?;
+        let defined_from = self.here()?;
+        for item in items {
+            self.define_the_called(item)?;
+        }
+        if self.here()? == defined_from {
+            self.instructions.pop();
+            return Ok(());
+        }
+        self.end_at_here(&[jump])
+    }
+
+    fn define_the_called(
+        &mut self,
+        item: &'t ExpressionTree,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        match item {
+            ExpressionTree::Capture { group, item: body } => {
+                if self.survey.is_called(*group, body) && !self.called_groups.contains_key(group) {
+                    self.tree(item, WhatFollows::anything())
+                } else {
+                    self.define_the_called(body)
+                }
+            }
+            ExpressionTree::Concat(items) | ExpressionTree::Alternation(items) => items
+                .iter()
+                .try_for_each(|item| self.define_the_called(item)),
+            ExpressionTree::Repetition(repetition) => self.define_the_called(&repetition.item),
+            ExpressionTree::Atomic(item)
+            | ExpressionTree::Defined(item)
+            | ExpressionTree::Lookaround { item, .. } => self.define_the_called(item),
+            ExpressionTree::Conditional(conditional) => {
+                if let TreeCondition::Look { item, .. } = &conditional.condition {
+                    self.define_the_called(item)?;
+                }
+                conditional
+                    .branches()
+                    .try_for_each(|branch| self.define_the_called(branch))
+            }
+            ExpressionTree::Empty
+            | ExpressionTree::Byte(_)
+            | ExpressionTree::Backreference { .. }
+            | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
+            | ExpressionTree::Call { .. }
+            | ExpressionTree::MatchStart
+            | ExpressionTree::Assertion(_) => Ok(()),
+        }
+    }
+
+    fn conditional(
+        &mut self,
+        conditional: &'t TreeConditional,
+        follows: WhatFollows,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        let (yes, no) = (&conditional.yes, conditional.no.as_ref());
+        let jumps_to_no = match &conditional.condition {
+            TreeCondition::Decided(holds) => {
+                let (taken, left) = if *holds {
+                    (Some(yes), no)
+                } else {
+                    (no, Some(yes))
+                };
+                if let Some(left) = left {
+                    self.define(&[left])?;
+                }
+                return taken.map_or(Ok(()), |taken| self.tree(taken, follows));
+            }
+            TreeCondition::Captured(groups) => {
+                self.unless_one_holds(OP_JUMP_UNLESS_CAPTURED, groups)?
+            }
+            TreeCondition::InACallOf(groups) => {
+                self.unless_one_holds(OP_JUMP_UNLESS_CALLED, groups)?
+            }
+            TreeCondition::InACall => self.unless_one_holds(OP_JUMP_UNLESS_IN_A_CALL, &[0])?,
+            TreeCondition::Look {
+                direction,
+                negated,
+                item,
+            } => {
+                return self.conditional_look(*direction, *negated, item, (yes, no), follows);
+            }
+        };
+        self.tree(yes, follows)?;
+        let past_no = self.emit(OP_JUMP, 0, 0, 0)?;
+        let at_no = self.here()?;
+        self.patch(jumps_to_no, None, Some(at_no));
+        if let Some(no) = no {
+            self.tree(no, follows)?;
+        }
+        self.end_at_here(&[past_no])
+    }
+
+    fn unless_one_holds(
+        &mut self,
+        jump_unless: u8,
+        groups: &[u32],
+    ) -> Result<u32, BacktrackingNotCompiled> {
+        let (last, others) = groups
+            .split_last()
+            .ok_or(BacktrackingNotCompiled::CallOfNoGroup)?;
+        let mut jumps_to_yes = Vec::new();
+        for group in others {
+            let test = self.emit(jump_unless, 0, *group, 0)?;
+            jumps_to_yes.push(self.emit(OP_JUMP, 0, 0, 0)?);
+            let next = self.here()?;
+            self.patch(test, None, Some(next));
+        }
+        let last = self.emit(jump_unless, 0, *last, 0)?;
+        self.end_at_here(&jumps_to_yes)?;
+        Ok(last)
+    }
+
+    fn conditional_look(
+        &mut self,
+        direction: LookDirection,
+        negated: bool,
+        item: &'t ExpressionTree,
+        (yes, no): (&'t ExpressionTree, Option<&'t ExpressionTree>),
+        follows: WhatFollows,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        let condition = self.emit(OP_CONDITION, 0, 0, 0)?;
+        self.looking(direction, item)?;
+        let at_yes = self.here()?;
+        self.tree(yes, follows)?;
+        let past_no = self.emit(OP_JUMP, 0, 0, 0)?;
+        let at_no = self.here()?;
+        if let Some(no) = no {
+            self.tree(no, follows)?;
+        }
+        let (matched, failed) = if negated {
+            (at_no, at_yes)
+        } else {
+            (at_yes, at_no)
+        };
+        self.patch(condition, Some(matched), Some(failed));
+        self.end_at_here(&[past_no])
+    }
+
+    fn looking(
+        &mut self,
+        direction: LookDirection,
+        item: &'t ExpressionTree,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        match direction {
+            LookDirection::Ahead => self.nested(item),
+            LookDirection::Behind => self.behind(item),
         }
     }
 
@@ -465,8 +754,23 @@ impl<'t> Compiler<'t> {
             return self.emit(OP_REPEAT_BYTE, greed, set, range).map(drop);
         }
         if says_nothing(&repetition.item) {
+            return self.define(&[&repetition.item]);
+        }
+        if let ExpressionTree::Backreference { group, .. } = &repetition.item {
+            let past_what_is_empty = self.emit(OP_JUMP_IF_CAPTURED_EMPTY, 0, *group, 0)?;
+            self.repeated(repetition, follows)?;
+            let end = self.here()?;
+            self.patch(past_what_is_empty, None, Some(end));
             return Ok(());
         }
+        self.repeated(repetition, follows)
+    }
+
+    fn repeated(
+        &mut self,
+        repetition: &'t TreeRepetition,
+        follows: WhatFollows,
+    ) -> Result<(), BacktrackingNotCompiled> {
         if repetition.greed == Greed::Possessive {
             let atomic = self.emit(OP_ATOMIC, 0, 0, 0)?;
             self.copies(repetition, true, WhatFollows::SureToMatch)?;
@@ -577,11 +881,16 @@ fn says_nothing(tree: &ExpressionTree) -> bool {
         }
         ExpressionTree::Repetition(repetition) => says_nothing(&repetition.item),
         ExpressionTree::Atomic(item) => says_nothing(item),
-        ExpressionTree::Conditional(conditional) => conditional.branches().all(says_nothing),
+        ExpressionTree::Conditional(conditional) => {
+            !matches!(conditional.condition, TreeCondition::Look { .. })
+                && conditional.branches().all(says_nothing)
+        }
         ExpressionTree::Byte(_)
         | ExpressionTree::Capture { .. }
         | ExpressionTree::Backreference { .. }
         | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
+        | ExpressionTree::Call { .. }
+        | ExpressionTree::MatchStart
         | ExpressionTree::Assertion(_)
         | ExpressionTree::Lookaround { .. } => false,
     }
@@ -598,6 +907,7 @@ const fn assertion_code(assertion: Assertion) -> u32 {
         Assertion::NotWordBoundary => 7,
         Assertion::NotWhereTheMatchStarted => 8,
         Assertion::NotWhereTheSearchStarted => 9,
+        Assertion::WhereTheSearchStarted => 10,
     }
 }
 
@@ -612,6 +922,7 @@ const fn assertion_of(code: u32) -> Option<Assertion> {
         7 => Some(Assertion::NotWordBoundary),
         8 => Some(Assertion::NotWhereTheMatchStarted),
         9 => Some(Assertion::NotWhereTheSearchStarted),
+        10 => Some(Assertion::WhereTheSearchStarted),
         _ => None,
     }
 }
@@ -774,11 +1085,13 @@ impl<'m> BacktrackingProgram<'m> {
                     written,
                 })
             }
-            OP_LOOK => Instruction::Look {
+            OP_LOOK => Instruction::Frame(FrameInstruction::Look {
                 negated: entry.flag & LOOK_NEGATED != 0,
                 continuation: a,
-            },
-            OP_ENDS_WHERE_IT_LOOKS_FROM => Instruction::EndsWhereItLooksFrom,
+            }),
+            OP_ENDS_WHERE_IT_LOOKS_FROM => {
+                Instruction::Frame(FrameInstruction::EndsWhereItLooksFrom)
+            }
             OP_STEP_BACK => {
                 let (shortest, longest) = range(b)?;
                 Instruction::StepBack {
@@ -791,7 +1104,26 @@ impl<'m> BacktrackingProgram<'m> {
                 register: b,
             },
             OP_JUMP_UNLESS_CAPTURED => Instruction::JumpUnlessCaptured { group: a, to: b },
-            OP_ATOMIC => Instruction::Atomic { continuation: a },
+            OP_JUMP_IF_CAPTURED_EMPTY => Instruction::JumpIfCapturedEmpty { group: a, to: b },
+            OP_CALL => Instruction::Frame(FrameInstruction::Call { body: a, group: b }),
+            OP_KEEP => Instruction::Frame(FrameInstruction::Keep {
+                first_slot: a,
+                count: b,
+            }),
+            OP_END_OF_THE_CALLED => {
+                Instruction::Frame(FrameInstruction::EndOfTheCalled { group: a })
+            }
+            OP_JUMP_UNLESS_CALLED => {
+                Instruction::Frame(FrameInstruction::JumpUnlessCalled { group: a, to: b })
+            }
+            OP_JUMP_UNLESS_IN_A_CALL => {
+                Instruction::Frame(FrameInstruction::JumpUnlessInACall { to: b })
+            }
+            OP_CONDITION => Instruction::Frame(FrameInstruction::Condition {
+                matched: a,
+                failed: b,
+            }),
+            OP_ATOMIC => Instruction::Frame(FrameInstruction::Atomic { continuation: a }),
             OP_MARK => Instruction::Mark { register: a },
             OP_CHECK_PROGRESS => Instruction::CheckProgress {
                 register: a,

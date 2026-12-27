@@ -1,7 +1,7 @@
-use crate::regular_expression_items::{Group, GroupKind, Item, ReferenceTarget};
+use crate::regular_expression_items::{Call, Group, GroupKind, Item, ReferenceTarget};
 use crate::regular_expression_numbers::{LARGEST_GROUP_NUMBER, number_at_the_start};
 use crate::regular_expression_options::Options;
-use crate::regular_expression_reader::{Atom, GroupNumbers, Reader};
+use crate::regular_expression_reader::{Atom, GroupNumbers, OpenGroup, Reader};
 use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
 
 const LARGEST_CALLOUT: u32 = 255;
@@ -141,7 +141,11 @@ impl<'p> Reader<'p> {
         if let Some(name) = name {
             self.name_the_group(name, group, options)?;
         }
-        self.open_groups.push(group);
+        self.open_groups.push(OpenGroup {
+            number: group,
+            is_the_first_of_its_number: group > self.highest_group_opened,
+        });
+        self.highest_group_opened = self.highest_group_opened.max(group);
         let atom = self.group_of(GroupKind::Capture(group), options)?;
         self.open_groups.pop();
         Ok(atom)
@@ -179,10 +183,20 @@ impl<'p> Reader<'p> {
         self.capture(Some(name), options)
     }
 
-    fn call(&mut self, target: ReferenceTarget<'p>) -> Atom<'p> {
+    pub(crate) fn call(&mut self, target: ReferenceTarget<'p>) -> Atom<'p> {
         self.refer_to(target);
-        self.note(UnsupportedConstruct::Recursion);
-        Atom::Repeatable(Item::Unsupported)
+        let called = match target {
+            ReferenceTarget::Number(group) => Some(group),
+            ReferenceTarget::Name(name) => self.names.groups_named(name).first().copied(),
+        };
+        let within_its_group = self
+            .open_groups
+            .iter()
+            .any(|open| open.is_the_first_of_its_number && called == Some(open.number));
+        Atom::Repeatable(Item::Call(Call {
+            target,
+            within_its_group,
+        }))
     }
 
     fn numbered_call(&mut self) -> Result<Atom<'p>, MalformedRegularExpression> {

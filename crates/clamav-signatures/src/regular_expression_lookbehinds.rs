@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use crate::regular_expression_items::{
-    Branch, Group, GroupKind, Item, Quantified, ReadExpression, Reference, ReferenceTarget,
+    Branch, Call, Group, GroupKind, Item, Quantified, ReadExpression, Reference, ReferenceTarget,
 };
 use crate::regular_expression_syntax::MalformedRegularExpression;
 
@@ -72,25 +72,36 @@ impl<'e, 'p> Measurer<'e, 'p> {
     fn check_item(&mut self, item: &'e Item<'p>) -> Measured<()> {
         match item {
             Item::Quantified(quantified) => self.check_item(&quantified.item),
-            Item::Group(group) => match group.kind {
-                GroupKind::Lookbehind { .. } => {
-                    self.measure_the_groups_referred_to(&group.branches)?;
-                    self.lookbehind(&group.branches)
-                }
-                GroupKind::Plain
-                | GroupKind::Capture(_)
-                | GroupKind::Atomic
-                | GroupKind::Lookahead { .. } => self.check(&group.branches),
-            },
+            Item::Group(group) => self.check_a_group(group),
             Item::Defined(branches) => self.check(branches),
-            Item::Conditional(conditional) => self.check(&conditional.branches),
+            Item::Conditional(conditional) => {
+                if let Some(look) = conditional.look() {
+                    self.check_a_group(look)?;
+                }
+                self.check(&conditional.branches)
+            }
             Item::Byte(_)
             | Item::LineBreak(_)
             | Item::CharacterCluster
             | Item::NeverMatches
             | Item::ZeroWidth(_)
             | Item::Reference(_)
+            | Item::Call(_)
+            | Item::MatchStart
             | Item::Unsupported => Ok(()),
+        }
+    }
+
+    fn check_a_group(&mut self, group: &'e Group<'p>) -> Measured<()> {
+        match group.kind {
+            GroupKind::Lookbehind { .. } => {
+                self.measure_the_groups_referred_to(&group.branches)?;
+                self.lookbehind(&group.branches)
+            }
+            GroupKind::Plain
+            | GroupKind::Capture(_)
+            | GroupKind::Atomic
+            | GroupKind::Lookahead { .. } => self.check(&group.branches),
         }
     }
 
@@ -157,9 +168,17 @@ impl<'e, 'p> Measurer<'e, 'p> {
             Item::CharacterCluster | Item::Unsupported => {
                 Err(MalformedRegularExpression::UnboundedLookbehind)
             }
-            Item::ZeroWidth(_) | Item::NeverMatches | Item::Defined(_) => Ok(Lengths::NONE),
-            Item::Conditional(conditional) => self.group(&conditional.branches),
-            Item::Reference(reference) => self.reference(reference),
+            Item::ZeroWidth(_) | Item::NeverMatches | Item::Defined(_) | Item::MatchStart => {
+                Ok(Lengths::NONE)
+            }
+            Item::Conditional(conditional) => {
+                if let Some(look) = conditional.look() {
+                    self.inline_group(look)?;
+                }
+                self.group(&conditional.branches)
+            }
+            Item::Reference(reference) => self.lengths_of(self.group_referred_to(reference)?),
+            Item::Call(call) => self.lengths_of(self.group_called(call)?),
             Item::Group(group) => self.inline_group(group),
             Item::Quantified(quantified) => self.quantified(quantified),
         }
@@ -196,9 +215,9 @@ impl<'e, 'p> Measurer<'e, 'p> {
         })
     }
 
-    fn reference(&self, reference: &Reference<'p>) -> Measured<Lengths> {
+    fn lengths_of(&self, group: u32) -> Measured<Lengths> {
         self.lengths_of_groups
-            .get(&self.group_referred_to(reference)?)
+            .get(&group)
             .copied()
             .flatten()
             .ok_or(MalformedRegularExpression::UnboundedLookbehind)
@@ -218,6 +237,16 @@ impl<'e, 'p> Measurer<'e, 'p> {
         }
     }
 
+    fn group_called(&self, call: &Call<'p>) -> Measured<u32> {
+        let called = match call.target {
+            ReferenceTarget::Number(number) => Some(number),
+            ReferenceTarget::Name(name) => self.read.names.groups_named(name).first().copied(),
+        };
+        called
+            .filter(|group| *group > 0 && !call.within_its_group)
+            .ok_or(MalformedRegularExpression::UnboundedLookbehind)
+    }
+
     fn measure_the_groups_referred_to(&mut self, branches: &'e [Branch<'p>]) -> Measured<()> {
         let mut steps = Vec::new();
         self.ask_for_the_groups_referred_to(branches, Within::ALookbehind, &mut steps)?;
@@ -225,7 +254,8 @@ impl<'e, 'p> Measurer<'e, 'p> {
             match step {
                 Step::Measure(group) => {
                     let branches = self.branches_of(group)?;
-                    self.capture(group, branches)?;
+                    let lengths = self.group(branches)?;
+                    self.lengths_of_groups.insert(group, Some(lengths));
                 }
                 Step::AskFor(group) => {
                     if let Entry::Vacant(place) = self.lengths_of_groups.entry(group) {
@@ -269,6 +299,20 @@ impl<'e, 'p> Measurer<'e, 'p> {
         Ok(())
     }
 
+    fn ask_for_the_groups_a_group_refers_to(
+        &self,
+        group: &Group<'p>,
+        within: Within,
+        steps: &mut Vec<Step>,
+    ) -> Measured<()> {
+        let within = match group.kind {
+            GroupKind::Lookahead { .. } => Within::ALookahead,
+            GroupKind::Lookbehind { .. } => Within::ALookbehind,
+            GroupKind::Plain | GroupKind::Capture(_) | GroupKind::Atomic => within,
+        };
+        self.ask_for_the_groups_referred_to(&group.branches, within, steps)
+    }
+
     fn ask_for_the_group_an_item_refers_to(
         &self,
         item: &Item<'p>,
@@ -280,21 +324,23 @@ impl<'e, 'p> Measurer<'e, 'p> {
                 steps.push(Step::AskFor(self.group_referred_to(reference)?));
                 Ok(())
             }
+            Item::Call(call) if within == Within::ALookbehind => {
+                steps.push(Step::AskFor(self.group_called(call)?));
+                Ok(())
+            }
             Item::Quantified(quantified) => {
                 self.ask_for_the_group_an_item_refers_to(&quantified.item, within, steps)
             }
-            Item::Group(group) => {
-                let within = match group.kind {
-                    GroupKind::Lookahead { .. } => Within::ALookahead,
-                    GroupKind::Lookbehind { .. } => Within::ALookbehind,
-                    GroupKind::Plain | GroupKind::Capture(_) | GroupKind::Atomic => within,
-                };
-                self.ask_for_the_groups_referred_to(&group.branches, within, steps)
-            }
+            Item::Group(group) => self.ask_for_the_groups_a_group_refers_to(group, within, steps),
             Item::Conditional(conditional) => {
+                if let Some(look) = conditional.look() {
+                    self.ask_for_the_groups_a_group_refers_to(look, within, steps)?;
+                }
                 self.ask_for_the_groups_referred_to(&conditional.branches, within, steps)
             }
             Item::Reference(_)
+            | Item::Call(_)
+            | Item::MatchStart
             | Item::Byte(_)
             | Item::LineBreak(_)
             | Item::CharacterCluster
@@ -331,13 +377,20 @@ fn collect_captures_of<'e, 'p>(item: &'e Item<'p>, found: &mut BTreeMap<u32, &'e
             collect_captures(&group.branches, found);
         }
         Item::Defined(branches) => collect_captures(branches, found),
-        Item::Conditional(conditional) => collect_captures(&conditional.branches, found),
+        Item::Conditional(conditional) => {
+            if let Some(look) = conditional.look() {
+                collect_captures(&look.branches, found);
+            }
+            collect_captures(&conditional.branches, found);
+        }
         Item::Byte(_)
         | Item::LineBreak(_)
         | Item::CharacterCluster
         | Item::NeverMatches
         | Item::ZeroWidth(_)
         | Item::Reference(_)
+        | Item::Call(_)
+        | Item::MatchStart
         | Item::Unsupported => {}
     }
 }

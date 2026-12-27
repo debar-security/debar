@@ -66,7 +66,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
-- A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a control verb in a regular expression.
+- A regular expression is such a signature when it holds a control verb (`(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)` or `(*ACCEPT)`), reads the text as Unicode characters (`(*UTF)`), takes a newline of more than one byte (`(*CRLF)`, `(*ANYCRLF)` or `(*ANY)`), or holds a non-atomic assertion (`(*napla:...)`, `(*naplb:...)`) or a scan of captured text (`(*scs:...)`), in their short and long forms.
 - So does a signature program that uses a call Debar does not answer yet or an operation it does not support yet, that is attached to a place Debar runs no program at yet (a PDF, an ELF or Mach-O executable, any file before its kind is known, or the loading of the databases), or whose trigger Debar does not match yet, in a file of its own or in an unsigned container. It does so whether `matching.unsigned-programs` is on or off, since a setting of a scan does not change what an image holds.
 - So does a signature program of a format, or that declares calls or values of the engine, beyond those Debar knows.
 - A signature program outside the functionality level, or proven inert, does not.

@@ -5,14 +5,15 @@ use debar_image::{
 
 use crate::regular_expression_classes::ByteClass;
 use crate::regular_expression_items::{
-    Branch, Condition, Conditional, Group, GroupKind, Item, Quantified, ReadExpression, Reference,
-    ReferenceTarget,
+    Branch, Call, Condition, Conditional, Group, GroupKind, Item, Quantified, ReadExpression,
+    Reference, ReferenceTarget,
 };
 use crate::regular_expression_settings::EmptyMatches;
 use crate::regular_expression_syntax::MalformedRegularExpression;
 use crate::regular_expression_zero_width::byte_set;
 
 const LINE_END: &[u8] = b"\r\n";
+const THE_WHOLE: u32 = 0;
 
 pub fn expression_tree(
     read: &ReadExpression<'_>,
@@ -21,14 +22,24 @@ pub fn expression_tree(
     let mut translator = Translator {
         read,
         groups_named: 0,
+        calls_the_whole: false,
+        moves_the_start: false,
     };
     let tree = translator.branches(&read.branches);
+    let tree = if translator.calls_the_whole {
+        ExpressionTree::Capture {
+            group: THE_WHOLE,
+            item: Box::new(tree),
+        }
+    } else {
+        tree
+    };
     if translator.groups_named > LARGEST_BACKTRACKING_PROGRAM {
         return Err(MalformedRegularExpression::ReferencesTooManyGroups);
     }
     let refused = match empty_matches {
         EmptyMatches::Allowed => return Ok(tree),
-        _ if tree.shortest_match() > 0 => return Ok(tree),
+        _ if tree.shortest_match() > 0 && !translator.moves_the_start => return Ok(tree),
         EmptyMatches::RefusedWhereTheSearchStarts => Assertion::NotWhereTheSearchStarted,
         EmptyMatches::Refused => Assertion::NotWhereTheMatchStarted,
     };
@@ -41,6 +52,8 @@ pub fn expression_tree(
 struct Translator<'e, 'p> {
     read: &'e ReadExpression<'p>,
     groups_named: usize,
+    calls_the_whole: bool,
+    moves_the_start: bool,
 }
 
 impl Translator<'_, '_> {
@@ -84,6 +97,11 @@ impl Translator<'_, '_> {
             Item::NeverMatches => ExpressionTree::Byte(ByteSet::of([])),
             Item::ZeroWidth(tree) => tree.clone(),
             Item::Reference(reference) => self.reference(reference),
+            Item::Call(call) => self.call(call),
+            Item::MatchStart => {
+                self.moves_the_start = true;
+                ExpressionTree::MatchStart
+            }
             Item::Group(group) => self.group(group),
             Item::Quantified(quantified) => self.quantified(quantified),
             Item::Defined(branches) => ExpressionTree::Defined(Box::new(self.branches(branches))),
@@ -93,12 +111,34 @@ impl Translator<'_, '_> {
     }
 
     fn conditional(&mut self, conditional: &Conditional<'_>) -> ExpressionTree {
-        let condition = match conditional.condition {
-            Condition::Decided(holds) => TreeCondition::Decided(holds),
-            Condition::Captured(_)
-            | Condition::CapturedOrInACall { .. }
-            | Condition::InACallOf(_)
-            | Condition::Look(_) => TreeCondition::Decided(false),
+        let condition = match &conditional.condition {
+            Condition::Decided(holds) => TreeCondition::Decided(*holds),
+            Condition::Captured(ReferenceTarget::Number(group)) => {
+                TreeCondition::Captured(vec![*group])
+            }
+            Condition::Captured(ReferenceTarget::Name(name)) => {
+                TreeCondition::Captured(self.groups_named(name))
+            }
+            Condition::CapturedOrInACall { name, group } => match self.groups_named(name) {
+                named if !named.is_empty() => TreeCondition::Captured(named),
+                _ => match group {
+                    Some(group) => TreeCondition::InACallOf(vec![*group]),
+                    None => TreeCondition::InACall,
+                },
+            },
+            Condition::InACallOf(name) => TreeCondition::InACallOf(self.groups_named(name)),
+            Condition::Look(look) => match self.group(look) {
+                ExpressionTree::Lookaround {
+                    direction,
+                    negated,
+                    item,
+                } => TreeCondition::Look {
+                    direction,
+                    negated,
+                    item,
+                },
+                _ => TreeCondition::Decided(false),
+            },
         };
         let mut branches = conditional
             .branches
@@ -114,17 +154,38 @@ impl Translator<'_, '_> {
         let to = |group| ExpressionTree::Backreference { group, folding };
         match reference.target {
             ReferenceTarget::Number(group) => to(group),
-            ReferenceTarget::Name(name) => match self.read.names.groups_named(name) {
-                [only] => to(*only),
-                _ if self.groups_named > LARGEST_BACKTRACKING_PROGRAM => ExpressionTree::Empty,
-                shared => {
-                    self.groups_named = self.groups_named.saturating_add(shared.len());
-                    let mut groups = shared.to_vec();
-                    groups.sort_unstable();
-                    ExpressionTree::BackreferenceToTheFirstCaptured { groups, folding }
-                }
+            ReferenceTarget::Name(name) => match self.groups_named(name) {
+                groups if groups.len() == 1 => groups
+                    .first()
+                    .map_or(ExpressionTree::Empty, |only| to(*only)),
+                groups => ExpressionTree::BackreferenceToTheFirstCaptured { groups, folding },
             },
         }
+    }
+
+    fn groups_named(&mut self, name: &[u8]) -> Vec<u32> {
+        let named = self.read.names.groups_named(name);
+        self.groups_named = self
+            .groups_named
+            .saturating_add(named.len().saturating_sub(1));
+        if self.groups_named > LARGEST_BACKTRACKING_PROGRAM {
+            return Vec::new();
+        }
+        let mut groups = named.to_vec();
+        groups.sort_unstable();
+        groups
+    }
+
+    fn call(&mut self, call: &Call<'_>) -> ExpressionTree {
+        let group = match call.target {
+            ReferenceTarget::Number(group) => group,
+            ReferenceTarget::Name(name) => {
+                let named = self.read.names.groups_named(name);
+                named.first().copied().unwrap_or(THE_WHOLE)
+            }
+        };
+        self.calls_the_whole |= group == THE_WHOLE;
+        ExpressionTree::Call { group }
     }
 
     fn group(&mut self, group: &Group<'_>) -> ExpressionTree {

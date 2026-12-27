@@ -1,3 +1,5 @@
+use debar_image::{Assertion, ExpressionTree};
+
 use crate::regular_expression_classes::{ByteClass, horizontal_space, vertical_space};
 use crate::regular_expression_items::{Item, Reference, ReferenceTarget};
 use crate::regular_expression_numbers::{
@@ -5,7 +7,7 @@ use crate::regular_expression_numbers::{
 };
 use crate::regular_expression_options::Options;
 use crate::regular_expression_reader::{Atom, Reader};
-use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
+use crate::regular_expression_syntax::MalformedRegularExpression;
 use crate::regular_expression_zero_width::{subject_end, subject_start};
 use crate::unicode_properties::property_named;
 
@@ -49,16 +51,14 @@ impl<'p> Reader<'p> {
             }
             b'G' => {
                 self.advance(1);
-                self.note(UnsupportedConstruct::ContinuationAnchor);
-                return Ok(Atom::Fixed(Item::Unsupported));
+                return fixed(ExpressionTree::Assertion(Assertion::WhereTheSearchStarted));
             }
             b'K' if self.lookarounds_open > 0 => {
                 return Err(MalformedRegularExpression::MatchStartResetInALookaround);
             }
             b'K' => {
                 self.advance(1);
-                self.note(UnsupportedConstruct::MatchStartReset);
-                return Ok(Atom::Fixed(Item::Unsupported));
+                return Ok(Atom::Fixed(Item::MatchStart));
             }
             b'g' | b'k' => {
                 self.advance(1);
@@ -239,11 +239,13 @@ impl<'p> Reader<'p> {
     pub(crate) fn reference(&mut self, target: ReferenceTarget<'p>, options: Options) -> Atom<'p> {
         self.refer_to(target);
         let within_its_group = match target {
-            ReferenceTarget::Number(group) => self.open_groups.contains(&group),
+            ReferenceTarget::Number(group) => {
+                self.open_groups.iter().any(|open| open.number == group)
+            }
             ReferenceTarget::Name(name) => self
                 .open_groups
                 .iter()
-                .any(|group| self.names.name_of(*group) == Some(name)),
+                .any(|open| self.names.name_of(open.number) == Some(name)),
         };
         Atom::Repeatable(Item::Reference(Reference {
             target,
@@ -279,9 +281,7 @@ impl<'p> Reader<'p> {
                     }
                     None => ReferenceTarget::Name(self.name_ending_with(terminator)?),
                 };
-                self.refer_to(target);
-                self.note(UnsupportedConstruct::Recursion);
-                Ok(Atom::Repeatable(Item::Unsupported))
+                Ok(self.call(target))
             }
             Some(b'{') => {
                 self.advance(1);

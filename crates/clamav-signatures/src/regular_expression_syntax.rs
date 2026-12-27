@@ -22,10 +22,6 @@ pub struct ExpressionFlags {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedConstruct {
-    Recursion,
-    Conditional,
-    MatchStartReset,
-    ContinuationAnchor,
     ControlVerb,
     UnicodeText,
     NewlineOfSeveralBytes,
@@ -37,10 +33,6 @@ impl UnsupportedConstruct {
     #[must_use]
     pub const fn describe(self) -> &'static str {
         match self {
-            Self::Recursion => "a recursion or subroutine call",
-            Self::Conditional => "a conditional group",
-            Self::MatchStartReset => "a match start reset",
-            Self::ContinuationAnchor => "a continuation anchor",
             Self::ControlVerb => "one of the control verbs COMMIT, PRUNE, SKIP, THEN and ACCEPT",
             Self::UnicodeText => "a reading of the text as Unicode characters, (*UTF)",
             Self::NewlineOfSeveralBytes => {

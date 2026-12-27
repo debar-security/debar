@@ -85,10 +85,20 @@ What a scan reports for a file whose content a logical signature describes.
 - `(?n)` leaves plain groups unnumbered, `(?J)` lets groups share a name, of which a reference takes the first that has captured, `(?a)`, `(?aD)`, `(?aS)`, `(?aW)`, `(?aP)` and `(?aT)` keep named sets to ASCII, and `(?^)` returns to no options.
 - `(*FAIL)` fails there, `(*MARK:name)` and callouts match nothing, and assertions, atomic groups and script runs may be spelled out, as `(*positive_lookahead:...)`. An assertion may be quantified.
 - `(?(VERSION>=n.m)...)` compares with PCRE2 10.46, and what `(?(DEFINE)...)` holds is not matched where it stands.
+- `\G` matches where the search started. `\K` moves the start of the match to where it stands.
 
-## A Call Of A Group Is Not Read As A Backreference
+## A Call Of A Group Matches The Group's Expression Again
 
-- A logical signature whose regular expression holds `\g<1>`, `\g'1'`, `\g<-1>` or `\g<name>` is reported as not supported, as one with `(?1)` is.
+- `(?1)`, `(?+1)`, `(?-1)`, `(?&name)`, `(?P>name)`, `\g<1>`, `\g'1'` and `\g<name>` match whatever the group could match there, not the text it captured as a backreference does. `(?R)` and `(?0)` match the whole expression again.
+- A call may stand inside the group it calls. Another way through what a call matched is tried when what follows it fails.
+- What groups capture during a call is forgotten when it ends.
+- A group that calls itself before it has matched a byte ends the search as one that holds too many choices open does: the signature does not match, and `regular-expression-choices` is named among the limits reached.
+
+## A Condition Chooses The Branch Of A Regular Expression That Is Tried
+
+- `(?(1)yes|no)` and `(?(<name>)yes|no)` try `yes` when the group has captured and `no` when it has not. Without a `no`, a condition that does not hold matches nothing and goes on.
+- `(?(R)...)` holds inside any call, and `(?(R1)...)` and `(?(R&name)...)` inside a call of that group.
+- A lookahead or lookbehind as the condition holds when it does by itself, and keeps what its groups captured.
 
 ## A Regular Expression Is Matched Where The Reference Scanner Passes A Match Over
 

@@ -976,7 +976,7 @@ fn matched_starts(
         if starts.last() != Some(&start) {
             starts.push(start);
         }
-        if record.matches == ExpressionMatches::First || end == from && start == end {
+        if record.matches == ExpressionMatches::First || end == from {
             break;
         }
         from = end;

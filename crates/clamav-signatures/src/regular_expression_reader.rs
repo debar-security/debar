@@ -20,7 +20,8 @@ pub struct Reader<'p> {
     pub(crate) quoting: bool,
     pub(crate) settings: Settings,
     pub(crate) groups: u32,
-    pub(crate) open_groups: Vec<u32>,
+    pub(crate) open_groups: Vec<OpenGroup>,
+    pub(crate) highest_group_opened: u32,
     pub(crate) names: GroupNames<'p>,
     pub(crate) groups_share_numbers: bool,
     pub(crate) lookarounds_open: usize,
@@ -28,6 +29,12 @@ pub struct Reader<'p> {
     nesting: usize,
     highest_group_referred_to: u32,
     names_referred_to: Vec<NameReferredTo<'p>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OpenGroup {
+    pub(crate) number: u32,
+    pub(crate) is_the_first_of_its_number: bool,
 }
 
 struct NameReferredTo<'p> {
@@ -57,6 +64,7 @@ impl<'p> Reader<'p> {
             settings,
             groups: 0,
             open_groups: Vec::new(),
+            highest_group_opened: 0,
             names: GroupNames::default(),
             groups_share_numbers: false,
             lookarounds_open: 0,
