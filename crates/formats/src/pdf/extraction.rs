@@ -64,17 +64,36 @@ pub enum Wanted {
 impl Wanted {
     pub fn once_marked_since(before: Marks, object: &PdfObject) -> Option<Self> {
         let now = object.marks;
-        let is_a_script_now = !before.has(Mark::JavaScript)
-            && now.has(Mark::JavaScript)
-            && !(object.home == Home::Document && now.has(Mark::Stream));
-        if !dumped(now) {
+        let form = ExtractedAs::with_marks(now, object);
+        if form == ExtractedAs::Nothing {
             None
-        } else if !dumped(before) || is_a_script_now {
+        } else if form != ExtractedAs::with_marks(before, object) {
             Some(Self::EveryPart)
         } else if now.has(Mark::Contents) && !before.has(Mark::Contents) {
             Some(Self::ThePageTextAlone)
         } else {
             None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtractedAs {
+    Nothing,
+    AStream(StreamBounds),
+    ItsScripts,
+    TheWholeObject,
+}
+
+impl ExtractedAs {
+    fn with_marks(marks: Marks, object: &PdfObject) -> Self {
+        if !dumped(marks) {
+            return Self::Nothing;
+        }
+        match (object.home, object.stream) {
+            (Home::Document, Some(stream)) if marks.has(Mark::Stream) => Self::AStream(stream),
+            _ if marks.has(Mark::JavaScript) => Self::ItsScripts,
+            _ => Self::TheWholeObject,
         }
     }
 }
@@ -101,15 +120,11 @@ impl<'o> Extraction<'_, 'o> {
         let Some(object) = self.table.get(index).cloned() else {
             return Ok(Extracted::Nothing);
         };
-        if !dumped(object.marks) {
-            return Ok(Extracted::Nothing);
-        }
-        match (object.home, object.stream) {
-            (Home::Document, Some(stream)) if object.marks.has(Mark::Stream) => {
-                self.stream(index, &object, stream, wanted, context)
-            }
-            _ if object.marks.has(Mark::JavaScript) => self.scripts(&object, context),
-            _ => self.whole_object(&object, context),
+        match ExtractedAs::with_marks(object.marks, &object) {
+            ExtractedAs::Nothing => Ok(Extracted::Nothing),
+            ExtractedAs::AStream(stream) => self.stream(index, &object, stream, wanted, context),
+            ExtractedAs::ItsScripts => self.scripts(&object, context),
+            ExtractedAs::TheWholeObject => self.whole_object(&object, context),
         }
     }
 

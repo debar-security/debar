@@ -37,6 +37,7 @@ const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
 const SCRIPT_BODY: &[u8] = b"PDFSCRIPTBODY";
 const PAGE_TEXT: &[u8] = b"hello pdf page";
+const NAMES_A_SCRIPT_AND_A_CONTENT: &[u8] = b"<< /Contents 99 0 R /JavaScript 5 0 R >>";
 const CONTAINED_BODY: &[u8] = b"CONTAINEDBODY";
 const CONTAINED_TEXT: &[u8] = b"contained text";
 const OBFUSCATED_NAME: &str = "Heuristics.PDF.ObfuscatedNameObject";
@@ -46,10 +47,11 @@ fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let bodies = format!(
-        "Test.Stream:0:*:{}\nTest.Script:0:*:{}\nTest.PageText:7:*:{}\n",
+        "Test.Stream:0:*:{}\nTest.Script:0:*:{}\nTest.PageText:7:*:{}\nTest.NamingObject:0:1:{}\n",
         lowercase_hex(STREAM_BODY),
         lowercase_hex(SCRIPT_BODY),
         lowercase_hex(PAGE_TEXT),
+        lowercase_hex(NAMES_A_SCRIPT_AND_A_CONTENT),
     );
     let contained = format!(
         "Test.InPdf;Engine:51-255,Container:CL_TYPE_PDF,Target:0;0;{}\n\
@@ -3907,6 +3909,7 @@ fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {
 
 const HEX_SCRIPT: &str = "<< /S /JavaScript /JS <504446534352495054424f4459> >>";
 const SCRIPT_FOUND: &str = "Test.Script.UNOFFICIAL";
+const NAMING_OBJECT_FOUND: &str = "Test.NamingObject";
 const PAGE_TEXT_FOUND: &str = "Test.PageText.UNOFFICIAL";
 const FAR: usize = OBJECTS_THE_REFERENCE_READS + 10;
 
@@ -4064,6 +4067,17 @@ fn objects_naming_one_across_other_objects() -> Vec<CaseBehind> {
             "the script an earlier object names",
             SCRIPT_FOUND,
             Box::new(move |between| laid(&[(4, NAMES_THE_SCRIPT)], between, &[(5, &script())])),
+        ),
+        (
+            "the object that names a later script",
+            NAMING_OBJECT_FOUND,
+            Box::new(move |between| {
+                laid(
+                    &[(4, NAMES_A_SCRIPT_AND_A_CONTENT)],
+                    between,
+                    &[(5, &script())],
+                )
+            }),
         ),
         (
             "the later of two objects of the number of a script",
