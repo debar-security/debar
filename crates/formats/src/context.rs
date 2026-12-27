@@ -7,10 +7,14 @@ use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::authenticode::TrustMemory;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
+use crate::decoder_history::{
+    DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomAsked, RoomLent,
+};
+use crate::executable_layout::ImportsWanted;
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
@@ -60,7 +64,7 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
-    most_held_for_a_script: Option<u64>,
+    room_asked_for_a_script: RoomAsked,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     messages_opened: Option<&'s MessagesOpened>,
     store: Option<&'s dyn ByteStore>,
@@ -68,17 +72,27 @@ pub struct ModuleContext<'s> {
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
     reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
+    room_to_match_alone: Option<RoomToMatchAlone<'s>>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
     tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
+    imports_wanted: ImportsWanted,
     content_switches: ContentSwitches,
+}
+
+#[derive(Clone)]
+pub struct RoomToMatchAlone<'s> {
+    pub room: Room,
+    pub work: WorkMeter,
+    pub store: &'s dyn ByteStore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,7 +343,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
-    pub memory: BoundedMemory,
+    pub memory: TrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +364,12 @@ pub struct ContextOfTheObject {
     pub records_wanted: bool,
     pub current_kind: ObjectKind,
     pub text_normalised_in_pieces_of: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedAs {
+    TheKindItIsTypedAs,
+    AKindItsBeginningShows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,7 +400,6 @@ pub enum ViewSizeBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartOutcome {
     Scanned,
-    TrustedAlone,
     TrustedWithItsObject,
     Refused(Limit),
     Queued,
@@ -431,7 +450,7 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
-            most_held_for_a_script: None,
+            room_asked_for_a_script: RoomAsked::default(),
             auxiliary_content_kept: None,
             messages_opened: None,
             store: None,
@@ -439,17 +458,20 @@ impl<'s> ModuleContext<'s> {
             work_beyond_the_reference: None,
             reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
+            room_to_match_alone: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
             rooms_for_the_lines: Vec::new(),
             tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
+            imports_wanted: ImportsWanted::NONE,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
@@ -458,6 +480,11 @@ impl<'s> ModuleContext<'s> {
     pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
         self.tables_read = tables_read;
         self
+    }
+
+    pub const fn opens_it_as_its_beginning_shows(&mut self) {
+        self.opened_as = OpenedAs::AKindItsBeginningShows;
+        self.links_in_mail = LinksInMail::NotChecked;
     }
 
     #[must_use]
@@ -490,6 +517,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn opened_as(&self) -> OpenedAs {
+        self.opened_as
+    }
+
+    #[must_use]
     pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
         self.links_in_mail = links_in_mail;
         self
@@ -515,6 +547,17 @@ impl<'s> ModuleContext<'s> {
     pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
         self.hook_points = hook_points;
         self
+    }
+
+    #[must_use]
+    pub const fn digesting_imports(mut self, wanted: ImportsWanted) -> Self {
+        self.imports_wanted = wanted;
+        self
+    }
+
+    #[must_use]
+    pub const fn imports_wanted(&self) -> ImportsWanted {
+        self.imports_wanted
     }
 
     #[must_use]
@@ -618,8 +661,8 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn holding_a_script_within(mut self, most_held: Option<u64>) -> Self {
-        self.most_held_for_a_script = most_held;
+    pub const fn holding_a_script_within(mut self, asked: RoomAsked) -> Self {
+        self.room_asked_for_a_script = asked;
         self
     }
 
@@ -679,6 +722,35 @@ impl<'s> ModuleContext<'s> {
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
         self.reading_beyond_the_reference = Some(memory);
         self
+    }
+
+    #[must_use]
+    pub fn matching_alone_within(mut self, room: RoomToMatchAlone<'s>) -> Self {
+        self.room_to_match_alone = Some(room);
+        self
+    }
+
+    pub(crate) fn to_match_alone(&self) -> Option<Self> {
+        let RoomToMatchAlone { room, work, store } = self.room_to_match_alone.clone()?;
+        Some(Self {
+            room,
+            work,
+            store: Some(store),
+            live_room: None,
+            refusals: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn name_what_was_not_matched_alone(&mut self, alone: Self) {
+        for reached in alone.into_refusals() {
+            self.record(match reached {
+                Reached::Alerting(Limit::ScanTime) | Reached::Silently(Limit::ScanTime) => {
+                    Reached::CuttingShort(Limit::ScanTime)
+                }
+                reached => reached,
+            });
+        }
     }
 
     pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
@@ -792,10 +864,16 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub(crate) const fn script_bounds(&self) -> ScriptBounds {
+    pub(crate) fn room_lent_to_scripts(&self) -> RoomLent {
+        self.decoder_history_held
+            .lent_to_a_picture_or_script(self.room_asked_for_a_script)
+    }
+
+    #[must_use]
+    pub(crate) const fn script_bounds_within(&self, room: &RoomLent) -> ScriptBounds {
         ScriptBounds {
             decoding_allowance: self.most_decoded_script_bytes,
-            most_held: self.most_held_for_a_script,
+            most_held: room.most(),
         }
     }
 

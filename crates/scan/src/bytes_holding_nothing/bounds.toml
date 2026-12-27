@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/scan/src/bytes_holding_nothing.rs"
+name = "MOST_BYTES_REMEMBERED"
+security = "a document that lists macros without end cannot make a scan hold more than a fixed memory for what it has matched; past the bound the same bytes are matched again"
+
+[[bound]]
+path = "crates/scan/src/bytes_holding_nothing.rs"
+name = "MOST_KINDS_AROUND_REMEMBERED"
+security = "archives nested as deep as a setting allows cannot make what is held for one object grow; one held deeper is matched each time"

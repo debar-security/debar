@@ -6,14 +6,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, NamedAs, compile_within, named_as,
+    Account, DatabaseError, DatabaseFile, LONGEST_DETACHED_SIGNATURE_FILE, NamedAs, compile_within,
+    is_a_detached_signature_file, named_as,
 };
 use debar_image::{
     BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, LeftOutBecause,
     SignaturesLeftOut, first_and_how_many_more,
 };
 use debar_platform::filesystem::{
-    FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
+    BoundedReadError, FilesystemError, FolderOfFilesError, PreparedFile, read_file,
+    read_file_of_at_most, regular_files_in,
 };
 
 pub use account_report::account_report;
@@ -23,6 +25,7 @@ pub use debar_clamav_signatures::{
 pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+pub const INDICATORS_LINE_PREFIX: &str = "indicators: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
 pub const MOST_FILES_NAMED: usize = 10;
 
@@ -30,6 +33,7 @@ pub const MOST_FILES_NAMED: usize = 10;
 pub enum CompileError {
     Filesystem(FilesystemError),
     Databases(FolderOfFilesError),
+    DetachedSignature(BoundedReadError),
     FileNameNotText(PathBuf),
     SameNameTwice(String),
     MisnamedDatabases(Vec<String>),
@@ -60,6 +64,7 @@ impl fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filesystem(error) => write!(formatter, "{error}"),
+            Self::DetachedSignature(error) => write!(formatter, "{error}"),
             Self::Databases(error) => write!(
                 formatter,
                 "{error}; give a folder that holds the database files themselves"
@@ -141,6 +146,7 @@ impl CompileError {
             }
             Self::Filesystem(_)
             | Self::Databases(_)
+            | Self::DetachedSignature(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
             | Self::MisnamedDatabases(_)
@@ -187,7 +193,8 @@ pub fn compile_directories(
             if contents.iter().any(|(held, _)| *held == name) {
                 return Err(CompileError::SameNameTwice(name));
             }
-            contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
+            let read = read_database_or_signature(&name, &path)?;
+            contents.push((name, read));
         }
     }
     refuse_misnamed_databases(contents.iter().map(|(name, _)| name.as_str()))?;
@@ -224,6 +231,15 @@ pub fn compile_directories(
         account,
         settings_every_signature_needs: needed.into_iter().map(setting_for).collect(),
     })
+}
+
+fn read_database_or_signature(name: &str, path: &Path) -> Result<Vec<u8>, CompileError> {
+    if is_a_detached_signature_file(name) {
+        read_file_of_at_most(path, LONGEST_DETACHED_SIGNATURE_FILE)
+            .map_err(CompileError::DetachedSignature)
+    } else {
+        read_file(path).map_err(CompileError::Filesystem)
+    }
 }
 
 fn refuse_misnamed_databases<'n>(names: impl Iterator<Item = &'n str>) -> Result<(), CompileError> {
@@ -448,7 +464,7 @@ fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), Comp
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use debar_clamav_signatures::{FileAccount, LineOutcome};
+    use debar_clamav_signatures::{FileAccount, LineOutcome, ProgramNeed};
 
     use super::*;
 
@@ -460,6 +476,7 @@ mod tests {
                 kind: "logical signatures",
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
+                needs: Vec::new(),
             }],
             ..Account::default()
         }
@@ -476,6 +493,28 @@ mod tests {
             left_out[0].to_string(),
             "daily.ldb in daily.cvd (logical signatures, 1 line)"
         );
+    }
+
+    #[test]
+    fn a_program_debar_cannot_run_refuses_the_compile_only_when_its_publisher_did_not_sign_it() {
+        const NAMED: &str = "1.cbc in bytecode.cvd (signature programs, 8 lines, not built yet: the call a_call_of_no_known_name)";
+        let account = |signed| Account {
+            files: vec![FileAccount {
+                file: "bytecode.cvd".to_owned(),
+                member: Some("1.cbc".to_owned()),
+                kind: "signature programs",
+                lines: vec![LineOutcome::NotYetCompiled; 8],
+                signed,
+                needs: vec![ProgramNeed::HostCall("a_call_of_no_known_name")],
+            }],
+            ..Account::default()
+        };
+
+        let publishers = account(true);
+        assert!(refuse_the_operators_unsupported_signatures(&publishers).is_ok());
+        assert_eq!(publishers.signatures_left_out()[0].to_string(), NAMED);
+        let refused = refuse_the_operators_unsupported_signatures(&account(false)).unwrap_err();
+        assert!(refused.to_string().contains(NAMED), "{refused}");
     }
 
     #[test]

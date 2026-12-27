@@ -1,23 +1,24 @@
-use crate::rar::rar3_transforms::{Program, program_recognised};
+use crate::rar::rar3_programs::{Program, program_recognised};
+use crate::rar::rar3_transforms::ProgramRun;
 
 pub const MOST_FILTERS_WAITING: usize = 8193;
 const MOST_PROGRAMS: usize = 8193;
+pub const PROGRAMS_HELD_BYTES: usize =
+    MOST_PROGRAMS.next_power_of_two() * size_of::<DefinedProgram>();
 const NUMBER_GIVEN: u8 = 0x80;
 const START_PAST_THE_LONGEST_MATCH: u8 = 0x40;
 const LENGTH_GIVEN: u8 = 0x20;
 const REGISTERS_GIVEN: u8 = 0x10;
 const FLAGGED_START_ADDED: u32 = 258;
-const REGISTERS: usize = 7;
 const REGISTER_MASK_BITS: u32 = 7;
-const SIZE_REGISTER: usize = 4;
 const LARGEST_PROGRAM: u32 = 0xffff;
 const BYTE_BITS: u32 = 8;
+const BITS_IN_A_BYTE: usize = 8;
 
 pub struct FilterRecord {
-    pub program: Program,
+    pub run: ProgramRun,
     pub start: u32,
     pub length: u32,
-    pub registers: [u32; REGISTERS],
     pub discards_the_waiting_filters: bool,
 }
 
@@ -27,26 +28,53 @@ pub enum RecordRead {
 }
 
 pub struct FilterPrograms {
-    programs: Vec<Program>,
-    lengths: Vec<u32>,
-    last_number: usize,
+    defined: Vec<DefinedProgram>,
+    last_used: usize,
     record: Vec<u8>,
+}
+
+struct DefinedProgram {
+    program: Program,
+    last_length_bytes: [u8; 4],
+}
+
+impl DefinedProgram {
+    const NOT_YET_READ: Self = Self {
+        program: Program::Unknown,
+        last_length_bytes: [0; 4],
+    };
+
+    const fn last_length(&self) -> u32 {
+        u32::from_le_bytes(self.last_length_bytes)
+    }
+
+    const fn used_with_length(&mut self, length: u32) {
+        self.last_length_bytes = length.to_le_bytes();
+    }
+}
+
+struct RegistersGiven {
+    first: u32,
+    second: u32,
+    bytes: u32,
 }
 
 impl FilterPrograms {
     pub const fn new() -> Self {
         Self {
-            programs: Vec::new(),
-            lengths: Vec::new(),
-            last_number: 0,
+            defined: Vec::new(),
+            last_used: 0,
             record: Vec::new(),
         }
     }
 
     pub fn forget(&mut self) {
-        self.programs.clear();
-        self.lengths.clear();
-        self.last_number = 0;
+        self.defined.clear();
+        self.last_used = 0;
+    }
+
+    pub fn entry_ended(&mut self) {
+        self.record = Vec::new();
     }
 
     pub fn record(&mut self, flags: u8, bytes: &[u8], filters_waiting: usize) -> RecordRead {
@@ -57,105 +85,87 @@ impl FilterPrograms {
             prefix.copy_from_slice(bytes);
         }
         let record = std::mem::take(&mut self.record);
-        let read = self.read(flags, &record, bytes.len(), filters_waiting);
+        let mut bits = RecordBits {
+            bytes: &record,
+            at: 0,
+        };
+        let read = self.read(flags, &mut bits, bytes.len(), filters_waiting);
         self.record = record;
-        read
+        read.map_or(RecordRead::EndsTheEntry, RecordRead::Read)
     }
 
     fn read(
         &mut self,
         flags: u8,
-        record: &[u8],
-        record_length: usize,
+        bits: &mut RecordBits<'_>,
+        record_bytes: usize,
         filters_waiting: usize,
-    ) -> RecordRead {
-        let mut bits = RecordBits {
-            bytes: record,
-            at: 0,
+    ) -> Option<FilterRecord> {
+        let number = (flags & NUMBER_GIVEN != 0).then(|| bits.number());
+        let discards_the_waiting_filters = number == Some(0);
+        if discards_the_waiting_filters {
+            self.forget();
+        } else if filters_waiting >= MOST_FILTERS_WAITING {
+            return None;
+        }
+        let used = match number {
+            None => self.last_used,
+            Some(number) => usize::try_from(number.saturating_sub(1)).ok()?,
         };
-        let mut discards_the_waiting_filters = false;
-        let number = if flags & NUMBER_GIVEN == 0 {
-            self.last_number
+        let is_new = used == self.defined.len();
+        if is_new && used < MOST_PROGRAMS {
+            self.defined.push(DefinedProgram::NOT_YET_READ);
+        }
+        let defined = self.defined.get_mut(used)?;
+        self.last_used = used;
+
+        let start = bits.number();
+        let start = if flags & START_PAST_THE_LONGEST_MATCH == 0 {
+            start
         } else {
-            match bits.number() {
-                0 => {
-                    self.forget();
-                    discards_the_waiting_filters = true;
-                    0
-                }
-                given => usize::try_from(given.wrapping_sub(1)).unwrap_or(usize::MAX),
-            }
+            start.wrapping_add(FLAGGED_START_ADDED)
         };
-        let waiting = if discards_the_waiting_filters {
-            0
-        } else {
-            filters_waiting
-        };
-        let new = number == self.programs.len();
-        if number > self.programs.len()
-            || (new && number >= MOST_PROGRAMS)
-            || waiting >= MOST_FILTERS_WAITING
-        {
-            return RecordRead::EndsTheEntry;
+        if flags & LENGTH_GIVEN != 0 {
+            defined.used_with_length(bits.number());
         }
-        if new {
-            self.programs.push(Program::Unknown);
-            self.lengths.push(0);
+        let length = defined.last_length();
+        let registers = registers_given(flags, bits, length);
+        if is_new {
+            defined.program = program_recognised(&bits.program(record_bytes)?);
         }
-        self.last_number = number;
-        let mut start = bits.number();
-        if flags & START_PAST_THE_LONGEST_MATCH != 0 {
-            start = start.wrapping_add(FLAGGED_START_ADDED);
-        }
-        let length = if flags & LENGTH_GIVEN == 0 {
-            self.lengths.get(number).copied().unwrap_or(0)
-        } else {
-            let length = bits.number();
-            if let Some(stored) = self.lengths.get_mut(number) {
-                *stored = length;
-            }
-            length
-        };
-        let mut registers = [0u32; REGISTERS];
-        if let Some(size) = registers.get_mut(SIZE_REGISTER) {
-            *size = length;
-        }
-        if flags & REGISTERS_GIVEN != 0 {
-            let given = bits.bits(REGISTER_MASK_BITS);
-            for (index, register) in registers.iter_mut().enumerate() {
-                if given >> index & 1 == 1 {
-                    *register = bits.number();
-                }
-            }
-        }
-        if new {
-            let size = bits.number();
-            let room = record_length.saturating_mul(8).saturating_sub(bits.at) / 8;
-            if size == 0
-                || size > LARGEST_PROGRAM
-                || usize::try_from(size).unwrap_or(usize::MAX) > room
-            {
-                return RecordRead::EndsTheEntry;
-            }
-            let code: Vec<u8> = (0..size)
-                .map(|_| u8::try_from(bits.bits(BYTE_BITS) & 0xff).unwrap_or(0))
-                .collect();
-            if let Some(program) = self.programs.get_mut(number) {
-                *program = program_recognised(&code);
-            }
-        }
-        RecordRead::Read(FilterRecord {
-            program: self
-                .programs
-                .get(number)
-                .copied()
-                .unwrap_or(Program::Unknown),
+        Some(FilterRecord {
+            run: ProgramRun {
+                program: defined.program,
+                first_parameter: registers.first,
+                second_parameter: registers.second,
+                bytes: registers.bytes,
+            },
             start,
             length,
-            registers,
             discards_the_waiting_filters,
         })
     }
+}
+
+fn registers_given(flags: u8, bits: &mut RecordBits<'_>, length: u32) -> RegistersGiven {
+    let mut registers = RegistersGiven {
+        first: 0,
+        second: 0,
+        bytes: length,
+    };
+    if flags & REGISTERS_GIVEN != 0 {
+        let given = bits.bits(REGISTER_MASK_BITS);
+        for register in (0..REGISTER_MASK_BITS).filter(|register| given >> register & 1 == 1) {
+            let value = bits.number();
+            match register {
+                0 => registers.first = value,
+                1 => registers.second = value,
+                4 => registers.bytes = value,
+                _ => {}
+            }
+        }
+    }
+    registers
 }
 
 struct RecordBits<'b> {
@@ -184,5 +194,27 @@ impl RecordBits<'_> {
             2 => self.bits(16),
             _ => self.bits(32),
         }
+    }
+    fn program(&mut self, record_bytes: usize) -> Option<Vec<u8>> {
+        let size = self.number();
+        let whole_bytes_left = record_bytes
+            .saturating_mul(BITS_IN_A_BYTE)
+            .saturating_sub(self.at)
+            / BITS_IN_A_BYTE;
+        let fits = (1..=LARGEST_PROGRAM).contains(&size)
+            && usize::try_from(size).is_ok_and(|size| size <= whole_bytes_left);
+        fits.then(|| {
+            (0..size)
+                .map(|_| self.bits(BYTE_BITS).to_le_bytes()[0])
+                .collect()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_defined_program_and_its_last_length_are_held_in_five_bytes() {
+        assert_eq!(size_of::<super::DefinedProgram>(), 5);
     }
 }

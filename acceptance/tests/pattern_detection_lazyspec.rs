@@ -110,6 +110,59 @@ fn a_file_holding_an_extended_signatures_body_where_its_offset_allows_is_detecte
     );
 }
 
+const BOUNDARY_CLASSES: &str = "\
+Test.WordEnds:0:*:414243(W)*444546
+Test.WordDoesNotEnd:0:*:474849!(W)*4a4b4c
+Test.LineStarts:0:*:4d4e4f{1-3}(L)505152
+Test.WordStarts:0:*:535455*(B)565758
+Test.TestedAndMatched:0:*:616263(W){0-1}2d646566
+Test.BesideALoneByte:0:*:676869(W)[1-2]6a
+Test.AfterALoneByte:0:*:6b[1-2](W)6c6d6e
+Test.BeginsWithALetterOrDigit:0:*:6f7071{1}!(W)727374
+";
+
+#[test]
+fn a_boundary_class_at_the_edge_of_a_part_of_a_body_is_tested_beside_that_part() {
+    const REQUIREMENT: &str =
+        "A Boundary Class At The Edge Of A Part Of A Body Is Tested Beside That Part";
+    let (directory, compiled) = loose_databases("pattern-boundary-classes", BOUNDARY_CLASSES);
+    for (body, name) in [
+        (&b"ABC-..DEF"[..], Some("Test.WordEnds.UNOFFICIAL")),
+        (b"ABCx..DEF", None),
+        (b"GHIx..JKL", Some("Test.WordDoesNotEnd.UNOFFICIAL")),
+        (b"GHI-..JKL", None),
+        (b"MNO\nPQR", Some("Test.LineStarts.UNOFFICIAL")),
+        (b"MNO..\nPQR", Some("Test.LineStarts.UNOFFICIAL")),
+        (b"MNO...\nPQR", None),
+        (b"MNO.PQR", None),
+        (b"STU..<VWX", Some("Test.WordStarts.UNOFFICIAL")),
+        (b"STU..>VWX", None),
+        (b"abc-def", Some("Test.TestedAndMatched.UNOFFICIAL")),
+        (b"abc--def", Some("Test.TestedAndMatched.UNOFFICIAL")),
+        (b"abc---def", None),
+        (b"ghi-j", Some("Test.BesideALoneByte.UNOFFICIAL")),
+        (b"ghi-xj", Some("Test.BesideALoneByte.UNOFFICIAL")),
+        (b"ghi--xj", None),
+        (b"ghixj", None),
+        (b"k-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
+        (b"kx-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
+        (b"k-xlmn", None),
+        (
+            b"opq.xrst",
+            Some("Test.BeginsWithALetterOrDigit.UNOFFICIAL"),
+        ),
+        (b"opqxrst", None),
+        (b"opq..rst", None),
+    ] {
+        assert_eq!(
+            detected(&directory, &compiled.image, &file_with(100, 40, body)),
+            Vec::from_iter(name),
+            "{REQUIREMENT}: {}",
+            body.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn a_body_is_detected_wherever_it_lies_in_a_large_file() {
     const REQUIREMENT: &str = "A Body Is Detected Wherever It Lies In A Large File";
@@ -188,30 +241,95 @@ fn a_signature_for_one_kind_of_object_is_not_reported_on_another_kind() {
 }
 
 #[test]
-fn a_body_whose_parts_are_a_bounded_distance_apart_is_missed_where_the_reference_scanner_misses_it()
-{
-    const REQUIREMENT: &str = "A Body Whose Parts Are A Bounded Distance Apart Is Missed Where The Reference Scanner Misses It";
+fn a_body_whose_parts_are_a_bounded_distance_apart_is_detected_from_every_occurrence_of_a_part_in_reach()
+ {
+    const REQUIREMENT: &str = "A Body Whose Parts Are A Bounded Distance Apart Is Detected From Every Occurrence Of A Part In Reach";
     let (directory, compiled) = databases_with(
         "pattern-part-memory",
-        &[("local.ndb", "Test.Parts:0:*:41424344{40-100}5a5a5a5a\n")],
+        &[(
+            "local.ndb",
+            "Test.Parts:0:*:41424344{40-100}5a5a5a5a\n\
+             Test.Lengths:0:*:45464748(4950|495051525354){2-4}59595959\n\
+             Test.Offsets:0:2,40:4b4b4b4b{2-4}58585858\n",
+        )],
     );
     let image = &compiled.image;
-    for (too_close, expected) in [(0, true), (7, true), (8, false), (10, false)] {
-        let mut contents = b"ABCD".to_vec();
-        contents.extend(vec![b'.'; 300]);
-        contents.extend_from_slice(b"ABCD");
-        let second = contents.len() + 90;
-        contents.resize(second - 4 * too_close, b'.');
-        for _ in 0..too_close {
-            contents.extend_from_slice(b"ABCD");
+    let name = |name: &str| vec![format!("{name}.UNOFFICIAL")];
+    for too_close in [0, 7, 8, 10] {
+        for (in_reach, expected) in [(true, name("Test.Parts")), (false, vec![])] {
+            let mut contents = vec![b'.'; 300];
+            if in_reach {
+                contents.extend_from_slice(b"ABCD");
+            }
+            let second = 300 + 4 + 90;
+            contents.resize(second - 4 * too_close, b'.');
+            for _ in 0..too_close {
+                contents.extend_from_slice(b"ABCD");
+            }
+            contents.extend_from_slice(b"ZZZZ");
+            contents.extend(vec![b'.'; 10]);
+            assert_eq!(
+                detected(&directory, image, &contents),
+                expected,
+                "{REQUIREMENT}: {too_close} occurrences too close, one in reach: {in_reach}"
+            );
         }
-        contents.extend_from_slice(b"ZZZZ");
-        contents.extend(vec![b'.'; 10]);
-        let found = detected(&directory, image, &contents);
+    }
+    for (contents, expected) in [
+        (&b"..EFGHIP...YYYY.."[..], name("Test.Lengths")),
+        (b"..EFGHIPQRST...YYYY..", name("Test.Lengths")),
+        (b"..EFGHIPQRSTYYYY..", name("Test.Lengths")),
+        (b"..EFGHIPQRST.YYYY..", vec![]),
+        (b"...KKKKKKKKKKKK...XXXX..", name("Test.Offsets")),
+        (b"...KKKKKKKKKKKK.....XXXX..", vec![]),
+        (b"...KKKK.KKKK.KKKK..XXXX..", name("Test.Offsets")),
+        (b"KKKK...XXXX..", vec![]),
+    ] {
         assert_eq!(
-            !found.is_empty(),
+            detected(&directory, image, contents),
             expected,
-            "{REQUIREMENT}: {too_close} occurrences too close"
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn a_lone_byte_at_a_distance_beside_a_part_is_outside_the_part() {
+    const REQUIREMENT: &str = "A Lone Byte At A Distance Beside A Part Is Outside The Part";
+    let (directory, compiled) = databases_with(
+        "pattern-lone-byte",
+        &[(
+            "local.ndb",
+            "Test.Later:0:*:41424344{4-6}28[1-2]5a5a5a5a\n\
+             Test.Earlier:0:*:45464748[1-2]29{4-6}59595959\n\
+             Test.Offset:0:6:28[1-2]4b4b4b4b\n",
+        )],
+    );
+    let image = &compiled.image;
+    let name = |name: &str| vec![format!("{name}.UNOFFICIAL")];
+    for (contents, expected) in [
+        (&b"..ABCD..(.ZZZZ.."[..], name("Test.Later")),
+        (b"..ABCD...(..ZZZZ..", name("Test.Later")),
+        (b"..ABCD....(.ZZZZ..", name("Test.Later")),
+        (b"..ABCD.....(.ZZZZ..", vec![]),
+        (b"..ABCD.(.ZZZZ..", vec![]),
+        (b"..ABCD....(ZZZZ..", vec![]),
+        (b"..ABCD.(...ZZZZ..", vec![]),
+        (b"..EFGH.)..YYYY..", name("Test.Earlier")),
+        (b"..EFGH..)...YYYY..", name("Test.Earlier")),
+        (b"..EFGH.).....YYYY..", vec![]),
+        (b"..EFGH)....YYYY..", vec![]),
+        (b"....(.KKKK..", name("Test.Offset")),
+        (b"...(..KKKK..", name("Test.Offset")),
+        (b"......(.KKKK..", vec![]),
+        (b".....(KKKK..", vec![]),
+    ] {
+        assert_eq!(
+            detected(&directory, image, contents),
+            expected,
+            "{REQUIREMENT}: {}",
+            contents.escape_ascii()
         );
     }
 }

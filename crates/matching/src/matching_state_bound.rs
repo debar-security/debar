@@ -1,6 +1,8 @@
 use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts, SectionKind};
 
 use crate::container_entries::container_tests_held_bytes;
+use crate::held_lists::widened;
+use crate::macro_turns::matches_waiting_at_most;
 use crate::pattern_scan::{
     ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
     HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
@@ -13,9 +15,13 @@ pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 128 * 1024 * 1024;
 const BITS_PER_BYTE: u64 = 8;
 const MAP_ENTRY_BYTES: u64 = 128;
 const COUNTED_START_BYTES: u64 = 16;
+const RANGE_OF_PART_ENDS_BYTES: u64 = 48;
 const ARMED_IN_ORDER_BYTES: u64 = 8;
 const ARMED_CANDIDATE_BYTES: u64 = 8;
 const BITSETS_PER_SIGNATURE: u64 = 2;
+const TALLIES_OF_A_MACRO: u64 = 2;
+const PART_BEFORE_A_MACRO_BYTES: u64 = 256;
+const MATCH_WAITING_ITS_TURN_BYTES: u64 = 96;
 
 #[derive(Debug)]
 pub enum MatchingStateUnreadable {
@@ -99,7 +105,23 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
         counts
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .part_ends_in_reach
+            .saturating_mul(RANGE_OF_PART_ENDS_BYTES),
         counts.armed_programs.saturating_mul(held_per_armed_part()),
+        counts
+            .macro_subsignatures
+            .saturating_mul(TALLIES_OF_A_MACRO)
+            .saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .parts_before_macros
+            .saturating_mul(PART_BEFORE_A_MACRO_BYTES),
+        matches_waiting_at_most(
+            counts.macro_matches_at_one_start,
+            counts.macro_match_reach,
+            counts.window_overlap,
+        )
+        .saturating_mul(MATCH_WAITING_ITS_TURN_BYTES),
         counts
             .armed_at_one_position
             .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS)),
@@ -126,6 +148,27 @@ fn held_by_one_pass(programs_at_one_position: u64, positional_programs: u64) -> 
         .saturating_add(positional_programs.saturating_mul(widened(HELD_PER_POSITIONAL_PROGRAM)))
 }
 
-fn widened(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SLOTS_WHILE_A_FULL_QUEUE_GROWS: u64 = 3;
+
+    #[test]
+    fn each_range_of_part_ends_an_image_counts_adds_the_memory_it_can_take() {
+        let counting = |part_ends_in_reach| {
+            matching_state_of(MatchingCounts {
+                part_ends_in_reach,
+                ..MatchingCounts::default()
+            })
+        };
+        let of_a_range = widened(size_of::<std::ops::Range<u64>>());
+
+        assert!(
+            counting(1_000).saturating_sub(counting(0))
+                >= of_a_range
+                    .saturating_mul(SLOTS_WHILE_A_FULL_QUEUE_GROWS)
+                    .saturating_mul(1_000)
+        );
+    }
 }

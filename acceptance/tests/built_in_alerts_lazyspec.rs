@@ -30,6 +30,7 @@ use yc_packed::{Form, first_decryptor, stub};
 const CURSOR: &str = "Heuristics.Exploit.W32.MS05-002";
 const PAST_THE_LAST_POSITION: &str = "Heuristics.BoundsCheck";
 const STRONG: &str = "Test.Plain.UNOFFICIAL";
+const IMPORTS: &str = "Test.Imports.UNOFFICIAL";
 const STRONGLY_DETECTED: &[u8] = b"a text holding PLAINMARK and more";
 const LITTLE_WORK: &str = "--limits.scan-work=1ms";
 const MOST_LISTS_IN_A_ROW: usize = 1000;
@@ -41,16 +42,17 @@ struct Databases {
 
 impl Databases {
     fn with(test: &str, switches: Option<&str>) -> Self {
+        let switches = switches.map(|line| ("own.cfg", line));
+        Self::holding(test, switches.as_slice())
+    }
+
+    fn holding(test: &str, others: &[(&str, &str)]) -> Self {
         let directory = scratch_directory(test).unwrap();
         let databases = directory.join("databases");
         std::fs::create_dir(&databases).unwrap();
-        write_file(
-            &databases.join("own.ndb"),
-            b"Test.Plain:0:*:504c41494e4d41524b\n",
-        )
-        .unwrap();
-        if let Some(line) = switches {
-            write_file(&databases.join("own.cfg"), line.as_bytes()).unwrap();
+        let plain = ("own.ndb", "Test.Plain:0:*:504c41494e4d41524b\n");
+        for (name, lines) in others.iter().chain([&plain]) {
+            write_file(&databases.join(name), lines.as_bytes()).unwrap();
         }
         let compiled = compile(&databases, &directory, "built-in").unwrap();
         Self {
@@ -322,6 +324,49 @@ fn an_animated_cursor_whose_header_is_not_of_its_one_size_is_reported() {
             "{REQUIREMENT}: {settings:?}"
         );
     }
+}
+
+fn magistr_importing_one_function() -> Marked {
+    const DIRECTORIES_AT: usize = 0x98 + 92;
+    let marked = magistr_a();
+    let code = marked.sections[0].clone();
+    let at = usize::try_from(code.at).unwrap();
+    [
+        (DIRECTORIES_AT, 16),
+        (DIRECTORIES_AT + 12, code.address),
+        (DIRECTORIES_AT + 16, 40),
+        (at + 12, code.address + 0x40),
+        (at + 16, code.address + 0x50),
+        (at + 0x50, code.address + 0x60),
+    ]
+    .iter()
+    .fold(marked, |marked, (at, field)| {
+        marked.planting(*at, &field.to_le_bytes())
+    })
+    .planting(at + 0x40, b"a.dll")
+    .planting(at + 0x62, b"f")
+}
+
+#[test]
+fn the_imports_of_an_executable_are_judged_before_the_marks_of_an_infector() {
+    let imports = "f0ae30626674b4e48c105b7ebf69bd29:*:Test.Imports:90\n";
+    let databases = Databases::holding("imports-before-marks", &[("own.imp", imports)]);
+    let precedence = "--matching.heuristic-precedence=true";
+    for (settings, contents, name) in [
+        (&[][..], magistr_importing_one_function(), IMPORTS),
+        (&[precedence], magistr_importing_one_function(), IMPORTS),
+        (&[precedence], magistr_a(), MAGISTR_A),
+    ] {
+        assert_eq!(
+            databases.native(settings, &contents.bytes())["detections"],
+            json!([{ "name": name }]),
+            "{settings:?}"
+        );
+    }
+    assert_eq!(
+        databases.alerts(&magistr_importing_one_function().bytes()),
+        [MAGISTR_A, IMPORTS]
+    );
 }
 
 const FIRST_LAYER_AT: u32 = 0xc6;

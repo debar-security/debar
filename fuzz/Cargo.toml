@@ -52,6 +52,13 @@ disallowed_methods = "forbid"
 disallowed_types = "deny"
 
 [[bin]]
+name = "active_mime_files"
+path = "../crates/formats/fuzz_targets/active_mime_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "database_files"
 path = "../crates/clamav-signatures/fuzz_targets/database_files.rs"
 test = false
@@ -110,6 +117,13 @@ bench = false
 [[bin]]
 name = "extended_signatures"
 path = "../crates/clamav-signatures/fuzz_targets/extended_signatures.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "indicator_documents"
+path = "../crates/clamav-signatures/fuzz_targets/indicator_documents.rs"
 test = false
 doc = false
 bench = false
@@ -222,6 +236,13 @@ bench = false
 [[bin]]
 name = "excel_macro_sheets"
 path = "../crates/formats/fuzz_targets/excel_macro_sheets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nullsoft_installers"
+path = "../crates/formats/fuzz_targets/nullsoft_installers.rs"
 test = false
 doc = false
 bench = false
@@ -418,6 +439,13 @@ bench = false
 [[bin]]
 name = "executable_layouts"
 path = "../crates/formats/fuzz_targets/executable_layouts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_tables"
+path = "../crates/formats/fuzz_targets/import_tables.rs"
 test = false
 doc = false
 bench = false

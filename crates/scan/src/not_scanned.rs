@@ -78,6 +78,11 @@ pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {
     cause: NotScannedCause::Limit,
 };
 
+pub(crate) const ASKED_FOR_PAST_THE_ROOM: LeftUnscanned = LeftUnscanned {
+    what: "what-signatures-asked-for",
+    cause: NotScannedCause::Limit,
+};
+
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
     what: "object-found-past-the-recorded-count",
     cause: NotScannedCause::Limit,
@@ -147,7 +152,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::WindowsExecutable => Some(content("windows-executable")),
         ObjectKind::MachOUniversal => Some(content("mach-o-universal-binary")),
         ObjectKind::Script => Some(content("script")),
-        ObjectKind::Html => Some(content("web-page")),
+        ObjectKind::Html | ObjectKind::HtmlUtf16 => Some(content("web-page")),
         ObjectKind::Mail | ObjectKind::Mhtml => Some(content("mail-message")),
         ObjectKind::Pdf => Some(content("pdf-document")),
         ObjectKind::Ole2 => Some(content("ole2-document")),
@@ -207,7 +212,6 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::XmlHangul => Some(content("hwp-xml-document")),
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
-        ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
         ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
         ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
         ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
@@ -327,7 +331,9 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
             LeftByASwitch::XmlDataPackage => "xdp-package",
             LeftByASwitch::XarArchive => "xar-archive",
+            LeftByASwitch::NullsoftInstaller => "nsis-installer",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
+            LeftByASwitch::FilesInFlashFile => "files-in-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
             LeftByASwitch::UpackPackedImage | LeftByASwitch::UpackPackedImageInTwoSections => {
@@ -375,6 +381,7 @@ pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanne
             what: "dmg-image",
             cause: NotScannedCause::Encrypted,
         },
+        UnopenedFormat::AutoIt => not_built("autoit-script"),
     }
 }
 
@@ -464,9 +471,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }
         Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => {
             Some(not_built("web-page-style-after-undecodable-data"))
-        }
-        Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
-            Some(not_built("web-page-views-after-a-trusted-view"))
         }
         Fact::Unsupported(Unsupported::PartitionNoneRecognises) => Some(not_built("partition")),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),

@@ -9,24 +9,35 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
+use std::io::Read as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use acceptance::database_container::unsigned_container;
 use acceptance::{
-    pinned_databases, release_binaries, run, scratch_directory,
+    instruction_counter, peak_heap_of, pinned_databases, release_binaries, run, scratch_directory,
     scratch_directory_on_a_linux_filesystem,
 };
+use costly_detached_signatures::{CostlySignature, costly_detached_signatures};
 use loopback_certificates::loopback_certificates;
 use loopback_mirror::{LoopbackMirror, Served, Tls};
 
+#[path = "builders/costly_detached_signatures.rs"]
+mod costly_detached_signatures;
+
 #[path = "builders/loopback_mirror.rs"]
 mod loopback_mirror;
+#[path = "builders/signature_program_text.rs"]
+#[allow(dead_code)]
+mod signature_program_text;
 
 #[path = "../../crates/platform/tests/network/loopback_certificates.rs"]
 mod loopback_certificates;
 use md5::{Digest as _, Md5};
+use sha2::Sha256;
+use signature_program_text::{A_CALL_NO_DEBAR_KNOWS, using_a_call_no_debar_knows};
 
 const EICAR: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 const OWN_OBJECT: &[u8] = b"an object only the operator's own signature names\n";
@@ -79,18 +90,16 @@ impl Deployment {
         let programs = deployment.root.join("remembering-compile");
         fs::create_dir(&programs).unwrap();
         let debar = programs.join("debar");
-        fs::copy(&binaries.debar, &debar).unwrap();
+        copy_program(&binaries.debar, &debar);
         let compiler = programs.join("debar-compiler");
         let remembered = acceptance::target_directory()
             .join("acceptance")
             .join("remembered-compiles");
         fs::create_dir_all(&remembered).unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_remembers(&binaries.compiler, &remembered),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_remembers(&binaries.compiler, &remembered),
+        );
         deployment.debar = debar;
         deployment
     }
@@ -195,6 +204,19 @@ impl Deployment {
         }
         command.arg(&input).output().unwrap()
     }
+}
+
+fn copy_program(from: &Path, to: &Path) {
+    let copied_where_no_test_forks = Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(copied_where_no_test_forks.success());
+}
+
+fn write_program(program: &Path, script: &str) {
+    let written = program.with_extension("written");
+    fs::write(&written, script).unwrap();
+    fs::set_permissions(&written, Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_file(program);
+    copy_program(&written, program);
 }
 
 fn without_deployment_settings(command: &mut Command) -> &mut Command {
@@ -385,23 +407,39 @@ fn detached_signature_by_a_key(modulus: &[u8], exponent: &[u8], container: &[u8]
         bit_string(&[0x00; 16]),
     ]
     .concat();
+    signed_by(
+        &[name, serial].concat(),
+        &tagged(0x30, &certificate),
+        container,
+        |_| vec![0x00; 16],
+    )
+}
+
+fn signed_by(
+    signer: &[u8],
+    certificates: &[u8],
+    container: &[u8],
+    signature_of: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(container);
     let content_type = attribute(&CONTENT_TYPE_ARCS, &object_identifier(&DATA_CONTENT_ARCS));
     let message_digest = attribute(&MESSAGE_DIGEST_ARCS, &tagged(0x04, digest.as_slice()));
+    let attributes = [content_type, message_digest].concat();
+    let signature = signature_of(&tagged(0x31, &attributes));
     let signer = [
         positive_integer(&[0x01]),
-        tagged(0x30, &[name, serial].concat()),
+        tagged(0x30, signer),
         algorithm(&SHA256_ARCS),
-        tagged(0xa0, &[content_type, message_digest].concat()),
+        tagged(0xa0, &attributes),
         algorithm(&RSA_ENCRYPTION_ARCS),
-        tagged(0x04, &[0x00; 16]),
+        tagged(0x04, &signature),
     ]
     .concat();
     let signed_data = [
         positive_integer(&[0x01]),
         tagged(0x31, &algorithm(&SHA256_ARCS)),
         tagged(0x30, &object_identifier(&DATA_CONTENT_ARCS)),
-        tagged(0xa0, &tagged(0x30, &certificate)),
+        tagged(0xa0, certificates),
         tagged(0x31, &tagged(0x30, &signer)),
     ]
     .concat();
@@ -604,7 +642,7 @@ fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any
     let refused = deployment.update(&[]);
     assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
     assert!(
-        text(&refused.stderr).contains("MoreCertificatesThan { most: 16 }"),
+        text(&refused.stderr).contains("MoreMembersOfASetThan { most: 16 }"),
         "{REQUIREMENT}: {refused:?}"
     );
 }
@@ -884,18 +922,11 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         "{REQUIREMENT}: {output:?}"
     );
 
-    let no_pinned_database_is_fresher_than_daily = acceptance::cargo()
+    let no_pinned_database_is_fresher_than_daily = acceptance::tests_of_the_updater()
         .args([
-            "test",
-            "--locked",
-            "--package",
-            "debar-updater",
-            "--lib",
-            "--",
             "--exact",
             "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
         ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
     assert!(
@@ -1046,10 +1077,9 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
     let programs = unconfinable.root.join("programs");
     fs::create_dir(&programs).unwrap();
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
-    fs::write(&compiler, compiler_that_cannot_confine(&binaries.compiler)).unwrap();
-    fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+    write_program(&compiler, &compiler_that_cannot_confine(&binaries.compiler));
     let refused = unconfinable.command_of(&debar, &[]).output().unwrap();
     assert_refused_and_unchanged(&unconfinable, &refused, None, REQUIREMENT);
     assert!(
@@ -1090,6 +1120,191 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+}
+
+const IMAGE_HEADER_LENGTH: usize = 32;
+const SECTION_COUNT_FIELD: std::ops::Range<usize> = 24..28;
+const DIRECTORY_ENTRY_LENGTH: usize = 64;
+const SECTION_OF_SIGNATURES_LEFT_OUT: u32 = 20;
+const LINE_COUNT_LENGTH: usize = 8;
+
+fn as_if_its_publisher_had_signed_the_program_left_out(image: &[u8]) -> Vec<u8> {
+    let mut image = image.to_vec();
+    let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+    let long =
+        |bytes: &[u8]| usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap())).unwrap();
+    let sections = usize::try_from(word(&image[SECTION_COUNT_FIELD])).unwrap();
+    let directory_end = IMAGE_HEADER_LENGTH + sections * DIRECTORY_ENTRY_LENGTH;
+    let entry_at = (IMAGE_HEADER_LENGTH..directory_end)
+        .step_by(DIRECTORY_ENTRY_LENGTH)
+        .find(|at| word(&image[*at..at + 4]) == SECTION_OF_SIGNATURES_LEFT_OUT)
+        .unwrap();
+    let start = long(&image[entry_at + 8..entry_at + 16]);
+    let section = start..start + long(&image[entry_at + 16..entry_at + 24]);
+    let place_of = |image: &[u8], text: &[u8]| {
+        section.start
+            + image[section.clone()]
+                .windows(text.len())
+                .position(|bytes| bytes == text)
+                .unwrap()
+    };
+    let holds = b"signature programs";
+    let signed_at = place_of(&image, holds) + holds.len() + LINE_COUNT_LENGTH;
+    assert_eq!(image[signed_at], 0);
+    image[signed_at] = 1;
+    let section_checksum = Sha256::digest(&image[section]);
+    image[entry_at + 32..entry_at + 64].copy_from_slice(&section_checksum);
+    let header_checksum = Sha256::digest(&image[..directory_end]);
+    image[directory_end..directory_end + header_checksum.len()].copy_from_slice(&header_checksum);
+    image
+}
+
+fn compiler_that_gives(real: &Path, image: &Path, account: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         PATH=/usr/bin:/bin\n\
+         '{}' \"$@\" || exit $?\n\
+         previous=''\n\
+         for argument in \"$@\"; do\n\
+         case \"$previous\" in\n\
+         --image) cp --remove-destination '{}' \"$argument\" || exit 1 ;;\n\
+         --account) cp --remove-destination '{}' \"$argument\" || exit 1 ;;\n\
+         esac\n\
+         previous=$argument\n\
+         done\n",
+        real.display(),
+        image.display(),
+        account.display()
+    )
+}
+
+#[test]
+fn an_update_whose_publisher_signed_a_program_debar_cannot_run_yet_warns_names_it_and_exits_2() {
+    const REQUIREMENT: &str = "An Update Whose Publisher Signed A Program Debar Cannot Run Yet Warns, Names It And Exits 2";
+    const TRIGGER: &str = "New.Program;Engine:51-255,Target:0;0;50524f4752414d";
+    let mut deployment = Deployment::compiling_for_real("publishers-program", &SMALLEST_SIGNED_SET);
+    let given = deployment.root.join("given");
+    let databases = given.join("databases");
+    fs::create_dir_all(&databases).unwrap();
+    fs::write(
+        databases.join("own.hdb"),
+        "44d88612fea8a8f36de82e1278abb02f:68:Other\n",
+    )
+    .unwrap();
+    let program = using_a_call_no_debar_knows(TRIGGER);
+    let container = unsigned_container("new", 1, &[("new.cbc", program.as_bytes())], 0);
+    fs::write(databases.join("new.cud"), container).unwrap();
+    let (image, account) = (given.join("image"), given.join("account.json"));
+    let compiled = Command::new(&release_binaries().unwrap().compiler)
+        .arg("--skip-unsupported-signatures")
+        .arg("--databases")
+        .arg(&databases)
+        .arg("--image")
+        .arg(&image)
+        .arg("--account")
+        .arg(&account)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+    let signed = given.join("signed-image");
+    fs::write(
+        &signed,
+        as_if_its_publisher_had_signed_the_program_left_out(&fs::read(&image).unwrap()),
+    )
+    .unwrap();
+    fs::set_permissions(&signed, Permissions::from_mode(0o444)).unwrap();
+    let programs = deployment.root.join("given-compile");
+    fs::create_dir(&programs).unwrap();
+    deployment.debar = programs.join("debar");
+    fs::copy(&release_binaries().unwrap().debar, &deployment.debar).unwrap();
+    let stand_in = programs.join("debar-compiler");
+    fs::write(
+        &stand_in,
+        compiler_that_gives(&release_binaries().unwrap().compiler, &signed, &account),
+    )
+    .unwrap();
+    fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
+    let named = format!(
+        "new.cbc in new.cud (signature programs, 8 lines, not built yet: {})",
+        A_CALL_NO_DEBAR_KNOWS.needs
+    );
+
+    let published = deployment.update(&[]);
+    let image = deployment.published();
+    assert!(image.is_some(), "{REQUIREMENT}: {published:?}");
+    let nothing_new = deployment.update(&[]);
+    let skipping = deployment.update(&["--update.skip-unsupported-signatures=true"]);
+
+    assert!(
+        text(&nothing_new.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {nothing_new:?}"
+    );
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
+    for warned in [published, nothing_new, skipping] {
+        assert_eq!(warned.status.code(), Some(2), "{REQUIREMENT}: {warned:?}");
+        assert!(
+            text(&warned.stderr).contains(&named),
+            "{REQUIREMENT}: {warned:?}"
+        );
+    }
+    let scanned = deployment.scan(b"nothing in it\n");
+    assert!(
+        text(&scanned.stdout).contains(
+            r#""first":[{"cause":"not-supported","file":"new.cud:new.cbc","holds":"signature programs","lines":8}]"#
+        ),
+        "{REQUIREMENT}: {scanned:?}"
+    );
+}
+
+#[test]
+fn an_own_program_debar_cannot_run_refuses_the_update_unless_the_setting_is_on() {
+    const REQUIREMENT: &str = "An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On";
+    const TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
+    let named = format!(
+        "own.cbc (signature programs, 8 lines, not built yet: {})",
+        A_CALL_NO_DEBAR_KNOWS.needs
+    );
+    let deployment = Deployment::new("unsupported-own-program", &SMALLEST_SIGNED_SET);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    fs::write(own.join("own.cbc"), using_a_call_no_debar_knows(TRIGGER)).unwrap();
+
+    let refused = deployment.update(&[&own_setting]);
+
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains(&named)
+            && text(&refused.stderr).contains("update.skip-unsupported-signatures"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+
+    let accepted = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+    let scanned = deployment.scan(b"nothing in it\n");
+    assert!(
+        text(&scanned.stdout).contains(
+            r#""first":[{"cause":"not-supported","file":"own.cbc","holds":"signature programs","lines":8}]"#
+        ),
+        "{REQUIREMENT}: {scanned:?}"
+    );
+
+    let kept = deployment.published();
+    let turned_off = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &turned_off, kept, REQUIREMENT);
+    assert!(
+        text(&turned_off.stderr).contains(&named),
+        "{REQUIREMENT}: {turned_off:?}"
+    );
 }
 
 #[test]
@@ -1184,11 +1399,10 @@ fn update_at(deployment: &Deployment, moment: &str, settings: &[&str]) -> Output
         .unwrap()
         .join("update-at-a-stated-moment");
     if !program.exists() {
-        fs::copy(
+        copy_program(
             &release_binaries().unwrap().update_at_a_stated_moment,
             &program,
-        )
-        .unwrap();
+        );
     }
     Command::new(program)
         .env_clear()
@@ -1294,6 +1508,7 @@ fn an_update_judges_the_certificates_of_the_operator_s_own_databases_as_the_publ
         own.join("bytecode-339.cvd.sign"),
     )
     .unwrap();
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
     let own_setting = format!("--update.own-databases={}", own.display());
 
     let published = update_at(&deployment, WHILE_VALID, &[&own_setting]);
@@ -1404,8 +1619,17 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
     let too_long = format!("{genuine}#{}\n", "a".repeat(65_536));
     let cut_short = genuine.trim_end().get(..5_000).unwrap().to_owned();
     for (signature, named) in [
-        (too_long, "LongerThan { most_bytes: 65536 }"),
-        (cut_short, "SignatureOrCertificateDateUnreadable"),
+        (
+            too_long,
+            [
+                "bytecode-339.cvd.sign",
+                "is larger than the 65536 bytes it may hold",
+            ],
+        ),
+        (
+            cut_short,
+            ["bytecode.cvd", "SignatureOrCertificateDateUnreadable"],
+        ),
     ] {
         fs::write(deployment.source.join("bytecode-339.cvd.sign"), &signature).unwrap();
         let refused = deployment.update(&[ALLOW_EXPIRED]);
@@ -1423,10 +1647,356 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
         for output in [refused, compiled] {
             let message = text(&output.stderr);
             assert!(
-                message.contains("bytecode.cvd") && message.contains(named),
+                named.iter().all(|named| message.contains(named)),
                 "{REQUIREMENT}: {message}"
             );
         }
+    }
+    let signature = deployment.source.join("bytecode-339.cvd.sign");
+    fs::remove_file(&signature).unwrap();
+    fs::File::create(&signature)
+        .unwrap()
+        .set_len(LONGER_THAN_ANY_MACHINE_READS)
+        .unwrap();
+    let compiled = Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(&deployment.source)
+        .arg("--image")
+        .arg(deployment.root.join("compiled-image"))
+        .arg("--account")
+        .arg(deployment.root.join("compiled-account"))
+        .output()
+        .unwrap();
+    fs::remove_file(&signature).unwrap();
+    run(Command::new("mkfifo").arg(&signature)).unwrap();
+    let mut without_end = Command::new("cp")
+        .arg("/dev/zero")
+        .arg(&signature)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = deployment.update(&[]);
+    assert!(
+        !without_end.wait().unwrap().success(),
+        "{REQUIREMENT}: the pipe was read to an end it does not have"
+    );
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    for output in [compiled, refused] {
+        let message = text(&output.stderr);
+        assert!(
+            !output.status.success()
+                && message.contains("bytecode-339.cvd.sign")
+                && message.contains("is larger than the 65536 bytes it may hold"),
+            "{REQUIREMENT}: {message}"
+        );
+    }
+    fs::remove_file(&signature).unwrap();
+    fs::write(&signature, pinned("bytecode-339.cvd.sign")).unwrap();
+    let next = deployment.update(&[]);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+}
+
+const LONGER_THAN_ANY_MACHINE_READS: u64 = 1 << 40;
+
+fn in_the_generation_in_use(deployment: &Deployment, file: &str) -> PathBuf {
+    let generation = deployment.generation_of_the_published_image().unwrap();
+    let databases = generation.join("databases");
+    for folder in [&generation, &databases] {
+        fs::set_permissions(folder, Permissions::from_mode(0o755)).unwrap();
+    }
+    generation.join(file)
+}
+
+fn spoil_the_held_signature(deployment: &Deployment, longer_than_64_kib: bool) {
+    let held = in_the_generation_in_use(deployment, "databases/bytecode-339.cvd.sign");
+    fs::remove_file(&held).unwrap();
+    if longer_than_64_kib {
+        fs::File::create(&held)
+            .unwrap()
+            .set_len(LONGER_THAN_ANY_MACHINE_READS)
+            .unwrap();
+    } else {
+        fs::write(&held, detached_signature_carrying(17)).unwrap();
+    }
+}
+
+#[test]
+fn a_held_detached_signature_that_is_now_refused_is_replaced_by_the_publisher_s_and_never_by_an_older_database()
+ {
+    const REQUIREMENT: &str = "A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database";
+    let deployment = Deployment::new("held-signature-refused", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let empty = deployment.root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let mirror = mirror_serving(
+        SMALLEST_SIGNED_SET
+            .map(|file| (file, Served::File(pinned(file))))
+            .into(),
+    );
+    let from_the_folder = || deployment.update(&[]);
+    let from_the_mirror = || deployment.update_from_mirrors(&[&mirror.address], &[]);
+    let sources: [&dyn Fn() -> Output; 2] = [&from_the_folder, &from_the_mirror];
+
+    for update in sources {
+        for longer_than_64_kib in [false, true] {
+            spoil_the_held_signature(&deployment, longer_than_64_kib);
+            let before = deployment.published();
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(deployment.source.join(file), empty.join(file)).unwrap();
+            }
+            let not_offered = deployment.update(&[]);
+            for file in SMALLEST_SIGNED_SET {
+                fs::rename(empty.join(file), deployment.source.join(file)).unwrap();
+            }
+            assert_refused_and_unchanged(&deployment, &not_offered, before, REQUIREMENT);
+            assert!(
+                text(&not_offered.stderr).contains("bytecode"),
+                "{REQUIREMENT}: {not_offered:?}"
+            );
+
+            let replaced = update();
+            assert_eq!(
+                replaced.status.code(),
+                Some(0),
+                "{REQUIREMENT}: {replaced:?}"
+            );
+            assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+            let held = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+            assert_eq!(
+                fs::read(held).unwrap(),
+                pinned("bytecode-339.cvd.sign"),
+                "{REQUIREMENT}"
+            );
+            let after = deployment.published();
+            let again = update();
+            assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+            assert_eq!(deployment.published(), after, "{REQUIREMENT}");
+        }
+    }
+
+    spoil_the_held_signature(&deployment, false);
+    let record = in_the_generation_in_use(&deployment, "databases.list");
+    let of_a_newer_version =
+        fs::read_to_string(&record)
+            .unwrap()
+            .replacen("bytecode 339 ", "bytecode 340 ", 1);
+    fs::remove_file(&record).unwrap();
+    fs::write(&record, of_a_newer_version).unwrap();
+    let before = deployment.published();
+    for (update, named) in sources.into_iter().zip([
+        "bytecode version 339 is below its floor 340",
+        "offers version 339, below the version the current generation holds, 340",
+    ]) {
+        let older = update();
+        assert_refused_and_unchanged(&deployment, &older, before, REQUIREMENT);
+        assert!(
+            text(&older.stderr).contains(named),
+            "{REQUIREMENT}: {older:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_for_the_next() {
+    const REQUIREMENT: &str =
+        "A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next";
+    let mut deployment = Deployment::new("held-signature-not-offered", &SMALLEST_SIGNED_SET);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    deployment.given_part_of_the_set = false;
+    spoil_the_held_signature(&deployment, false);
+    let spoiled = in_the_generation_in_use(&deployment, "databases/bytecode-339.cvd.sign");
+    let serving = |files: &[&'static str]| {
+        mirror_serving(
+            files
+                .iter()
+                .map(|file| (*file, Served::File(pinned(file))))
+                .collect(),
+        )
+    };
+    let without_bytecode = serving(&["daily.cvd", "daily-28165.cvd.sign"]);
+    let with_every_one = serving(&[
+        "daily.cvd",
+        "daily-28165.cvd.sign",
+        "bytecode.cvd",
+        "bytecode-339.cvd.sign",
+    ]);
+    let named_optional = ["--update.optional-databases=bytecode,main"];
+    let names_what_to_do = |output: &Output| {
+        let said = text(&output.stderr);
+        said.contains(spoiled.to_str().unwrap())
+            && said.contains("take the update from a source that holds bytecode")
+    };
+
+    let before = deployment.published();
+    for optional in [named_optional, ["--update.optional-databases=main"]] {
+        let no_other = deployment.update_from_mirrors(&[&without_bytecode.address], &optional);
+        assert_refused_and_unchanged(&deployment, &no_other, before, REQUIREMENT);
+        assert!(
+            names_what_to_do(&no_other) && !text(&no_other.stderr).contains("does not name it"),
+            "{REQUIREMENT}: {no_other:?}"
+        );
+    }
+
+    let mirrors = [
+        without_bytecode.address.as_str(),
+        with_every_one.address.as_str(),
+    ];
+    let mended = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(
+        mended.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {mended:?}"
+    );
+    assert!(names_what_to_do(&mended), "{REQUIREMENT}: {mended:?}");
+    assert_eq!(
+        fs::read(in_the_generation_in_use(
+            &deployment,
+            "databases/bytecode-339.cvd.sign"
+        ))
+        .unwrap(),
+        pinned("bytecode-339.cvd.sign"),
+        "{REQUIREMENT}"
+    );
+    let published = deployment.published();
+    let next = deployment.update_from_mirrors(&mirrors, &named_optional);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+}
+
+const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
+const MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE: u64 = 10_000_000_000;
+const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
+
+fn instructions_and_heap_to_refuse(
+    folder: &Path,
+    container: &[u8],
+    signature: &CostlySignature,
+    requirement: &str,
+) -> (u64, u64) {
+    let databases = folder.join("databases");
+    let _ = fs::remove_dir_all(&databases);
+    fs::create_dir(&databases).unwrap();
+    fs::write(databases.join("bytecode.cvd"), container).unwrap();
+    fs::write(databases.join("bytecode-339.cvd.sign"), &signature.file).unwrap();
+    let refused_under = |mut counter: Command| {
+        let refused = counter
+            .arg(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(folder.join("image"))
+            .arg("--account")
+            .arg(folder.join("account"))
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success() && text(&refused.stderr).contains(signature.refused_for),
+            "{requirement}: {refused:?}"
+        );
+    };
+    let profile = folder.join("callgrind.out");
+    let mut callgrind = instruction_counter("callgrind");
+    callgrind.arg(format!("--callgrind-out-file={}", profile.display()));
+    refused_under(callgrind);
+    let instructions = fs::read_to_string(&profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let profile = folder.join("massif.out");
+    let mut massif = instruction_counter("massif");
+    massif.arg(format!("--massif-out-file={}", profile.display()));
+    refused_under(massif);
+    (instructions, peak_heap_of(&profile).unwrap())
+}
+
+#[test]
+fn refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_of_work_and_memory()
+{
+    const REQUIREMENT: &str = "Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory";
+    let folder = scratch_directory("updates-signature-cost").unwrap();
+    let container = pinned("bytecode.cvd")[..1_024].to_vec();
+    for signature in costly_detached_signatures(&container) {
+        let CostlySignature { shape, file, .. } = &signature;
+        assert!(
+            file.len() <= LONGEST_DETACHED_SIGNATURE,
+            "{REQUIREMENT}: {shape}"
+        );
+        let (instructions, heap) =
+            instructions_and_heap_to_refuse(&folder, &container, &signature, REQUIREMENT);
+        println!(
+            "{shape}: {} bytes, {instructions} instructions, {heap} bytes",
+            file.len()
+        );
+        assert!(
+            instructions <= MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {instructions} instructions"
+        );
+        assert!(
+            heap <= MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {heap} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_s_detached_signature_longer_than_64_kib_is_ended_there_and_the_next_mirror_is_tried() {
+    const REQUIREMENT: &str = "A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried";
+    let (deployment, published) = deployment_holding_main("mirror-signature-length");
+    let daily = || ("daily.cvd", Served::File(pinned("daily.cvd")));
+    let main = || ("main.cvd", Served::File(pinned("main.cvd")));
+    let endless = Served::Endless {
+        version_answer: Vec::new(),
+    };
+    let stated = Served::File(vec![b'#'; 65_537]);
+    let refused = [endless, stated].map(|signature| {
+        mirror_serving(vec![daily(), ("daily-28165.cvd.sign", signature), main()])
+    });
+    let good = mirror_serving(vec![
+        daily(),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        main(),
+    ]);
+    let addresses = [&refused[0].address, &refused[1].address].map(String::as_str);
+
+    let alone = deployment.update_from_mirrors(&addresses, &[]);
+    assert_refused_and_unchanged(&deployment, &alone, published, REQUIREMENT);
+    let with_another =
+        deployment.update_from_mirrors(&[addresses[0], addresses[1], &good.address], &[]);
+    assert_eq!(
+        with_another.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {with_another:?}"
+    );
+    assert_ne!(deployment.published(), published, "{REQUIREMENT}");
+
+    for output in [alone, with_another] {
+        let message = text(&output.stderr);
+        for address in addresses {
+            let named = format!(
+                "{address}/daily-28165.cvd.sign: the file is larger than the 65536 bytes it may hold"
+            );
+            assert!(message.contains(&named), "{REQUIREMENT}: {message}");
+        }
+    }
+    for mirror in refused {
+        let asked = mirror
+            .requests()
+            .iter()
+            .filter(|request| request.contains(".cvd.sign"))
+            .count();
+        assert_eq!(asked, 2, "{REQUIREMENT}: once in each update");
     }
 }
 
@@ -1485,6 +2055,307 @@ fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_lef
     }
 }
 
+const NO_OWN_DATABASE: &str = "holds no signature database";
+const ABOUT_TO_PUBLISH_WITHOUT: &str =
+    "the image about to be published is without own databases the generation before it held:";
+const PUBLISHED_WITHOUT: &str =
+    "the image was published all the same: see the warning above about own databases";
+
+fn own_hash_signature(object: &[u8], name: &str) -> String {
+    let digest = acceptance::lowercase_hex(&Md5::digest(object));
+    format!("{digest}:{}:{name}\n", object.len())
+}
+
+fn assert_published_without(warned: &Output, names: &str, requirement: &str) {
+    assert_eq!(
+        warned.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{requirement}: {warned:?}"
+    );
+    let said = text(&warned.stderr);
+    assert!(
+        text(&warned.stdout).contains("published generation")
+            && said.contains(&format!("warning: {ABOUT_TO_PUBLISH_WITHOUT} {names};"))
+            && said.contains(&format!("warning: {PUBLISHED_WITHOUT}")),
+        "{requirement}: {warned:?}"
+    );
+}
+
+#[test]
+fn an_update_whose_own_databases_folder_holds_no_database_is_refused() {
+    const REQUIREMENT: &str =
+        "An Update Whose update.own-databases Folder Holds No Database Is Refused";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("own-databases-none", Deployment::new, &SMALLEST_SIGNED_SET);
+    let assert_refused_for_the_folder = |refused: &Output, before| {
+        assert_refused_and_unchanged(&deployment, refused, before, REQUIREMENT);
+        let said = text(&refused.stderr);
+        assert!(
+            said.contains(NO_OWN_DATABASE)
+                && said.contains(&format!("update.own-databases, {},", own.display()))
+                && said.contains("leave the setting out"),
+            "{REQUIREMENT}: {said}"
+        );
+    };
+    let first = deployment.update(&[&own_setting]);
+    assert_refused_for_the_folder(&first, None);
+
+    let database = own.join("own.hdb");
+    let signature = own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME);
+    fs::write(&database, &signature).unwrap();
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let before = deployment.published();
+
+    fs::remove_file(&database).unwrap();
+    assert_refused_for_the_folder(&deployment.update(&[&own_setting]), before);
+    for name in ["README.txt", "own-1.cvd.sign"] {
+        fs::write(own.join(name), "no database\n").unwrap();
+        assert_refused_for_the_folder(&deployment.update(&[&own_setting]), before);
+    }
+    assert_eq!(
+        deployment.scan(OWN_OBJECT).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
+
+    let misnamed = own.join("own.hdb.old");
+    fs::write(&misnamed, &signature).unwrap();
+    let refused = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("own.hdb.old")
+            && !text(&refused.stderr).contains(NO_OWN_DATABASE),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    fs::remove_file(&misnamed).unwrap();
+
+    let mirror = mirror_serving(Vec::new());
+    let from_a_mirror = deployment.update_from_mirrors(&[&mirror.address], &[&own_setting]);
+    assert_refused_for_the_folder(&from_a_mirror, before);
+    assert_eq!(mirror.requests().len(), 0, "{REQUIREMENT}");
+
+    fs::write(&database, &signature).unwrap();
+    let back = deployment.update(&[&own_setting]);
+    assert_eq!(back.status.code(), Some(0), "{REQUIREMENT}: {back:?}");
+}
+
+#[test]
+fn an_update_that_publishes_without_an_own_database_the_generation_in_use_held_warns_once() {
+    const REQUIREMENT: &str =
+        "An Update That Publishes Without An Own Database The Generation In Use Held Warns Once";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("own-databases-lost", Deployment::new, &SMALLEST_SIGNED_SET);
+    let assert_silent = |updated: &Output, outcome: &str| {
+        assert_eq!(updated.status.code(), Some(0), "{REQUIREMENT}: {updated:?}");
+        assert!(
+            text(&updated.stdout).contains(outcome)
+                && !text(&updated.stderr).contains("own databases"),
+            "{REQUIREMENT}: {updated:?}"
+        );
+    };
+    let assert_warned_once = |settings: &[&str], names: &str| {
+        assert_published_without(&deployment.update(settings), names, REQUIREMENT);
+        assert_silent(&deployment.update(settings), "nothing new");
+    };
+    let hash = own.join("own.hdb");
+    fs::write(&hash, own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME)).unwrap();
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
+    fs::write(own.join("README.txt"), "notes\n").unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:45464748\n").unwrap();
+    fs::remove_file(own.join("README.txt")).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+
+    let elsewhere = deployment.root.join("elsewhere");
+    fs::rename(&own, &elsewhere).unwrap();
+    let moved = format!("--update.own-databases={}", elsewhere.display());
+    assert_silent(&deployment.update(&[&moved]), "nothing new");
+    fs::rename(&elsewhere, &own).unwrap();
+
+    rewrite_in_place(&deployment.image_path, with_an_older_layout_version);
+    fs::remove_file(&hash).unwrap();
+    assert_warned_once(&[&own_setting], "own.hdb");
+    assert_eq!(
+        deployment.scan(OWN_OBJECT).status.code(),
+        Some(0),
+        "{REQUIREMENT}"
+    );
+
+    fs::rename(own.join("own.ndb"), own.join("renamed.ndb")).unwrap();
+    assert_warned_once(&[&own_setting], "own.ndb");
+
+    fs::write(&hash, own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME)).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]), "published generation");
+    assert_warned_once(&[], "own.hdb, renamed.ndb");
+}
+
+#[test]
+fn an_update_names_every_own_database_that_is_gone_before_the_new_image_is_in_place() {
+    const REQUIREMENT: &str =
+        "An Update Names Every Own Database That Is Gone Before The New Image Is In Place";
+    const MORE_NAMES_THAN_A_PIPE_HOLDS: usize = 400;
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-named-before",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
+    let names: Vec<String> = (0..MORE_NAMES_THAN_A_PIPE_HOLDS)
+        .map(|number| format!("{number:0200}.hdb"))
+        .collect();
+    for name in &names {
+        fs::write(
+            own.join(name),
+            own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME),
+        )
+        .unwrap();
+    }
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    for name in &names {
+        fs::remove_file(own.join(name)).unwrap();
+    }
+
+    let mut update = deployment
+        .command(&[&own_setting])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said_first = [0; 256];
+    let mut errors = update.stderr.take().unwrap();
+    errors.read_exact(&mut said_first).unwrap();
+    let in_place_while_it_warns = deployment.published();
+    update.kill().unwrap();
+    update.wait().unwrap();
+    assert!(
+        text(&said_first).contains(ABOUT_TO_PUBLISH_WITHOUT),
+        "{REQUIREMENT}: {}",
+        text(&said_first)
+    );
+    assert_eq!(in_place_while_it_warns, before, "{REQUIREMENT}");
+    assert_eq!(deployment.published(), before, "{REQUIREMENT}");
+
+    let next = deployment.update(&[&own_setting]);
+    assert_published_without(&next, &names.join(", "), REQUIREMENT);
+}
+
+#[test]
+fn an_update_with_no_image_in_use_compares_own_databases_with_the_newest_published_generation() {
+    const REQUIREMENT: &str = "An Update With No Image In Use Compares Own Databases With The Newest Published Generation";
+    const REPLACE: &str = "--replace-unaccounted-image";
+    let (mut deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-no-image",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let assert_silent = |updated: &Output| {
+        assert_eq!(updated.status.code(), Some(0), "{REQUIREMENT}: {updated:?}");
+        assert!(
+            text(&updated.stdout).contains("published generation")
+                && !text(&updated.stderr).contains("own databases"),
+            "{REQUIREMENT}: {updated:?}"
+        );
+    };
+    let hash = own.join("own.hdb");
+    let signature = own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME);
+    fs::write(&hash, &signature).unwrap();
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+
+    fs::remove_file(&hash).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let removed = deployment.update(&[&own_setting]);
+    assert_published_without(&removed, "own.hdb", REQUIREMENT);
+
+    fs::remove_file(&deployment.image_path).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+
+    fs::write(&hash, &signature).unwrap();
+    assert_silent(&deployment.update(&[&own_setting]));
+    fs::remove_file(&hash).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    fs::write(&deployment.image_path, "another file").unwrap();
+    let replaced = deployment.update(&[&own_setting, REPLACE]);
+    assert_published_without(&replaced, "own.hdb", REQUIREMENT);
+
+    let never_put_in_place = deployment.generation_of_the_published_image().unwrap();
+    fs::remove_file(never_put_in_place.with_extension("published")).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let after_one_never_put_in_place = deployment.update(&[&own_setting]);
+    assert_published_without(&after_one_never_put_in_place, "own.hdb", REQUIREMENT);
+
+    let held = deployment
+        .generation_of_the_published_image()
+        .unwrap()
+        .join("own-databases");
+    fs::rename(&held, deployment.root.join("own-databases-lost")).unwrap();
+    fs::remove_file(&deployment.image_path).unwrap();
+    let nothing_to_compare_with = deployment.update(&[&own_setting]);
+    assert_eq!(
+        nothing_to_compare_with.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {nothing_to_compare_with:?}"
+    );
+    let said = text(&nothing_to_compare_with.stderr);
+    assert!(
+        said.contains("could not be compared")
+            && said.contains(held.to_str().unwrap())
+            && said.contains(PUBLISHED_WITHOUT),
+        "{REQUIREMENT}: {nothing_to_compare_with:?}"
+    );
+    let next = deployment.update(&[&own_setting]);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+
+    deployment.directory = deployment.root.join("started-anew");
+    fs::create_dir(&deployment.directory).unwrap();
+    fs::set_permissions(&deployment.directory, Permissions::from_mode(0o755)).unwrap();
+    assert_silent(&deployment.update(&[REPLACE]));
+}
+
+#[test]
+fn an_update_names_what_it_did_not_read_of_an_own_ioc_file() {
+    const REQUIREMENT: &str = "An Update Names What It Did Not Read Of An Own .ioc File";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-indicators-not-read",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let hash = "44d88612fea8a8f36de82e1278abb02f";
+    let start = format!(
+        "<ioc><Indicator><IndicatorItem><Content type=\"md5\">{hash}</Content></IndicatorItem>"
+    );
+    fs::write(own.join("cut.ioc"), format!("{start}\n")).unwrap();
+    fs::write(
+        own.join("whole.ioc"),
+        format!("{start}</Indicator></ioc>\n"),
+    )
+    .unwrap();
+    fs::write(own.join("without.ioc"), "<ioc/>\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    for line in [
+        "debar: cut.ioc line 2: the document ends within an element; what follows is not read\n",
+        "debar: no hash of a file is read from without.ioc, so nothing there detects\n",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{REQUIREMENT}: {said}");
+    }
+    assert!(!said.contains("whole.ioc"), "{REQUIREMENT}: {said}");
+}
+
 #[test]
 fn an_update_whose_own_databases_turn_switches_off_says_which() {
     const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
@@ -1532,6 +2403,7 @@ fn a_link_or_a_folder_in_update_own_databases_refuses_the_update() {
         Deployment::new,
         &SMALLEST_SIGNED_SET,
     );
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let before = deployment.published();
@@ -1561,6 +2433,7 @@ fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::write(own.join("held.ndb"), "Own.Held:0:*:45464748\n").unwrap();
     let own_setting = format!("--update.own-databases={}", own.display());
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
@@ -1979,6 +2852,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         Deployment::new,
         &SMALLEST_SIGNED_SET,
     );
+    fs::write(own.join("own.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
 
@@ -1989,7 +2863,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         fs::create_dir(folder).unwrap();
     }
     let debar = programs.join("debar");
-    fs::copy(&binaries.debar, &debar).unwrap();
+    copy_program(&binaries.debar, &debar);
     let compiler = programs.join("debar-compiler");
     for (round, milestone) in ["compiling", "compiled"].into_iter().enumerate() {
         fs::write(
@@ -1997,12 +2871,10 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
             format!("{round:032x}:3:Debar.Milestone.{round}\n"),
         )
         .unwrap();
-        fs::write(
+        write_program(
             &compiler,
-            compiler_that_pauses(&binaries.compiler, &milestones, milestone),
-        )
-        .unwrap();
-        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+            &compiler_that_pauses(&binaries.compiler, &milestones, milestone),
+        );
         let baseline = deployment.published();
         let mut child = deployment
             .command_of(&debar, &[&own_setting])
@@ -3199,6 +4071,30 @@ fn a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_repor
     );
     assert_eq!(mirror.requests().len(), asked, "{REQUIREMENT}");
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+
+    let kept = deployment.directory.join("retry-later");
+    let ten_years_ahead = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 10 * 365 * 24 * 60 * 60;
+    fs::write(&kept, format!("{ten_years_ahead} {}\n", mirror.address)).unwrap();
+    let after_the_clock_was_set_back = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        after_the_clock_was_set_back.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {after_the_clock_was_set_back:?}"
+    );
+    let asked_again = mirror.requests().len();
+    assert!(asked_again > asked, "{REQUIREMENT}");
+
+    let within_the_new_wait = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        within_the_new_wait.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {within_the_new_wait:?}"
+    );
+    assert_eq!(mirror.requests().len(), asked_again, "{REQUIREMENT}");
 }
 
 #[test]

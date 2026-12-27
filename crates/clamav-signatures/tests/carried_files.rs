@@ -8,6 +8,10 @@
     clippy::cast_possible_truncation
 )]
 
+#[path = "../../../acceptance/tests/builders/signature_program_text.rs"]
+#[allow(dead_code)]
+mod signature_program_text;
+
 use std::collections::BTreeSet;
 
 use debar_clamav_signatures::{
@@ -17,7 +21,13 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
+    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict, compile_text_read_backwards,
+};
+
+use signature_program_text::{
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
+    for_a_later_functionality_level, that_stops_what_runs_it, using_a_call_no_debar_knows,
+    using_a_call_not_built_yet,
 };
 
 struct Compiled {
@@ -431,57 +441,53 @@ fn url_rules_load_by_kind_into_the_monitored_and_allowed_lists() {
     };
     assert_eq!(text, b".+\\.example\\.com([/?].*)?:www\\.paypal\\.com/");
     assert!(!rules[6].never_matches);
-    assert!(rules[7].never_matches);
+    assert!(matches!(
+        rules[7].pattern,
+        RecordedUrlPattern::Expression {
+            ending: Some(_),
+            ..
+        }
+    ));
 }
 
 const CLASSES_IN_A_TAIL: usize = 60;
 
-fn allowed_expression_rule_never_matches(pattern: &str) -> bool {
+fn text_an_allowed_address_must_also_hold(pattern: &str) -> Option<String> {
     let line = format!("X:{pattern}\n");
     let compiled = compile_files(&[("local.wdb", line.as_bytes())]).unwrap();
     assert_eq!(outcomes(&compiled, "local.wdb"), [LineOutcome::Compiled]);
     let image = Image::open(&compiled.image).unwrap();
-    let rules: Vec<_> = image
+    let rule = image
         .url_rules()
         .unwrap()
         .unwrap()
         .rules()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(rules.len(), 1);
-    rules[0].never_matches
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(!rule.never_matches, "{pattern}");
+    let RecordedUrlPattern::Expression { ending, .. } = rule.pattern else {
+        panic!("an expression");
+    };
+    ending.map(|ending| ending.text.to_owned())
 }
 
 #[test]
 fn a_url_pattern_ending_in_many_small_classes_is_judged_without_listing_every_tail() {
     let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
-}
-
-#[test]
-fn a_url_pattern_whose_every_tail_holds_a_brace_never_matches_however_many_classes_end_it() {
-    let classes = "[{}]".repeat(CLASSES_IN_A_TAIL);
-    assert!(allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
-}
-
-#[test]
-fn a_url_pattern_with_one_tail_free_of_braces_can_match_however_many_classes_end_it() {
-    let classes = "[{a]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(&format!("x{classes}")),
+        None
+    );
 }
 
 #[test]
 fn a_url_pattern_ending_in_a_group_of_many_small_classes_is_judged_without_listing_every_tail() {
     let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x({classes}|c)"
-    )));
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(&format!("x({classes}|c)")),
+        None
+    );
 }
 
 #[test]
@@ -495,6 +501,103 @@ fn a_url_pattern_with_one_short_branch_after_many_classes_is_refused_as_too_shor
             ..
         })
     ));
+}
+
+#[test]
+fn a_url_pattern_of_many_groups_that_start_its_ending_anew_is_looked_up_by_a_text_a_scan_can_read()
+{
+    for groups in [
+        "(ab|c.)",
+        "((ab|c.)d|e)",
+        "(ab|c.)d+",
+        "(b|.)",
+        "(ab|c+)(d|e)",
+    ] {
+        let pattern = format!("^shop{}[.]org", groups.repeat(8_000 / groups.len()));
+        let ending = text_an_allowed_address_must_also_hold(&pattern).unwrap();
+        assert!(compile_text_read_backwards(&ending).is_ok(), "{groups}");
+    }
+}
+
+#[test]
+fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_end() {
+    for pattern in [
+        r"\<shop.+org",
+        r"[[:<:]]shop.+org",
+        r"[[:alpha:]]hop.+org",
+        r"shop\.org",
+        r"shop\.o[rg]g",
+        r"[a-g]hop.+org",
+        r".+\.org",
+        r"(shop|sale)\.org",
+        r"[a-[.c.]]hop.+org",
+    ] {
+        assert!(
+            text_an_allowed_address_must_also_hold(pattern).is_none_or(|text| !text.contains('h')),
+            "{pattern}"
+        );
+    }
+    for pattern in [
+        r"shop\.or[a-g]",
+        r"shop\.org\>",
+        r"^shop\.org",
+        r"(?i)shop\.org",
+        r"sho{1}p\.org",
+        r"sho+p\.org",
+        r"shop\.[[:alpha:]]rg",
+        r"shop\.org[[:>:]]",
+        r"shop\.org$",
+        "shop)",
+        r"^(shop)\.org",
+        r"(shop\.org$)",
+        r"(shop$|sale)\.org",
+        r"[a-c.]hop\.org",
+        r"[X-[]hop\.org",
+    ] {
+        assert!(
+            text_an_allowed_address_must_also_hold(pattern).is_some(),
+            "{pattern}"
+        );
+    }
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(r"[a-[.c.]]hop\.org"),
+        None
+    );
+}
+
+#[test]
+fn a_url_pattern_that_gives_no_text_to_look_up_is_refused() {
+    for (pattern, expected) in [
+        ("()shop", MalformedUrlLine::NoTextToLookUp),
+        ("shop(())", MalformedUrlLine::NoTextToLookUp),
+        ("$shop", MalformedUrlLine::NoTextToLookUp),
+        ("a)shop", MalformedUrlLine::PatternTooShort),
+        ("a$shop", MalformedUrlLine::PatternTooShort),
+        ("shop[a-r]", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)?", MalformedUrlLine::PatternTooShort),
+    ] {
+        let line = format!("R:{pattern}\n");
+        match compile_files(&[("local.pdb", line.as_bytes())]) {
+            Err(DatabaseError::MalformedUrlLine { reason, .. }) => {
+                assert_eq!(reason, expected, "{pattern}");
+            }
+            other => panic!("{pattern}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn a_url_pattern_with_a_path_tail_after_two_bytes_loads() {
+    for pattern in ["rg([/?].*)", "rg([/?].*)?"] {
+        let line = format!("R:{pattern}\n");
+        let compiled = compile_files(&[("local.pdb", line.as_bytes())]).unwrap();
+        assert_eq!(
+            outcomes(&compiled, "local.pdb"),
+            [LineOutcome::Compiled],
+            "{pattern}"
+        );
+    }
 }
 
 #[test]
@@ -768,6 +871,89 @@ fn a_hook_program_without_a_trigger_compiles_and_a_program_outside_the_level_is_
     assert_eq!(programs.len(), 1);
     assert_eq!(programs[0].kind, ProgramKind::Pdf);
     assert!(!programs[0].triggered);
+}
+
+fn of_format_9(program: &str) -> String {
+    let format = |level| format!("ClamBC{}", number(level));
+    program.replacen(&format(7), &format(9), 1)
+}
+
+#[test]
+fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
+    let call = A_CALL_NOT_BUILT_YET.needs;
+    let mut cases = vec![
+        (using_a_call_not_built_yet(TRIGGER), vec![call]),
+        (
+            using_a_call_no_debar_knows(TRIGGER),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ),
+        (
+            that_stops_what_runs_it(TRIGGERED, TRIGGER, None).replacen(
+                &format!("\nG{}", number(0)),
+                &format!("\nG{}", number(0x9000)),
+                1,
+            ),
+            vec!["engine values up to number 36864, where this Debar knows 32773"],
+        ),
+        (
+            of_format_9(&that_stops_what_runs_it(TRIGGERED, TRIGGER, None)),
+            vec!["program format 9, unknown to this Debar"],
+        ),
+        (
+            that_stops_what_runs_it(
+                TRIGGERED,
+                "Own;Engine:51-255,Target:0;0&1;41424344;${1-2}1$",
+                None,
+            ),
+            vec!["a trigger of this form"],
+        ),
+    ];
+    for place in &PLACES_NOT_BUILT_YET {
+        let attached = |trigger, call| that_stops_what_runs_it(place.number, trigger, call);
+        cases.extend([
+            (attached("", None), vec![place.needs]),
+            (
+                attached("", Some(&A_CALL_NOT_BUILT_YET)),
+                vec![place.needs, call],
+            ),
+        ]);
+    }
+    for (kind, trigger) in [(263, ""), (263, TRIGGER), (TRIGGERED, "")] {
+        cases.push((
+            that_stops_what_runs_it(kind, trigger, Some(&A_CALL_NO_DEBAR_KNOWS)),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ));
+    }
+    for (program, needs) in cases {
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]).unwrap();
+        assert!(
+            outcomes(&compiled, "own.cbc")
+                .iter()
+                .all(|outcome| *outcome == LineOutcome::NotYetCompiled),
+            "{needs:?}"
+        );
+        let left_out = compiled.account.signatures_left_out();
+        assert_eq!(left_out.len(), 1, "{needs:?}");
+        assert_eq!(left_out[0].needs, needs);
+        assert!(!left_out[0].signed_by_the_publisher, "{needs:?}");
+        let programs = &compiled.account.programs;
+        assert_eq!(programs.len(), 1, "{needs:?}");
+        assert_eq!(programs[0].container, "own.cbc");
+        assert!(matches!(&programs[0].readiness,
+            ProgramReadiness::NotYetRunnable(awaited) if awaited.len() == needs.len()));
+        assert!(!holds_a_signature(&[("own.cbc", program.as_bytes())]));
+    }
+    for later in [
+        for_a_later_functionality_level(TRIGGER),
+        of_format_9(&for_a_later_functionality_level(TRIGGER)),
+    ] {
+        let compiled = compile_files(&[("own.cbc", later.as_bytes())]).unwrap();
+        assert_eq!(compiled.account.signatures_left_out(), Vec::new());
+        assert_eq!(compiled.account.programs, Vec::new());
+    }
+    let runnable = that_stops_what_runs_it(TRIGGERED, TRIGGER, None);
+    let compiled = compile_files(&[("own.cbc", runnable.as_bytes())]).unwrap();
+    assert_eq!(compiled.account.signatures_left_out(), Vec::new());
 }
 
 #[test]

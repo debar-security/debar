@@ -8,8 +8,9 @@ use std::process::ExitCode;
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
     CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
-    DatabaseValidityMoment, ExpiredCertificates, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
-    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
+    DatabaseValidityMoment, ExpiredCertificates, INDICATORS_LINE_PREFIX, MOST_FILES_NAMED,
+    OUTPUTS_LEFT, Outputs, UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
+    unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
@@ -32,7 +33,8 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   Where no database lists a file magic, files are typed by the signature format's default types, and\n\
   it says so; a file-type database none of whose entries loads is refused.\n\
   A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
-  that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
+  that Debar does not support, a signature program it cannot run yet among them;\n\
+  --skip-unsupported-signatures compiles without them, and every scan\n\
   result names the files they were in.\n\
   A database signed with a certificate that has expired, or is not valid yet, by this machine's clock\n\
   is refused; --allow-expired-database-certificates compiles it all the same, and says so.\n\
@@ -166,6 +168,16 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
             }
             for switched in &compilation.account.switched_off {
                 say(switched);
+            }
+            for damaged in &compilation.account.damaged {
+                say(&format!("{INDICATORS_LINE_PREFIX}{damaged}"));
+            }
+            let without_a_hash = &compilation.account.without_a_hash;
+            if !without_a_hash.is_empty() {
+                say(&format!(
+                    "{INDICATORS_LINE_PREFIX}no hash of a file is read from {}, so nothing there detects",
+                    first_and_how_many_more(without_a_hash, MOST_FILES_NAMED)
+                ));
             }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {

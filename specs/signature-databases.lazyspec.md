@@ -67,11 +67,16 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
 - A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
-- The refusal names each such file, what it holds and how many lines are concerned.
+- So does a signature program that uses a call Debar does not answer yet or an operation it does not support yet, that is attached to a place Debar runs no program at yet (a PDF, an ELF or Mach-O executable, any file before its kind is known, or the loading of the databases), or whose trigger Debar does not match yet, in a file of its own or in an unsigned container. It does so whether `matching.unsigned-programs` is on or off, since a setting of a scan does not change what an image holds.
+- So does a signature program of a format, or that declares calls or values of the engine, beyond those Debar knows.
+- A signature program outside the functionality level, or proven inert, does not.
+- The refusal names each such file, what it holds, how many lines are concerned and, for a signature program, the calls and places not built yet that it needs.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
 - Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
+- A signature program left out is still named, as a program that does not run, by the scan of a file on which its trigger matches or that holds an object whose scan reaches its hook, unless its trigger is what Debar does not match yet or it is beyond what Debar knows.
 - With it, databases that hold no other signature still fail the compile.
+- An `.ioc` file in an encoding Debar does not read is such a file.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.
 
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
@@ -133,6 +138,46 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - With a signature of a `.sdb` file loaded, a ZIP behind plain text is opened and its member scanned, as it is without the file.
 
+## The Hashes In An .ioc File Detect The Files They Name
+
+- An `.ioc` file is an OpenIOC document. An indicator in it that states the MD5, SHA-1 or SHA-256 of a file, in its context or by the type of its content, detects each file with that hash, of any size.
+- The signature's name is the document's file name, with an underscore for each space and other character no name may hold, a dot and the hash as written.
+- Whether an indicator is negated or must hold together with others changes nothing, and an ignore list does not leave it out.
+- Indicators of any other kind are not loaded, and the account counts them.
+- The compiler names each document it reads no hash from. A folder that holds nothing else fails the compile.
+
+## An .ioc File Is Read In The Encoding It Declares
+
+- Without a declaration it is read as UTF-8, UTF-16 or UTF-32, by its first bytes. One that declares an encoding whose bytes include those of ASCII is read in it, under each name the signature format knows for it, in any capitals.
+- A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one, and in ISO-2022 each byte while a set of two-byte characters is in use.
+- One that declares an ISO-2022 encoding or UTF-7 is read in it, behind a byte order mark of UTF-8 too. In UTF-7 an encoded character counts as the character it stands for.
+- One whose first bytes are a declaration in EBCDIC is read in the EBCDIC code page it declares, and in that of the United States when it declares none.
+- Different characters beyond ASCII stay different, so names that differ only in them do too. In ISO-2022 a character that several character sets hold is the same one in whichever it is written.
+- A byte that is no character of a single-byte encoding, and a sequence outside the ranges of an encoding with pairs, is damage where it stands. A pair within those ranges that has no character is read on past.
+- A document in ASCII that declares an EBCDIC code page is damaged from its start, and so is one in EBCDIC that declares an encoding which is not EBCDIC, except UTF-8 and UTF-16: it is then read in the code page of the United States.
+- One that declares an encoding Debar does not know is not supported, behind a byte order mark of UTF-8 too, and the refusal names it.
+
+## What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched
+
+- Entities, defaults of attributes and defaults that declare a prefix are read, those a parameter entity of the document holds among them.
+- A parameter entity that stands outside the document is passed over, and what follows it is read.
+- An entity nobody declared is passed over and the rest of the value read where a declaration outside may exist: in a document that names an outside definition, or uses a parameter entity it declares, and does not say it is standalone. In any other it is damage.
+
+## Entities In An .ioc File Are Expanded Within Fixed Bounds
+
+- An entity, or a parameter entity, more than 40 deep within others ends the reading as damage does.
+- Parameter entities that add more text than the document is long, or more than 64 KiB to a shorter one, end it too.
+- An attribute whose value is longer than 256 bytes, each run of spaces counted as two at most, names no hash; no value that names one is longer than 18.
+- None of these bounds, nor the 257 elements, is a setting. The scanner the format was written for reads no document past 40 or 257, so a higher bound would find nothing more, and it would let a file of a few hundred bytes hold the compile's memory and time. Each document of a folder may add its 64 KiB, so that part of the time grows with the number of documents.
+
+## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
+
+- The hashes before the first damage detect, and the compile is not refused.
+- An element with 257 around it is such damage, and so is an attribute or a hash that decides a detection and has no value Debar can tell, such as an attribute with an entity from outside the document, or either of them with an `&` that starts no reference.
+- An entity the document names in a hash is no damage, one from outside the document neither: what stands before it is read as the hash, so `HASH&x;` detects, and where that is no hash, none is loaded there.
+- The compiler names the file, the line and the damage, and the account lists them in `damaged`.
+- Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+
 ## An Archive Entry Signature Detects A ZIP Or RAR Entry By What Its Header States
 
 - Each line of a `.zmd` file is tested against each entry of a ZIP, and each line of a `.rmd` file against each entry of a RAR, by the entry's name, original and compressed size, encryption, position and stated CRC-32.
@@ -147,6 +192,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - An archive entry signature line with other than nine fields, no name, a size, position, encrypted flag, method or depth that is not a number, a malformed CRC-32 or a malformed entry name expression fails the compile, naming the file and line.
 - An empty file of these kinds fails the compile, naming the file.
 - No image is written.
+
+## A Line Of An Import Table Hash File Holds A Hash, A Length And A Name
+
+- A line of a `.imp` file is a hash, a length and a name, then the lowest and the highest functionality level where they are given. `*` stands for any length, at every level.
+- A line with fewer than 3 or more than 5 fields, a hash that is not 32, 40 or 64 hexadecimal digits, a length that is not a number from 1 to 4294967294, or no name fails the compile, naming the file and line, and so does an empty file. No image is written.
 
 ## Every Certificate Rule, Icon Signature And URL Rule In The Pinned Databases Is Compiled Into The Image
 
@@ -168,10 +218,12 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
-- 79 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
+- 80 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names the other, `3986188.cbc`, with what it waits for: a host call that compares icons.
+- None of them waits for anything.
+- A program of any other database that waits is counted in `not_yet_runnable`, and the image does not carry its code. Its entry in `programs` gives `state` `not yet runnable`, `container` the database file, `identifier` the program, and in `awaits` each thing it waits for as a `kind` (`call`, `place`, `operation`, `layout`, `trigger`, `format` or `engine-value`) and a `name`: that of a call Debar knows, and for a call or value beyond those it knows the highest number the program declares and the highest Debar knows.
+- None of the pinned databases' signatures is listed in `signatures_left_out`.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 

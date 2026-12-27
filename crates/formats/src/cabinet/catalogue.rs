@@ -2,6 +2,8 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::BlockLayout;
 use crate::cabinet::quantum_window::QuantumWindow;
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::Fields;
 use crate::lzx::LzxWindow;
 use crate::object::Object;
@@ -11,9 +13,6 @@ const HEADER_BYTES: usize = 36;
 const RESERVE_SIZES_BYTES: usize = 4;
 const FOLDER_BYTES: usize = 8;
 const FILE_BYTES: usize = 16;
-const RECORDS_A_COUNT_FIELD_HOLDS: usize = 1 << 16;
-pub const CATALOGUE_HELD_BYTES: usize = RECORDS_A_COUNT_FIELD_HOLDS
-    * (size_of::<Folder>() + size_of::<CabinetFile>() + size_of::<u64>());
 const CABINET_LENGTH_AT: usize = 8;
 const RESERVED_AT: [usize; 3] = [4, 12, 20];
 const FILES_AT: usize = 16;
@@ -49,37 +48,42 @@ const QUANTUM: u16 = 2;
 const LZX: u16 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Damage {
-    Salvaged,
-    Refused,
+pub enum CatalogueHeld {
+    Whole,
+    AsFarAsItsMemoryLet,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalogue {
     pub declared_length: u32,
     pub data_reserve: u8,
-    pub folders: Vec<Folder>,
-    pub files: Vec<CabinetFile>,
+    pub folders: ChargedList<Folder>,
+    pub files: ChargedList<CabinetFile>,
+    pub first_folder_continued_from_before: bool,
     pub files_passed_over: bool,
+    pub held: CatalogueHeld,
     pub files_are_where_the_header_says: bool,
     pub tables_end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Folder {
-    pub data_at: u64,
-    pub blocks: u16,
-    pub compression: Compression,
-    pub continued_from_before: bool,
+    pub read_before_up_to: u64,
+    data_at: u32,
+    blocks: u16,
+    compression: u16,
 }
 
 impl Folder {
-    pub const fn layout(&self, reserve: u8) -> BlockLayout {
+    pub fn layout(&self, reserve: u8) -> BlockLayout {
         BlockLayout {
-            data_at: self.data_at,
+            data_at: u64::from(self.data_at),
             blocks: self.blocks,
             reserve,
         }
+    }
+
+    pub fn compression(&self) -> Compression {
+        Compression::of(self.compression)
     }
 }
 
@@ -114,13 +118,7 @@ pub struct CabinetFile {
     pub name_length: u8,
 }
 
-impl Catalogue {
-    pub fn declares_room_for_its_header(&self) -> bool {
-        usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
-    }
-}
-
-pub fn starts_as_a_cabinet(object: &Object<'_>) -> Result<bool, InputError> {
+fn starts_as_a_cabinet(object: &Object<'_>) -> Result<bool, InputError> {
     let mut header = [0u8; VERSION_ENDS_AT];
     if HeaderReader::new(object).read(&mut header)? != VERSION_ENDS_AT {
         return Ok(false);
@@ -131,115 +129,251 @@ pub fn starts_as_a_cabinet(object: &Object<'_>) -> Result<bool, InputError> {
         && fields.u16_at(VERSION_AT) == VERSION)
 }
 
-pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogue>, InputError> {
-    let mut reader = HeaderReader::new(cabinet);
-    let mut header = [0u8; HEADER_BYTES];
-    if reader.read(&mut header)? != HEADER_BYTES {
-        return Ok(None);
-    }
-    let fields = Fields::of(&header);
-    if fields.u32_at(0) != SIGNATURE {
-        return Ok(None);
-    }
-    let folder_count = fields.u16_at(FOLDER_COUNT_AT);
-    let file_count = fields.u16_at(FILE_COUNT_AT);
-    if folder_count == 0 || file_count == 0 {
-        return Ok(None);
-    }
-    let flags = fields.u16_at(FLAGS_AT);
-    let mut folder_reserve = 0u8;
-    let mut data_reserve = 0u8;
-    if flags & RESERVE_PRESENT != 0 {
-        let mut sizes = [0u8; RESERVE_SIZES_BYTES];
-        if reader.read(&mut sizes)? != RESERVE_SIZES_BYTES {
+pub struct Tables<'c, 'o> {
+    reader: HeaderReader<'c, 'o>,
+    declared_length: u32,
+    data_reserve: u8,
+    folder_reserve: u8,
+    folders: u16,
+    folders_left: u16,
+    files_left: u16,
+    files_at: u32,
+}
+
+pub enum Record<T> {
+    Read(T),
+    Unreadable,
+    NoneLeft,
+}
+
+pub struct FileRecord {
+    pub file: Option<CabinetFile>,
+    pub continues_from_before: bool,
+}
+
+impl<'c, 'o> Tables<'c, 'o> {
+    pub fn of(cabinet: &'c Object<'o>) -> Result<Option<Self>, InputError> {
+        let mut reader = HeaderReader::new(cabinet);
+        let mut header = [0u8; HEADER_BYTES];
+        if reader.read(&mut header)? != HEADER_BYTES {
             return Ok(None);
         }
-        let sizes_fields = Fields::of(&sizes);
-        let header_reserve = sizes_fields.u16_at(HEADER_RESERVE_AT);
-        folder_reserve = sizes.get(FOLDER_RESERVE_AT).copied().unwrap_or(0);
-        data_reserve = sizes.get(DATA_RESERVE_AT).copied().unwrap_or(0);
-        if header_reserve != 0 && !reader.skip(u64::from(header_reserve)) {
+        let fields = Fields::of(&header);
+        if fields.u32_at(0) != SIGNATURE {
             return Ok(None);
         }
-    }
-    for (flag, strings) in [(PREVIOUS_CABINET, 2), (NEXT_CABINET, 2)] {
-        if flags & flag == 0 {
-            continue;
+        let folders = fields.u16_at(FOLDER_COUNT_AT);
+        let files = fields.u16_at(FILE_COUNT_AT);
+        if folders == 0 || files == 0 {
+            return Ok(None);
         }
-        for permit_empty in [false, true].into_iter().take(strings) {
-            if reader.string(permit_empty)?.is_none() {
+        let flags = fields.u16_at(FLAGS_AT);
+        let mut folder_reserve = 0u8;
+        let mut data_reserve = 0u8;
+        if flags & RESERVE_PRESENT != 0 {
+            let mut sizes = [0u8; RESERVE_SIZES_BYTES];
+            if reader.read(&mut sizes)? != RESERVE_SIZES_BYTES {
+                return Ok(None);
+            }
+            let sizes_fields = Fields::of(&sizes);
+            let header_reserve = sizes_fields.u16_at(HEADER_RESERVE_AT);
+            folder_reserve = sizes.get(FOLDER_RESERVE_AT).copied().unwrap_or(0);
+            data_reserve = sizes.get(DATA_RESERVE_AT).copied().unwrap_or(0);
+            if header_reserve != 0 && !reader.skip(u64::from(header_reserve)) {
                 return Ok(None);
             }
         }
-    }
-    let mut folders = Vec::new();
-    for _ in 0..folder_count {
-        let mut record = [0u8; FOLDER_BYTES];
-        if reader.read(&mut record)? != FOLDER_BYTES {
-            return Ok(None);
-        }
-        if folder_reserve != 0 && !reader.skip(u64::from(folder_reserve)) {
-            return Ok(None);
-        }
-        let record = Fields::of(&record);
-        folders.push(Folder {
-            data_at: u64::from(record.u32_at(FOLDER_DATA_AT)),
-            blocks: record.u16_at(FOLDER_BLOCK_COUNT_AT),
-            compression: Compression::of(record.u16_at(FOLDER_COMPRESSION_AT)),
-            continued_from_before: false,
-        });
-    }
-    let files_are_where_the_header_says = reader.position == u64::from(fields.u32_at(FILES_AT));
-    let mut files = Vec::new();
-    let mut files_passed_over = false;
-    for _ in 0..file_count {
-        let mut record = [0u8; FILE_BYTES];
-        if reader.read(&mut record)? != FILE_BYTES {
-            return Ok(None);
-        }
-        let record = Fields::of(&record);
-        let folder = folder_of(record.u16_at(FILE_FOLDER_AT), &mut folders);
-        let name_at = reader.position;
-        let name = reader.string(false)?;
-        let (Some(folder), Some(name_length)) = (folder, name) else {
-            match damage {
-                Damage::Salvaged => {
-                    files_passed_over = true;
-                    continue;
-                }
-                Damage::Refused => return Ok(None),
+        for (flag, strings) in [(PREVIOUS_CABINET, 2), (NEXT_CABINET, 2)] {
+            if flags & flag == 0 {
+                continue;
             }
+            for permit_empty in [false, true].into_iter().take(strings) {
+                if reader.string(permit_empty)?.is_none() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(Self {
+            reader,
+            declared_length: fields.u32_at(CABINET_LENGTH_AT),
+            data_reserve,
+            folder_reserve,
+            folders,
+            folders_left: folders,
+            files_left: files,
+            files_at: fields.u32_at(FILES_AT),
+        }))
+    }
+
+    pub const fn end(&self) -> u64 {
+        self.reader.position
+    }
+
+    pub const fn data_reserve(&self) -> u8 {
+        self.data_reserve
+    }
+
+    fn declares_room_for_its_header(&self) -> bool {
+        usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
+    }
+
+    pub fn next_folder(&mut self) -> Result<Record<Folder>, InputError> {
+        let Some(left) = self.folders_left.checked_sub(1) else {
+            return Ok(Record::NoneLeft);
         };
-        files.push(CabinetFile {
-            length: record.u32_at(FILE_LENGTH_AT),
-            offset: record.u32_at(FILE_OFFSET_AT),
-            folder,
-            name_at,
-            name_length,
-        });
+        self.folders_left = left;
+        let mut record = [0u8; FOLDER_BYTES];
+        if self.reader.read(&mut record)? != FOLDER_BYTES {
+            return Ok(Record::Unreadable);
+        }
+        if self.folder_reserve != 0 && !self.reader.skip(u64::from(self.folder_reserve)) {
+            return Ok(Record::Unreadable);
+        }
+        let record = Fields::of(&record);
+        Ok(Record::Read(Folder {
+            read_before_up_to: 0,
+            data_at: record.u32_at(FOLDER_DATA_AT),
+            blocks: record.u16_at(FOLDER_BLOCK_COUNT_AT),
+            compression: record.u16_at(FOLDER_COMPRESSION_AT),
+        }))
     }
-    if files.is_empty() {
-        return Ok(None);
+
+    pub fn next_file(&mut self) -> Result<Record<FileRecord>, InputError> {
+        let Some(left) = self.files_left.checked_sub(1) else {
+            return Ok(Record::NoneLeft);
+        };
+        self.files_left = left;
+        let mut record = [0u8; FILE_BYTES];
+        if self.reader.read(&mut record)? != FILE_BYTES {
+            return Ok(Record::Unreadable);
+        }
+        let record = Fields::of(&record);
+        let folder_field = record.u16_at(FILE_FOLDER_AT);
+        let name_at = self.reader.position;
+        let file = self
+            .folder_of(folder_field)
+            .zip(self.reader.string(false)?)
+            .map(|(folder, name_length)| CabinetFile {
+                length: record.u32_at(FILE_LENGTH_AT),
+                offset: record.u32_at(FILE_OFFSET_AT),
+                folder,
+                name_at,
+                name_length,
+            });
+        Ok(Record::Read(FileRecord {
+            file,
+            continues_from_before: matches!(
+                folder_field,
+                CONTINUED_FROM_PREVIOUS | CONTINUED_BOTH_WAYS
+            ),
+        }))
     }
-    Ok(Some(Catalogue {
-        declared_length: fields.u32_at(CABINET_LENGTH_AT),
-        data_reserve,
-        folders,
-        files,
-        files_passed_over,
-        files_are_where_the_header_says,
-        tables_end: reader.position,
-    }))
+
+    fn folder_of(&self, field: u16) -> Option<u16> {
+        match field {
+            CONTINUED_TO_NEXT => self.folders.checked_sub(1),
+            CONTINUED_FROM_PREVIOUS | CONTINUED_BOTH_WAYS => Some(0),
+            index => (index < self.folders).then_some(index),
+        }
+    }
 }
 
-fn folder_of(index: u16, folders: &mut [Folder]) -> Option<u16> {
-    match index {
-        CONTINUED_TO_NEXT => u16::try_from(folders.len().checked_sub(1)?).ok(),
-        CONTINUED_FROM_PREVIOUS | CONTINUED_BOTH_WAYS => {
-            folders.first_mut()?.continued_from_before = true;
-            Some(0)
+pub fn catalogue(
+    cabinet: &Object<'_>,
+    memory: &BoundedMemory,
+) -> Result<Option<Catalogue>, InputError> {
+    let Some(mut tables) = Tables::of(cabinet)? else {
+        return Ok(None);
+    };
+    let mut catalogue = Catalogue {
+        declared_length: tables.declared_length,
+        data_reserve: tables.data_reserve,
+        folders: ChargedList::within(memory),
+        files: ChargedList::within(memory),
+        first_folder_continued_from_before: false,
+        files_passed_over: false,
+        held: CatalogueHeld::Whole,
+        files_are_where_the_header_says: false,
+        tables_end: 0,
+    };
+    let mut every_folder_held = true;
+    loop {
+        match tables.next_folder()? {
+            Record::Read(folder) => {
+                every_folder_held = every_folder_held && catalogue.folders.pushed(folder);
+            }
+            Record::Unreadable => return Ok(None),
+            Record::NoneLeft => break,
         }
-        index => usize::from(index).lt(&folders.len()).then_some(index),
+    }
+    catalogue.files_are_where_the_header_says =
+        tables.reader.position == u64::from(tables.files_at);
+    let mut every_file_held = every_folder_held;
+    let mut files_of_the_catalogue = false;
+    loop {
+        let record = match tables.next_file()? {
+            Record::Read(record) => record,
+            Record::Unreadable => return Ok(None),
+            Record::NoneLeft => break,
+        };
+        catalogue.first_folder_continued_from_before |= record.continues_from_before;
+        let Some(file) = record.file else {
+            catalogue.files_passed_over = true;
+            continue;
+        };
+        files_of_the_catalogue = true;
+        let its_folder_is_held = usize::from(file.folder) < catalogue.folders.len();
+        every_file_held = every_file_held && its_folder_is_held;
+        if its_folder_is_held && !catalogue.files.pushed(file) {
+            every_file_held = false;
+        }
+    }
+    if !every_file_held {
+        catalogue.held = CatalogueHeld::AsFarAsItsMemoryLet;
+    }
+    catalogue.tables_end = tables.reader.position;
+    Ok(files_of_the_catalogue.then_some(catalogue))
+}
+
+pub enum HeaderAndTables {
+    Whole { declared_length: u32 },
+    Damaged,
+    NoneOfACabinet,
+}
+
+pub fn header_and_tables(cabinet: &Object<'_>) -> Result<HeaderAndTables, InputError> {
+    if let Some(mut tables) = Tables::of(cabinet)?
+        && every_record_is_whole(&mut tables)?
+    {
+        return Ok(if tables.declares_room_for_its_header() {
+            HeaderAndTables::Whole {
+                declared_length: tables.declared_length,
+            }
+        } else {
+            HeaderAndTables::Damaged
+        });
+    }
+    Ok(if starts_as_a_cabinet(cabinet)? {
+        HeaderAndTables::Damaged
+    } else {
+        HeaderAndTables::NoneOfACabinet
+    })
+}
+
+fn every_record_is_whole(tables: &mut Tables<'_, '_>) -> Result<bool, InputError> {
+    loop {
+        match tables.next_folder()? {
+            Record::Read(_) => {}
+            Record::Unreadable => return Ok(false),
+            Record::NoneLeft => break,
+        }
+    }
+    loop {
+        match tables.next_file()? {
+            Record::Read(FileRecord { file: Some(_), .. }) => {}
+            Record::Read(FileRecord { file: None, .. }) | Record::Unreadable => return Ok(false),
+            Record::NoneLeft => return Ok(true),
+        }
     }
 }
 

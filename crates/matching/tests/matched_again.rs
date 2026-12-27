@@ -7,6 +7,8 @@
     clippy::cast_possible_truncation
 )]
 
+use std::collections::BTreeSet;
+
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind,
@@ -199,6 +201,7 @@ fn request(selection: GroupSelection, every_match: bool, object: &[u8]) -> Patte
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -359,4 +362,205 @@ fn nothing_matched_before_reuses_nothing() {
     );
 
     assert_eq!(as_matched_alone(&reusing), as_matched_alone(&alone));
+}
+
+fn kinds_rescanned(outcomes: &PatternOutcomes) -> BTreeSet<ObjectKind> {
+    outcomes.logical.rescans().collect()
+}
+
+fn finds_any(outcomes: &PatternOutcomes, indicator: Indicator) -> bool {
+    let listed = outcomes
+        .detections
+        .iter()
+        .chain(outcomes.logical.detections())
+        .any(|detection| detection.indicator == indicator);
+    let unlisted = [outcomes.unlisted, outcomes.logical.unlisted]
+        .into_iter()
+        .any(|unlisted| match indicator {
+            Indicator::Strong => unlisted.strong,
+            Indicator::PotentiallyUnwanted => unlisted.potentially_unwanted,
+            Indicator::Weak => unlisted.weak,
+        });
+    listed || unlisted
+}
+
+#[test]
+fn finds_past_their_room_are_told_by_kind_and_those_within_it_are_the_first_found() {
+    let mut random = Random(33);
+    let (mut some_left_unlisted, mut some_left_unlisted_beside_listed) = (0, 0);
+    for round in 0..300 {
+        let bytes = random_image(&mut random);
+        let image = Image::open(&bytes).unwrap();
+        for _ in 0..8 {
+            let object = random_object(&mut random);
+            let every_match = random.chance(70);
+            let selection = GroupSelection::ForKind(ObjectKind::BinaryData);
+            let unbounded = request(selection, every_match, &object);
+            let mut bounded = unbounded;
+            let most_held = random.below(3000);
+            bounded.settings.most_held_for_finds = Some(most_held);
+
+            let every = matched(
+                PatternScan::new(&image, unbounded, &object[..], || Ok(None)).unwrap(),
+                &object,
+            );
+            let within = matched(
+                PatternScan::new(&image, bounded, &object[..], || Ok(None)).unwrap(),
+                &object,
+            );
+
+            let told = format!("round {round}, {most_held} bytes, every match {every_match}");
+            assert_eq!(
+                finds_any(&within, Indicator::Strong),
+                finds_any(&every, Indicator::Strong),
+                "{told}"
+            );
+            if every_match {
+                for indicator in [Indicator::PotentiallyUnwanted, Indicator::Weak] {
+                    assert_eq!(
+                        finds_any(&within, indicator),
+                        finds_any(&every, indicator),
+                        "{told}"
+                    );
+                }
+                assert_eq!(kinds_rescanned(&within), kinds_rescanned(&every), "{told}");
+                assert!(
+                    within
+                        .detections
+                        .iter()
+                        .all(|detection| every.detections.contains(detection)),
+                    "{told}"
+                );
+            }
+            let held = std::mem::size_of_val(within.detections.as_slice())
+                + std::mem::size_of_val(within.logical.events.as_slice());
+            let one_rescan_of_each_kind = kinds_rescanned(&within).len()
+                * std::mem::size_of::<debar_matching::LogicalEvent>();
+            assert!(
+                held as u64 <= most_held + one_rescan_of_each_kind as u64,
+                "{told}: {held} bytes held"
+            );
+            if within.unlisted.any() || within.logical.unlisted.any() {
+                some_left_unlisted += 1;
+                some_left_unlisted_beside_listed += usize::from(!within.detections.is_empty());
+            } else if !within.logical.asked_for_past_the_room {
+                assert_eq!(within.detections, every.detections, "{told}");
+            }
+        }
+    }
+    assert!(some_left_unlisted > 100 && some_left_unlisted_beside_listed > 20);
+}
+
+#[test]
+fn groups_matched_before_that_find_no_room_are_matched_again_within_it() {
+    let mut random = Random(34);
+    let mut some_found_no_room = 0;
+    for round in 0..300 {
+        let bytes = random_image(&mut random);
+        let image = Image::open(&bytes).unwrap();
+        for _ in 0..8 {
+            let object = random_object(&mut random);
+            let first = matched(
+                PatternScan::new(
+                    &image,
+                    request(
+                        GroupSelection::ForKind(ObjectKind::BinaryData),
+                        true,
+                        &object,
+                    ),
+                    &object[..],
+                    || Ok(None),
+                )
+                .unwrap(),
+                &object,
+            );
+            let mut again = request(GroupSelection::ForKind(ObjectKind::Other), true, &object);
+            again.settings.most_held_for_finds = Some(0);
+
+            let within = matched(
+                PatternScan::reusing(
+                    &image,
+                    again,
+                    &object[..],
+                    || Ok(None),
+                    &first.matched_groups,
+                )
+                .unwrap(),
+                &object,
+            );
+
+            assert!(within.detections.is_empty(), "round {round}");
+            assert!(within.logical.events.is_empty(), "round {round}");
+            some_found_no_room += usize::from(within.unlisted.any());
+        }
+    }
+    assert!(some_found_no_room > 100);
+}
+
+fn image_of_a_detection_before_a_rescan() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    for (group, name, handler_type) in [
+        (OTHER_DATA, "Test.Detected", None),
+        (GENERIC, "Test.Rescanned", Some(ObjectKind::Pdf)),
+    ] {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                group,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                outcome: LogicalOutcome::Detection,
+                expression: &Expression::Subsignature {
+                    index: 0,
+                    count: None,
+                },
+                subsignatures: &[Subsignature::Content(ContentSubsignature {
+                    placement: Placement::Anywhere,
+                    patterns: vec![Pattern {
+                        before: None,
+                        elements: ALPHABET
+                            .iter()
+                            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                            .collect(),
+                        after: None,
+                    }],
+                })],
+                conditions: &LogicalConditions {
+                    handler_type,
+                    ..LogicalConditions::default()
+                },
+            })
+            .unwrap();
+    }
+    builder.describe_object_kind(
+        ObjectKind::Other,
+        kind("other data", vec![OTHER_DATA, GENERIC], None),
+    );
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_strong_detection_that_finds_no_room_ends_a_first_match_like_one_that_does() {
+    let bytes = image_of_a_detection_before_a_rescan();
+    let image = Image::open(&bytes).unwrap();
+    let object = b"xxABCxx";
+    let rescans = |every_match, most_held_for_finds| {
+        let mut request = request(
+            GroupSelection::ForKind(ObjectKind::Other),
+            every_match,
+            object,
+        );
+        request.settings.most_held_for_finds = most_held_for_finds;
+        let outcomes = matched(
+            PatternScan::new(&image, request, &object[..], || Ok(None)).unwrap(),
+            object,
+        );
+        assert!(finds_any(&outcomes, Indicator::Strong));
+        kinds_rescanned(&outcomes)
+    };
+
+    for room in [None, Some(0)] {
+        assert_eq!(rescans(false, room), BTreeSet::new());
+        assert_eq!(rescans(true, room), BTreeSet::from([ObjectKind::Pdf]));
+    }
 }

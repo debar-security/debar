@@ -6,7 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::CommentCharacters;
-use crate::rar::names::{LAST_ASCII, MAPPED_NAME_MARK, mapped_byte};
+use crate::rar::names::{LAST_ASCII, MARK_OF_RAW_BYTES, byte_carried_by};
 use crate::rar::present::bytes_present;
 
 const LONGEST_COMMENT_TEXT: usize = 65_535;
@@ -19,7 +19,7 @@ const HIGH_SURROGATES: std::ops::RangeInclusive<u16> = 0xd800..=0xdbff;
 enum Conversion {
     BytesAsStored,
     AsciiOnly,
-    Mapped,
+    RawBytesCarried,
 }
 
 pub fn comment_text(
@@ -112,7 +112,7 @@ impl ConversionFound {
     fn after(&mut self, character: u32) -> ControlFlow<()> {
         match character {
             0 => self.mark_before_the_first_zero = Some(false),
-            MAPPED_NAME_MARK => self.mark_before_the_first_zero = Some(true),
+            MARK_OF_RAW_BYTES => self.mark_before_the_first_zero = Some(true),
             _ => return ControlFlow::Continue(()),
         }
         ControlFlow::Break(())
@@ -145,8 +145,8 @@ impl TextBeingConverted {
                 u8::try_from(character).ok()
             }
             (Conversion::AsciiOnly, _) => return ControlFlow::Break(()),
-            (Conversion::Mapped, MAPPED_NAME_MARK) => None,
-            (Conversion::Mapped, character) => Some(mapped_byte(character)),
+            (Conversion::RawBytesCarried, MARK_OF_RAW_BYTES) => None,
+            (Conversion::RawBytesCarried, character) => Some(byte_carried_by(character)),
         };
         if let Some(byte) = kept {
             self.text.push(byte);
@@ -201,7 +201,7 @@ impl CommentTextOfAStream {
                 Conversion::BytesAsStored
             }),
             without_the_mark_done: false,
-            mapped: TextBeingConverted::new(Conversion::Mapped),
+            mapped: TextBeingConverted::new(Conversion::RawBytesCarried),
             mapped_done: !may_hold_the_mark,
         }
     }

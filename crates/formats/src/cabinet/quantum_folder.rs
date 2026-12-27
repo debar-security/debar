@@ -8,11 +8,14 @@ use crate::context::ModuleContext;
 use crate::decoded_folder::{FRAME_BYTES, Progress, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::lzx::FileKept;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
+
+const DECODER_HELD_BYTES: u64 = 64 * 1024;
 
 type Decoding<'o> = Box<QuantumDecoder<'o>>;
 
@@ -26,6 +29,7 @@ pub struct QuantumFolder<'o> {
     read_up_to: u64,
     progress: Progress,
     walked: Walked,
+    _decoder_charged: ChargedRoom,
 }
 
 struct Source<'o> {
@@ -110,6 +114,10 @@ impl<'o> QuantumFolder<'o> {
         window: QuantumWindow,
         context: &ModuleContext,
     ) -> Result<Self, Limit> {
+        let decoder_charged = context
+            .regenerated_reading()
+            .room_for(DECODER_HELD_BYTES)
+            .ok_or(Limit::RegeneratedReadingMemory)?;
         let source = Source {
             cabinet: cabinet.clone(),
             layout,
@@ -118,13 +126,14 @@ impl<'o> QuantumFolder<'o> {
         Ok(Self {
             decoding: Some(source.decoder_over(blocks)?),
             source,
-            kept: FolderKept::default(),
+            kept: FolderKept::within(context.regenerated_reading()),
             within_the_solid_blocks: context.keep_a_solid_block(),
             seen: Seen::default(),
             refused_by: None,
             read_up_to: 0,
             progress: Progress::default(),
             walked: Walked::To(FOLDER_START),
+            _decoder_charged: decoder_charged,
         })
     }
 
@@ -174,12 +183,12 @@ impl<'o> QuantumFolder<'o> {
             .kept
             .window(offset, emitted, &self.source.cabinet.work())
         {
-            Some(bytes) => FileKept::Kept {
+            Ok(bytes) => FileKept::Kept {
                 bytes,
                 whole: sure && emitted == length.min(room),
                 cut: emitted == room && length > room,
             },
-            None => FileKept::Lost(Limit::DamagedStructure),
+            Err(limit) => FileKept::Lost(limit),
         }
     }
 
@@ -319,7 +328,6 @@ impl<'o> QuantumFolder<'o> {
         }
         let mut production = context.produce().map_err(ModuleError::from)?;
         let mut decoding = self.resumed()?;
-        let kept_before = self.kept.end();
         let solid_block = &mut self.within_the_solid_blocks;
         let mut refused = false;
         let mut not_written = None;
@@ -350,13 +358,16 @@ impl<'o> QuantumFolder<'o> {
             failure: decoding.failure(),
             unsure_from: decoding.unsure_from(),
         };
-        let kept_now = kept_before.saturating_add(production.length());
-        solid_block.give_back_beyond(kept_now);
-        self.kept.extended_by(production.finished());
+        let listed = self.kept.extended_by(production.finished());
+        solid_block.give_back_beyond(self.kept.end());
         if let Some(error) = not_written {
             return Err(Halt::Module(error.into()));
         }
         decoded?;
+        if let Err(limit) = listed {
+            self.refused_by = Some(limit);
+            return Err(Halt::Refused(limit));
+        }
         if refused {
             self.refused_by = Some(Limit::LargestSolidBlocks);
             return Err(Halt::Refused(Limit::LargestSolidBlocks));

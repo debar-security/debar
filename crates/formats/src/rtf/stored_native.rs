@@ -4,17 +4,17 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
+use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 
-const PIECE_BOOKKEEPING_BYTES: u64 = 128;
+const KEPT_UNIT_BYTES: u64 = 160;
 
 #[derive(Debug, Default)]
 pub struct ProductionBudget {
     stored_and_not_yet_given: u64,
-    group_records: u64,
 }
 
 pub struct Writer<'b, 'c> {
@@ -23,21 +23,22 @@ pub struct Writer<'b, 'c> {
     other_holder: Option<&'b mut StoredNative>,
 }
 
-#[derive(Default)]
 pub struct StoredNative {
     pieces: Pieces,
     open: Option<Box<dyn Production>>,
     stored: u64,
-    bookkeeping: u64,
     written: u64,
     cut_by: Option<Limit>,
 }
 
-#[derive(Default)]
 struct Pieces {
-    bytes: Vec<Rc<dyn ObjectBytes>>,
-    starts: Vec<u64>,
+    kept: ChargedList<Piece>,
     length: u64,
+}
+
+struct Piece {
+    bytes: Rc<dyn ObjectBytes>,
+    start: u64,
 }
 
 pub enum ChildBytes {
@@ -66,29 +67,11 @@ impl ProductionBudget {
 
     pub fn released(&mut self, stored: u64, context: &mut ModuleContext) {
         self.stored_and_not_yet_given = self.stored_and_not_yet_given.saturating_sub(stored);
-        context.hold_scan_room(self.held());
-    }
-
-    pub fn room_for_group_records(&self, bytes: u64, context: &ModuleContext) -> Result<(), Limit> {
-        let needed = bytes.saturating_sub(self.group_records);
-        match self.room(context) {
-            RoomToKeep::Within { bytes, bound } if bytes < needed => Err(bound),
-            RoomToKeep::Within { .. } | RoomToKeep::Unbounded => Ok(()),
-        }
-    }
-
-    pub fn hold_group_records(&mut self, bytes: u64, context: &mut ModuleContext) {
-        self.group_records = bytes;
-        context.hold_scan_room(self.held());
-    }
-
-    const fn held(&self) -> u64 {
-        self.stored_and_not_yet_given
-            .saturating_add(self.group_records)
+        context.hold_scan_room(self.stored_and_not_yet_given);
     }
 
     fn room(&self, context: &ModuleContext) -> RoomToKeep {
-        let held = self.held();
+        let held = self.stored_and_not_yet_given;
         let within_the_scan = context.room_to_hold().map(|bytes| RoomToKeep::Within {
             bytes,
             bound: Limit::LargestScan,
@@ -127,6 +110,19 @@ impl Writer<'_, '_> {
         self.budget.room(self.context)
     }
 
+    pub fn an_empty_native(&self) -> StoredNative {
+        StoredNative {
+            pieces: Pieces {
+                kept: ChargedList::within(self.context.regenerated_reading()),
+                length: 0,
+            },
+            open: None,
+            stored: 0,
+            written: 0,
+            cut_by: None,
+        }
+    }
+
     pub fn content_dropped(&mut self) {
         self.context.reached_silently(Limit::DamagedStructure);
     }
@@ -136,7 +132,7 @@ impl fmt::Debug for StoredNative {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StoredNative")
-            .field("pieces", &self.pieces.bytes.len())
+            .field("pieces", &self.pieces.kept.len())
             .field("open", &self.open.is_some())
             .field("stored", &self.stored)
             .field("written", &self.written)
@@ -152,31 +148,26 @@ impl StoredNative {
         if !kept_whole_so_far || bytes.is_empty() {
             return Ok(());
         }
-        let opening_a_piece = self.open.is_none();
-        let bookkeeping = if opening_a_piece {
-            PIECE_BOOKKEEPING_BYTES
-        } else {
-            0
-        };
         let room_to_keep = writer.room();
-        let room =
-            usize::try_from(room_to_keep.bytes().saturating_sub(bookkeeping)).unwrap_or(usize::MAX);
+        let room = usize::try_from(room_to_keep.bytes()).unwrap_or(usize::MAX);
         let kept = bytes.get(..room.min(bytes.len())).unwrap_or_default();
         if kept.len() < bytes.len()
             && let RoomToKeep::Within { bound, .. } = room_to_keep
         {
-            writer.context.reached_silently(bound);
-            self.cut_by = Some(bound);
+            self.cut_by_the_bound(bound, writer);
         }
         if kept.is_empty() {
             return Ok(());
         }
-        if opening_a_piece {
+        if self.open.is_none() {
+            if !self.pieces.room_for_one_more() {
+                self.cut_by_the_bound(Limit::RegeneratedReadingMemory, writer);
+                return Ok(());
+            }
             if let Some(other) = writer.other_holder.take() {
                 other.close_the_open_piece();
             }
             self.open = Some(writer.context.produce()?);
-            self.bookkeeping = self.bookkeeping.saturating_add(bookkeeping);
         }
         if let Some(production) = &mut self.open {
             production.write(kept)?;
@@ -186,11 +177,15 @@ impl StoredNative {
         writer.budget.stored_and_not_yet_given = writer
             .budget
             .stored_and_not_yet_given
-            .saturating_add(kept_length)
-            .saturating_add(bookkeeping);
-        let held = writer.budget.held();
+            .saturating_add(kept_length);
+        let held = writer.budget.stored_and_not_yet_given;
         writer.context.hold_scan_room(held);
         Ok(())
+    }
+
+    fn cut_by_the_bound(&mut self, bound: Limit, writer: &mut Writer<'_, '_>) {
+        writer.context.reached_silently(bound);
+        self.cut_by = Some(bound);
     }
 
     pub const fn holds_the_open_production(&self) -> bool {
@@ -212,7 +207,7 @@ impl StoredNative {
     }
 
     pub const fn held(&self) -> u64 {
-        self.stored.saturating_add(self.bookkeeping)
+        self.stored
     }
 
     pub fn kept_bytes(&self) -> KeptNative<'_> {
@@ -230,19 +225,16 @@ impl StoredNative {
         {
             return ChildBytes::NotKept { length };
         }
-        if let [whole] = self.pieces.bytes.as_slice()
+        if let [whole] = self.pieces.kept.as_slice()
             && start == 0
-            && length == whole.length()
+            && length == whole.bytes.length()
         {
             return ChildBytes::Kept {
-                bytes: Rc::clone(whole),
+                bytes: Rc::clone(&whole.bytes),
                 kept_beyond_the_window: 0,
             };
         }
-        let kept_beyond_the_window = self
-            .stored
-            .saturating_sub(length)
-            .saturating_add(self.bookkeeping);
+        let kept_beyond_the_window = self.stored.saturating_sub(length);
         ChildBytes::Kept {
             bytes: Rc::new(PiecesWindow {
                 pieces: self.pieces,
@@ -275,14 +267,22 @@ impl ObjectBytes for KeptNative<'_> {
 }
 
 impl Pieces {
+    fn room_for_one_more(&mut self) -> bool {
+        self.kept.room_for_one_more() && self.kept.holds_beside_its_items(KEPT_UNIT_BYTES)
+    }
+
     fn add(&mut self, piece: Rc<dyn ObjectBytes>) {
         let length = piece.length();
         if length == 0 {
             return;
         }
-        self.starts.push(self.length);
-        self.bytes.push(piece);
-        self.length = self.length.saturating_add(length);
+        let start = self.length;
+        if self.kept.pushed(Piece {
+            bytes: piece,
+            start,
+        }) {
+            self.length = start.saturating_add(length);
+        }
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -298,22 +298,22 @@ impl Pieces {
         {
             return Err(beyond_the_end());
         }
-        let first = self
-            .starts
-            .partition_point(|&start| start <= offset)
+        let kept = self.kept.as_slice();
+        let first = kept
+            .partition_point(|piece| piece.start <= offset)
             .saturating_sub(1);
         let mut at = offset;
         let mut rest = into;
-        for (piece, &start) in self.bytes.iter().zip(&self.starts).skip(first) {
+        for Piece { bytes, start } in kept.iter().skip(first) {
             if rest.is_empty() {
                 break;
             }
-            let end = start.saturating_add(piece.length());
+            let end = start.saturating_add(bytes.length());
             let here = usize::try_from(end.saturating_sub(at))
                 .unwrap_or(usize::MAX)
                 .min(rest.len());
             let (now, later) = rest.split_at_mut(here);
-            piece.read_at(at.saturating_sub(start), now)?;
+            bytes.read_at(at.saturating_sub(*start), now)?;
             at = at.saturating_add(now.length());
             rest = later;
         }
@@ -352,13 +352,13 @@ impl ObjectBytes for PiecesWindow {
     }
 
     fn start_over(&self) {
-        for piece in &self.pieces.bytes {
-            piece.start_over();
+        for piece in self.pieces.kept.as_slice() {
+            piece.bytes.start_over();
         }
     }
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
-        let [whole] = self.pieces.bytes.as_slice() else {
+        let [Piece { bytes: whole, .. }] = self.pieces.kept.as_slice() else {
             return None;
         };
         let start = usize::try_from(self.start).ok()?;

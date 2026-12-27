@@ -9,10 +9,13 @@
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "builders/signature_program_text.rs"]
+mod signature_program_text;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
+use acceptance::database_container::unsigned_container;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
@@ -23,6 +26,12 @@ use flate2::Crc;
 use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use signature_program_text::{
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
+    for_a_later_functionality_level, that_stops_what_runs_it,
+    triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
+    using_a_call_not_built_yet,
+};
 
 const HASH_LINE_OUTCOMES: [&str; 5] = [
     "compiled",
@@ -601,6 +610,13 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     for (case, file, contents, holds, lines) in [
         ("yara", "own.yara", RULES, "YARA rules", 1),
         ("yar", "own.yar", RULES, "YARA rules", 1),
+        (
+            "encoding",
+            "own.ioc",
+            b"<?xml version='1.0' encoding='KOI-7'?><ioc/>\n",
+            "indicators of compromise in an encoding Debar does not read",
+            1,
+        ),
         ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
@@ -717,6 +733,217 @@ fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() 
     );
 }
 
+const PROGRAM_TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
+const TRIGGER_WITH_A_MACRO: &str = "Own.Program;Engine:51-255,Target:0;0&1;50524f4752414d;${1-2}1$";
+
+#[test]
+fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("unsupported-own-programs").unwrap();
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let call = A_CALL_NOT_BUILT_YET.needs;
+    let mut cases = vec![
+        (
+            "call".to_owned(),
+            using_a_call_not_built_yet(PROGRAM_TRIGGER),
+            vec![call],
+        ),
+        (
+            "unknown-call".to_owned(),
+            using_a_call_no_debar_knows(PROGRAM_TRIGGER),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ),
+        (
+            "trigger".to_owned(),
+            that_stops_what_runs_it(TRIGGERED, TRIGGER_WITH_A_MACRO, None),
+            vec!["a trigger of this form"],
+        ),
+    ];
+    for place in &PLACES_NOT_BUILT_YET {
+        let kind = place.number;
+        cases.extend([
+            (
+                format!("place-{kind}"),
+                that_stops_what_runs_it(kind, "", None),
+                vec![place.needs],
+            ),
+            (
+                format!("place-{kind}-and-call"),
+                that_stops_what_runs_it(kind, "", Some(&A_CALL_NOT_BUILT_YET)),
+                vec![place.needs, call],
+            ),
+        ]);
+    }
+    for (case, program, needs) in cases {
+        let contained = unsigned_container("own", 1, &[("own.cbc", program.as_bytes())], 0);
+        for (form, file, contents, named) in [
+            ("file", "own.cbc", program.as_bytes(), "own.cbc"),
+            ("container", "own.cud", &contained, "own.cbc in own.cud"),
+        ] {
+            let case = format!("{case}-{form}");
+            let databases = folder_of(&directory, &case, &[good, (file, contents)]);
+
+            let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+            let expected = format!(
+                "{named} (signature programs, 8 lines, not built yet: {})",
+                needs.join(", ")
+            );
+            assert!(
+                refused.contains(&expected),
+                "{REQUIREMENT}: {case}: {refused}"
+            );
+            assert!(
+                !directory.join(format!("{case}.image")).exists(),
+                "{REQUIREMENT}: {case}"
+            );
+
+            let accepted = compiled_skipping_the_unsupported(&databases, &directory, &case);
+            assert!(
+                accepted.status.success()
+                    && String::from_utf8_lossy(&accepted.stderr).contains(&expected),
+                "{REQUIREMENT}: {case}: {accepted:?}"
+            );
+            let account: Value = serde_json::from_slice(
+                &std::fs::read(directory.join(format!("{case}.account.json"))).unwrap(),
+            )
+            .unwrap();
+            let left_out = account["signatures_left_out"].as_array().unwrap();
+            assert_eq!(left_out.len(), 1, "{REQUIREMENT}: {case}: {left_out:?}");
+            assert_eq!(left_out[0]["file"], file, "{REQUIREMENT}: {case}");
+            assert_eq!(
+                left_out[0]["needs"],
+                serde_json::json!(needs),
+                "{REQUIREMENT}: {case}"
+            );
+            let programs = &account["signature_programs"];
+            assert_eq!(programs["not_yet_runnable"], 1, "{REQUIREMENT}: {case}");
+            let listed = &programs["programs"][0];
+            assert_eq!(listed["container"], file, "{REQUIREMENT}: {case}");
+            assert_eq!(listed["identifier"], "own.cbc", "{REQUIREMENT}: {case}");
+            assert_eq!(
+                listed["awaits"].as_array().unwrap().len(),
+                needs.len(),
+                "{REQUIREMENT}: {case}: {listed}"
+            );
+        }
+
+        let alone = folder_of(
+            &directory,
+            &format!("{case}-alone"),
+            &[("own.cbc", program.as_bytes())],
+        );
+        let refused = compiled_skipping_the_unsupported(&alone, &directory, &case);
+        assert!(!refused.status.success(), "{REQUIREMENT}: {case}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("holds no signature"),
+            "{REQUIREMENT}: {case}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_left_out_is_said_by_every_result_and_named_where_its_trigger_matches() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("own-program-left-out").unwrap();
+    let program = using_a_call_not_built_yet(PROGRAM_TRIGGER);
+    let databases = folder_of(
+        &directory,
+        "databases",
+        &[
+            ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.cbc", program.as_bytes()),
+        ],
+    );
+    let accepted = compiled_skipping_the_unsupported(&databases, &directory, "left-out");
+    assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    let image = directory.join("left-out.image");
+    for (contents, unsigned, verdict, named) in [
+        (OWN_TEXT, true, "detected", None),
+        (b"nothing any signature looks for\n", true, "clean", None),
+        (
+            b"a PROGRAM is asked for\n",
+            true,
+            "incomplete",
+            Some("not-built"),
+        ),
+        (
+            b"a PROGRAM is asked for\n",
+            false,
+            "incomplete",
+            Some("setting"),
+        ),
+    ] {
+        let file = directory.join("scanned.txt");
+        write_file(&file, contents).unwrap();
+        let output = std::process::Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&image)
+            .arg(format!("--matching.unsigned-programs={unsigned}"))
+            .arg(&file)
+            .output()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["signatures_left_out"]["first"],
+            serde_json::json!([{
+                "file": "own.cbc",
+                "holds": "signature programs",
+                "lines": 8,
+                "cause": "not-supported"
+            }]),
+            "{REQUIREMENT}: {record}"
+        );
+        let causes: Vec<&str> = record["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding["program"] == "own.cbc")
+            .map(|finding| finding["cause"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            causes,
+            named.into_iter().collect::<Vec<&str>>(),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_program_debar_runs_or_that_does_nothing_does_not_fail_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("own-programs-kept").unwrap();
+    let runnable = that_stops_what_runs_it(TRIGGERED, PROGRAM_TRIGGER, None);
+    let inert = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
+    let past_the_level = for_a_later_functionality_level(PROGRAM_TRIGGER);
+    for (case, program) in [
+        ("runnable", runnable),
+        ("inert", inert),
+        ("past-the-functionality-level", past_the_level),
+    ] {
+        let databases = folder_of(
+            &directory,
+            case,
+            &[
+                ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+                ("own.cbc", program.as_bytes()),
+            ],
+        );
+        let compiled = compile(&databases, &directory, case).unwrap();
+        assert_eq!(
+            compiled.account["signatures_left_out"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
 fn compiled_skipping_the_unsupported(
     databases: &std::path::Path,
     directory: &std::path::Path,
@@ -829,17 +1056,17 @@ const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
     ),
     (
         "own.ftm",
-        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS",
         0,
     ),
     (
         "own.ftm",
-        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS",
         10,
     ),
     (
         "own.ftm",
-        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED:{lowest level}",
+        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS:{lowest level}",
         100,
     ),
 ];
@@ -895,7 +1122,7 @@ fn names_detected_with(
     std::fs::create_dir(&databases).unwrap();
     write_file(
         &databases.join("other.ndb"),
-        b"Own.Tail:0:*:616e642061207461696c\n",
+        b"Own.Tail:0:*:616e642061207461696c\nOwn.Picture:5:*:616e642061207461696c\n",
     )
     .unwrap();
     write_file(&databases.join(file), format!("{line}\n").as_bytes()).unwrap();
@@ -926,7 +1153,7 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             names_detected_with(&directory, file, &format!("{before}{written}{after}"))
         };
         let expected = Ok(if file == "own.ftm" {
-            names(&[])
+            names(&["Own.Picture.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
         } else {
             names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
         });
@@ -975,10 +1202,14 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
     );
 
     let magic = |offset: &str| {
-        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");
+        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS");
         names_detected_with(&directory, "own.ftm", &line)
     };
-    assert_eq!(magic("10"), Ok(names(&[])), "{REQUIREMENT}");
+    assert_eq!(
+        magic("10"),
+        Ok(names(&["Own.Picture.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}"
+    );
     assert_eq!(
         magic("4294967295"),
         Ok(names(&["Own.Tail.UNOFFICIAL"])),
@@ -1418,6 +1649,471 @@ fn beside_an_sdb_file_what_is_found_inside_another_file_is_still_scanned() {
     }
 }
 
+fn hash_of(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn indicators(items: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ioc xmlns=\"http://schemas.mandiant.com/2010/ioc\"><definition><Indicator operator=\"OR\">{items}</Indicator></definition></ioc>\n"
+    )
+}
+
+fn indicator(search: &str, kind: &str, content: &str) -> String {
+    format!(
+        "\n<IndicatorItem condition=\"is\"><Context document=\"FileItem\" search=\"FileItem/{search}\" type=\"mir\"/><Content type=\"{kind}\">{content}</Content></IndicatorItem>"
+    )
+}
+
+#[test]
+fn the_hashes_in_an_ioc_file_detect_the_files_they_name() {
+    const REQUIREMENT: &str = "The Hashes In An .ioc File Detect The Files They Name";
+    const OTHER_FILE: &[u8] = b"another file an indicator names\n";
+    let directory = scratch_directory("indicators-of-compromise").unwrap();
+    let written = format!(" {} ", hash_of(OWN_TEXT).to_uppercase());
+    let document = indicators(
+        &[
+            indicator("Sha256sum", "string", &written),
+            indicator("FileName", "string", "calc.exe"),
+            indicator("FileName", "string", &hash_of(OTHER_FILE)),
+        ]
+        .concat(),
+    );
+    let name = format!("own_list.ioc.{}.UNOFFICIAL", written.trim());
+    let ignored = format!("{name}\n");
+    for (case, databases) in [
+        ("alone", vec![("own list.ioc", document.as_bytes())]),
+        (
+            "ignored",
+            vec![
+                ("own list.ioc", document.as_bytes()),
+                ("own.ign2", ignored.as_bytes()),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            names_found_by(&directory, case, &databases, OWN_TEXT),
+            [name.as_str()],
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            names_found_by(
+                &directory,
+                &format!("{case}-another-file"),
+                &databases,
+                OTHER_FILE
+            )
+            .is_empty(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+
+    let without = indicators(&indicator("FileName", "string", "calc.exe"));
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let databases = folder_of(
+        &directory,
+        "without-a-hash",
+        &[good, ("own.ioc", without.as_bytes())],
+    );
+    let accepted = compiled_with(&[], &databases, &directory, "without-a-hash");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        accepted.status.success()
+            && said.contains("no hash of a file is read from own.ioc, so nothing there detects"),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    let alone = folder_of(&directory, "no-hash", &[("own.ioc", without.as_bytes())]);
+    let refused = compile(&alone, &directory, "no-hash").err().unwrap().0;
+    assert!(
+        refused.contains("own.ioc (indicators of compromise, none that detects)"),
+        "{REQUIREMENT}: {refused}"
+    );
+}
+
+fn detects_own_text(directory: &std::path::Path, case: &str, document: &[u8]) -> bool {
+    !names_found_by(directory, case, &[("own.ioc", document)], OWN_TEXT).is_empty()
+}
+
+fn in_code_page_037(character: u8) -> u8 {
+    const RUNS: [(&[u8], u8); 15] = [
+        (b"abcdefghi", 0x81),
+        (b"jklmnopqr", 0x91),
+        (b"stuvwxyz", 0xa2),
+        (b"ABCDEFGHI", 0xc1),
+        (b"JKLMNOPQR", 0xd1),
+        (b"STUVWXYZ", 0xe2),
+        (b"0123456789", 0xf0),
+        (b"\n", 0x25),
+        (b" ", 0x40),
+        (b".", 0x4b),
+        (b"<", 0x4c),
+        (b"-/", 0x60),
+        (b">?", 0x6e),
+        (b":", 0x7a),
+        (b"=\"", 0x7e),
+    ];
+    RUNS.iter()
+        .find_map(|(run, first)| {
+            let place = run.iter().position(|held| *held == character)?;
+            Some(first + u8::try_from(place).unwrap())
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_ioc_file_is_read_in_every_encoding_such_a_file_may_declare() {
+    const REQUIREMENT: &str = "An .ioc File Is Read In The Encoding It Declares";
+    let directory = scratch_directory("indicators-in-other-encodings").unwrap();
+    let stated = indicators(&indicator("Sha256sum", "string", &hash_of(OWN_TEXT)));
+    let declaring = |encoding: &str, before: &[u8]| -> Vec<u8> {
+        let document = stated.replace("utf-8", encoding);
+        let (start, end) = document.split_once("<definition>").unwrap();
+        [start.as_bytes(), before, b"<definition>", end.as_bytes()].concat()
+    };
+    let units: Vec<u8> = stated
+        .replace("utf-8", "utf-16")
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    assert!(
+        detects_own_text(&directory, "utf-16", &units),
+        "{REQUIREMENT}"
+    );
+    for (case, encoding, before) in [
+        ("code-page", "ibm437", b"<x>\x80</x>".as_slice()),
+        ("other-name", "csIsoLatin1", b"<x a='\xe9'/>"),
+        ("shift-jis", "Shift_JIS", b"<x>\x83\x5c</x>"),
+        ("big5", "Big5", b"<x>\xa4\x5c</x>"),
+        ("gbk", "GBK", b"<x>\x81\x5c</x>"),
+        ("gb-18030", "GB18030", b"<x>\x81\x30\x81\x30</x>"),
+        ("unified-hangul", "UHC", b"<x>\x81\x41</x>"),
+        ("johab", "JOHAB", b"<x a='\xd9<'>\xd9<</x>"),
+        ("utf-7", "UTF-7", b"<x>+AOk-</x>"),
+        ("iso-2022", "ISO-2022-JP", b"<x>\x1b$B<<\x1b(B</x>"),
+    ] {
+        assert!(
+            detects_own_text(&directory, case, &declaring(encoding, before)),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let in_ebcdic: Vec<u8> = declaring("IBM037", b"")
+        .into_iter()
+        .map(in_code_page_037)
+        .collect();
+    assert!(
+        detects_own_text(&directory, "ebcdic", &in_ebcdic),
+        "{REQUIREMENT}: ebcdic"
+    );
+    for (case, before) in [
+        ("unknown", b"".as_slice()),
+        ("marked-unknown", b"\xef\xbb\xbf"),
+    ] {
+        let document = [before, &declaring("KOI-7", b"")].concat();
+        let databases = folder_of(&directory, case, &[("own.ioc", &document)]);
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+        assert!(
+            refused
+                .contains("own.ioc (indicators of compromise in an encoding Debar does not read"),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
+}
+
+fn defined(definition: &str, attributes: &str) -> String {
+    indicators(&format!(
+        "<IndicatorItem><Content{attributes}>{}</Content></IndicatorItem>",
+        hash_of(OWN_TEXT)
+    ))
+    .replace("<ioc ", &format!("<!DOCTYPE ioc [{definition}]><ioc "))
+}
+
+#[test]
+fn what_an_ioc_file_declares_in_its_document_type_definition_counts_and_nothing_outside_it_is_fetched()
+ {
+    const REQUIREMENT: &str = "What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched";
+    let directory = scratch_directory("indicators-with-definitions").unwrap();
+    let outside = directory.join("outside.dtd");
+    std::fs::write(&outside, "<!ENTITY kind 'sha256'>").unwrap();
+    let passed_over = format!(
+        "<!ENTITY % outside SYSTEM 'file://{}'> %outside;",
+        outside.display()
+    );
+    let kind = "<!ENTITY kind 'sha256'>";
+    for (case, document, detects) in [
+        ("entity", defined(kind, " type='&kind;'"), true),
+        (
+            "default",
+            defined("<!ATTLIST Content type CDATA 'sha256'>", ""),
+            true,
+        ),
+        (
+            "prefix",
+            defined("<!ATTLIST ioc xmlns:p CDATA 'u'>", " type='sha256'")
+                .replace("Content", "p:Content"),
+            true,
+        ),
+        (
+            "within",
+            defined(&format!("<!ENTITY % p \"{kind}\"> %p;"), " type='&kind;'"),
+            true,
+        ),
+        ("outside", defined(&passed_over, " type='&kind;'"), false),
+        (
+            "may-be-outside",
+            defined("", " type='sha&kind;256'").replace("ioc []", "ioc SYSTEM 'openioc.dtd'"),
+            true,
+        ),
+        (
+            "may-be-in-a-parameter-entity",
+            defined("<!ENTITY % p ''> %p;", " type='sha&kind;256'"),
+            true,
+        ),
+        (
+            "standalone",
+            defined("", " type='sha&kind;256'")
+                .replace("ioc []", "ioc SYSTEM 'openioc.dtd'")
+                .replace("\"?>", "\" standalone='yes'?>"),
+            false,
+        ),
+        (
+            "behind",
+            defined(&format!("{passed_over} {kind}"), " type='&kind;'"),
+            true,
+        ),
+    ] {
+        let other = indicator("Sha256sum", "string", &hash_of(b""));
+        let document = document.replacen("<IndicatorItem", &format!("{other}<IndicatorItem"), 1);
+        assert_eq!(
+            detects_own_text(&directory, case, document.as_bytes()),
+            detects,
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
+    const REQUIREMENT: &str = "Entities In An .ioc File Are Expanded Within Fixed Bounds";
+    let directory = scratch_directory("indicators-with-entities").unwrap();
+    let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let within_one_another = |count: usize, start: &str, reference: &str, last: &str| -> String {
+        let declared: Vec<String> = (1..count)
+            .map(|entity| format!("<!ENTITY {start}e{entity} '{reference}e{};'>", entity + 1))
+            .collect();
+        format!("{}<!ENTITY {start}e{count} \"{last}\">", declared.concat())
+    };
+    let kind = "<!ENTITY kind 'sha256'>";
+    let twice = |bytes: usize| format!("<!ENTITY % s '{}'> %s; %s; {kind}", " ".repeat(bytes));
+    let spaces = "&#32;".repeat(300);
+    let token = "<!ATTLIST Content type NMTOKEN #IMPLIED>";
+    for (case, definition, attributes, detects, damage) in [
+        (
+            "40",
+            within_one_another(40, "", "&", "sha256"),
+            " type='&e1;'",
+            true,
+            None,
+        ),
+        (
+            "41",
+            within_one_another(41, "", "&", "sha256"),
+            " type='&e1;'",
+            false,
+            Some("an entity more than 40 deep"),
+        ),
+        (
+            "parameter-40",
+            within_one_another(40, "% ", "&#37;", kind) + "%e1;",
+            " type='&kind;'",
+            true,
+            None,
+        ),
+        (
+            "parameter-41",
+            within_one_another(41, "% ", "&#37;", kind) + "%e1;",
+            " type='&kind;'",
+            false,
+            Some("own.ioc line 2: an entity more than 40 deep"),
+        ),
+        (
+            "64-kibibytes",
+            twice(32 * 1024),
+            " type='&kind;'",
+            true,
+            None,
+        ),
+        (
+            "more",
+            twice(32 * 1024 + 1).replacen("%s;", "%s; %s;", 1),
+            " type='&kind;'",
+            false,
+            Some("parameter entities that add more text"),
+        ),
+        (
+            "spaces",
+            token.to_owned(),
+            &format!(" type='{spaces}sha256{spaces}'"),
+            true,
+            None,
+        ),
+        (
+            "long",
+            token.to_owned(),
+            &format!(" type='sha256{}'", "x".repeat(300)),
+            false,
+            None,
+        ),
+    ] {
+        let document = defined(&definition, attributes);
+        let databases = [good, ("own.ioc", document.as_bytes())];
+        let folder = folder_of(&directory, case, &databases);
+        let accepted = compiled_with(&[], &folder, &directory, case);
+        let said = String::from_utf8_lossy(&accepted.stderr);
+
+        assert!(accepted.status.success(), "{REQUIREMENT}: {case}: {said}");
+        assert_eq!(
+            names_found_by(&directory, &format!("{case}-scanned"), &databases, OWN_TEXT)
+                .iter()
+                .any(|name| name.starts_with("own.ioc.")),
+            detects,
+            "{REQUIREMENT}: {case}: {said}"
+        );
+        match damage {
+            Some(damage) => assert!(said.contains(damage), "{REQUIREMENT}: {case}: {said}"),
+            None => assert!(!said.contains(" line "), "{REQUIREMENT}: {case}: {said}"),
+        }
+    }
+}
+
+fn assert_an_entity_in_a_hash_is_no_damage(directory: &std::path::Path, requirement: &str) {
+    for (case, content, detects) in [
+        (
+            "behind-the-hash",
+            format!("{}&kind;", hash_of(OWN_TEXT)),
+            true,
+        ),
+        (
+            "before-the-hash",
+            format!("&kind;{}", hash_of(OWN_TEXT)),
+            false,
+        ),
+    ] {
+        let named = indicator("Sha256sum", "string", &content);
+        let other = indicator("Sha256sum", "string", &hash_of(b""));
+        let document = indicators(&[named.as_str(), &other].concat()).replace(
+            "<ioc ",
+            "<!DOCTYPE ioc [<!ENTITY kind SYSTEM 'kind'>]><ioc ",
+        );
+        let folder = folder_of(directory, case, &[("own.ioc", document.as_bytes())]);
+        let accepted = compiled_with(&[], &folder, directory, case);
+        assert!(
+            accepted.status.success()
+                && !String::from_utf8_lossy(&accepted.stderr).contains("is not read"),
+            "{requirement}: {case}: {accepted:?}"
+        );
+        let scanned = format!("{case}-scanned");
+        assert_eq!(
+            detects_own_text(directory, &scanned, document.as_bytes()),
+            detects,
+            "{requirement}: {case}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
+    const REQUIREMENT: &str =
+        "A Damaged .ioc File Is Read Up To The Damage And Every Result Says So";
+    let directory = scratch_directory("damaged-indicators").unwrap();
+    let whole = indicators(
+        &[
+            indicator("Sha256sum", "string", &hash_of(OWN_TEXT)),
+            indicator("Sha256sum", "string", &hash_of(b"")),
+        ]
+        .concat(),
+    );
+    let (before, _) = whole.rsplit_once("</Content>").unwrap();
+    let databases = folder_of(&directory, "cut", &[("own.ioc", before.as_bytes())]);
+    let accepted = compiled_with(&[], &databases, &directory, "cut");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        accepted.status.success()
+            && said.contains(
+                "own.ioc line 4: the document ends within an element; what follows is not read"
+            ),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+
+    let deep = whole.replace(
+        "</definition>",
+        &format!("{}{}</definition>", "<a>".repeat(256), "</a>".repeat(256)),
+    );
+    let databases = folder_of(&directory, "deep", &[("own.ioc", deep.as_bytes())]);
+    let accepted = compiled_with(&[], &databases, &directory, "deep");
+    assert!(
+        accepted.status.success()
+            && String::from_utf8_lossy(&accepted.stderr)
+                .contains("an element more than 257 deep; what follows is not read"),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+
+    let first = indicator("Sha256sum", "string", &hash_of(OWN_TEXT));
+    for (case, kind, damage) in [
+        (
+            "outside",
+            "&kind;",
+            "own.ioc line 4: an attribute whose value stands outside the document",
+        ),
+        (
+            "undeclared",
+            "sha256&other;",
+            "own.ioc line 4: an entity that nothing in the document declares",
+        ),
+        (
+            "sign",
+            "sha256&",
+            "own.ioc line 4: a & that starts no reference",
+        ),
+    ] {
+        let next = indicator("Other", kind, &hash_of(b""));
+        let document = indicators(&[first.as_str(), &next].concat()).replace(
+            "<ioc ",
+            "<!DOCTYPE ioc [<!ENTITY kind SYSTEM 'kind'>]><ioc ",
+        );
+        let folder = folder_of(&directory, case, &[("own.ioc", document.as_bytes())]);
+        let accepted = compiled_with(&[], &folder, &directory, case);
+        assert!(
+            accepted.status.success() && String::from_utf8_lossy(&accepted.stderr).contains(damage),
+            "{REQUIREMENT}: {case}: {accepted:?}"
+        );
+        assert!(
+            detects_own_text(&directory, &format!("{case}-before"), document.as_bytes()),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    assert_an_entity_in_a_hash_is_no_damage(&directory, REQUIREMENT);
+    let image = directory.join("cut.image");
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any indicator names\n").unwrap();
+    let named = directory.join("named.txt");
+    write_file(&named, OWN_TEXT).unwrap();
+    for (scanned, verdict) in [(&named, "detected"), (&clean, "clean")] {
+        let output = native_scan(&image, scanned);
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["signatures_left_out"]["first"],
+            serde_json::json!([{
+                "file": "own.ioc",
+                "holds": "indicators of compromise",
+                "lines": 1,
+                "cause": "damaged"
+            }]),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = Crc::new();
     crc.update(bytes);
@@ -1577,6 +2273,69 @@ fn a_malformed_basic_or_archive_entry_signature_line_fails_the_compile() {
         let refused = compile(&databases, &directory, &case).err().unwrap().0;
         assert!(refused.contains(file), "{REQUIREMENT}: {case}: {refused}");
     }
+}
+
+#[test]
+fn a_line_of_an_import_table_hash_file_holds_a_hash_a_length_and_a_name() {
+    const REQUIREMENT: &str =
+        "A Line Of An Import Table Hash File Holds A Hash, A Length And A Name";
+    const MD5: &str = "00112233445566778899aabbccddeeff";
+    let directory = scratch_directory("import-table-hash-lines").unwrap();
+    let good = format!("{MD5}:*:Own.Good");
+    let lines = format!(
+        "# hashes of import tables\n{good}\n{MD5}:4294967294:Own.Longest\n{}:1:Own.Sha1:81\n{}:*:Own.Sha256:1:300\n{MD5}:5:Own.Later:255\n",
+        lowercase_hex(&[7; 20]),
+        lowercase_hex(&[7; 32]),
+    );
+    let databases = folder_of(&directory, "good", &[("own.imp", lines.as_bytes())]);
+    let compiled = compile(&databases, &directory, "good").unwrap();
+    assert_eq!(
+        compiled.account["files"][0]["kind"], "import table hashes",
+        "{REQUIREMENT}"
+    );
+    for (outcome, lines) in [
+        ("comment", 1),
+        ("compiled", 4),
+        ("outside_functionality_level", 1),
+    ] {
+        assert_eq!(
+            compiled.account["line_totals"][outcome], lines,
+            "{REQUIREMENT}: {outcome}"
+        );
+    }
+
+    for (case, line) in [
+        ("few", format!("{MD5}:5")),
+        ("many", format!("{MD5}:5:Own.Line:1:255:1")),
+        (
+            "short",
+            format!("{}:5:Own.Line", MD5.trim_start_matches("00")),
+        ),
+        (
+            "not-hexadecimal",
+            format!("{}zz:5:Own.Line", MD5.trim_start_matches("00")),
+        ),
+        ("nothing-long", format!("{MD5}:0:Own.Line")),
+        ("too-long", format!("{MD5}:4294967295:Own.Line")),
+        ("no-length", format!("{MD5}::Own.Line")),
+        ("nameless", format!("{MD5}:5:")),
+    ] {
+        let contents = format!("{good}\n{line}\n");
+        let databases = folder_of(&directory, case, &[("own.imp", contents.as_bytes())]);
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+        assert!(
+            refused.contains("own.imp line 2"),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let marker = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let databases = folder_of(&directory, "empty", &[marker, ("own.imp", b"")]);
+    let refused = compile(&databases, &directory, "empty").err().unwrap().0;
+    assert!(refused.contains("own.imp"), "{REQUIREMENT}: {refused}");
 }
 
 fn files_of_kind<'a>(account: &'a Value, kind: &str) -> Vec<&'a Value> {
@@ -1786,8 +2545,13 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 79, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 80, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 0, "{REQUIREMENT}");
+    assert_eq!(
+        compiled.account["signatures_left_out"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -1812,29 +2576,9 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
             program["identifier"]
         );
-        if program["state"] != "not yet runnable" {
-            continue;
-        }
-        assert!(
-            !program["awaits"].as_array().unwrap().is_empty(),
-            "{REQUIREMENT}: {}",
-            program["identifier"]
-        );
     }
-    let awaits = |identifier: &str| -> Vec<String> {
-        state_of(identifier)["awaits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|need| need.as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(
-        awaits("3986188.cbc"),
-        ["host call: matchicon"],
-        "{REQUIREMENT}"
-    );
     for runnable in [
+        "3986188.cbc",
         "3986249.cbc",
         "3986321.cbc",
         "4306157.cbc",
@@ -1856,111 +2600,72 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: {runnable}"
         );
     }
-}
-
-fn program_number(value: u64) -> String {
-    let mut nibbles = String::new();
-    let mut rest = value;
-    while rest > 0 {
-        nibbles.push(char::from(b'`' | u8::try_from(rest & 0xf).unwrap()));
-        rest = rest.wrapping_shr(4);
-    }
-    format!(
-        "{}{nibbles}",
-        char::from(b'`' | u8::try_from(nibbles.len()).unwrap())
-    )
-}
-
-fn program_fixed(value: u64, width: u32) -> String {
-    (0..width)
-        .map(|index| {
-            char::from(
-                b'`' | u8::try_from(value.wrapping_shr(index.wrapping_mul(4)) & 0xf).unwrap(),
-            )
-        })
-        .collect()
-}
-
-fn program_constant(value: u64, bytes: u64) -> String {
-    let number = program_number(value);
-    let mut marked = number.into_bytes();
-    marked[0] &= !0x20;
-    format!(
-        "{}{}",
-        String::from_utf8(marked).unwrap(),
-        program_fixed(bytes, 1)
-    )
-}
-
-const PDF_HOOK_KIND: u64 = 258;
-const COPY: u64 = 34;
-const JUMP: u64 = 18;
-const RETURN: u64 = 19;
-const I32: u64 = 32;
-
-fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
-    let empty_string = format!("|{}", program_number(0));
-    let header = [
-        "ClamBC".to_owned(),
-        program_number(7),
-        program_number(0),
-        empty_string.clone(),
-        program_number(0),
-        program_number(PDF_HOOK_KIND),
-        program_number(51),
-        program_number(0),
-        program_number(0),
-        empty_string,
-        program_number(5),
-        program_number(1),
-        program_number(0x53e5_493e_9f3d_1c30),
-        program_fixed(42, 2),
-        ":4096".to_owned(),
-    ]
-    .concat();
-    let locals: String = (0..blocks)
-        .map(|_| [program_number(I32), program_fixed(0, 1)].concat())
-        .collect();
-    let function = format!(
-        "A{}{}L{}{locals}F{}{}",
-        program_fixed(0, 1),
-        program_number(I32),
-        program_number(blocks),
-        program_number(blocks.wrapping_mul(2).wrapping_add(1)),
-        program_number(blocks.wrapping_add(1))
+    let directory = scratch_directory("a-program-that-waits").unwrap();
+    let waiting = CompiledWithAHookProgram::of(&directory, "waiting", 400, &[]).unwrap();
+    let report = &waiting.account["signature_programs"];
+    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    let program = &report["programs"][0];
+    assert_eq!(program["state"], "not yet runnable", "{REQUIREMENT}");
+    assert_eq!(program["code_in_image"], false, "{REQUIREMENT}");
+    assert_eq!(
+        program["awaits"],
+        serde_json::json!([{ "kind": "place", "name": "pdf" }]),
+        "{REQUIREMENT}"
     );
-    let mut lines = vec![header, String::new()];
-    lines.push(format!("T{}", program_fixed(69, 2)));
-    lines.push(format!("E{}{}", program_number(0), program_number(0)));
-    lines.push(format!("G{}{}", program_number(0), program_number(0)));
-    lines.push(function);
-    for block in 0..blocks {
-        lines.push(format!(
-            "B{}{}{}{}{}T{}{}",
-            program_number(I32),
-            program_number(0),
-            program_fixed(COPY, 2),
-            program_constant(block.wrapping_add(1), 4),
-            program_number(block),
-            program_fixed(JUMP, 2),
-            program_number(block.wrapping_add(1))
-        ));
+}
+
+struct CompiledWithAHookProgram {
+    image: std::path::PathBuf,
+    account: Value,
+}
+
+impl CompiledWithAHookProgram {
+    const PROGRAM: &str = "local.cbc";
+
+    fn of(
+        directory: &std::path::Path,
+        case: &str,
+        blocks: u64,
+        options: &[&str],
+    ) -> std::io::Result<Self> {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases)?;
+        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes())?;
+        write_file(
+            &databases.join("local.ftm"),
+            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
+        )?;
+        write_file(
+            &databases.join(Self::PROGRAM),
+            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+        )?;
+        let image = directory.join(format!("{case}.image"));
+        let account = directory.join(format!("{case}.account.json"));
+        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .arg("--skip-unsupported-signatures")
+            .args(options)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let account = serde_json::from_slice(&std::fs::read(&account)?)?;
+        Ok(Self { image, account })
     }
-    lines.push(format!(
-        "BT{}{}{}E",
-        program_fixed(RETURN, 2),
-        program_number(I32),
-        program_constant(0, 4)
-    ));
-    lines.push("S source".to_owned());
-    lines.join("\n") + "\n"
 }
 
 #[test]
 fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert() {
     const REQUIREMENT: &str =
         "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert";
-    const HOOK: &str = "local.cbc";
+    const HOOK: &str = CompiledWithAHookProgram::PROGRAM;
     let settings = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .arg("settings")
@@ -1984,37 +2689,8 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
             false,
         ),
     ] {
-        let databases = directory.join(case);
-        std::fs::create_dir(&databases).unwrap();
-        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes()).unwrap();
-        write_file(
-            &databases.join("local.ftm"),
-            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
-        )
-        .unwrap();
-        write_file(
-            &databases.join(HOOK),
-            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
-        )
-        .unwrap();
-        let image = directory.join(format!("{case}.image"));
-        let account = directory.join(format!("{case}.account.json"));
-        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
-            .arg("--databases")
-            .arg(&databases)
-            .arg("--image")
-            .arg(&image)
-            .arg("--account")
-            .arg(&account)
-            .args(options)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{REQUIREMENT}: {case}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let account: Value = serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        let compiled = CompiledWithAHookProgram::of(&directory, case, blocks, options).unwrap();
+        let (image, account) = (compiled.image, compiled.account);
         let programs = account["signature_programs"]["programs"]
             .as_array()
             .unwrap();

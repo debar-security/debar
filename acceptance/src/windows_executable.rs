@@ -98,6 +98,7 @@ impl WindowsExecutable {
     }
 }
 
+const IMPORT_DIRECTORY_AT: usize = NEW_HEADER_AT + 4 + FILE_HEADER_BYTES + 96 + 8;
 const RESOURCE_DIRECTORY_AT: usize = NEW_HEADER_AT + 4 + FILE_HEADER_BYTES + 96 + 16;
 const VERSION_TYPE: u32 = 0x10;
 const SUBDIRECTORY: u32 = 0x8000_0000;
@@ -175,6 +176,48 @@ pub fn version_resources(address: u32, resources: &[VersionResource<'_>]) -> Vec
         put(&mut bytes, data_entry, contents_address);
         put(&mut bytes, data_entry.saturating_add(4), size);
     }
+    bytes
+}
+
+pub const VERSIONS_ADDRESS: u32 = 0x2000;
+pub const VERSIONS_AT: usize = 0x600;
+const SECTION_ALIGNMENT: usize = 0x1000;
+
+#[must_use]
+pub fn program_with_versions(resources: &[VersionResource<'_>]) -> Vec<u8> {
+    let tree = version_resources(VERSIONS_ADDRESS, resources);
+    let raw_size = tree.len().next_multiple_of(SECTION_ALIGNMENT);
+    let section_size = u32::try_from(raw_size).unwrap_or(0);
+    let mut bytes = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x400,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: VERSIONS_ADDRESS,
+                virtual_size: section_size,
+                raw_pointer: 0x600,
+                raw_size: section_size,
+            },
+        ],
+        length: VERSIONS_AT.saturating_add(raw_size),
+    }
+    .bytes();
+    if let Some(place) = bytes.get_mut(VERSIONS_AT..VERSIONS_AT.saturating_add(tree.len())) {
+        place.copy_from_slice(&tree);
+    }
+    with_resource_directory(
+        &mut bytes,
+        VERSIONS_ADDRESS,
+        u32::try_from(tree.len()).unwrap_or(0),
+    );
     bytes
 }
 
@@ -556,4 +599,96 @@ fn put_at(bytes: &mut [u8], at: usize, field: &[u8]) {
     if let Some(place) = bytes.get_mut(at..at.saturating_add(field.len())) {
         place.copy_from_slice(field);
     }
+}
+
+const PROGRAM_IMPORTS_ADDRESS: u32 = 0x1000;
+const PROGRAM_IMPORTS_AT: usize = 0x400;
+const IMPORTED_LIBRARY_BYTES: usize = 20;
+const NUMBERED_IMPORT: u32 = 0x8000_0000;
+const LONGEST_IMPORT_NAME_READ: usize = 0x200;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Imported<'n> {
+    Named(&'n str),
+    Numbered(u16),
+}
+
+fn in_the_imports(offset: usize) -> u32 {
+    PROGRAM_IMPORTS_ADDRESS.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX))
+}
+
+#[must_use]
+pub fn program_importing(libraries: &[(&str, &[Imported<'_>])]) -> Vec<u8> {
+    let table_bytes = libraries
+        .len()
+        .saturating_add(1)
+        .saturating_mul(IMPORTED_LIBRARY_BYTES);
+    let mut imports = vec![0; table_bytes];
+    for (index, (library, functions)) in libraries.iter().enumerate() {
+        let mut list = Vec::new();
+        for function in *functions {
+            let entry = match function {
+                Imported::Named(name) => {
+                    let at = in_the_imports(imports.len());
+                    imports.extend_from_slice(&[0, 0]);
+                    imports.extend_from_slice(name.as_bytes());
+                    imports.push(0);
+                    at
+                }
+                Imported::Numbered(ordinal) => NUMBERED_IMPORT | u32::from(*ordinal),
+            };
+            list.extend_from_slice(&entry.to_le_bytes());
+        }
+        list.extend_from_slice(&[0; 4]);
+        let library_at = in_the_imports(imports.len());
+        imports.extend_from_slice(library.as_bytes());
+        imports.push(0);
+        let list_at = in_the_imports(imports.len());
+        imports.extend_from_slice(&list);
+        let entry = index.saturating_mul(IMPORTED_LIBRARY_BYTES);
+        put_at(
+            &mut imports,
+            entry.saturating_add(12),
+            &library_at.to_le_bytes(),
+        );
+        put_at(
+            &mut imports,
+            entry.saturating_add(16),
+            &list_at.to_le_bytes(),
+        );
+    }
+    imports.resize(imports.len().saturating_add(LONGEST_IMPORT_NAME_READ), 0);
+    program_with_imports(&imports, table_bytes)
+}
+
+#[must_use]
+pub fn program_with_imports(imports: &[u8], table_bytes: usize) -> Vec<u8> {
+    let raw_size = u32::try_from(imports.len().next_multiple_of(0x200)).unwrap_or(u32::MAX);
+    let executable = WindowsExecutable {
+        entry_point_address: PROGRAM_IMPORTS_ADDRESS,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![WindowsSection {
+            virtual_address: PROGRAM_IMPORTS_ADDRESS,
+            virtual_size: raw_size,
+            raw_pointer: 0x400,
+            raw_size,
+        }],
+        length: PROGRAM_IMPORTS_AT.saturating_add(usize::try_from(raw_size).unwrap_or(0)),
+    };
+    let mut bytes = executable.bytes();
+    put_at(&mut bytes, PROGRAM_IMPORTS_AT, imports);
+    let table_bytes = u32::try_from(table_bytes).unwrap_or(u32::MAX);
+    put_at(
+        &mut bytes,
+        IMPORT_DIRECTORY_AT,
+        &PROGRAM_IMPORTS_ADDRESS.to_le_bytes(),
+    );
+    put_at(
+        &mut bytes,
+        IMPORT_DIRECTORY_AT.saturating_add(4),
+        &table_bytes.to_le_bytes(),
+    );
+    bytes
 }

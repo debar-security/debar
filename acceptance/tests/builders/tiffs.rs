@@ -1937,7 +1937,7 @@ pub fn tiff_fixtures() -> BTreeMap<&'static str, Vec<u8>> {
             declared(16_384, 16_383, BLACK_IS_ZERO, 1, 8, 32_769).encoded(),
         ),
         (
-            "tiff-bound-value-list-at.tif",
+            VALUE_LIST_AT_THE_BOUND,
             rgb.clone()
                 .with(counted_entry(
                     STRIP_OFFSETS,
@@ -1977,6 +1977,8 @@ pub const STUDY_TIFF: &str = "tiff-rgb8-96x64-le.tif";
 pub const STUDY_TIFF_FINGERPRINT: &str = "a9aca9aca9fca903";
 pub const DEFLATE_TABLE_THE_INFLATER_REFUSES: &str =
     "tiff-deflate-single-distance-code-of-length-2.tif";
+
+pub const VALUE_LIST_AT_THE_BOUND: &str = "tiff-bound-value-list-at.tif";
 
 pub const TIFF_REFERENCE: [(&str, &str, Expected); 163] = [
     (
@@ -2050,7 +2052,7 @@ pub const TIFF_REFERENCE: [(&str, &str, Expected); 163] = [
         Expected::NoFingerprint("unsupported"),
     ),
     (
-        "tiff-bound-value-list-at.tif",
+        VALUE_LIST_AT_THE_BOUND,
         "da0194b2559b7bbfe1391a6f00d902cb339bbb5027d0d8c87dfa518451eb9de3",
         Expected::NoFingerprint("damage"),
     ),

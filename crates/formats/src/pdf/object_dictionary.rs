@@ -1,6 +1,7 @@
 use crate::pdf::names::{DocumentSigns, NameState, mark_for_reference, name_read};
 use crate::pdf::objects::{Home, Mark, ObjectTable, StreamBounds, object_id};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::stream_length::LengthValueWalk;
 use crate::pdf::token_walk::{ReadPastLines, Token, TokenWalk};
 use crate::pdf::tokens::{dictionary_int, hex_pair, is_digit, next_object, read_count};
 
@@ -22,6 +23,29 @@ impl HintTable {
             .ok()
             .filter(|at| *at > 0 && *at < text.length())
             .map(|at| Self { at })
+    }
+}
+
+pub fn read_objects<T: Searchable + ?Sized>(
+    document: &T,
+    table: &mut ObjectTable,
+    signs: &mut DocumentSigns,
+    hint_table_named: &mut dyn FnMut(HintTable),
+) {
+    let mut length_value_walk = LengthValueWalk::new(document);
+    for index in 0..table.len() {
+        if let Some(hint_table) = read_object(document, table, index, signs) {
+            hint_table_named(hint_table);
+        }
+        if document.refused() {
+            return;
+        }
+        let Some(object) = table.get_mut(index) else {
+            return;
+        };
+        if length_value_walk.record(object).is_err() {
+            return;
+        }
     }
 }
 

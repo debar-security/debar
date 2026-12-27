@@ -284,6 +284,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ExecutableMagistrCheck
         | EngineFeature::ExecutablePoliposCheck
         | EngineFeature::ExecutableSectionHashes
+        | EngineFeature::ExecutableImportHashes
         | EngineFeature::UnpackUpx
         | EngineFeature::UnpackFsg
         | EngineFeature::UnpackPetite
@@ -347,7 +348,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         }
         EngineFeature::ExecutableSwizzorCheck
         | EngineFeature::ExecutableCatalogs
-        | EngineFeature::ExecutableImportHashes
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveNsis
         | EngineFeature::ArchiveIso9660

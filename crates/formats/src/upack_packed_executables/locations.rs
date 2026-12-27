@@ -1,3 +1,5 @@
+use debar_matching::UnpackingStep;
+
 use crate::packed_executables::working_image::WorkingImage;
 
 pub type Location = i128;
@@ -23,7 +25,8 @@ impl<'w, 'o> UpackImage<'w, 'o> {
         self.size
     }
 
-    pub fn contained(&self, at: Location, length: u64) -> Option<usize> {
+    pub fn contained(&mut self, at: Location, length: u64) -> Option<usize> {
+        self.working.taken(UnpackingStep::AddressWrapped, 1)?;
         let residue = wrapped_to_the_address_space(at);
         let end = u128::from(residue).checked_add(u128::from(length))?;
         (length > 0 && length <= self.size && end <= u128::from(self.size))

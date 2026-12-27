@@ -20,6 +20,10 @@ What a scan reports for the links in a mail message, checked by default against 
 ## A Link An Allowed Line Names Is Not Reported As Disguised
 
 - An `M` line allows the real host it names to show the host it names, and an `X` or `Y` line every pair of addresses its expression matches.
+- Such an expression, and that of an `R` line, matches only an address that also holds the text the expression ends with, as the signature format reads that text on its own: back to the last `*`, `?`, `.` or class of more than 16 bytes, in lower case and upper case as written.
+  - In a class each byte is there when it is named an odd number of times, and the end of a range is named twice: `[a-g]` is a to f. A class ends at its first `]`, so `[[:alpha:]]` is a class and a `]`.
+  - `^`, `\<`, `\>`, a count such as `{2}`, and the `i` of `(?i)` are characters of that text.
+  - Where 32 bytes or more of that text are compared and reach the start of the address, what the text holds before them is not asked for.
 
 ## A Link In Mail To An Address Listed By Its Digest Is Reported
 
@@ -32,7 +36,7 @@ What a scan reports for the links in a mail message, checked by default against 
 
 - The body of a message that is not multipart, and each text part shown inline that is not plain unencoded text, are checked, decoded, whatever kind of text they say they hold.
 - A text part with a name and no encoding stated is checked as its lines decoded as base64.
-- An attachment, a part that is not text, a text larger than the signature format's scanner checks and a web page outside mail are not checked.
+- An attachment, a part that is not text, a text larger than the signature format's scanner checks, a web page outside mail and a message the databases do not type as mail are not checked.
 
 ## Checking The Links Of A Message Counts Against The Scan Work Limit
 

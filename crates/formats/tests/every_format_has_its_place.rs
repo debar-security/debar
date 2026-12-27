@@ -29,6 +29,7 @@ const OPENED_FORMATS_WITHOUT_SAMPLES: &[&str] = &[
     "flash",
     "rtf",
     "riff",
+    "active_mime",
     "html",
     "mail",
     "plain_text",
