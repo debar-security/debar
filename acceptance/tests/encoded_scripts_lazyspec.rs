@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use acceptance::encoded_script::{
-    END, MARK, characters_of, encoded_script, encoded_script_stating, in_utf_16,
+    END, MARK, characters_of, encoded_script, encoded_script_read_two_ways, encoded_script_stating,
+    in_utf_16,
 };
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -274,6 +275,63 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
         }
         detected_and_nothing_named(&directory, &compiled.image, &file, case);
     }
+
+    let two_ways = encoded_script_read_two_ways(b"x = 1 '", &[SCRIPT, b" "].concat());
+    let mut one_character_short_in_pairs = two_ways.clone();
+    one_character_short_in_pairs.remove(two_ways.len() - 8 - END.len() - 1);
+    for (case, before) in [
+        ("in a text", b"' ".to_vec()),
+        ("in a page", b"<html><script>".to_vec()),
+        ("behind a block", encoded_script(b"x = 1")),
+    ] {
+        let follows = encoded_script(second);
+        let file = [&before, &two_ways, b"\r\n".as_slice(), &follows].concat();
+        detected_and_nothing_named(&directory, &compiled.image, &file, case);
+        let every = objects(&directory, &compiled.image, &file, &[UNPROVED]);
+        assert!(holds(&every, second), "{REQUIREMENT}: {case}");
+
+        let short = [before.as_slice(), &one_character_short_in_pairs].concat();
+        let found = scanned(&directory, &compiled.image, &short);
+        assert_eq!(found.detections, [DETECTED], "{REQUIREMENT}: {case}");
+        assert_eq!(found.limits_named, [DAMAGED], "{REQUIREMENT}: {case}");
+    }
+}
+
+#[test]
+fn a_script_inside_many_encoded_blocks_is_decoded_once_from_each_of_them() {
+    const DEPTH: usize = 12;
+    let (directory, compiled) = databases("encoded-blocks-in-blocks", None);
+    let wrapped: [(&str, fn(&[u8], usize) -> Vec<u8>); 4] = [
+        ("blocks alone", |inside, _| encoded_script(inside)),
+        ("blocks in texts", |inside, _| {
+            [b"' ".as_slice(), &encoded_script(inside)].concat()
+        }),
+        ("blocks alone, in texts and in pages", |inside, level| {
+            let before: &[u8] = [
+                b"".as_slice(),
+                b"' ",
+                b"<html><script language=jscript.encode>",
+                b"<html><%@ language=jscript.encode %>",
+            ][level % 4];
+            [before, &encoded_script(inside)].concat()
+        }),
+        ("blocks read two ways", |inside, _| {
+            encoded_script_read_two_ways(inside, b"")
+        }),
+    ];
+    for (case, wrap) in wrapped {
+        let innermost = SCRIPT.to_vec();
+        let file = (0..DEPTH).fold(innermost, |inside, level| wrap(&inside, level));
+        let every = objects(&directory, &compiled.image, &file, &[UNPROVED]);
+        let times_scanned = every
+            .iter()
+            .filter(|object| object["sha256"] == sha256(SCRIPT))
+            .count();
+        assert!(times_scanned <= 2, "{case}: {times_scanned} times");
+        assert!(every.len() <= 12 * DEPTH, "{case}: {} objects", every.len());
+        let native = scanned(&directory, &compiled.image, &file);
+        assert!(native.detections.contains(&DETECTED.to_owned()), "{case}");
+    }
 }
 
 #[test]
@@ -383,6 +441,17 @@ fn encoded_scripts_are_named_as_not_scanned_where_the_databases_switch_their_dec
         assert_eq!(native.left_out, ["encoded-script"], "{REQUIREMENT}");
         assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
     }
+    for before in [
+        b"<html><script>".as_slice(),
+        b"<html><script language=jscript.encode>",
+        b"<html>",
+    ] {
+        let page = [before, &block, b"</script></html>"].concat();
+        let native = scanned(&directory, &compiled.image, &page);
+        assert_eq!(native.left_out, ["encoded-script"], "{REQUIREMENT}");
+    }
+    let without_a_block = scanned(&directory, &compiled.image, b"<html><script>x = 1</script>");
+    assert_eq!(without_a_block.verdict, "clean", "{REQUIREMENT}");
 }
 
 fn detected_and_nothing_named(directory: &Path, image: &Path, file: &[u8], case: &str) {

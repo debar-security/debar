@@ -8,7 +8,7 @@ use crate::encoded_text::{Characters, EncodedDataInAText};
 use crate::module::{ModuleError, ObjectWindow};
 
 const LENGTH_ENDS: &[u8] = b"==";
-const BLOCK_ENDS: &[u8] = b"==^#~@";
+pub const BLOCK_ENDS: &[u8] = b"==^#~@";
 const FIRST_HIGH_CHARACTER: u16 = 0x80;
 const BYTES_WRITTEN_TOGETHER: usize = 4096;
 const CHARACTERS_CHARGED_TOGETHER: u64 = 256;
@@ -76,6 +76,7 @@ pub fn block_starts_at(
             length_at,
             LENGTH_CHARACTERS.saturating_add(LENGTH_ENDS.len()),
         ),
+        cut_at: u64::MAX,
         length: u64::from(length_stated_in(&field)),
     }))
 }
@@ -84,12 +85,17 @@ pub fn block_starts_at(
 pub struct Block {
     characters: Characters,
     data_at: u64,
+    cut_at: u64,
     length: u64,
 }
 
 impl Block {
     pub const fn is_in_one_byte_characters(&self) -> bool {
         matches!(self.characters, Characters::OneByte)
+    }
+
+    pub const fn cut_at(self, at: u64) -> Self {
+        Self { cut_at: at, ..self }
     }
 
     pub fn decode(
@@ -220,6 +226,9 @@ impl Decoding<'_, '_, '_> {
     }
 
     fn unit(&mut self) -> Result<Option<u16>, ModuleError> {
+        if self.at >= self.block.cut_at {
+            return Ok(None);
+        }
         Ok(unit_at(self.text, self.block.characters, self.at)?)
     }
 

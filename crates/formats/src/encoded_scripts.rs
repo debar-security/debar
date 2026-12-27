@@ -7,6 +7,7 @@ mod end;
 mod length_field;
 pub(crate) mod mark;
 mod marks_in_a_text;
+mod readings_of_a_block;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;

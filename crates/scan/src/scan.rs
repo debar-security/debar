@@ -237,6 +237,7 @@ fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<Objec
             ..
         }
         | PartRole::ChildAnotherPartOpensAs { .. }
+        | PartRole::PageOfAScriptHandedOnBesideIt
         | PartRole::ReadingOfOtherParts { .. }
         | PartRole::NormalisedChild
         | PartRole::View { .. } => None,
@@ -1358,7 +1359,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (matches!(
                 popped.arrival,
-                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+                Arrival::Part | Arrival::PartAnotherOpensAs(_) | Arrival::PageOfAScriptBesideIt
             ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
@@ -2141,12 +2142,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn encoded_scripts_of_the_text_handed_on(&mut self) -> Result<Flow, ScanFailure> {
+        if self.layers.current_is_a_page_of_a_script_beside_it() {
+            return Ok(Flow::Continue);
+        }
         let kind = ObjectKind::EncodedScriptInAText;
         let marks_were_not_sought = self.current().own_bytes_pass
             == OwnBytesPass::NotRunForThisKind
             && holds_encoded_scripts(self.current_kind())
-            && self.modules.claim(kind)
-            && self.switch_leaving_unopened(kind)?.is_none();
+            && self.modules.claim(kind);
         let first_at = match self.current_mut().encoded_script_at.take() {
             Some(at) => at,
             None if marks_were_not_sought => match first_encoded_script_in(&self.current().bytes) {
@@ -2157,7 +2160,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             None => return Ok(Flow::Continue),
         };
-        if self.current().trusted_by_its_signature {
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            self.note_an_unopened_kind(kind)?;
             return Ok(Flow::Continue);
         }
         self.current_mut()
@@ -2497,6 +2501,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. }
+                | PartRole::PageOfAScriptHandedOnBesideIt
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
@@ -2906,6 +2911,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child { .. }
                     | PartRole::OwnBytesOnlyBeyondTheReference
                     | PartRole::ChildAnotherPartOpensAs { .. }
+                    | PartRole::PageOfAScriptHandedOnBesideIt
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
             )
@@ -3224,6 +3230,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let carried = match part.role {
             PartRole::Child { .. }
             | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt
             | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
             PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::NormalisedChild
@@ -3291,7 +3298,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
+            PartRole::Child { .. }
+            | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -3520,6 +3529,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     begins: places.begins,
                 },
             ),
+            PartRole::PageOfAScriptHandedOnBesideIt => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::PageOfAScriptBesideIt,
+                    kind: None,
+                    bytes,
+                    held,
+                    begins: places.begins,
+                },
+            ),
             PartRole::ReadingOfOtherParts { kind } => self.found_child(
                 FoundBy::TheReference,
                 FoundChild {
@@ -3587,6 +3606,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
             | PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::PageOfAScriptHandedOnBesideIt
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {

@@ -49,6 +49,7 @@ pub(crate) enum Arrival {
     Part,
     OwnBytesOnly,
     PartAnotherOpensAs(ObjectKind),
+    PageOfAScriptBesideIt,
     NormalisedPart,
     View(ViewOf),
     Embedded(Embedding),
@@ -70,6 +71,7 @@ impl Arrival {
             | Self::Part
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
+            | Self::PageOfAScriptBesideIt
             | Self::NormalisedPart
             | Self::Embedded(_)
             | Self::ReadAgain
@@ -81,6 +83,7 @@ impl Arrival {
         match self {
             Self::Part
             | Self::PartAnotherOpensAs(_)
+            | Self::PageOfAScriptBesideIt
             | Self::OwnBytesOnly
             | Self::NormalisedPart
             | Self::View(_) => true,
@@ -101,7 +104,11 @@ impl Arrival {
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
-            Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
+            Self::TopLevel
+            | Self::Part
+            | Self::PartAnotherOpensAs(_)
+            | Self::PageOfAScriptBesideIt
+            | Self::Retyped => true,
             Self::Embedded(_)
             | Self::OwnBytesOnly
             | Self::View(_)
@@ -127,6 +134,7 @@ impl Arrival {
             | Self::Part
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
+            | Self::PageOfAScriptBesideIt
             | Self::NormalisedPart
             | Self::View(_)
             | Self::Embedded(_)
@@ -305,6 +313,7 @@ impl<'o> Layer<'o> {
                 | Arrival::Part
                 | Arrival::OwnBytesOnly
                 | Arrival::PartAnotherOpensAs(_)
+                | Arrival::PageOfAScriptBesideIt
                 | Arrival::NormalisedPart
                 | Arrival::View(_)
                 | Arrival::ReadAgain
@@ -573,6 +582,14 @@ impl<'o> Layers<'o> {
             top_level: &self.top_level,
             nested: &self.nested,
         }
+    }
+
+    pub(crate) fn current_is_a_page_of_a_script_beside_it(&self) -> bool {
+        self.chain()
+            .layers_up()
+            .map(|layer| layer.arrival)
+            .find(|arrival| !matches!(arrival, Arrival::Retyped | Arrival::ReadAgain))
+            == Some(Arrival::PageOfAScriptBesideIt)
     }
 
     pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {

@@ -620,7 +620,8 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
                 PartRole::View { matched_as, .. } => Some(matched_as),
                 PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
-                | PartRole::ChildAnotherPartOpensAs { .. } => None,
+                | PartRole::ChildAnotherPartOpensAs { .. }
+                | PartRole::PageOfAScriptHandedOnBesideIt => None,
             },
             found_by: FoundBy::DebarAlone,
         },

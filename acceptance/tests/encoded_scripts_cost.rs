@@ -8,7 +8,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use acceptance::encoded_script::{MARK, encoded_script, encoded_script_stating, in_utf_16};
+use acceptance::encoded_script::{
+    MARK, encoded_script, encoded_script_read_two_ways, encoded_script_stating, in_utf_16,
+};
 use acceptance::{
     CompiledImage, ScratchDirectory, compile, instruction_counter, release_binaries, run,
     scratch_directory, write_file,
@@ -25,8 +27,11 @@ const FEWEST_BYTES: usize = 32 * 1024;
 const DOUBLINGS: u32 = 2;
 const GROWS_AT_MOST_BY_TENTHS: u64 = 23;
 const LARGEST_LENGTH: u32 = u32::MAX;
+const FEWEST_LEVELS: usize = 3;
+const DEEPEST: usize = 12;
 
 type Shape = (&'static str, fn(usize) -> Vec<u8>);
+type NestedShape = (&'static str, fn(Vec<u8>, usize) -> Vec<u8>);
 
 fn database() -> (ScratchDirectory, CompiledImage) {
     let directory = scratch_directory("encoded-scripts-cost").unwrap();
@@ -57,7 +62,68 @@ fn stating_the_largest_length(script: &[u8]) -> Vec<u8> {
 const ASP: &[u8] = b"<%@ language=jscript.encode %>";
 const SCRIPT_TAG: &[u8] = b"<script language=jscript.encode>";
 
-const SHAPES: [Shape; 21] = [
+fn blocks_in_blocks(innermost: Vec<u8>, depth: usize) -> Vec<u8> {
+    (0..depth).fold(innermost, |inside, _| encoded_script(&inside))
+}
+
+fn blocks_in_blocks_texts_and_pages(innermost: Vec<u8>, depth: usize) -> Vec<u8> {
+    let around: [&[&[u8]]; 4] = [&[], &[b"' "], &[b"<html>", SCRIPT_TAG], &[b"<html>", ASP]];
+    around
+        .iter()
+        .cycle()
+        .take(depth)
+        .fold(innermost, |inside, before| {
+            [before.concat(), encoded_script(&inside)].concat()
+        })
+}
+
+fn blocks_read_two_ways_in_each_other(innermost: Vec<u8>, depth: usize) -> Vec<u8> {
+    (0..depth).fold(innermost, |inside, _| {
+        encoded_script_read_two_ways(&inside, b"")
+    })
+}
+
+const NESTED: [NestedShape; 3] = [
+    ("blocks in blocks", blocks_in_blocks),
+    (
+        "blocks in blocks, texts and pages",
+        blocks_in_blocks_texts_and_pages,
+    ),
+    (
+        "blocks read two ways in each other",
+        blocks_read_two_ways_in_each_other,
+    ),
+];
+
+const SHAPES: [Shape; 26] = [
+    ("blocks in blocks", |bytes| {
+        blocks_in_blocks(vec![b'x'; bytes], DEEPEST)
+    }),
+    ("blocks in blocks, texts and pages", |bytes| {
+        blocks_in_blocks_texts_and_pages(vec![b'x'; bytes], DEEPEST)
+    }),
+    ("a text of blocks read two ways", |bytes| {
+        in_a_text(&filled_with(
+            &encoded_script_read_two_ways(b"", b"x = 1"),
+            bytes,
+        ))
+    }),
+    (
+        "a text of blocks whose marks stand behind a high byte",
+        |bytes| {
+            in_a_text(&filled_with(
+                &[
+                    b"\x81".as_slice(),
+                    stating_the_largest_length(b"").split_at(12).0,
+                ]
+                .concat(),
+                bytes,
+            ))
+        },
+    ),
+    ("a text behind a block of one high byte", |bytes| {
+        in_a_text(&[encoded_script(b"\xe9"), filled_with(b"# ", bytes)].concat())
+    }),
     ("a file of one block", |bytes| {
         encoded_script(&vec![b'x'; bytes])
     }),
@@ -207,4 +273,26 @@ fn encoded_scripts_of_any_shape_cost_what_they_are_charged_and_grow_in_step_with
         }
     }
     assert_eq!(out_of_bounds, Vec::<String>::new());
+}
+
+#[test]
+fn scripts_encoded_in_each_other_are_charged_in_step_with_how_deep_they_lie() {
+    let (directory, compiled) = database();
+    let input = directory.join("input");
+    write_file(&input, b"a").unwrap();
+    let charged_at_the_start = units_to_scan(&compiled.image, &input);
+    for (shape, file_of) in NESTED {
+        let charged_for = |depth| {
+            write_file(&input, &file_of(vec![b'x'; FEWEST_BYTES], depth)).unwrap();
+            units_to_scan(&compiled.image, &input).saturating_sub(charged_at_the_start)
+        };
+        let shallow = charged_for(FEWEST_LEVELS);
+        let deepest = charged_for(DEEPEST);
+        let times_deeper = u64::try_from(DEEPEST / FEWEST_LEVELS).unwrap();
+        println!("{shape}: {shallow} units, then {deepest}");
+        assert!(
+            deepest * 10 <= shallow * times_deeper * GROWS_AT_MOST_BY_TENTHS / 2,
+            "{shape}: {deepest} units at {times_deeper} times the depth of {shallow}"
+        );
+    }
 }

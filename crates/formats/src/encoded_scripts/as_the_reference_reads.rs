@@ -1,4 +1,3 @@
-use debar_image::FoundBy;
 use debar_matching::PageStep;
 use memchr::memmem;
 
@@ -71,10 +70,7 @@ pub fn first_block_as_a_page<'o>(
             from: ReadFrom::TheObject(Box::new(lies)),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         },
-        role: PartRole::Child {
-            kind: None,
-            found_by: FoundBy::TheReference,
-        },
+        role: PartRole::PageOfAScriptHandedOnBesideIt,
     }))
 }
 
