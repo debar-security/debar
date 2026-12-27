@@ -9,6 +9,7 @@ const LZMA_HEADER_BYTES: u32 = 13;
 const MOST_LITERAL_AND_POSITION_BITS: u8 = 224;
 const OFFERED: u32 = 8_192;
 const LONG: usize = 1 << 20;
+const ROOM_FOR_A_WHOLE_STREAM: u32 = 1 << 20;
 
 fn stream(call: StreamCall, given: &[Given]) -> Step {
     Step::Asks(HostCall::OnStreams(call), given.to_vec(), 8)
@@ -52,6 +53,37 @@ const LZMA: fn() -> Kind = || Kind {
     decode: StreamCall::DecodeLzma,
     close: StreamCall::CloseLzma,
 };
+
+const NO_WRAPPING: u32 = (-15i32).cast_unsigned();
+
+const INFLATE: fn() -> Kind = || Kind {
+    open: stream(
+        StreamCall::OpenInflate,
+        &[Given::Word(0), Given::Word(1), Given::Word(NO_WRAPPING)],
+    ),
+    decode: StreamCall::DecodeInflate,
+    close: StreamCall::CloseInflate,
+};
+
+const BZIP2: fn() -> Kind = || Kind {
+    open: stream(StreamCall::OpenBzip2, &[Given::Word(0), Given::Word(1)]),
+    decode: StreamCall::DecodeBzip2,
+    close: StreamCall::CloseBzip2,
+};
+
+pub fn decoding(kind: &str, packed: Vec<u8>) -> Option<LoopOverPipes> {
+    match kind {
+        "inflate" => Some(whole_streams(&INFLATE(), packed, ROOM_FOR_A_WHOLE_STREAM)),
+        "inflate-one-byte-out" => Some(whole_streams(&INFLATE(), packed, 1)),
+        "inflate-one-byte-in-one-out" => Some(byte_by_byte(&INFLATE(), 0, packed, 1)),
+        "inflate-one-byte-in" => Some(byte_by_byte(&INFLATE(), 0, packed, 300)),
+        "bzip2" => Some(whole_streams(&BZIP2(), packed, ROOM_FOR_A_WHOLE_STREAM)),
+        "bzip2-one-byte-out" => Some(whole_streams(&BZIP2(), packed, 1)),
+        "bzip2-one-byte-in-one-out" => Some(byte_by_byte(&BZIP2(), 0, packed, 1)),
+        "bzip2-one-byte-in" => Some(byte_by_byte(&BZIP2(), 0, packed, 300)),
+        _ => None,
+    }
+}
 
 fn whole_streams(kind: &Kind, object: Vec<u8>, room: u32) -> LoopOverPipes {
     let before = [

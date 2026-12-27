@@ -1,4 +1,5 @@
 mod codes_by_place;
+mod fed_by_pieces;
 mod randomised_blocks;
 mod symbol_words;
 
@@ -8,6 +9,7 @@ use debar_matching::{ByteWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::bzip2_stream::codes_by_place::CodesByPlace;
+pub use crate::bzip2_stream::fed_by_pieces::{Bzip2Answer, Bzip2FedByPieces};
 use crate::bzip2_stream::randomised_blocks::FlippedBits;
 use crate::bzip2_stream::symbol_words::{NotFollowed, SymbolWords, SymbolsFollowed};
 use crate::compressed_bits::HighBitsFirst;

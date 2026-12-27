@@ -6,7 +6,9 @@ use super::super::done_buffers::RoomTaken;
 use super::super::{ProgramLimit, Run, RunStop, malformed};
 use super::pipes::PipeNumber;
 use super::{FAILED, MOVED_PIECE, integer, piece_of, word_result};
+use crate::bzip2_stream::{Bzip2Answer, Bzip2FedByPieces};
 use crate::decoder_history::DecoderMemory;
+use crate::deflate_decoder::{InflateAnswer, InflateGoingOn, WindowAsked};
 use crate::fed_by_pieces::{Answered, FedByPieces, NotDecoded, Went};
 use crate::limits::Limit;
 use crate::lzma_decoder::{LzmaAnswer, LzmaInPasses, LzmaProperties};
@@ -21,10 +23,18 @@ const LZMA_HEADER_BYTES: usize = 13;
 const LARGEST_LZMA_DICTIONARY: u32 = 1 << 30;
 const SIZE_NOT_TOLD: u64 = u64::MAX;
 const LZMA_DAMAGED: u32 = 1;
+const BZIP2_ENDED: u32 = 4;
+const BZIP2_DAMAGED: u32 = (-4i32).cast_unsigned();
+const NO_BZIP2: u32 = (-5i32).cast_unsigned();
+const INFLATE_REFUSED: u32 = (-2i32).cast_unsigned();
+const INFLATE_DAMAGED: u32 = (-3i32).cast_unsigned();
+const INFLATE_HAS_NOTHING_TO_GO_ON_WITH: u32 = (-5i32).cast_unsigned();
 
 #[derive(Default)]
 pub struct Streams {
+    inflate: Vec<Slot<InflateGoingOn>>,
     lzma: Vec<Slot<LzmaInPasses>>,
+    bzip2: Vec<Slot<Bzip2FedByPieces>>,
     output: Vec<u8>,
 }
 
@@ -60,6 +70,25 @@ struct Given {
     closes: bool,
 }
 
+const INFLATE: Kind<InflateGoingOn> = Kind {
+    list: |streams| &mut streams.inflate,
+    answer: |answer| Given {
+        answer: match answer {
+            InflateAnswer::GoesOn => 0,
+            InflateAnswer::Ended => 1,
+            InflateAnswer::WantsADictionary => 2,
+            InflateAnswer::IsDamaged => INFLATE_DAMAGED,
+            InflateAnswer::HasNothingToGoOnWith => INFLATE_HAS_NOTHING_TO_GO_ON_WITH,
+        },
+        closes: answer == InflateAnswer::Ended,
+    },
+    refused: Given {
+        answer: INFLATE_REFUSED,
+        closes: false,
+    },
+    closed_after_a_refusal: INFLATE_REFUSED,
+};
+
 const LZMA: Kind<LzmaInPasses> = Kind {
     list: |streams| &mut streams.lzma,
     answer: |answer| match answer {
@@ -83,6 +112,25 @@ const LZMA: Kind<LzmaInPasses> = Kind {
     closed_after_a_refusal: 0,
 };
 
+const BZIP2: Kind<Bzip2FedByPieces> = Kind {
+    list: |streams| &mut streams.bzip2,
+    answer: |answer| Given {
+        answer: match answer {
+            Bzip2Answer::GoesOn => 0,
+            Bzip2Answer::Ended => BZIP2_ENDED,
+            Bzip2Answer::IsDamaged => BZIP2_DAMAGED,
+            Bzip2Answer::IsNoBzip2 => NO_BZIP2,
+            Bzip2Answer::HasEndedBefore => FAILED,
+        },
+        closes: false,
+    },
+    refused: Given {
+        answer: FAILED,
+        closes: false,
+    },
+    closed_after_a_refusal: 0,
+};
+
 pub fn answered(
     run: &mut Run<'_>,
     call: StreamCall,
@@ -90,9 +138,30 @@ pub fn answered(
 ) -> Result<u64, RunStop> {
     run.charge_work(STREAM_WORK)?;
     word_result(match call {
+        StreamCall::OpenInflate => open_inflate(run, arguments),
+        StreamCall::DecodeInflate => decode(run, &INFLATE, arguments),
+        StreamCall::CloseInflate => close(run, &INFLATE, arguments),
         StreamCall::OpenLzma => open_lzma(run, arguments),
         StreamCall::DecodeLzma => decode(run, &LZMA, arguments),
         StreamCall::CloseLzma => close(run, &LZMA, arguments),
+        StreamCall::OpenBzip2 => open_bzip2(run, arguments),
+        StreamCall::DecodeBzip2 => decode(run, &BZIP2, arguments),
+        StreamCall::CloseBzip2 => close(run, &BZIP2, arguments),
+    })
+}
+
+fn open_inflate(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let Some(pipes) = pipes_of_a_stream(run, arguments)? else {
+        return Ok(FAILED);
+    };
+    let asked = integer(run, arguments, 2)?.cast_signed();
+    let Some(window) = WindowAsked::read(asked) else {
+        add(run, &INFLATE, Slot::Refused(pipes))?;
+        return Ok(FAILED);
+    };
+    let first = InflateGoingOn::bytes_held_at_first();
+    open(run, &INFLATE, pipes, first, |memory, work| {
+        InflateGoingOn::new(window, &memory, work)
     })
 }
 
@@ -117,6 +186,14 @@ fn open_lzma(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop
     open(run, &LZMA, pipes, first, |memory, work| {
         LzmaInPasses::new(properties, size, memory, work)
     })
+}
+
+fn open_bzip2(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let Some(pipes) = pipes_of_a_stream(run, arguments)? else {
+        return Ok(FAILED);
+    };
+    let first = Bzip2FedByPieces::bytes_held_at_first();
+    open(run, &BZIP2, pipes, first, Bzip2FedByPieces::new)
 }
 
 fn read_lzma_header(header: [u8; LZMA_HEADER_BYTES]) -> (Option<LzmaProperties>, u64) {
@@ -150,7 +227,8 @@ fn open<D: FedByPieces>(
     let mut rooms = Vec::new();
     take_room(run, &mut rooms, bytes_held_at_first)?;
     let mut work = DecodingCharged::for_what_is_left_of(run);
-    let decoder = decoder(run.decoder_memory.clone(), &work.meter).map_err(stopped)?;
+    let decoder =
+        decoder(run.decoder_memory.clone(), &work.meter).map_err(|why| stopped(run, why))?;
     work.charge(run)?;
     let stream = Box::new(Stream {
         pipes,
@@ -277,13 +355,13 @@ fn fed_by_pieces<D: FedByPieces>(
         let more = stream.decoder.bytes_to_grow_by();
         if more > 0 {
             take_room(run, &mut stream.rooms, more)?;
-            stream.decoder.grow().map_err(stopped)?;
+            stream.decoder.grow().map_err(|why| stopped(run, why))?;
         }
         output.clear();
         let went = stream
             .decoder
             .go_on(unread.saturating_sub(given), output)
-            .map_err(stopped)?;
+            .map_err(|why| stopped(run, why))?;
         work.charge(run)?;
         if !output.is_empty() {
             run.write_to_pipe(to, made, output)?;
@@ -314,9 +392,17 @@ const fn out_of_decoder_memory() -> RunStop {
     RunStop::Limit(ProgramLimit::Buffers(Limit::LargestDecoderHistory))
 }
 
-fn stopped(why: NotDecoded) -> RunStop {
+fn out_of_work(run: &mut Run<'_>) -> RunStop {
+    let left = run.work.left();
+    run.work
+        .charge(left)
+        .err()
+        .unwrap_or(RunStop::Limit(ProgramLimit::Work))
+}
+
+fn stopped(run: &mut Run<'_>, why: NotDecoded) -> RunStop {
     match why {
-        NotDecoded::Input(InputError::WorkSpent) => RunStop::Limit(ProgramLimit::Work),
+        NotDecoded::Input(InputError::WorkSpent) => out_of_work(run),
         NotDecoded::Input(error) => RunStop::from(error),
         NotDecoded::OutOfMemory => out_of_decoder_memory(),
     }
@@ -343,6 +429,9 @@ impl DecodingCharged {
             .div_ceil(SCAN_TIME_FOR_A_UNIT_OF_DECODING);
         let more = done.saturating_sub(self.charged);
         self.charged = done;
+        if more > run.work.left() {
+            return Err(out_of_work(run));
+        }
         run.charge_work(more)
     }
 }

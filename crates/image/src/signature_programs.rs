@@ -209,9 +209,15 @@ pub enum PipeCall {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamCall {
+    OpenInflate,
+    DecodeInflate,
+    CloseInflate,
     OpenLzma,
     DecodeLzma,
     CloseLzma,
+    OpenBzip2,
+    DecodeBzip2,
+    CloseBzip2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -706,7 +712,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 54] = [
+const HOST_CALLS: [HostCall; 60] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -758,9 +764,15 @@ const HOST_CALLS: [HostCall; 54] = [
     HostCall::OnPipes(PipeCall::PointToRoom),
     HostCall::OnPipes(PipeCall::BytesWereWritten),
     HostCall::OnPipes(PipeCall::FinishPipe),
+    HostCall::OnStreams(StreamCall::OpenInflate),
+    HostCall::OnStreams(StreamCall::DecodeInflate),
+    HostCall::OnStreams(StreamCall::CloseInflate),
     HostCall::OnStreams(StreamCall::OpenLzma),
     HostCall::OnStreams(StreamCall::DecodeLzma),
     HostCall::OnStreams(StreamCall::CloseLzma),
+    HostCall::OnStreams(StreamCall::OpenBzip2),
+    HostCall::OnStreams(StreamCall::DecodeBzip2),
+    HostCall::OnStreams(StreamCall::CloseBzip2),
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,

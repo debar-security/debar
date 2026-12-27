@@ -365,7 +365,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 75] = [
+const HOST_CALLS: [(&str, CallMapping); 81] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -586,6 +586,18 @@ const HOST_CALLS: [(&str, CallMapping); 75] = [
         CallMapping::Host(HostCall::OnPipes(PipeCall::FinishPipe)),
     ),
     (
+        "inflate_init",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::OpenInflate)),
+    ),
+    (
+        "inflate_process",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::DecodeInflate)),
+    ),
+    (
+        "inflate_done",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::CloseInflate)),
+    ),
+    (
         "lzma_init",
         CallMapping::Host(HostCall::OnStreams(StreamCall::OpenLzma)),
     ),
@@ -596,6 +608,18 @@ const HOST_CALLS: [(&str, CallMapping); 75] = [
     (
         "lzma_done",
         CallMapping::Host(HostCall::OnStreams(StreamCall::CloseLzma)),
+    ),
+    (
+        "bzip2_init",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::OpenBzip2)),
+    ),
+    (
+        "bzip2_process",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::DecodeBzip2)),
+    ),
+    (
+        "bzip2_done",
+        CallMapping::Host(HostCall::OnStreams(StreamCall::CloseBzip2)),
     ),
 ];
 
@@ -2384,9 +2408,15 @@ mod tests {
     #[test]
     fn a_program_decoding_from_one_pipe_into_another_is_runnable() {
         for (name, asked) in [
+            ("inflate_init", StreamCall::OpenInflate),
+            ("inflate_process", StreamCall::DecodeInflate),
+            ("inflate_done", StreamCall::CloseInflate),
             ("lzma_init", StreamCall::OpenLzma),
             ("lzma_process", StreamCall::DecodeLzma),
             ("lzma_done", StreamCall::CloseLzma),
+            ("bzip2_init", StreamCall::OpenBzip2),
+            ("bzip2_process", StreamCall::DecodeBzip2),
+            ("bzip2_done", StreamCall::CloseBzip2),
         ] {
             let lowered = first_instruction(name);
             assert!(

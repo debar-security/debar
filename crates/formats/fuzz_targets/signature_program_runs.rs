@@ -5,9 +5,9 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, DecoderMemory, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
-    ProgramBounds, ProgramBuffers, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge,
-    TriggerFacts, run_program_charged,
+    ContentCollected, DecoderMemory, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts,
+    ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramBuffersInMemory, ProgramHost,
+    ScanTimeCharge, TriggerFacts, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
@@ -15,7 +15,7 @@ use debar_image::{
     Indicator, NameClasses, NumbersRecognised, ObjectKind, Operand, OriginAnswers, PipeCall,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, TableCall, Width,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, StreamCall, TableCall, Width,
     build_program_section,
 };
 use debar_matching::WorkMeter;
@@ -54,7 +54,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 51] = [
+const HOST_CALLS: [HostCall; 60] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -106,6 +106,15 @@ const HOST_CALLS: [HostCall; 51] = [
     HostCall::OnPipes(PipeCall::PointToRoom),
     HostCall::OnPipes(PipeCall::BytesWereWritten),
     HostCall::OnPipes(PipeCall::FinishPipe),
+    HostCall::OnStreams(StreamCall::OpenInflate),
+    HostCall::OnStreams(StreamCall::DecodeInflate),
+    HostCall::OnStreams(StreamCall::CloseInflate),
+    HostCall::OnStreams(StreamCall::OpenLzma),
+    HostCall::OnStreams(StreamCall::DecodeLzma),
+    HostCall::OnStreams(StreamCall::CloseLzma),
+    HostCall::OnStreams(StreamCall::OpenBzip2),
+    HostCall::OnStreams(StreamCall::DecodeBzip2),
+    HostCall::OnStreams(StreamCall::CloseBzip2),
 ];
 
 const TABLES_GLOBALS: i32 = 7;

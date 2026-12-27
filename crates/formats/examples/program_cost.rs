@@ -9,6 +9,7 @@ mod loops_over_tables;
 #[path = "../tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use debar_formats::{
@@ -25,6 +26,7 @@ use debar_image::{
 };
 use debar_matching::WorkMeter;
 use debar_platform::command_line::arguments;
+use debar_platform::filesystem::read_file;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
 use x86_instruction_form::form;
 
@@ -49,17 +51,16 @@ fn main() -> ExitCode {
         .into_iter()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-    let [kind, work] = given.as_slice() else {
-        say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes or streams on them (examples/program_cost/loops_over_pipes.rs and\n  loops_over_streams.rs name them), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
-        );
-        return ExitCode::from(2);
+    let (kind, work, packed) = match given.as_slice() {
+        [kind, work] => (kind, work, None),
+        [kind, work, packed] => (kind, work, Some(packed)),
+        _ => return usage(),
     };
     let Ok(work) = work.parse::<u64>() else {
         say_if_anyone_listens(&format!("program_cost: {work} is not a count of units"));
         return ExitCode::from(2);
     };
-    let printed = run(kind, work)
+    let printed = run(kind, work, packed)
         .and_then(|done| Ok(standard_output().write(&format!("{kind} work {done}\n"))?));
     match printed {
         Ok(()) => ExitCode::SUCCESS,
@@ -70,8 +71,20 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
-    let mut over_pipes = loops_over_pipes::named(kind).or_else(|| loops_over_streams::named(kind));
+fn usage() -> ExitCode {
+    say_if_anyone_listens(
+        "usage: program_cost KIND WORK [STREAM]\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, input-switching, content-kinds, written-bytes, one of the\n  loops over sets and maps (examples/program_cost/loops_over_tables.rs names them), one of the loops over\n  pipes or streams on them (examples/program_cost/loops_over_pipes.rs and\n  loops_over_streams.rs name them; the\n  inflate and bzip2 loops there decode what the file STREAM holds), or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+    );
+    ExitCode::from(2)
+}
+
+fn run(kind: &str, work: u64, packed: Option<&String>) -> Result<u64, Box<dyn std::error::Error>> {
+    let packed = packed
+        .map(|packed| read_file(Path::new(packed)))
+        .transpose()?;
+    let mut over_pipes = loops_over_pipes::named(kind)
+        .or_else(|| loops_over_streams::named(kind))
+        .or_else(|| loops_over_streams::decoding(kind, packed?));
     let program = match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),

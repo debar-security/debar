@@ -563,6 +563,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "program_pipe_decoders"
+path = "../crates/formats/fuzz_targets/program_pipe_decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "signature_program_runs"
 path = "../crates/formats/fuzz_targets/signature_program_runs.rs"
 test = false

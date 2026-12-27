@@ -29,6 +29,7 @@ pub enum BeforeTheStart {
     Nothing,
     Zeros,
     WhatOtherStreamsLeft,
+    LittleOfEarlierRuns { bytes: u64, run_began_at: u64 },
 }
 
 impl History {
@@ -78,6 +79,13 @@ impl History {
         self.produced = 0;
     }
 
+    pub fn begin_a_run(&mut self, window_bits: u8) {
+        self.before_the_start = BeforeTheStart::LittleOfEarlierRuns {
+            bytes: 1u64.checked_shl(u32::from(window_bits)).unwrap_or(u64::MAX),
+            run_began_at: self.produced,
+        };
+    }
+
     pub fn reachable(&self) -> u64 {
         self.reachable_after(self.produced)
     }
@@ -85,6 +93,13 @@ impl History {
     pub fn reachable_after(&self, produced: u64) -> u64 {
         match self.before_the_start {
             BeforeTheStart::Nothing => produced.min(as_count(HISTORY_BYTES)),
+            BeforeTheStart::LittleOfEarlierRuns {
+                bytes,
+                run_began_at,
+            } => produced
+                .saturating_sub(run_began_at)
+                .saturating_add(run_began_at.min(bytes))
+                .min(as_count(HISTORY_BYTES)),
             BeforeTheStart::Zeros | BeforeTheStart::WhatOtherStreamsLeft => as_count(HISTORY_BYTES),
         }
     }

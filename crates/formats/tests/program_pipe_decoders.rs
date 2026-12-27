@@ -6,6 +6,8 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "modules/bzip2_blocks.rs"]
+mod bzip2_blocks;
 #[path = "modules/program_of_calls.rs"]
 mod program_of_calls;
 #[path = "modules/x86_instruction_form.rs"]
@@ -13,10 +15,13 @@ mod x86_instruction_form;
 
 use std::io::Write;
 
+use bzip2_blocks::{add_a_block, bzip2_of, ended, run_symbols, starts, sum_of, symbols_of};
 use debar_formats::{
     DecoderMemory, Limit, ProgramBounds, ProgramBuffersInMemory, ProgramLimit, RunEnd,
 };
 use debar_image::{HostCall, PipeCall, StreamCall};
+use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
+use flate2::{Compression, GzBuilder};
 use lzma_rust2::{LzmaOptions, LzmaWriter};
 use program_of_calls::{FAILED, Given, Held, Ran, Step, on_pipes, ran, words};
 
@@ -43,6 +48,20 @@ const LZMA: Calls = Calls {
     close: StreamCall::CloseLzma,
 };
 
+const INFLATE: Calls = Calls {
+    decode: StreamCall::DecodeInflate,
+    close: StreamCall::CloseInflate,
+};
+
+const BZIP2: Calls = Calls {
+    decode: StreamCall::DecodeBzip2,
+    close: StreamCall::CloseBzip2,
+};
+
+const ANY_WRAPPING: i32 = 47;
+const NO_WRAPPING: i32 = -15;
+const MARKER: [u8; 5] = [0x00, 0x00, 0x00, 0xff, 0xff];
+
 fn count(length: usize) -> u32 {
     u32::try_from(length).unwrap()
 }
@@ -54,6 +73,21 @@ fn on_streams(call: StreamCall, words: &[u32]) -> Step {
 
 fn open_lzma() -> Step {
     on_streams(StreamCall::OpenLzma, &[SOURCE, TARGET])
+}
+
+fn open_inflate(window: i32) -> Step {
+    on_streams(
+        StreamCall::OpenInflate,
+        &[SOURCE, TARGET, window.cast_unsigned()],
+    )
+}
+
+fn open_bzip2() -> Step {
+    on_streams(StreamCall::OpenBzip2, &[SOURCE, TARGET])
+}
+
+const fn negative(answer: i32) -> u32 {
+    answer.cast_unsigned()
 }
 
 fn decode(calls: Calls) -> Step {
@@ -122,6 +156,14 @@ impl Script {
             decoder_memory,
         };
         ran(&self.steps, object, held, BOUNDS)
+    }
+
+    fn ran_bounded_by(&self, object: &[u8], bounds: ProgramBounds) -> Ran {
+        let held = Held {
+            buffers: &ProgramBuffersInMemory::bounded_by(Some(64 * MIB)),
+            decoder_memory: &DecoderMemory::of_its_own(64 * MIB),
+        };
+        ran(&self.steps, object, held, bounds)
     }
 
     fn answers_over(&self, object: &[u8]) -> Vec<u32> {
@@ -395,4 +437,351 @@ fn decoding_stops_when_the_program_has_no_work_left() {
     let stopped = ran(&script.steps, &stream, held, bounds).run;
     assert_eq!(stopped.end, RunEnd::LimitReached(ProgramLimit::Work));
     assert!(stopped.work <= bounds.work);
+}
+
+fn written<W: Write>(mut encoder: W, body: &[u8], finished: fn(W) -> Vec<u8>) -> Vec<u8> {
+    encoder.write_all(body).unwrap();
+    finished(encoder)
+}
+
+fn zlib_of(body: &[u8]) -> Vec<u8> {
+    let encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    written(encoder, body, |encoder| encoder.finish().unwrap())
+}
+
+fn gzip_of(body: &[u8]) -> Vec<u8> {
+    let encoder = GzBuilder::new()
+        .filename("name")
+        .comment("comment")
+        .extra("extra")
+        .write(Vec::new(), Compression::best());
+    written(encoder, body, |encoder: GzEncoder<Vec<u8>>| {
+        encoder.finish().unwrap()
+    })
+}
+
+fn raw_deflate_of(body: &[u8]) -> Vec<u8> {
+    let encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    written(encoder, body, |encoder| encoder.finish().unwrap())
+}
+
+fn stored_block(body: &[u8], is_last: bool) -> Vec<u8> {
+    let length = u16::try_from(body.len()).unwrap();
+    let mut block = vec![u8::from(is_last)];
+    block.extend(length.to_le_bytes());
+    block.extend((!length).to_le_bytes());
+    block.extend(body);
+    block
+}
+
+struct Decoded {
+    answers: Vec<u32>,
+    left_unread: u32,
+    made: Vec<u8>,
+}
+
+fn decoded_whole(calls: Calls, open: &Step, stream: &[u8], room: usize, times: usize) -> Decoded {
+    let mut script = Script::with_pipes_of(stream.len(), room);
+    script.feeds(stream.len()).asks(open.clone());
+    let first = script.asks(decode(calls));
+    for _ in 1..times {
+        script.asks(decode(calls));
+    }
+    let left_unread = script.unread_in_the_source();
+    let made = script.unread_in_the_target();
+    script.shows_the_target(room);
+    let ran = script.ran_over(stream);
+    assert_finished(&ran);
+    let answers = words(&ran.answers);
+    let made = usize::try_from(answers[made]).unwrap();
+    Decoded {
+        answers: answers[first..first + times].to_vec(),
+        left_unread: answers[left_unread],
+        made: ran.shown[..made].to_vec(),
+    }
+}
+
+#[test]
+fn a_deflated_stream_makes_the_same_bytes_whatever_pieces_and_wrapping_it_comes_in() {
+    let body = text(90_000);
+    for (window, stream) in [
+        (15, zlib_of(&body)),
+        (0, zlib_of(&body)),
+        (31, gzip_of(&body)),
+        (ANY_WRAPPING, zlib_of(&body)),
+        (ANY_WRAPPING, gzip_of(&body)),
+        (NO_WRAPPING, raw_deflate_of(&body)),
+    ] {
+        for piece in [97, 8_192, stream.len()] {
+            let open = open_inflate(window);
+            let (answer, made) =
+                decoded_by_pieces_of(piece, INFLATE, &open, &stream, body.len() + 1);
+            assert_eq!(answer, 1, "window {window}, pieces of {piece}");
+            assert!(
+                made.starts_with(&body),
+                "window {window}, pieces of {piece}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_window_no_stream_can_have_takes_a_number_and_answers_so_each_time() {
+    for window in [-16, -7, 1, 7, 17, 39, 48, i32::MIN] {
+        let mut script = Script::with_pipes_of(100, 100);
+        script.feeds(5);
+        let first = script.asks(open_inflate(window));
+        script.asks(decode(INFLATE));
+        script.asks(decode(INFLATE));
+        script.asks(close(INFLATE));
+        script.asks(close(INFLATE));
+        script.asks(open_inflate(15));
+        assert_eq!(
+            script.answers_over(b"bytes")[first..],
+            [FAILED, negative(-2), negative(-2), negative(-2), FAILED, 1],
+            "window {window}"
+        );
+    }
+}
+
+#[test]
+fn the_end_of_a_deflated_stream_closes_it_and_leaves_what_follows() {
+    let mut stream = zlib_of(b"body");
+    stream.extend(b"behind");
+    let decoded = decoded_whole(INFLATE, &open_inflate(15), &stream, 100, 2);
+    assert_eq!(decoded.answers, [1, FAILED]);
+    assert_eq!((decoded.left_unread, &decoded.made[..]), (6, &b"body"[..]));
+}
+
+#[test]
+fn behind_damage_a_deflated_stream_goes_on_at_the_next_marker_without_its_checks() {
+    let mut stream = zlib_of(b"");
+    stream.truncate(2);
+    stream.extend(stored_block(b"before", false));
+    stream.extend([0x07, 0x07, 0x07]);
+    stream.extend(MARKER);
+    stream.extend(stored_block(b"behind", true));
+    stream.extend(b"none");
+    let whole = stream.len();
+    for piece in [1, whole] {
+        let (answer, made) = decoded_by_pieces_of(piece, INFLATE, &open_inflate(15), &stream, 13);
+        assert_eq!((answer, &made[..]), (1, &b"beforebehind\0"[..]));
+    }
+    stream.push(b'!');
+    let decoded = decoded_whole(INFLATE, &open_inflate(15), &stream, 100, 1);
+    assert_eq!((decoded.answers[0], decoded.left_unread), (1, 1));
+}
+
+#[test]
+fn damage_with_no_marker_behind_it_is_told_and_then_that_there_is_nothing_to_go_on_with() {
+    let stream = [stored_block(b"before", false), vec![0x07; 40]].concat();
+    let decoded = decoded_whole(INFLATE, &open_inflate(NO_WRAPPING), &stream, 100, 2);
+    assert_eq!(decoded.answers, [negative(-3), FAILED]);
+    assert_eq!(
+        (decoded.left_unread, &decoded.made[..]),
+        (0, &b"before"[..])
+    );
+
+    let damaged_at_its_last_byte = &stream[..stream.len() - 39];
+    let open = open_inflate(NO_WRAPPING);
+    let decoded = decoded_whole(INFLATE, &open, damaged_at_its_last_byte, 100, 1);
+    assert_eq!(decoded.answers, [negative(-5)]);
+}
+
+#[test]
+fn a_stored_length_that_does_not_match_is_looked_at_again_for_the_marker() {
+    let mut stream = vec![0x00, 0x11, 0x00, 0x00, 0xff, 0xff];
+    stream.extend(stored_block(b"behind", true));
+    let decoded = decoded_whole(INFLATE, &open_inflate(NO_WRAPPING), &stream, 100, 1);
+    assert_eq!((decoded.answers[0], &decoded.made[..]), (1, &b"behind"[..]));
+}
+
+#[test]
+fn a_distance_reaches_past_a_small_window_only_into_what_the_same_call_made() {
+    let body = [text(700), text(700)].concat();
+    let stream = raw_deflate_of(&body);
+    let in_one_call = decoded_whole(INFLATE, &open_inflate(-8), &stream, 2_000, 1);
+    assert_eq!((in_one_call.answers[0], in_one_call.made), (1, body));
+
+    let mut script = Script::with_pipes_of(stream.len(), 700);
+    script.feeds(stream.len()).asks(open_inflate(-8));
+    let first = script.asks(decode(INFLATE));
+    script.asks(on_pipes(PipeCall::BytesWereRead, &[TARGET, 700]));
+    script.asks(decode(INFLATE));
+    let answers = script.answers_over(&stream);
+    assert_eq!((answers[first], answers[first + 2]), (0, negative(-3)));
+}
+
+#[test]
+fn a_stream_that_wants_a_dictionary_says_so_each_time() {
+    let mut stream = vec![0x78, 0x20 + 31 - 24];
+    let check = u16::from_be_bytes([stream[0], stream[1]]) % 31;
+    stream[1] += u8::try_from((31 - check) % 31).unwrap();
+    stream.extend([1, 2, 3, 4, 5, 6]);
+    assert_ne!(stream[1] & 0x20, 0);
+    let decoded = decoded_whole(INFLATE, &open_inflate(15), &stream, 100, 3);
+    assert_eq!((decoded.answers, decoded.left_unread), (vec![2; 3], 2));
+}
+
+#[test]
+fn a_second_stream_leaves_the_first_as_it_was() {
+    let deflated = zlib_of(&text(3_000));
+    let packed = bzip2_of(&[&text(3_000)]);
+    for (calls, open, stream, end) in [
+        (INFLATE, open_inflate(15), deflated, 1),
+        (BZIP2, open_bzip2(), packed, 4),
+    ] {
+        let mut script = Script::with_pipes_of(stream.len(), 6_000);
+        script.feeds(stream.len() / 2).asks(open.clone());
+        script.asks(decode(calls));
+        script.asks(open);
+        script.feeds(stream.len() - stream.len() / 2);
+        let last = script.asks(decode(calls));
+        script.shows_the_target(3_000);
+        let ran = script.ran_over(&stream);
+        assert_finished(&ran);
+        assert_eq!(words(&ran.answers)[last], end);
+        assert!(ran.shown == text(3_000));
+    }
+}
+
+#[test]
+fn a_bzip2_stream_makes_the_same_bytes_whatever_pieces_it_comes_in() {
+    let runs = [vec![b'x'; 4], vec![b'y'; 700], b"tail".to_vec()].concat();
+    let stream = bzip2_of(&[&text(3_000), &runs, b"z"]);
+    let body = [text(3_000), runs, b"z".to_vec()].concat();
+    for piece in [1, 2, 77, stream.len()] {
+        let (answer, made) =
+            decoded_by_pieces_of(piece, BZIP2, &open_bzip2(), &stream, body.len() + 1);
+        assert_eq!(answer, 4, "pieces of {piece}");
+        assert!(made.starts_with(&body), "pieces of {piece}");
+    }
+}
+
+#[test]
+fn a_bzip2_stream_ends_once_and_leaves_what_follows() {
+    let mut stream = bzip2_of(&[b"body"]);
+    stream.extend(bzip2_of(&[b"next"]));
+    let next = count(bzip2_of(&[b"next"]).len());
+    let decoded = decoded_whole(BZIP2, &open_bzip2(), &stream, 100, 2);
+    assert_eq!(decoded.answers, [4, FAILED]);
+    assert_eq!(
+        (decoded.left_unread, &decoded.made[..]),
+        (next, &b"body"[..])
+    );
+    let nothing = decoded_whole(BZIP2, &open_bzip2(), &bzip2_of(&[]), 100, 1);
+    assert_eq!((nothing.answers[0], nothing.made.len()), (4, 0));
+}
+
+#[test]
+fn a_wrong_byte_of_a_bzip2_mark_is_passed_over_when_the_program_asks_again() {
+    let mut stream = bzip2_of(&[b"body"]);
+    stream.insert(6, b'?');
+    stream.insert(3, b'0');
+    stream.splice(0..0, *b"??");
+    let decoded = decoded_whole(BZIP2, &open_bzip2(), &stream, 100, 5);
+    let (no_bzip2, damaged) = (negative(-5), negative(-4));
+    assert_eq!(decoded.answers, [no_bzip2, no_bzip2, no_bzip2, damaged, 4]);
+    assert_eq!(decoded.made, b"body");
+}
+
+fn one_block(raw: &[u8], sum: u32) -> Vec<u8> {
+    let mut bits = starts(1);
+    add_a_block(&mut bits, &symbols_of(raw), sum);
+    ended(bits, &[sum])
+}
+
+#[test]
+fn a_block_whose_sum_is_wrong_is_given_and_its_complement_passes_the_second_time() {
+    let inverted = one_block(b"body", !sum_of(b"body"));
+    let decoded = decoded_whole(BZIP2, &open_bzip2(), &inverted, 100, 2);
+    assert_eq!(decoded.answers, [negative(-4), 4]);
+    assert_eq!(decoded.made, b"body");
+    let wrong = one_block(b"body", 7);
+    let decoded = decoded_whole(BZIP2, &open_bzip2(), &wrong, 100, 4);
+    assert_eq!(decoded.answers, [negative(-4); 4]);
+    assert_eq!(decoded.made, b"body");
+}
+
+#[test]
+fn a_block_that_ends_in_a_run_without_its_count_loses_what_the_call_made_of_it() {
+    let raw = [text(500), b"zzzz".to_vec()].concat();
+    let stream = one_block(&raw, 7);
+    let mut script = Script::with_pipes_of(stream.len(), 1_000);
+    script.asks(on_pipes(PipeCall::BytesWereWritten, &[TARGET, 900]));
+    script.feeds(stream.len()).asks(open_bzip2());
+    let first = script.asks(decode(BZIP2));
+    script.asks(on_pipes(PipeCall::BytesWereRead, &[TARGET, 1_000]));
+    script.asks(decode(BZIP2));
+    script.unread_in_the_target();
+    script.asks(decode(BZIP2));
+    script.unread_in_the_source();
+    let answers = script.answers_over(&stream);
+    let damaged = negative(-4);
+    assert_eq!(answers[first..first + 3], [0, 0, damaged]);
+    assert_eq!(answers[first + 3..first + 5], [0, damaged]);
+    assert!(answers[first + 5] > 0);
+}
+
+#[test]
+fn a_bzip2_stream_damaged_inside_a_block_says_so_for_ever_and_moves_nothing() {
+    let mut damaged = symbols_of(b"body");
+    damaged.origin = 4;
+    let mut bits = starts(1);
+    add_a_block(&mut bits, &damaged, 0);
+    let mut stream = ended(bits, &[]);
+    stream.extend(bzip2_of(&[b"next"]));
+    let left = decoded_whole(BZIP2, &open_bzip2(), &stream, 100, 1).left_unread;
+    let decoded = decoded_whole(BZIP2, &open_bzip2(), &stream, 100, 5);
+    assert_eq!(decoded.answers, [negative(-4); 5]);
+    assert_eq!((decoded.left_unread, decoded.made.len()), (left, 0));
+}
+
+#[test]
+fn a_block_filled_by_one_long_run_is_held_and_paid_for_before_it_is_sorted() {
+    let mut filled = symbols_of(b"a");
+    filled.coded = run_symbols(900_000);
+    filled.coded.push(2);
+    let mut bits = starts(9);
+    add_a_block(&mut bits, &filled, 7);
+    let stream = ended(bits, &[7]);
+    assert!(stream.len() < 60);
+    let mut script = Script::with_pipes_of(stream.len(), 1);
+    script.feeds(stream.len()).asks(open_bzip2());
+    script.asks(decode(BZIP2));
+    let whole = script.ran_over(&stream);
+    assert_finished(&whole);
+    assert!(whole.run.work > 500_000, "{}", whole.run.work);
+    for (buffers, decoder_memory, end) in [
+        (2 * MIB, 64 * MIB, OUT_OF_BUFFERS),
+        (64 * MIB, 2 * MIB, OUT_OF_DECODER_MEMORY),
+    ] {
+        let decoder_memory = DecoderMemory::of_its_own(decoder_memory);
+        let ran = script.ran_within(&stream, buffers, &decoder_memory);
+        assert_eq!(ran.run.end, end);
+    }
+}
+
+#[test]
+fn a_decoder_that_runs_out_of_work_leaves_none_of_it_uncounted() {
+    let body = text(200_000);
+    for (calls, open, stream) in [
+        (LZMA, open_lzma(), lzma_of(&body, 1 << 16, Size::NotTold)),
+        (INFLATE, open_inflate(15), zlib_of(&body)),
+        (BZIP2, open_bzip2(), bzip2_of(&[&body[..3_000]])),
+    ] {
+        let mut script = Script::with_pipes_of(stream.len(), body.len());
+        script.feeds(stream.len()).asks(open);
+        let before = script.ran_over(&stream).run.work;
+        script.asks(decode(calls));
+        let whole = script.ran_over(&stream).run.work;
+        for work in [before.midpoint(whole), whole - (whole - before) / 8] {
+            let bounds = ProgramBounds { work, ..BOUNDS };
+            let ran = script.ran_bounded_by(&stream, bounds);
+            assert_eq!(
+                (ran.run.end, ran.run.work),
+                (RunEnd::LimitReached(ProgramLimit::Work), work)
+            );
+        }
+    }
 }

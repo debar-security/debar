@@ -1,3 +1,4 @@
+mod going_on_after_damage;
 mod history;
 mod lookup_table;
 
@@ -5,6 +6,9 @@ use std::sync::LazyLock;
 
 use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 
+pub use crate::deflate_decoder::going_on_after_damage::{
+    InflateAnswer, InflateGoingOn, WindowAsked,
+};
 pub use crate::deflate_decoder::history::WindowLeft;
 use crate::deflate_decoder::history::{
     BeforeTheStart, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
@@ -44,6 +48,7 @@ const DYNAMIC_BLOCK: u32 = 2;
 const REPEAT_PREVIOUS: u16 = 16;
 const REPEAT_ZERO_SHORT: u16 = 17;
 const REPEAT_ZERO_LONG: u16 = 18;
+const BYTES_OF_A_STORED_LENGTH_AND_ITS_COMPLEMENT: usize = 4;
 const DEFLATE_METHOD: u8 = 8;
 const LARGEST_WINDOW_BITS: u8 = 15;
 const HEADER_CHECK: u16 = 31;
@@ -71,6 +76,7 @@ enum Inflation {
     AsZlib,
     Lenient,
     InAnInstaller,
+    GoingOnAfterDamage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +88,9 @@ pub enum StoredLengths {
 impl Inflation {
     const fn lone_code(self) -> LoneCode {
         match self {
-            Self::AsZlib | Self::InAnInstaller => LoneCode::MustBeOneBitLong,
+            Self::AsZlib | Self::InAnInstaller | Self::GoingOnAfterDamage => {
+                LoneCode::MustBeOneBitLong
+            }
             Self::Lenient => LoneCode::MayBeAnyLength,
         }
     }
@@ -90,7 +98,7 @@ impl Inflation {
     const fn bits_that_show_no_such_code(self) -> u32 {
         match self {
             Self::AsZlib => LONGEST_CODE_BITS,
-            Self::Lenient | Self::InAnInstaller => 1,
+            Self::Lenient | Self::InAnInstaller | Self::GoingOnAfterDamage => 1,
         }
     }
 }
@@ -128,6 +136,7 @@ struct Bits<'a> {
     at: usize,
     looks_ahead: bool,
     lacks_what_it_looks_at: bool,
+    bytes_looked_at_again: usize,
 }
 
 impl Bits<'_> {
@@ -399,6 +408,7 @@ pub struct DeflateDecoder {
     looks_ahead: bool,
     waits_only_to_look_ahead: bool,
     end_in_an_installer: Option<EndOfAnInstallersData>,
+    looked_at_again: Vec<u8>,
     work: WorkMeter,
 }
 
@@ -428,6 +438,7 @@ impl DeflateDecoder {
         self.last_block = false;
         self.pending = None;
         self.history.start_again();
+        self.looked_at_again.clear();
         self.stopped = None;
     }
 
@@ -450,6 +461,7 @@ impl DeflateDecoder {
             looks_ahead: false,
             waits_only_to_look_ahead: false,
             end_in_an_installer: None,
+            looked_at_again: Vec::new(),
             work,
         }
     }
@@ -488,6 +500,32 @@ impl DeflateDecoder {
                 work,
             )
         }
+    }
+
+    fn going_on_after_damage(work: WorkMeter) -> Self {
+        let mut decoder = Self {
+            inflation: Inflation::GoingOnAfterDamage,
+            history: History::empty(BeforeTheStart::LittleOfEarlierRuns {
+                bytes: 0,
+                run_began_at: 0,
+            }),
+            ..Self::raw(WorkMeter::unlimited())
+        };
+        decoder.work = work;
+        decoder.history.start();
+        decoder
+    }
+
+    fn charge_from_now_on(&mut self, work: &WorkMeter) {
+        self.work = work.clone();
+    }
+
+    fn begin_a_run(&mut self, window_bits: u8) {
+        self.history.begin_a_run(window_bits);
+    }
+
+    fn looked_at_again(&self) -> &[u8] {
+        &self.looked_at_again
     }
 
     #[must_use]
@@ -563,7 +601,7 @@ impl DeflateDecoder {
         let limit = output.len().saturating_add(room);
         loop {
             if let Some(pending) = self.pending.take() {
-                if matches!(pending, Output::TooFarBack) && output.len() < limit {
+                if self.is_too_far_back(pending) && output.len() < limit {
                     return self.stop(DeflateStop::Corrupt);
                 }
                 match self.emit(pending, output, limit) {
@@ -597,6 +635,25 @@ impl DeflateDecoder {
         }
     }
 
+    fn is_too_far_back(&self, pending: Output) -> bool {
+        match pending {
+            Output::Literal(_) => false,
+            Output::TooFarBack => true,
+            Output::Copy { distance, .. } => {
+                self.inflation == Inflation::GoingOnAfterDamage
+                    && u64::from(distance) > self.history.reachable()
+            }
+        }
+    }
+
+    fn reachable_when_read(&self) -> u64 {
+        if self.inflation == Inflation::GoingOnAfterDamage {
+            u64::MAX
+        } else {
+            self.history.reachable()
+        }
+    }
+
     fn with_the_room_used_up(
         &mut self,
         input: &[u8],
@@ -604,7 +661,9 @@ impl DeflateDecoder {
         output: &[u8],
     ) -> DeflateStop {
         match self.inflation {
-            Inflation::AsZlib | Inflation::InAnInstaller => self.look_ahead(input, used, output),
+            Inflation::AsZlib | Inflation::InAnInstaller | Inflation::GoingOnAfterDamage => {
+                self.look_ahead(input, used, output)
+            }
             Inflation::Lenient => DeflateStop::OutputFull,
         }
     }
@@ -858,6 +917,7 @@ impl DeflateDecoder {
             at: self.bit_at,
             looks_ahead: self.looks_ahead,
             lacks_what_it_looks_at: false,
+            bytes_looked_at_again: 0,
         };
         let mut complement_follows = false;
         let unit = match &self.state {
@@ -870,10 +930,10 @@ impl DeflateDecoder {
                 &mut complement_follows,
             ),
             State::Fixed => match FIXED_CODES.as_ref() {
-                Some(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
+                Some(codes) => Self::coded(&mut bits, codes, self.reachable_when_read()),
                 None => Some(Unit::Corrupt),
             },
-            State::Dynamic(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
+            State::Dynamic(codes) => Self::coded(&mut bits, codes, self.reachable_when_read()),
             State::Trailer => match self.wrapping {
                 Wrapping::Zlib => Self::trailer(&mut bits, self.adler),
                 Wrapping::Raw => Some(Unit::StreamEnded),
@@ -883,6 +943,11 @@ impl DeflateDecoder {
         let touched = bits.touched();
         let bit_at = bits.at;
         self.waits_only_to_look_ahead = bits.lacks_what_it_looks_at;
+        if bits.bytes_looked_at_again > 0 {
+            let from = touched.saturating_sub(bits.bytes_looked_at_again);
+            self.looked_at_again
+                .extend((from..touched).filter_map(|at| bits.byte(at)));
+        }
         if matches!(self.state, State::BlockHeader) && self.header_read_refused(bit_at) {
             return Some(Unit::WorkSpent);
         }
@@ -957,6 +1022,7 @@ impl DeflateDecoder {
                 if stored_lengths == StoredLengths::WithTheirComplements {
                     let _complement = (bits.whole_byte()?, bits.whole_byte()?);
                     if !*complement_follows {
+                        bits.bytes_looked_at_again = BYTES_OF_A_STORED_LENGTH_AND_ITS_COMPLEMENT;
                         return Some(Unit::Corrupt);
                     }
                 }
@@ -996,11 +1062,25 @@ impl DeflateDecoder {
         let mut every_length = [0u8; MOST_LITERAL_LENGTH_CODES + MOST_DISTANCE_CODES];
         let lengths = every_length.get_mut(..total)?;
         let mut filled = 0usize;
+        let goes_on_after_damage = inflation == Inflation::GoingOnAfterDamage;
+        let has_no_code = goes_on_after_damage && code_length_lengths == [0; CODE_LENGTH_CODES];
         while filled < total {
-            let Decoding::Symbol(symbol) = bits.decoded(&code_lengths, inflation)? else {
-                return Some(DynamicCodes::Invalid);
+            let symbol = if has_no_code {
+                bits.bits(1)?;
+                0
+            } else {
+                let Decoding::Symbol(symbol) = bits.decoded(&code_lengths, inflation)? else {
+                    return Some(DynamicCodes::Invalid);
+                };
+                symbol
             };
             let (repeated, times) = match symbol {
+                REPEAT_PREVIOUS if goes_on_after_damage && filled == 0 => {
+                    let before_the_count = bits.touched();
+                    bits.bits(2)?;
+                    bits.bytes_looked_at_again = bits.touched().saturating_sub(before_the_count);
+                    return Some(DynamicCodes::Invalid);
+                }
                 REPEAT_PREVIOUS => {
                     let Some(previous) = filled.checked_sub(1).and_then(|at| lengths.get(at))
                     else {
@@ -1020,7 +1100,7 @@ impl DeflateDecoder {
             filled = end;
         }
         let (literal_lengths, distance_lengths) = lengths.split_at(literal_length_count);
-        if inflation == Inflation::AsZlib
+        if matches!(inflation, Inflation::AsZlib | Inflation::GoingOnAfterDamage)
             && literal_lengths.get(usize::from(END_OF_BLOCK)).copied() == Some(0)
         {
             return Some(DynamicCodes::Invalid);

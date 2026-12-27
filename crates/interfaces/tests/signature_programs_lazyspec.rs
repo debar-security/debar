@@ -2677,7 +2677,13 @@ const CALLS_ON_SETS_AND_MAPS: [TableCall; 14] = [
     TableCall::ValueFound,
     TableCall::FinishKeyMap,
 ];
-const CALLS_ON_STREAMS: [StreamCall; 3] = [
+const CALLS_ON_STREAMS: [StreamCall; 9] = [
+    StreamCall::OpenBzip2,
+    StreamCall::DecodeBzip2,
+    StreamCall::CloseBzip2,
+    StreamCall::OpenInflate,
+    StreamCall::DecodeInflate,
+    StreamCall::CloseInflate,
     StreamCall::OpenLzma,
     StreamCall::DecodeLzma,
     StreamCall::CloseLzma,
