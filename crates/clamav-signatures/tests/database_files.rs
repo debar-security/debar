@@ -887,8 +887,7 @@ fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
 }
 
 #[test]
-fn an_sdb_file_of_signatures_that_never_report_or_are_not_yet_compiled_has_pages_matched_as_written()
- {
+fn an_sdb_file_of_signatures_has_pages_matched_as_written_also_where_none_ever_reports() {
     for (lines, outcome, changes_pages) in [
         (
             &b"Own.\xff:0:*:41424344\n"[..],
@@ -902,7 +901,7 @@ fn an_sdb_file_of_signatures_that_never_report_or_are_not_yet_compiled_has_pages
         ),
         (
             b"Own.Boundary:0:*:41424344(B){1-3}45464748\n",
-            LineOutcome::NotYetCompiled,
+            LineOutcome::Compiled,
             true,
         ),
         (b"# a comment\n", LineOutcome::Comment, false),

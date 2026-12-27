@@ -14,6 +14,18 @@ How each setting is named and set, and what `debar settings` shows.
 - `debar settings --describe` gives each setting's type, default, unit, what it does, whether a request may set it, and whether it applies live or at restart.
 - A setting that bounds a resource also gives what it bounds and how it sizes the machine.
 
+## Every Setting Says When To Change It And How To Size It
+
+- `debar settings --describe` gives each setting's `when to change` and `how to size`, neither empty.
+- No setting's description names a profiler, a build command, a CI runner or a processor model.
+
+## debar settings --format json Prints Every Setting As One JSON Document
+
+- `--format json` prints one JSON object whose `settings` array holds every setting the text listing holds, in the same order, each with its `name`, `value` and `source`, and, where the text listing adds them, `resolved` and `followed`.
+- With `--describe`, each also has its `scope`, `setting`, `does`, `when_to_change`, `how_to_size`, `type`, `unit`, `takes`, `default`, `environment`, `per_request`, `applies` and `changes_results`, the same as the text listing says; one that bounds a resource has `bounds` and `sizing`, and one that grants something has `grants`.
+- With `--describe`, the object's `one_scan` also gives `peak_memory_bytes`, `kept_bytes` and `spill_bytes` as the text listing does, each `null` where it is unbounded.
+- `--format` takes `text` or `json`; any other format is refused, and `debar settings` exits 4 printing no settings.
+
 ## A Setting Is Set On The Command Line By Its Scoped Name
 
 - `--limits.file-size=10MiB` sets `limits.file-size` to 10 MiB.
@@ -95,7 +107,7 @@ How each setting is named and set, and what `debar settings` shows.
 - Temporary space is `spill.space` as the settings make it, whatever the limits are: a size, or `unbounded` when `spill.space` is `unbounded`.
 - At `spill.space` `auto`, that size is what `auto` resolved to: one scan's worst case in whole steps of 16,842,752 bytes where `spill.directory`'s free space holds it for each scan at once, and the share it does hold otherwise, even with a limit `unbounded`.
 - Temporary space is 0 bytes when `memory.produced-bytes` is `unbounded`, and at `auto` when `memory.produced-bytes` holds all of kept content, since nothing then spills.
-- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture-or-script` once in peak memory, `limits.decoded-solid-archive-size` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
+- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture-or-script` once in peak memory while it and 64 MiB of `memory.decoder` are above what matching one object holds with the whole of `memory.decoder`, and not at all below that, `limits.decoded-solid-archive-size` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
 - At `auto`, where the free space holds one scan's worst case, a lowering that stays within a whole step leaves temporary space as it was, and a larger one lowers it by whole steps.
 - The three figures are one scan's, whatever `threads.scans` is: each scan running at once has its own spill and `spill.space`, and none is shared between scans.
 

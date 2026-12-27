@@ -20,6 +20,9 @@ pub enum Fact {
     },
     OverlappingParts,
     ObfuscatedNames,
+    MarksOf(FileInfector),
+    CursorHeaderOfAnotherSize,
+    UnpackingReadsPastTheFile,
     BrokenStructure {
         at: u64,
     },
@@ -30,6 +33,21 @@ pub enum Fact {
     Unsupported(Unsupported),
     UnopenedVolume(FileSystemVolume),
     MarkedPartitionTable(PartitionTable),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileInfector {
+    Parite,
+    Kriz,
+    MagistrA(MagistrBody),
+    MagistrB(MagistrBody),
+    Polipos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagistrBody {
+    Whole,
+    Damaged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +161,6 @@ debar_image::listed_enum! {
         RtfContentOutsideObjectData,
         WebPageCutShortAtAStyleEnd,
         WebPageStyleAfterUndecodableData,
-        WebPageViewsAfterATrustedView,
         Zip64MemberSizes,
         VbaProjectWithoutUnicodeModuleNames,
         SmimeMessage,

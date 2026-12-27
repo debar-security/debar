@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::cabinet::data_blocks::BlockLayout;
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::charged_list::ChargedList;
+use crate::context::LARGEST_OBJECT_LEFT_UNSCANNED;
 use crate::held_bytes::BoundedMemory;
 use crate::little_endian::Fields;
 use crate::lzx::LzxWindow;
@@ -217,6 +218,10 @@ impl<'c, 'o> Tables<'c, 'o> {
         usize::try_from(self.declared_length).is_ok_and(|declared| declared >= HEADER_BYTES)
     }
 
+    fn declares_bytes_worth_scanning(&self) -> bool {
+        u64::from(self.declared_length) > LARGEST_OBJECT_LEFT_UNSCANNED
+    }
+
     pub fn next_folder(&mut self) -> Result<Record<Folder>, InputError> {
         let Some(left) = self.folders_left.checked_sub(1) else {
             return Ok(Record::NoneLeft);
@@ -337,6 +342,8 @@ pub fn catalogue(
 
 pub enum HeaderAndTables {
     Whole { declared_length: u32 },
+    WholeButDeclaredTooShortForItsHeader { declared_length: u32 },
+    WholeWithoutALengthOfItsOwn,
     Damaged,
     NoneOfACabinet,
 }
@@ -345,8 +352,14 @@ pub fn header_and_tables(cabinet: &Object<'_>) -> Result<HeaderAndTables, InputE
     if let Some(mut tables) = Tables::of(cabinet)?
         && every_record_is_whole(&mut tables)?
     {
-        return Ok(if tables.declares_room_for_its_header() {
+        return Ok(if tables.declared_length == 0 {
+            HeaderAndTables::WholeWithoutALengthOfItsOwn
+        } else if tables.declares_room_for_its_header() {
             HeaderAndTables::Whole {
+                declared_length: tables.declared_length,
+            }
+        } else if tables.declares_bytes_worth_scanning() {
+            HeaderAndTables::WholeButDeclaredTooShortForItsHeader {
                 declared_length: tables.declared_length,
             }
         } else {

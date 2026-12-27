@@ -10,10 +10,11 @@ use std::cell::RefCell;
 use std::ops::Range;
 
 use debar_formats::{
-    BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    BoundedMemory, ContentSwitches, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DEFAULT_MOST_EXECUTABLE_IMPORTS, DecoderHistoryHeld, ExecutableImports, FormatModule,
-    ImportsDigested, ImportsWanted, Limit, ModuleContext, ModuleOutput, Object, PACKED_EXECUTABLES,
-    PartOutcome, ProducedBytesHeld, Reached, Room, executable_imports,
+    ImportsDigested, ImportsWanted, InfectorLookedFor, InfectorsLookedFor, Limit, ModuleContext,
+    ModuleOutput, Object, PACKED_EXECUTABLES, PartOutcome, ProducedBytesHeld, Reached, Room,
+    executable_imports,
 };
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
@@ -508,7 +509,18 @@ fn walked(
         &DecoderHistoryHeld::default(),
         &BoundedMemory::default(),
     )
-    .digesting_imports(wanted);
+    .digesting_imports(wanted)
+    .following(ContentSwitches {
+        infectors: [
+            InfectorLookedFor::Parite,
+            InfectorLookedFor::Kriz,
+            InfectorLookedFor::Magistr,
+            InfectorLookedFor::Polipos,
+        ]
+        .into_iter()
+        .fold(InfectorsLookedFor::EVERY_ONE, InfectorsLookedFor::without),
+        ..ContentSwitches::EVERY_ONE_ON
+    });
     let object = Object::borrowed(program, WorkMeter::unlimited());
     let mut outputs = PACKED_EXECUTABLES.open(object, &mut context).unwrap();
     let mut found = Vec::new();

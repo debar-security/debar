@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use regex_automata::meta::Regex;
 
-use crate::directory_descriptor::DirectoryDescriptor;
+use crate::directory_descriptor::{DirectoryDescriptor, KindAndIdentity};
 use crate::directory_listing::DirectoryListing;
 use crate::filesystem::{FileIdentity, FilesystemIdentity};
 
@@ -379,33 +379,33 @@ fn reached(
     {
         return skipped(path, SkipReason::Excluded);
     }
-    let (pinned, metadata) = match pinned_with_metadata(directory.descriptor.pin_child(name)) {
+    let (pinned, found) = match pinned_and_told_apart(directory.descriptor.pin_child(name)) {
         Ok(pinned) => pinned,
         Err(reason) => return unopenable(path, reason),
     };
-    let (pinned, metadata) = if metadata.file_type().is_symlink() {
+    let (pinned, found) = if found.is_link() {
         match rules.followed(&directory.descriptor, name) {
             Ok(Some(followed)) => followed,
             Ok(None) => return skipped(path, SkipReason::Link),
             Err(reason) => return unopenable(path, reason),
         }
     } else {
-        (pinned, metadata)
+        (pinned, found)
     };
-    let identity = FileIdentity::of(&metadata);
+    let identity = found.identity();
     if scans_own_directory.is_some_and(|own| own.identity == identity) {
         return skipped(path, SkipReason::TheScansOwnSpillDirectory);
     }
     if rules.one_filesystem && Some(identity.filesystem()) != named_filesystem {
         return skipped(path, SkipReason::OtherFilesystem);
     }
-    if metadata.is_file() {
+    if found.is_file() {
         return Reached::Walked(Walked::File(LocatedFile {
             located: pinned.into_held(),
             path,
         }));
     }
-    if !metadata.is_dir() {
+    if !found.is_directory() {
         return skipped(path, SkipReason::NotAFile);
     }
     if inside.contains(&identity) {
@@ -427,19 +427,19 @@ impl WalkRules {
         &self,
         directory: &DirectoryDescriptor,
         name: &OsString,
-    ) -> io::Result<Option<(DirectoryDescriptor, Metadata)>> {
+    ) -> io::Result<Option<(DirectoryDescriptor, KindAndIdentity)>> {
         if !self.follow_file_links && !self.follow_directory_links {
             return Ok(None);
         }
-        let (target, metadata) = pinned_with_metadata(directory.pin_child_following(name))?;
-        let followed = if metadata.is_file() {
+        let (target, found) = pinned_and_told_apart(directory.pin_child_following(name))?;
+        let followed = if found.is_file() {
             self.follow_file_links
-        } else if metadata.is_dir() {
+        } else if found.is_directory() {
             self.follow_directory_links
         } else {
             true
         };
-        Ok(followed.then_some((target, metadata)))
+        Ok(followed.then_some((target, found)))
     }
 
     fn too_deep(&self, path: PathBuf) -> Walked {
@@ -454,13 +454,13 @@ impl WalkRules {
 
 impl Walk {
     fn enter_named(&mut self, path: PathBuf) -> Option<Walked> {
-        let (pinned, metadata) = match pinned_with_metadata(DirectoryDescriptor::pin(&path)) {
+        let (pinned, found) = match pinned_and_told_apart(DirectoryDescriptor::pin(&path)) {
             Ok(pinned) => pinned,
             Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
         };
-        let identity = FileIdentity::of(&metadata);
+        let identity = found.identity();
         self.named_filesystem = Some(identity.filesystem());
-        if metadata.is_dir() {
+        if found.is_directory() {
             return self.enter_directory(DirectoryToEnter {
                 descriptor: pinned,
                 identity,
@@ -468,7 +468,7 @@ impl Walk {
                 level: 0,
             });
         }
-        if metadata.is_file() {
+        if found.is_file() {
             return Some(Walked::File(LocatedFile {
                 located: pinned.into_held(),
                 path,
@@ -504,12 +504,12 @@ impl Walk {
     }
 }
 
-fn pinned_with_metadata(
+fn pinned_and_told_apart(
     pinned: io::Result<DirectoryDescriptor>,
-) -> io::Result<(DirectoryDescriptor, Metadata)> {
+) -> io::Result<(DirectoryDescriptor, KindAndIdentity)> {
     let pinned = pinned?;
-    let metadata = pinned.metadata()?;
-    Ok((pinned, metadata))
+    let found = pinned.kind_and_identity_without_waiting_for_its_filesystem()?;
+    Ok((pinned, found))
 }
 
 fn handle_path(handle: &File) -> String {

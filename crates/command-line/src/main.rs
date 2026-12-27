@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod scan_exit_codes;
+mod exit_codes;
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -13,8 +13,8 @@ use debar::confinement::{
     close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar::for_the_debar_program::{
-    StandardOutput, ended_with_results, run_measuring_tool, say as write_message,
-    say_the_results_are_unwritable,
+    MemoryEndedScansKeep, StandardOutput, ended_with_results, run_measuring_tool,
+    say as write_message, say_the_results_are_unwritable,
 };
 use debar::update::{
     CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
@@ -23,18 +23,20 @@ use debar::update::{
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
     PathsScanError, PathsScanned, PerScanSettings, Provenance, Scanner, StandardInput,
-    StandardInputAtStart, json_line, settings_listing, standard_input_at_start, terminal_safe,
-    text_line,
+    StandardInputAtStart, json_line, settings_json, settings_listing, standard_input_at_start,
+    terminal_safe, text_line,
 };
-use scan_exit_codes::{ScanEnd, scan_exit_code};
+use exit_codes::{
+    Command, ExitCodesExit, ScanEnd, ScanExit, SettingsExit, UpdateExit,
+    every_commands_exit_codes_json, every_commands_exit_codes_text,
+};
 
-const SETTINGS_REFUSED: u8 = 4;
-const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--help] [--SCOPE.SETTING=VALUE]...\n\
+const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--format text|json] [--help] [--SCOPE.SETTING=VALUE]...\n\
   Prints every setting's effective value and where it came from, as a settings file. A setting\n\
   is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
-  settings file, then its default. --describe also prints what each setting does. --help prints\n\
-  this text. Exits 0 when it prints them, 4 when the options or settings are refused, and 5 when\n\
-  they cannot be written.";
+  settings file, then its default. --describe also prints what each setting does, when to change\n\
+  it and how to size it. --format json prints the same as one JSON document. --help prints this\n\
+  text.";
 
 const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--] PATH...\n\
        debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--stdin-length BYTES] -\n\
@@ -42,12 +44,7 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   IMAGE, or without --image the one at image.path that debar update publishes, and writes one result per file as that file finishes: as JSON Lines, or as text on a\n\
   terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
-  directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
-  could not be scanned; otherwise 2 when any is incomplete or walk.exclude left no file to\n\
-  scan; otherwise 0. Exits 4 when the\n\
-  options, the settings or the image are refused, when spill.check-at-start is on and this\n\
-  machine has less memory or spill space than one scan needs, or when this system cannot confine\n\
-  the scan while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
+  directory gets a skipped record. On Linux with\n\
   Landlock and seccomp, it closes the descriptors it inherited beyond the standard streams and,\n\
   once its image is mapped, starts no program, opens no socket and reaches no file but those\n\
   under the image's directory and the paths named, read only, and its own private directory in\n\
@@ -69,19 +66,8 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
   and publishes it at image.path by one rename, as a new generation in update.directory. It\n\
   refuses to publish over an image at image.path that no generation in update.directory accounts\n\
   for, as one another update directory published, unless --replace-unaccounted-image is given.\n\
-  Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
-  finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
-  was, 2 when it finished with warnings: it published the new image but a step after the\n\
-  publishing rename failed, a mirror failed and a later one served the update, or the new image\n\
-  lacks, or may lack, an own database the one before it had (the image is published or found\n\
-  current; each warning says what happened), 3 when every mirror asked to be retried later\n\
-  (nothing is taken and the current image stays; each mirror is left alone until the time it\n\
-  named), 4 when the options or settings are refused, and 5 when what the update did cannot be\n\
-  written to standard output, after it was done.";
+  Settings are given as debar settings takes them.";
 
-const UPDATE_REFUSED: u8 = 1;
-const UPDATE_FINISHED_WITH_WARNINGS: u8 = 2;
-const UPDATE_WAITING_FOR_MIRRORS: u8 = 3;
 const FROM_OPTION: &str = "--from";
 const REPLACE_UNACCOUNTED_IMAGE_OPTION: &str = "--replace-unaccounted-image";
 
@@ -102,33 +88,109 @@ fn main() -> ExitCode {
     {
         return update_command(options);
     }
+    if let Some((command, options)) = arguments.split_first()
+        && command == "exit-codes"
+    {
+        return print_exit_codes(options);
+    }
     run_measuring_tool(&arguments)
 }
 
-fn print_settings(options: &[OsString]) -> ExitCode {
-    let (listing, given) = match settings_request_from(options) {
-        Ok(SettingsRequest::Help) => {
-            return usage_asked_for(SETTINGS_USAGE);
+const EXIT_CODES_USAGE: &str = "usage: debar exit-codes [--format text|json] [--help]\n\
+  Prints what each exit code of debar scan, debar update, debar settings and debar exit-codes means.";
+
+const FORMAT_OPTION: &str = "--format";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrintedFormat {
+    Text,
+    Json,
+}
+
+fn printed_format(
+    option: &str,
+    options: &mut &[OsString],
+) -> Result<Option<PrintedFormat>, String> {
+    let named = if option == FORMAT_OPTION {
+        let Some((format, rest)) = options.split_first() else {
+            return Err(format!("{FORMAT_OPTION} has no format after it"));
+        };
+        *options = rest;
+        option_text(format)?.to_owned()
+    } else if let Some(format) = option.strip_prefix(&format!("{FORMAT_OPTION}=")) {
+        format.to_owned()
+    } else {
+        return Ok(None);
+    };
+    match named.as_str() {
+        "text" => Ok(Some(PrintedFormat::Text)),
+        "json" => Ok(Some(PrintedFormat::Json)),
+        _ => Err(format!(
+            "{FORMAT_OPTION} takes text or json, not {}",
+            terminal_safe(&named)
+        )),
+    }
+}
+
+fn print_exit_codes(mut options: &[OsString]) -> ExitCode {
+    let mut format = PrintedFormat::Text;
+    while let Some((option, rest)) = options.split_first() {
+        options = rest;
+        let read = option_text(option).and_then(|option| {
+            if option == "--help" {
+                return Ok(None);
+            }
+            printed_format(option, &mut options)?
+                .map(Some)
+                .ok_or_else(|| format!("{option} is not an option of debar exit-codes"))
+        });
+        match read {
+            Ok(Some(named)) => format = named,
+            Ok(None) => {
+                return usage_asked_for(EXIT_CODES_USAGE, Command::ExitCodes);
+            }
+            Err(refusal) => {
+                say(&refusal);
+                write_message(EXIT_CODES_USAGE);
+                return ExitCode::from(ExitCodesExit::Refused);
+            }
         }
-        Ok(SettingsRequest::List(listing, given)) => (listing, given),
+    }
+    let listed = match format {
+        PrintedFormat::Text => every_commands_exit_codes_text(),
+        PrintedFormat::Json => every_commands_exit_codes_json(),
+    };
+    ended_with_results(&listed, ExitCode::from(ExitCodesExit::Printed))
+}
+
+fn print_settings(options: &[OsString]) -> ExitCode {
+    let (listing, format, given) = match settings_request_from(options) {
+        Ok(SettingsRequest::Help) => {
+            return usage_asked_for(SETTINGS_USAGE, Command::Settings);
+        }
+        Ok(SettingsRequest::List(listing, format, given)) => (listing, format, given),
         Err(refusal) => {
             say(&refusal);
             write_message(SETTINGS_USAGE);
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(SettingsExit::Refused);
         }
     };
     match EffectiveSettings::listed_from_given(&given) {
         Ok(effective) => {
             warn_of(&effective);
-            let listed: Vec<String> = settings_listing(&effective, listing)
-                .split('\n')
-                .map(terminal_safe)
-                .collect();
-            ended_with_results(&listed.join("\n"), ExitCode::SUCCESS)
+            let listed = match format {
+                PrintedFormat::Text => settings_listing(&effective, listing)
+                    .split('\n')
+                    .map(terminal_safe)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                PrintedFormat::Json => settings_json(&effective, listing),
+            };
+            ended_with_results(&listed, ExitCode::from(SettingsExit::Printed))
         }
         Err(error) => {
             say(&error.to_string());
-            ExitCode::from(SETTINGS_REFUSED)
+            ExitCode::from(SettingsExit::Refused)
         }
     }
 }
@@ -139,8 +201,11 @@ fn warn_of(effective: &EffectiveSettings) {
     }
 }
 
-fn usage_asked_for(usage: &str) -> ExitCode {
-    ended_with_results(&format!("{usage}\n"), ExitCode::SUCCESS)
+fn usage_asked_for(usage: &str, command: Command) -> ExitCode {
+    ended_with_results(
+        &format!("{usage}\n\n{}", command.exit_codes_text()),
+        ExitCode::SUCCESS,
+    )
 }
 
 enum ScanRequest {
@@ -281,13 +346,13 @@ type ScanAsked = (
 fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<ScanAsked, ExitCode> {
     let asked = match scan_request_from(options) {
         Ok(ScanRequest::Help) => {
-            return Err(usage_asked_for(SCAN_USAGE));
+            return Err(usage_asked_for(SCAN_USAGE, Command::Scan));
         }
         Ok(ScanRequest::Scan { image, given, what }) => (image, given, what),
         Err(refusal) => {
             say(&refusal);
             write_message(SCAN_USAGE);
-            return Err(ExitCode::from(SETTINGS_REFUSED));
+            return Err(ExitCode::from(ScanExit::Refused));
         }
     };
     let (image, given, what) = asked;
@@ -302,7 +367,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
         Ok(inherited) => Ok((image, given, what.taken(), inherited)),
         Err(error) => {
             say(&error.to_string());
-            Err(ExitCode::from(SETTINGS_REFUSED))
+            Err(ExitCode::from(ScanExit::Refused))
         }
     }
 }
@@ -317,10 +382,19 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         Ok(effective) => effective,
         Err(error) => {
             say(&error.to_string());
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(ScanExit::Refused);
         }
     };
     warn_of(&effective);
+    let kept_by_ended_scans = match MemoryEndedScansKeep::bounded_in_this_program(&effective) {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            say(&format!(
+                "memory.budget cannot be kept to, since what ended scans leave in memory cannot be bounded: {error}"
+            ));
+            return ExitCode::from(ScanExit::Refused);
+        }
+    };
     let output_format = effective.output_format();
     let named_by_the_option = image_path.is_some();
     let image_path = image_path.unwrap_or_else(|| effective.image_path());
@@ -337,25 +411,25 @@ fn scan_command(options: &[OsString]) -> ExitCode {
                     "there is no image at {path} (image.path); publish one with debar update --from FOLDER"
                 ));
             }
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(ScanExit::Refused);
         }
         Err(error) => {
             say(&error.to_string());
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(ScanExit::Refused);
         }
     };
-    let scanner = match Scanner::new(&image, effective) {
+    let scanner = match kept_by_ended_scans.scanner(&image, effective) {
         Ok(scanner) => scanner,
         Err(error) => {
             say(&error.to_string());
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(ScanExit::Refused);
         }
     };
     let per_scan = match scanner.per_scan_settings(&[]) {
         Ok(per_scan) => per_scan,
         Err(error) => {
             say(&error.to_string());
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(ScanExit::Refused);
         }
     };
     let mut output = StandardOutput::of_this_process();
@@ -384,15 +458,15 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     };
     if let Err(refused) = scanner.refuse_unless_this_machine_holds_one_scan() {
         say(&refused.to_string());
-        return ExitCode::from(SETTINGS_REFUSED);
+        return ExitCode::from(ScanExit::Refused);
     }
     if let Err(refused) = confine_the_scan(&scanner, what.named_paths(), &inherited) {
         say(&refused);
-        return ExitCode::from(SETTINGS_REFUSED);
+        return ExitCode::from(ScanExit::Refused);
     }
     let walk_ended = scanned(&per_scan, what, written, |result| fold(result));
     let end = said_how_the_scan_ended(walk_ended, unwritable.as_ref());
-    ExitCode::from(scan_exit_code(worst.get(), end))
+    ExitCode::from(ScanExit::of_the_worst(worst.get(), end))
 }
 
 fn said_how_the_scan_ended(
@@ -555,7 +629,7 @@ fn update_request_from(mut options: &[OsString]) -> Result<UpdateRequest, String
 fn update_command(options: &[OsString]) -> ExitCode {
     let (from, unaccounted, given) = match update_request_from(options) {
         Ok(UpdateRequest::Help) => {
-            return usage_asked_for(UPDATE_USAGE);
+            return usage_asked_for(UPDATE_USAGE, Command::Update);
         }
         Ok(UpdateRequest::Update {
             from,
@@ -565,14 +639,14 @@ fn update_command(options: &[OsString]) -> ExitCode {
         Err(refusal) => {
             say(&refusal);
             write_message(UPDATE_USAGE);
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(UpdateExit::OptionsRefused);
         }
     };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
             say(&error.to_string());
-            return ExitCode::from(SETTINGS_REFUSED);
+            return ExitCode::from(UpdateExit::OptionsRefused);
         }
     };
     let warn = |warning: &str| say(&format!("warning: {warning}"));
@@ -609,11 +683,13 @@ fn update_command(options: &[OsString]) -> ExitCode {
                 warn(&warning.to_string());
             }
             let code = match &outcome {
-                UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),
-                _ if !warnings.is_empty() => ExitCode::from(UPDATE_FINISHED_WITH_WARNINGS),
+                UpdateOutcome::Waiting { .. } => ExitCode::from(UpdateExit::WaitingForMirrors),
+                _ if !warnings.is_empty() => ExitCode::from(UpdateExit::FinishedWithWarnings),
                 UpdateOutcome::PublishedWithWarnings { .. }
                 | UpdateOutcome::Published(_)
-                | UpdateOutcome::NothingNew { .. } => ExitCode::SUCCESS,
+                | UpdateOutcome::NothingNew { .. } => {
+                    ExitCode::from(UpdateExit::PublishedOrCurrent)
+                }
             };
             let report: Vec<String> = report.iter().map(|line| terminal_safe(line)).collect();
             ended_with_results(&format!("{}\n", report.join("\n")), code)
@@ -621,14 +697,14 @@ fn update_command(options: &[OsString]) -> ExitCode {
         Err(error) if error.names_no_mirror_to_update_from() => {
             say(&error.to_string());
             write_message(UPDATE_USAGE);
-            ExitCode::from(SETTINGS_REFUSED)
+            ExitCode::from(UpdateExit::OptionsRefused)
         }
         Err(error) => {
             say(&format!(
                 "the update is refused, and {} is unchanged: {error}",
                 effective.image_path().display()
             ));
-            ExitCode::from(UPDATE_REFUSED)
+            ExitCode::from(UpdateExit::Refused)
         }
     }
 }
@@ -744,17 +820,18 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
 
 enum SettingsRequest {
     Help,
-    List(Listing, GivenSettings),
+    List(Listing, PrintedFormat, GivenSettings),
 }
 
 const SETTINGS_FILE_OPTION: &str = "--settings-file";
 
 fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, String> {
     let mut listing = Listing::Values;
+    let mut format = PrintedFormat::Text;
     let mut given = given_from_the_environment();
     loop {
         let Some((option, rest)) = options.split_first() else {
-            return Ok(SettingsRequest::List(listing, given));
+            return Ok(SettingsRequest::List(listing, format, given));
         };
         let option = option_text(option)?;
         options = rest;
@@ -762,6 +839,8 @@ fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, St
             return Ok(SettingsRequest::Help);
         } else if option == "--describe" {
             listing = Listing::Described;
+        } else if let Some(named) = printed_format(option, &mut options)? {
+            format = named;
         } else if !read_setting_option(option, &mut options, &mut given)? {
             return Err(format!("{option} is not an option of debar settings"));
         }

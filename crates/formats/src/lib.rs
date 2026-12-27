@@ -43,6 +43,7 @@ mod encoded_scripts;
 mod encoded_text;
 mod executable_layout;
 mod facts;
+mod file_infectors;
 mod file_system_volume;
 mod filter_chain;
 mod filtered_history;
@@ -111,6 +112,7 @@ mod raw_deflate_stream;
 mod read_ahead;
 mod repeated_byte;
 mod resource_fork;
+mod riff;
 mod rtf;
 mod scan_room;
 mod self_extracting;
@@ -133,7 +135,6 @@ mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
-mod utf_16_pages;
 mod uuencoded_files;
 mod want_of_work;
 mod where_it_ends;
@@ -162,26 +163,30 @@ pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
-    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, OpenedAs, PageScripts, PartOutcome, PartitionTablesOpened, Residence,
-    ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
+    LzwStreams, ModuleContext, NamesOfMailParts, NormalisedText, OpenedAs, PageScripts,
+    PartOutcome, PartitionTablesOpened, Residence, RoomToMatchAlone, ScannedFor, SignatureTrust,
+    TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoder_history::{
+    DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT, DecoderHistoryHeld, DecoderMemory, RoomAsked,
+    RoomLent,
+};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
-    ImportsWanted, executable_icons, executable_imports, executable_layout,
-    program_executable_facts,
+    ImportsWanted, RoomForVersionInformation, executable_icons, executable_imports,
+    executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
-    ScriptLanguage, Unsupported,
+    DocumentAction, EncryptedContent, Fact, FileInfector, LeftByASwitch, MacroLanguage,
+    MagistrBody, PartitionTable, ScriptLanguage, Unsupported,
 };
 pub use file_system_volume::FileSystemVolume;
 pub use held_bytes::{
@@ -237,7 +242,9 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
-pub use html::{HTML_PAGES, HtmlPages, LinksInAText, links_in};
+pub use html::{
+    HTML_PAGES, HtmlPages, LinksInAText, WIDE_HTML_PAGES, WidePages, links_in, narrowed_unit,
+};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
 };
@@ -266,6 +273,7 @@ pub use program_buffers::{
 };
 pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
+pub use riff::{RIFF_FILES, RiffFiles};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{

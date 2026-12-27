@@ -14,11 +14,11 @@ use debar_image::{
     ContentSubsignature, CountComparison, CountTest, EntryNameAutomaton, ExecutableAnchor,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed,
     Image, ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription,
-    LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, RegularExpressionSubsignature, ReportWindows, SignatureGroup,
-    SignatureProgramId, SizeCondition, Subsignature, TreeRepetition, ValueComparison,
-    WithItsOptionsSwitchedOff, compile_text,
+    LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection, MacroGroup,
+    MacroSubsignature, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, RegularExpressionSubsignature, ReportWindows,
+    SignatureGroup, SignatureProgramId, SizeCondition, Subsignature, TreeRepetition,
+    ValueComparison, WithItsOptionsSwitchedOff, compile_text,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
@@ -106,6 +106,10 @@ struct Signature {
 }
 
 fn image_of(signatures: &[Signature], windows: Option<ReportWindows>) -> Vec<u8> {
+    builder_of(signatures, windows).finish().unwrap()
+}
+
+fn builder_of(signatures: &[Signature], windows: Option<ReportWindows>) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     for signature in signatures {
         builder
@@ -125,6 +129,40 @@ fn image_of(signatures: &[Signature], windows: Option<ReportWindows>) -> Vec<u8>
         builder.set_report_windows(GENERIC, windows);
     }
     builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
+    builder
+}
+
+fn with_a_macro_after(
+    mut signature: Signature,
+    (minimum, maximum): (u16, u16),
+    windows: Option<ReportWindows>,
+) -> Vec<u8> {
+    let group = MacroGroup::numbered(5).unwrap();
+    signature
+        .subsignatures
+        .push(Subsignature::Macro(MacroSubsignature {
+            group,
+            minimum,
+            maximum,
+        }));
+    let mut builder = builder_of(&[signature], windows);
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: b"BODY"
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            },
+            outcome: PatternOutcome::SeenByMacros(group),
+        })
+        .unwrap();
     builder.finish().unwrap()
 }
 
@@ -145,6 +183,7 @@ fn detected_with(
             largest_object_for_regular_expressions: largest,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -154,7 +193,7 @@ fn detected_with(
         .unwrap()
         .logical
         .detections()
-        .map(|detection| detection.name.clone())
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
         .collect()
 }
 
@@ -168,6 +207,73 @@ fn with_expression(expression: Expression, regular: RegularExpressionSubsignatur
         expression,
         subsignatures: vec![content(b"MARK"), Subsignature::RegularExpression(regular)],
     }
+}
+
+#[test]
+fn an_expression_before_a_macro_is_tested_against_the_last_body_of_the_whole_object() {
+    let signature = |expression| {
+        with_expression(
+            expression,
+            RegularExpressionSubsignature {
+                matches: ExpressionMatches::EveryOneNotOverlapping,
+                ..regular("x[0-9]")
+            },
+        )
+    };
+    let found = |expression, object: &[u8]| {
+        let image = with_a_macro_after(signature(expression), (2, 4), None);
+        !detected_with(&image, object, None, None).is_empty()
+    };
+    let both_twice = Expression::All(
+        Box::new(counted(1, CountComparison::Exactly(2))),
+        Box::new(counted(2, CountComparison::Exactly(2))),
+    );
+    assert!(found(both_twice, b"MARK.x1BODY.....x2BODY..x3"));
+    assert!(!found(leaf(2), b"MARK.x1BODY..x2.....BODY"));
+    assert!(!found(leaf(2), b"MARK.x1BODY"));
+    assert!(found(leaf(1), b"MARK.x1BODY"));
+}
+
+#[test]
+fn a_byte_comparison_before_a_macro_still_counts() {
+    let compared = comparison(
+        4,
+        ByteEncoding::Binary(ByteOrder::Big),
+        vec![ValueComparison::Greater(512)],
+    );
+    let image = with_a_macro_after(compared, (0, 9), None);
+    assert_eq!(
+        detected_with(&image, b"..MARK\x02\x01BODY", None, None),
+        ["Test.Compared"]
+    );
+}
+
+#[test]
+fn an_image_fuzzy_hash_before_a_macro_counts_in_every_window_even_when_one_would_do() {
+    let hashed = |expression| Signature {
+        name: "Test.Image",
+        expression,
+        subsignatures: vec![Subsignature::ImageFuzzyHash(0x803f_7967_6c59_5235)],
+    };
+    let windows = Some(ReportWindows {
+        length: 64,
+        overlap: 8,
+    });
+    let image = with_a_macro_after(
+        hashed(Expression::All(Box::new(leaf(0)), Box::new(leaf(1)))),
+        (1, 9),
+        windows,
+    );
+    let mut object = vec![b'.'; 100];
+    object[4..8].copy_from_slice(b"BODY");
+    assert_eq!(
+        detected_with(&image, &object, Some(0x803f_7967_6c59_5235), None),
+        ["Test.Image"]
+    );
+    assert_eq!(
+        detected_with(&image, &object[..60], Some(0x803f_7967_6c59_5235), None),
+        Vec::<String>::new()
+    );
 }
 
 struct Drawn(u64);
@@ -530,6 +636,7 @@ fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> boo
             largest_object_for_regular_expressions: Some(largest),
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -764,6 +871,7 @@ fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.length(),
         context: ObjectContext::TOP_LEVEL,
@@ -881,7 +989,7 @@ fn container_detections(
     tested
         .detections
         .into_iter()
-        .map(|detection| detection.name)
+        .map(|detection| opened.signature_name(detection.name).unwrap().text)
         .collect()
 }
 
@@ -1336,6 +1444,7 @@ fn outcomes_reusing(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -1359,12 +1468,15 @@ fn outcomes_reusing(
     }
 }
 
-fn found_and_bounds_named(outcomes: &PatternOutcomes) -> (Vec<String>, Vec<BacktrackingBound>) {
+fn found_and_bounds_named(
+    image: &Image<'_>,
+    outcomes: &PatternOutcomes,
+) -> (Vec<String>, Vec<BacktrackingBound>) {
     (
         outcomes
             .logical
             .detections()
-            .map(|detection| detection.name.clone())
+            .map(|detection| image.signature_name(detection.name).unwrap().text)
             .collect(),
         outcomes.backtracking_bounds_reached.clone(),
     )
@@ -1391,7 +1503,7 @@ fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_ma
     let object = b"MARK aaaaa=aa;";
     let cut_short = outcomes_reusing(&image, object, Some(1), &MatchedGroups::default());
     assert_eq!(
-        found_and_bounds_named(&cut_short),
+        found_and_bounds_named(&image, &cut_short),
         (Vec::new(), vec![BacktrackingBound::Steps])
     );
 
@@ -1400,18 +1512,21 @@ fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_ma
         let reusing = outcomes_reusing(&image, object, steps_per_start, &cut_short.matched_groups);
 
         assert_eq!(
-            found_and_bounds_named(&reusing),
-            found_and_bounds_named(&fresh),
+            found_and_bounds_named(&image, &reusing),
+            found_and_bounds_named(&image, &fresh),
             "{steps_per_start:?} steps"
         );
     }
     assert_eq!(
-        found_and_bounds_named(&outcomes_reusing(
+        found_and_bounds_named(
             &image,
-            object,
-            BacktrackingBounds::DEFAULT.steps_per_start,
-            &cut_short.matched_groups
-        )),
+            &outcomes_reusing(
+                &image,
+                object,
+                BacktrackingBounds::DEFAULT.steps_per_start,
+                &cut_short.matched_groups
+            )
+        ),
         (vec!["Test.Regular".to_owned()], Vec::new())
     );
 }
@@ -1489,6 +1604,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -1641,6 +1757,7 @@ fn detected_inside(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext {
@@ -1720,6 +1837,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
                 largest_object_for_regular_expressions: None,
                 most_files: None,
                 most_extra_files: None,
+                most_held_for_finds: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -1733,7 +1851,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
             != 0
     };
     let with_a_key_elsewhere = ExecutableLayout {
-        version_information: vec![4],
+        version_information: [4].into_iter().collect(),
         ..ExecutableLayout::default()
     };
 
@@ -1771,6 +1889,7 @@ fn matched_in_memory_wanting(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -1781,12 +1900,12 @@ fn matched_in_memory_wanting(
     let mut found: Vec<String> = outcomes
         .logical
         .detections()
-        .map(|detection| detection.name.clone())
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
         .chain(
             outcomes
                 .detections
                 .iter()
-                .map(|detection| detection.name.clone()),
+                .map(|detection| image.signature_name(detection.name).unwrap().text),
         )
         .collect();
     found.sort();
@@ -1942,6 +2061,7 @@ fn matched_whole(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: object.length(),
         context: ObjectContext::TOP_LEVEL,
@@ -1973,7 +2093,7 @@ fn matched_whole(
     Ok(outcomes
         .logical
         .detections()
-        .map(|detection| detection.name.clone())
+        .map(|detection| image.signature_name(detection.name).unwrap().text)
         .collect())
 }
 

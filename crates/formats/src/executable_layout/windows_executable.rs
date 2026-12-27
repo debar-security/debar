@@ -1,9 +1,14 @@
-use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, PlacesMarked, VersionInformationNeed, WorkMeter,
+};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_instructions::charge_instructions;
 use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
-use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
+use crate::executable_layout::version_information::{
+    AddressMap, ResourceDirectory, RoomForVersionInformation, string_keys,
+};
 use crate::little_endian::read_within;
 use crate::signature_program::{ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts};
 
@@ -34,6 +39,8 @@ const SECTION_TABLE_ENTRY_BYTES: u64 = 40;
 const FALLBACK_FILE_ALIGNMENT: u32 = 0x200;
 const SIGN_BIT: u32 = 0x8000_0000;
 const LARGEST_HASHED_SECTION: u32 = 1 << 30;
+const INSTRUCTIONS_FOR_THE_HEADERS: u64 = 10_000;
+const INSTRUCTIONS_FOR_A_SECTION: u64 = 1_200;
 
 struct OptionalHeaderShape {
     fixed_bytes: u64,
@@ -104,16 +111,17 @@ pub fn layout(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
     version_information: VersionInformationNeed,
+    room: &mut RoomForVersionInformation,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
     let version_information = match (version_information, &parsed.headers.resource_directory) {
         (VersionInformationNeed::Wanted, Some(resources)) => {
-            string_keys(object, resources, &parsed.addresses, work)?
+            string_keys(object, resources, &parsed.addresses, work, room)?
         }
         (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
-            Vec::new()
+            PlacesMarked::default()
         }
     };
     Ok(Some(ExecutableLayout {
@@ -131,8 +139,17 @@ pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>
     Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?.map(|parsed| facts_of(&parsed, None)))
 }
 
-pub fn hook_point_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
-    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+pub fn hook_point_facts(
+    object: &dyn ObjectBytes,
+    work: &WorkMeter,
+) -> Result<Option<ExecutableFacts>, InputError> {
+    charge_instructions(work, INSTRUCTIONS_FOR_THE_HEADERS)?;
+    let Some(headers) = headers(object)? else {
+        return Ok(None);
+    };
+    let sections = u64::try_from(headers.section_table.len()).unwrap_or(u64::MAX);
+    charge_instructions(work, sections.saturating_mul(INSTRUCTIONS_FOR_A_SECTION))?;
+    let Some(parsed) = laid_out(headers, object, SectionsBeyondTheEnd::Removed) else {
         return Ok(None);
     };
     if parsed.headers.is_wide {
@@ -522,12 +539,15 @@ fn parsed(
     object: &dyn ObjectBytes,
     beyond_the_end: SectionsBeyondTheEnd,
 ) -> Result<Option<Parsed>, InputError> {
-    let Some(headers) = headers(object)? else {
-        return Ok(None);
-    };
-    let Some(sections) = placed_sections(&headers, object.length(), beyond_the_end) else {
-        return Ok(None);
-    };
+    Ok(headers(object)?.and_then(|headers| laid_out(headers, object, beyond_the_end)))
+}
+
+fn laid_out(
+    headers: Headers,
+    object: &dyn ObjectBytes,
+    beyond_the_end: SectionsBeyondTheEnd,
+) -> Option<Parsed> {
+    let sections = placed_sections(&headers, object.length(), beyond_the_end)?;
     let mapped: Vec<MappedSection> = sections
         .iter()
         .map(|section| MappedSection {
@@ -541,15 +561,13 @@ fn parsed(
         &mapped,
         object.length(),
     );
-    let Some(entry_point) = addresses.file_offset(headers.entry_point_address) else {
-        return Ok(None);
-    };
-    Ok(Some(Parsed {
+    let entry_point = addresses.file_offset(headers.entry_point_address)?;
+    Some(Parsed {
         headers,
         sections,
         addresses,
         entry_point,
-    }))
+    })
 }
 
 impl PlacedSection {

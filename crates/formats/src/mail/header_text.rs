@@ -107,6 +107,13 @@ pub fn without_comments_or_as_is(text: &[u8]) -> Vec<u8> {
 }
 
 pub fn parameter_value(argument: &[u8]) -> Vec<u8> {
+    let mut read = parameter_value_and_what_a_nul_hides(argument);
+    let ends_at = up_to_the_first_nul(&read).len();
+    read.truncate(ends_at);
+    read
+}
+
+fn parameter_value_and_what_a_nul_hides(argument: &[u8]) -> Vec<u8> {
     if contains(argument, b"*0*=") {
         return unfinished_continuation(argument);
     }
@@ -306,6 +313,28 @@ mod tests {
             without_comments(b"  text/plain (a (b) c) \"(kept)\""),
             Some(b"text/plain  \"(kept)\"".to_vec())
         );
+    }
+
+    #[test]
+    fn a_parameter_ends_at_the_nul_its_reading_leaves() {
+        for (argument, read) in [
+            (b"name=\"\xd1\x80a.exe\"".as_slice(), b"name=\"Q".as_slice()),
+            (b"name=\x80a", b"name="),
+            (b"name=ab\x80", b"name=ab"),
+            (b"na\x80me=a", b"na"),
+            (b"boundary=\"a\x80b\"", b"boundary=\"a"),
+            (b"name*=utf-8''a%00b", b"name=a"),
+            (b"name*0=a%00b", b"name=a"),
+            (b"na%00me*=utf-8''a", b"na%00me=a"),
+            (b"name*=utf-8''a%80b", b"name=a\x80b"),
+        ] {
+            assert_eq!(
+                parameter_value(argument),
+                read,
+                "{}",
+                argument.escape_ascii()
+            );
+        }
     }
 
     #[test]

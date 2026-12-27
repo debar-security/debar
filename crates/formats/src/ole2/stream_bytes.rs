@@ -29,6 +29,21 @@ impl StreamChain {
     };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnitOfAStream {
+    pub number: i32,
+    pub in_the_mini_stream: bool,
+}
+
+impl StreamChain {
+    pub fn first_unit(self, sectors: &Sectors<'_>) -> UnitOfAStream {
+        UnitOfAStream {
+            number: self.start,
+            in_the_mini_stream: self.declared_size < sectors.geometry().mini_stream_cutoff,
+        }
+    }
+}
+
 pub struct ChainedStream<'o> {
     sectors: Rc<Sectors<'o>>,
     chain: StreamChain,
@@ -45,7 +60,15 @@ impl<'o> ChainedStream<'o> {
         sectors: Rc<Sectors<'o>>,
         chain: StreamChain,
     ) -> Result<Option<Self>, InputError> {
-        Self::measured_for(sectors, chain, None)
+        Self::measured_for(sectors, chain, None, &mut |_, _| true)
+    }
+
+    pub fn measured_while(
+        sectors: &Rc<Sectors<'o>>,
+        chain: StreamChain,
+        goes_on: &mut dyn FnMut(UnitOfAStream, u64) -> bool,
+    ) -> Result<Option<Self>, InputError> {
+        Self::measured_for(Rc::clone(sectors), chain, None, goes_on)
     }
 
     pub fn to_hand_on(
@@ -53,13 +76,14 @@ impl<'o> ChainedStream<'o> {
         chain: StreamChain,
         accounts: Option<&Accounts>,
     ) -> Result<Option<Self>, InputError> {
-        Self::measured_for(sectors, chain, accounts)
+        Self::measured_for(sectors, chain, accounts, &mut |_, _| true)
     }
 
     fn measured_for(
         sectors: Rc<Sectors<'o>>,
         chain: StreamChain,
         accounts: Option<&Accounts>,
+        goes_on: &mut dyn FnMut(UnitOfAStream, u64) -> bool,
     ) -> Result<Option<Self>, InputError> {
         let mut lies = PlaceNoted::in_the(accounts);
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
@@ -71,7 +95,17 @@ impl<'o> ChainedStream<'o> {
         let mut measuring = Cursor::measuring(&sectors, chain, &charge);
         let mut length = 0u64;
         let mut whole = true;
-        while let Some(unit) = measuring.next_unit(&sectors)? {
+        loop {
+            let at = UnitOfAStream {
+                number: measuring.current,
+                in_the_mini_stream: measuring.in_the_mini_stream,
+            };
+            let Some(unit) = measuring.next_unit(&sectors)? else {
+                break;
+            };
+            if !goes_on(at, unit.taken) {
+                break;
+            }
             length = length.saturating_add(unit.taken);
             whole &= unit.lies_whole_in_the_document();
             lies.reads(&unit);

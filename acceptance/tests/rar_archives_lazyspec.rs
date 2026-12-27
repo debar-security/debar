@@ -3087,7 +3087,7 @@ fn a_rar_7_dictionary_beyond_memory_decoder_names_the_limit(directory: &Path, im
         .packed_as(rar5_compression::compressed_with_extended_distances(
             &contents,
         ))
-        .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY + 1)
+        .with_a_dictionary_of(largest_dictionary_within_the_default_memory_decoder() + 1)
         .of_algorithm_version(1)]);
 
     let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
@@ -3241,7 +3241,19 @@ fn a_rar_comment_only_debar_decodes_is_scanned_as_unproved_extra_content(
     }
 }
 
-const WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY: u64 = 9;
+fn largest_dictionary_within_the_default_memory_decoder() -> u64 {
+    const SMALLEST_DICTIONARY_BYTES: u64 = 128 * 1024;
+    let decoder = debar::EffectiveSettings::from_given(&debar::GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: Vec::new(),
+    })
+    .unwrap()
+    .scan_settings()
+    .limits
+    .largest_decoder_history;
+    u64::from((decoder / SMALLEST_DICTIONARY_BYTES).ilog2())
+}
 
 fn the_history_of_a_file_only_debar_decodes_never_refuses_one_the_reference_decodes(
     directory: &Path,
@@ -3254,11 +3266,11 @@ fn the_history_of_a_file_only_debar_decodes_never_refuses_one_the_reference_deco
     let archive = rar5(&[
         Entry::file("first.bin", &first)
             .packed_as(rar5_compression::compressed_with_extended_distances(&first))
-            .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY)
+            .with_a_dictionary_of(largest_dictionary_within_the_default_memory_decoder())
             .of_algorithm_version(1),
         Entry::file("second.txt", &second)
             .packed_as(rar5_compression::compressed(&second))
-            .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY),
+            .with_a_dictionary_of(largest_dictionary_within_the_default_memory_decoder()),
     ]);
 
     let scanned = objects(directory, image, &archive, &[]);
