@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::aspack_packed_executables::{AspackAttempt, aspack_attempt, aspack_recognised};
 use crate::context::{ModuleContext, UnpackersSwitchedOn};
 use crate::executable_layout::PackingLayout;
-use crate::facts::LeftByASwitch;
+use crate::facts::{Fact, LeftByASwitch};
 use crate::module::{ModuleError, ModuleOutput};
 use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
@@ -45,6 +45,7 @@ enum Tried<'o> {
     DamagedEndsTheScan,
     SwitchedOff(LeftByASwitch),
     NotUnpacked,
+    NotUnpackedAndReported(Fact),
     Passed,
 }
 
@@ -92,6 +93,10 @@ pub fn later_packers<'o>(
                 }
             }
             Tried::NotUnpacked => not_unpacked = true,
+            Tried::NotUnpackedAndReported(fact) => {
+                outputs.push(ModuleOutput::Fact(fact));
+                not_unpacked = true;
+            }
             Tried::Passed => {}
         }
     }
@@ -163,6 +168,9 @@ impl<'o> From<YcAttempt<'o>> for Tried<'o> {
             YcAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
             YcAttempt::SwitchedOff => Self::SwitchedOff(LeftByASwitch::YcPackedImage),
             YcAttempt::NotUnpacked => Self::NotUnpacked,
+            YcAttempt::ReadsPastTheFile => {
+                Self::NotUnpackedAndReported(Fact::UnpackingReadsPastTheFile)
+            }
             YcAttempt::NotYc | YcAttempt::RefusedAtALimit => Self::Passed,
         }
     }

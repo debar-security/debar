@@ -2,3 +2,7 @@
 /target/
 .DS_Store
 __pycache__/
+/site/node_modules/
+/site/dist/
+/site/.astro/
+/site/build/
