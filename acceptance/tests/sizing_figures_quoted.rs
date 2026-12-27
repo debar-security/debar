@@ -371,6 +371,7 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
     let kept_terms = [
         400 * MEBIBYTE,
         9 * 100 * MEBIBYTE,
+        100 * MEBIBYTE,
         400 * MEBIBYTE,
         128 * MEBIBYTE,
         17 * MEBIBYTE,

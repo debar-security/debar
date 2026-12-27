@@ -8,6 +8,7 @@ use debar_platform::spill::PAGE_BYTES;
 
 use crate::account_of_an_object::ROOM_FOR_THE_ACCOUNTS;
 use crate::byte_store::CHUNK_LENGTH;
+use crate::bytes_holding_nothing::BYTES_HOLDING_NOTHING_REMEMBERED_BYTES;
 use crate::carried_bytes::EmbeddedObjectFound;
 use crate::layers::{MemberLeftOut, StartOfAMember};
 use crate::scan::{HASH_TRUST_GRANTED_BYTES, WAITING_OBJECT_BYTES};
@@ -33,8 +34,11 @@ const FIND_ACTED_ON_BYTES: u64 = FIND_KEPT_BYTES
             NOTED_OF_AN_OBJECT_OPENED_BYTES,
             NOTED_OF_A_FIND_LEFT_OUT_BYTES,
         );
-const ONE_FIND_OF_EACH_KIND_BYTES: u64 = widened(ObjectKind::ALL.len()) * FIND_KEPT_BYTES;
+const FIRST_AND_LAST: u64 = 2;
+const ENDS_OF_EACH_KIND_BYTES: u64 =
+    FIRST_AND_LAST * widened(ObjectKind::ALL.len()) * FIND_KEPT_BYTES;
 const LEVEL_BOOKKEEPING_BYTES: u64 = 16 * 1024;
+const OBJECTS_OF_A_LEVEL_WITH_ONE_READ_AGAIN: u64 = 2;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +59,7 @@ impl ScanSettings<'_> {
         [
             Some(SCAN_FIXED_STATE_BYTES),
             Some(ROOM_FOR_THE_ACCOUNTS),
+            Some(BYTES_HOLDING_NOTHING_REMEMBERED_BYTES),
             self.matching_or_a_picture_or_a_script(),
             limits.most_produced_bytes_held,
             Some(self.byte_store_working_bytes()),
@@ -130,9 +135,9 @@ impl ScanSettings<'_> {
         let levels = u64::from(self.limits.deepest_level.level()).checked_add(1)?;
         self.finds_acted_on_in_an_object()?
             .checked_mul(FIND_ACTED_ON_BYTES)?
-            .checked_add(ONE_FIND_OF_EACH_KIND_BYTES)?
+            .checked_add(ENDS_OF_EACH_KIND_BYTES)?
             .checked_add(ONE_RESCAN_OF_EACH_KIND_BYTES)?
-            .checked_add(LEVEL_BOOKKEEPING_BYTES)?
+            .checked_add(OBJECTS_OF_A_LEVEL_WITH_ONE_READ_AGAIN * LEVEL_BOOKKEEPING_BYTES)?
             .checked_mul(levels)
     }
 

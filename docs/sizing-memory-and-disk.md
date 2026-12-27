@@ -15,9 +15,9 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 
 ```
 # What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure.
-# one scan's peak memory: 841633296 bytes
-# one scan's kept content, in memory and its spill together: 4082106368 bytes
-# one scan's temporary space, its spill: 4092788736 bytes
+# one scan's peak memory: 842193984 bytes
+# one scan's kept content, in memory and its spill together: 4186963968 bytes
+# one scan's temporary space, its spill: 4193845248 bytes
 ```
 
 These are the figures at the defaults, for one scan, on a machine whose free space in `spill.directory` holds one scan's worst case for each scan at once (see `auto` below). Run the command with your own settings file, or with `--limits.scan-size=...` and similar options, to get your figures. They do not change with `threads.scans`: scans running at once each need their own, so multiply them by the scans at once (below).
@@ -37,7 +37,7 @@ Give `spill.space` a size where the digest must not change. `memory.budget` at `
 - **`memory.budget`** is the most memory all the scans one process runs at once may hold together. At `auto` it is 7/8 of the memory the process may use (the least of its control groups' limits and the machine's memory) after 64 MiB for the ready process. The eighth left over is for what one scan's peak does not count, such as the image pages a scan touches and the memory that ended scans leave (below). It is never less than one scan's peak, so a machine with less runs one scan at a time, and `debar scan` warns that a scan can need more than the process has. A scan is admitted only once its peak fits what the scans running leave of it. `debar scan` starts no more scan threads than it holds of one scan's peaks, however many `threads.scans` allows.
 - **`spill.space`** is how much temporary space one scan may take. At `auto` it is one scan's worst case, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the most scans that can run at once, in whole steps. That number is `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer, and `debar settings` shows it. No more scans run at once than that disk holds, even where tighter settings for one scan would let memory hold more. Where the share holds the worst case it never refuses content. Where it does not, the share is the setting, and content a scan produces past it is not scanned: `spill-space` is named among the limits reached. `debar settings` and `debar scan` warn when that can happen.
 
-The figures at the defaults on this page are the worst case, which a machine with a free 4.7 GB in `spill.directory` for one scan holds. [serverless.md](./serverless.md) gives what `auto` resolves to in functions of 1, 4 and 10 GiB and for a `/tmp` of 512 MiB, 4 GiB and 10 GiB.
+The figures at the defaults on this page are the worst case, which a machine with a free 4.8 GB in `spill.directory` for one scan holds. [serverless.md](./serverless.md) gives what `auto` resolves to in functions of 1, 4 and 10 GiB and for a `/tmp` of 512 MiB, 4 GiB and 10 GiB.
 
 `debar scan --spill.check-at-start=true` checks, before it scans anything, that the machine can hold what the settings ask. At `auto` it sizes from what the machine has, so it refuses (exit 4, naming both amounts) only when even the minimum cannot fit: the memory the process may use is below one scan's peak, or `spill.directory` cannot give each scan one 16,842,752-byte step. With explicit sizes it refuses when the memory is below one scan's peak for each of the `threads.scans` scans at once, at most `memory.budget`, or when `spill.directory` has less free space for this user than `spill.space` for each of them. Without it, a shortage of free space is only warned of, and an under-sized machine fails on the object that needs the room. The serverless recipe turns the check on.
 
@@ -61,6 +61,7 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
 - **Fixed amounts:**
   - a fixed state of 8 MiB;
   - 1 MiB for the accounts of which bytes of each object were scanned;
+  - about 0.3 MiB for the macros found to hold nothing, so that the same one is not matched twice;
   - the 384.5 KiB the byte store works in;
   - about 19 MiB for a PDF stream's chain of 64 filters while it decodes.
 - **Settings counted as they are set:**
@@ -83,19 +84,19 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - 416 bytes for each of `limits.objects` and `limits.extra-content-objects`, for an object of the scanned file a hash trusts.
 - **For each level of nesting, from the file down to `limits.depth`:**
   - 104 bytes for each of `limits.objects` and `limits.extra-content-objects`;
-  - 16 KiB for the scan's and the format's place in it, 24 bytes for each kind of object, and about 9 KiB for one rescan as each kind. What a format keeps between the parts it hands on is held within `memory.container-reading` and `memory.decoder`, once for the whole scan.
+  - 32 KiB for the scan's and the format's place in it, and in the same object read again as another format; 48 bytes for each kind of object, and about 9 KiB for one rescan as each kind. What a format keeps between the parts it hands on is held within `memory.container-reading` and `memory.decoder`, once for the whole scan.
 
 The biggest terms at the defaults, from `debar settings --describe`:
 
 | Change from the defaults | Peak memory | Change |
 | --- | --- | --- |
-| none | 841,633,296 | |
-| `memory.picture-or-script=64MiB` | 429,406,740 | −412,226,556: what matching one object holds then decides, so any value up to 182 MiB gives this peak |
-| `memory.picture-or-script=1GiB` | 1,311,395,344 | +469,762,048 |
-| `memory.picture-or-script=2GiB` | 2,385,137,168 | +1,543,503,872 |
-| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 411,945,620 | −17,031,296, that is 2,128,912 a level |
-| the lowered limits (below) | 368,806,020 | |
-| `memory.produced-bytes=10GiB` | 11,562,274,320 | the spill is then 0 bytes: everything is held in memory |
+| none | 842,193,984 | |
+| `memory.picture-or-script=64MiB` | 429,967,428 | −412,226,556: what matching one object holds then decides, so any value up to 182 MiB gives this peak |
+| `memory.picture-or-script=1GiB` | 1,311,956,032 | +469,762,048 |
+| `memory.picture-or-script=2GiB` | 2,385,697,856 | +1,543,503,872 |
+| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 412,344,900 | −17,181,184, that is 2,147,648 a level |
+| the lowered limits (below) | 369,360,308 | |
+| `memory.produced-bytes=10GiB` | 11,562,835,008 | the spill is then 0 bytes: everything is held in memory |
 
 The peak is an upper bound. Measured peak resident memory, including the image pages a scan touches, was at most 33,864 KiB for every crafted file below, at every profile on this page.
 
@@ -107,11 +108,12 @@ Everything one scan keeps at once, in memory and spill together, is at most its 
 | --- | --- | --- |
 | `limits.scan-size` | extracted and decoded objects being scanned | 419,430,400 |
 | (⌊`limits.depth` ÷ 2⌋ + 1) × `limits.file-size` | views, such as a web page's normalised text, one every other level | 9 × 104,857,600 = 943,718,400 |
+| `limits.file-size` | the source of one macro of an Office document, matched by itself | 104,857,600 |
 | `limits.scan-size` again | content a format keeps while it walks an object, such as a PDF's decoded object streams | 419,430,400 |
 | `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate | 134,217,728 |
 | (`limits.depth` + 1) × 1 MiB | how far a decoder may write past a limit before it stops, once per level | 17,825,792 |
 | `limits.decoded-solid-archive-size` | solid archive folders (7z, LZX and Quantum CAB) and the compressed sections of Windows help files, kept decoded while their files are scanned | 2,147,483,648 |
-| **total** | | **4,082,106,368** |
+| **total** | | **4,186,963,968** |
 
 The kept bound is the most that can be kept, not what a typical file keeps. Each term is the cap of one kind of content. A file built to reach every cap at once needs nesting the limits allow, such as a PDF holding a 7z archive holding web pages, so treat the sum as the worst case. It is unbounded when any term is.
 
@@ -119,9 +121,9 @@ The spill takes what the kept bound has beyond `memory.produced-bytes`, in whole
 
 ⌈ max(0, ⌈kept bound ÷ 131,072⌉ − ⌊`memory.produced-bytes` ÷ 131,072⌋) ÷ 128 ⌉ × 16,842,752
 
-At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (11,562,274,320 bytes at 10 GiB) or `unbounded`.
+At the defaults that is ⌈(31,944 − 128) ÷ 128⌉ = 249 steps, or 4,193,845,248 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (11,562,835,008 bytes at 10 GiB) or `unbounded`.
 
-Because the steps are whole, lowering a limit by less than a step leaves the figure as it was: `limits.scan-size=399MiB` lowers the kept bound by 2 MiB (`limits.scan-size` counts twice) and the temporary space not at all. `limits.file-size` counts once for each of its 9 views at the default depth, so 1 MiB off it takes 9 MiB off the kept bound.
+Because the steps are whole, lowering a limit by less than a step leaves the figure as it was: `limits.scan-size=399MiB` lowers the kept bound by 2 MiB (`limits.scan-size` counts twice) and the temporary space not at all. `limits.file-size` counts once for each of its 9 views at the default depth and once for a macro, so 1 MiB off it takes 10 MiB off the kept bound.
 
 A `spill.space` that is a size is the figure shown whatever the limits are, even with a limit `unbounded`; the spill keeps whole steps within it, so a little less than that figure can be used. At `unbounded` the figure is `unbounded`. At `auto` with a limit `unbounded`, the worst case is unbounded and the setting is the machine's share. Below one scan's worst case, content past it is not kept, and `spill.space` is named among the limits reached.
 
@@ -159,11 +161,11 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 
 | Input | Defaults: memory / temporary space | Lowered limits: memory / temporary space |
 | --- | --- | --- |
-| 1 MB | 841,633,296 / 4,092,788,736 | 368,806,020 / 960,036,864 |
-| 10 MB | 841,633,296 / 4,092,788,736 | 368,806,020 / 960,036,864 |
-| 50 MB | 841,633,296 / 4,092,788,736 | 368,806,020 / 960,036,864 (50 MiB is its `limits.file-size`) |
-| 100 MB | 841,633,296 / 4,092,788,736 | not scanned, `limits.file-size` named |
-| `limits.file-size` (defaults 100 MiB, lowered 50 MiB) | 841,633,296 / 4,092,788,736 | 368,806,020 / 960,036,864 |
+| 1 MB | 842,193,984 / 4,193,845,248 | 369,360,308 / 1,010,565,120 |
+| 10 MB | 842,193,984 / 4,193,845,248 | 369,360,308 / 1,010,565,120 |
+| 50 MB | 842,193,984 / 4,193,845,248 | 369,360,308 / 1,010,565,120 (50 MiB is its `limits.file-size`) |
+| 100 MB | 842,193,984 / 4,193,845,248 | not scanned, `limits.file-size` named |
+| `limits.file-size` (defaults 100 MiB, lowered 50 MiB) | 842,193,984 / 4,193,845,248 | 369,360,308 / 1,010,565,120 |
 
 The lowered limits are an example of settings that need less of both: `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.objects=1000`, which `limits.extra-content-objects` follows, `limits.decoded-solid-archive-size=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`.
 
@@ -185,7 +187,7 @@ A picture whose decoding needs more than `memory.picture-or-script` gets no fing
 
 "Every size" is every size the signatures fingerprint: up to 512 MiB of decoded picture, which is 178 megapixels in colour, and 256 MiB for a TIFF.
 
-**An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,395,344 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
+**An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,956,032 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
 
 ## Sizing for your uploads
 
@@ -200,14 +202,14 @@ From `debar settings --describe` (memory / temporary space, in bytes):
 
 | Upload cap U | All three limits at U × 10 | `scan-size` and `decoded-solid-archive-size` at U × 10, `file-size` at U, `memory.picture-or-script=64MiB` |
 | --- | --- | --- |
-| 1 MiB | 841,168,912 / 269,484,032 | 428,931,988 / 185,270,272 |
-| 10 MiB | 841,307,152 / 1,414,791,168 | 428,976,916 / 555,810,816 |
-| 50 MiB | 841,921,552 / 6,467,616,768 | 429,176,596 / 2,189,557,760 |
-| 100 MiB | 842,689,552 / 12,783,648,768 | 429,426,196 / 4,244,373,504 |
+| 1 MiB | 841,718,080 / 286,326,784 | 429,480,004 / 185,270,272 |
+| 10 MiB | 841,867,840 / 1,515,847,680 | 429,526,084 / 572,653,568 |
+| 50 MiB | 842,533,440 / 6,989,742,080 | 429,730,884 / 2,256,928,768 |
+| 100 MiB | 843,365,440 / 13,827,899,392 | 429,986,884 / 4,362,272,768 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.4 GB of memory and 1.4 GB of temporary space for each scan running at once (429,080,596 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 1.8 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 411,945,620, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.4 GB of memory and 1.5 GB of temporary space for each scan running at once (429,641,284 and 1,515,847,680 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 1.9 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.57 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 522,125,312 bytes and the memory to 412,344,900, at the cost of nesting deeper than 8 levels.
 
-`limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
+`limits.file-size` weighs most on disk, because the views and a macro multiply it by ⌊`limits.depth` ÷ 2⌋ + 2. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 
 Several scans at once multiply these figures by the number of scans running at once, at most `threads.scans` (`auto` is the cores the process may use) and at most as many of one scan's peaks as `memory.budget` holds. At `auto`, `memory.budget` holds the scans' memory within 7/8 of what the process may use, and each scan's `spill.space` is an equal share of 7/8 of the free space in `spill.directory`, so more scans at once give each a smaller share, never more than the worst case. Set either to a size and nothing fits them to the machine: `spill.directory` then needs `spill.space` for each scan that can run at once, and the memory is what `memory.budget` allows.
 

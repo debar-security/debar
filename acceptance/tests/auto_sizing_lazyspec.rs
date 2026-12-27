@@ -138,7 +138,7 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
     tightened_scans_never_take_more_than_seven_eighths_together(REQUIREMENT);
     tightened_scans_wait_for_a_disk_that_holds_the_worst_case_of_every_scan_counted(REQUIREMENT);
     let one_scan = [("threads.scans", "1")];
-    let worst_case = 243 * STEP;
+    let worst_case = 249 * STEP;
     assert_eq!(
         spill_space_in(&Function::of(GIBIBYTE, 10 * GIBIBYTE), &one_scan),
         Value::SpillSpace(SpillSpace::Bounded(worst_case)),
@@ -777,7 +777,7 @@ fn debar_scan_stays_within_the_memory_an_auto_memory_budget_was_sized_from_howev
     let directory = scratch_directory("memory-ended-scans-keep").unwrap();
     let image = image_testing_pictures(&directory);
     let tree = tree_of_large_pictures_and_archives(&directory);
-    let one_at_once: &[(&str, &str)] = &[("memory.picture-or-script", "64MiB")];
+    let one_at_once: &[(&str, &str)] = &[("memory.picture-or-script", "512MiB")];
     let three_at_once: &[(&str, &str)] = &[
         ("memory.picture-or-script", "64MiB"),
         ("memory.matching-state", "8MiB"),
