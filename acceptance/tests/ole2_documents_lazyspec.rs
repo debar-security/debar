@@ -5646,7 +5646,7 @@ fn a_module_refused_its_memory_names_it(requirement: &str, scans: &MacroScans) {
     };
     assert_eq!(within("8MiB"), whole(), "{requirement}: enough memory");
     assert_eq!(
-        within("95KiB"),
+        within("120KiB"),
         incomplete_for("container-reading"),
         "{requirement}: too little to open every module again"
     );

@@ -30,12 +30,79 @@ impl PlaceInAContainer {
             length,
         })
     }
+
+    const fn begins(self) -> WhereAPartBegins {
+        WhereAPartBegins {
+            container: self.container,
+            offset: self.offset,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct WhereAPartBegins {
     pub(crate) container: LayerId,
     pub(crate) offset: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReadFromAContainer(Option<WhereItWasRead>);
+
+#[derive(Debug, Clone, Copy)]
+struct WhereItWasRead {
+    first: PlaceInAContainer,
+    how: HowItWasRead,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HowItWasRead {
+    AsOnePlace,
+    AsAPart(ReadBy),
+    AsAPartInOnePlace(ReadBy),
+}
+
+impl ReadFromAContainer {
+    pub(crate) fn read_from(
+        place: Option<PlaceInAContainer>,
+        begins: Option<(WhereAPartBegins, ReadBy)>,
+    ) -> Self {
+        let read = match (place, begins) {
+            (None, None) => return Self(None),
+            (None, Some((WhereAPartBegins { container, offset }, read_by))) => WhereItWasRead {
+                first: PlaceInAContainer {
+                    container,
+                    offset,
+                    length: 0,
+                },
+                how: HowItWasRead::AsAPart(read_by),
+            },
+            (Some(first), Some((begins, read_by))) if first.begins() == begins => WhereItWasRead {
+                first,
+                how: HowItWasRead::AsAPartInOnePlace(read_by),
+            },
+            (Some(first), _) => WhereItWasRead {
+                first,
+                how: HowItWasRead::AsOnePlace,
+            },
+        };
+        Self(Some(read))
+    }
+
+    pub(crate) fn place(self) -> Option<PlaceInAContainer> {
+        self.0.and_then(|read| match read.how {
+            HowItWasRead::AsOnePlace | HowItWasRead::AsAPartInOnePlace(_) => Some(read.first),
+            HowItWasRead::AsAPart(_) => None,
+        })
+    }
+
+    pub(crate) fn begins(self) -> Option<(WhereAPartBegins, ReadBy)> {
+        self.0.and_then(|read| match read.how {
+            HowItWasRead::AsAPart(read_by) | HowItWasRead::AsAPartInOnePlace(read_by) => {
+                Some((read.first.begins(), read_by))
+            }
+            HowItWasRead::AsOnePlace => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -239,13 +306,15 @@ impl ReadingsOfOtherParts {
         read_by: ReadBy,
         accounts: &Accounts,
     ) {
+        let room = match read_by {
+            ReadBy::TheFormat => ROOM_FOR_A_PLACE,
+            ReadBy::TheReferenceAlone => ROOM_FOR_A_PLACE.saturating_mul(2),
+        };
         if accounts
             .work()
             .charge_within_the_budget(UNITS_FOR_A_PLACE)
             .is_ok()
-            && self
-                .room_for_those_begun
-                .grown_by(ROOM_FOR_A_PLACE.saturating_mul(2))
+            && self.room_for_those_begun.grown_by(room)
         {
             match read_by {
                 ReadBy::TheFormat => self.begun_and_scanned.insert(object),

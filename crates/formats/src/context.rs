@@ -1246,7 +1246,9 @@ impl<'s> ModuleContext<'s> {
         match (self.content_being_scanned(), refused) {
             (
                 ContentBeingScanned::Extra,
-                ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
+                ModuleError::Store(StoreError::Refused(
+                    Limit::ExtraSize | Limit::SpillSpace | Limit::MostProducedBytesHeld,
+                )),
             ) => self.reading_beyond_the_reference.clone(),
             _ => None,
         }

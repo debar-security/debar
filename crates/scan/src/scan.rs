@@ -88,7 +88,9 @@ use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches}
 use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
-use crate::readings_of_other_parts::{ObjectBegun, PlaceInAContainer, ReadingId, WhereAPartBegins};
+use crate::readings_of_other_parts::{
+    ObjectBegun, PlaceInAContainer, ReadFromAContainer, ReadingId, WhereAPartBegins,
+};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, ScanFailure, ScanReport, Verdict,
@@ -888,12 +890,6 @@ impl Content {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct ReadFromAContainer {
-    place: Option<PlaceInAContainer>,
-    begins: Option<(WhereAPartBegins, ReadBy)>,
-}
-
 #[derive(Clone, Default)]
 struct PlacesOfAPart {
     read_from: ReadFromAContainer,
@@ -1159,10 +1155,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let LastPopped::ScannedOrTrusted { kind } = self.last_popped else {
             return;
         };
-        if let Some(place) = read_from.place {
+        if let Some(place) = read_from.place() {
             self.names_held_back.readings.scanned_by_itself(place);
         }
-        if let (Some((begins, read_by)), Some(kind)) = (read_from.begins, kind) {
+        if let (Some((begins, read_by)), Some(kind)) = (read_from.begins(), kind) {
             self.names_held_back.readings.begun_and_scanned_by_itself(
                 ObjectBegun { begins, kind },
                 read_by,
@@ -3535,9 +3531,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         if matches!(part.role, PartRole::Child { .. }) {
-            places.read_from.begins = self.where_a_part_begins(&in_the_account);
+            let begins = self.where_a_part_begins(&in_the_account);
+            places.read_from = ReadFromAContainer::read_from(places.read_from.place(), begins);
         }
-        if let Some((begins, ReadBy::TheReferenceAlone)) = places.read_from.begins {
+        if let Some((begins, ReadBy::TheReferenceAlone)) = places.read_from.begins() {
             let inside = self.current().reading_of_other_parts;
             places.begins.reading_of_other_parts = self
                 .names_held_back
@@ -3603,7 +3600,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         match part.role {
             PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
-                places.read_from.place = PlaceInAContainer::read_from(container, windows);
+                let place = PlaceInAContainer::read_from(container, windows);
+                places.read_from = ReadFromAContainer::read_from(place, None);
             }
             PartRole::ReadingOfOtherParts { .. } => {
                 let inside = self.current().reading_of_other_parts;
@@ -5984,7 +5982,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn reading_of_what_begins_at(&mut self, offset: u64, kind: ObjectKind) -> Option<ReadingId> {
         let current = self.current();
-        if !self.its_parts_lie_in_sectors() {
+        if kind == FOUND_AS_ONE_MEMBER || !self.its_parts_lie_in_sectors() {
             return None;
         }
         let begins = WhereAPartBegins {
