@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T07:29:23Z",
+ "generatedAt": "2026-12-27T07:35:35Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1238,7 +1238,7 @@
      "title": "Match macro subsignatures and boundaries inside a body",
      "url": "https://github.com/debar-security/debar/pull/1090",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
