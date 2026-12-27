@@ -1877,6 +1877,15 @@ fn page_of_a_tag_naming_arguments(tag: &str, arguments: usize) -> Vec<u8> {
     format!("<html><{tag} {}>x</{tag}></html>", "b ".repeat(arguments)).into_bytes()
 }
 
+fn page_of_an_encoded_scripts_tag(values: usize) -> Vec<u8> {
+    let argument = format!("a=\"{}\" ", "v".repeat(1000));
+    format!(
+        "<html><script language=jscript.encode {}>x</script></html>",
+        argument.repeat(values)
+    )
+    .into_bytes()
+}
+
 fn xml_document_of_contents_in_attributes(contents: usize) -> Vec<u8> {
     let attributes = " gfxdata=\"QUJD\"".repeat(contents);
     Language::Word.document(&format!("<q{attributes}/>"))
@@ -2042,6 +2051,11 @@ fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {
                 "a web page whose script tag does",
                 "script-arguments.html",
                 page_of_a_tag_naming_arguments("script", 4_000_000),
+            ),
+            (
+                "a web page whose encoded script's tag holds 20,000 values of 1,000 bytes",
+                "encoded-script-arguments.html",
+                page_of_an_encoded_scripts_tag(20_000),
             ),
             (
                 "an XML document whose one tag holds 900,000 contents in its attributes",

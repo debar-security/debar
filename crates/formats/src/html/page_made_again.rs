@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn a_script_tag_cut_for_its_memory_is_made_again_cut_at_the_same_argument() {
-        const ROOM_FOR_HALF_THE_ARGUMENTS: u64 = 8 * 20_000 * 128;
+        const ROOM_FOR_HALF_THE_ARGUMENTS: u64 = 8 * 20_000 * 20;
         let page = [
             b"<html><script language=jscript.encode ".as_slice(),
             &b"defer=\"deferred\" ".repeat(40_000),
