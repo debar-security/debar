@@ -6134,6 +6134,66 @@ fn pdfs_whose_streams_carry_the_archive(
     .collect()
 }
 
+fn it_is_scanned_alike_with_no_produced_bytes_held(
+    directory: &Path,
+    image: &Path,
+    what: &str,
+    native: &Value,
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let input = directory.join("input");
+    let seen = |held| seen_by_signatures(image, &input, held).unwrap();
+    let difference = first_difference(&seen(HELD_BY_DEFAULT), &seen(NONE_HELD));
+    assert_eq!(difference, None, "{REQUIREMENT} {what}");
+    let none_held = debar_scan(
+        directory,
+        image,
+        &std::fs::read(&input).unwrap(),
+        &[NO_PRODUCED_BYTES_HELD],
+    );
+    for told in ["verdict", "detections", "findings"] {
+        assert_eq!(
+            none_held[told], native[told],
+            "{REQUIREMENT} {what} {none_held}"
+        );
+    }
+}
+
+fn it_is_named_where_the_records_of_the_files_overfill_their_room(
+    directory: &Path,
+    image: &Path,
+    small: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", small)]);
+    let contents: Vec<String> = (0..FILES_WHOSE_RECORDS_FILL_THE_ROOM)
+        .map(|file| format!("the words of file {file}"))
+        .collect();
+    let mut members: Vec<(&str, &[u8])> = contents
+        .iter()
+        .map(|file| ("other.txt", file.as_bytes()))
+        .collect();
+    members.push(("member.rar", &rar5));
+    let records_past_their_room = debar_scan(
+        directory,
+        image,
+        &SEVEN_ZIP_AND_CAB[0].1(&members),
+        &[
+            NO_PRODUCED_BYTES_HELD,
+            "--limits.objects=100000",
+            "--limits.scan-work=300s",
+        ],
+    );
+    assert_eq!(
+        records_past_their_room["verdict"], "detected",
+        "{REQUIREMENT} {records_past_their_room}"
+    );
+    assert!(
+        limits_named(&records_past_their_room).contains(&"not-built".to_owned()),
+        "{REQUIREMENT} {records_past_their_room}"
+    );
+}
+
 fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file() {
     const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
     let file_types = [FILE_TYPES, CONTAINERS_SEARCHED_FOR_TYPES, CARRIER_TYPES].concat();
@@ -6197,49 +6257,12 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
             limits_named(&native).is_empty(),
             "{REQUIREMENT} {what} {native}"
         );
-        let input = directory.join("input");
-        let seen = |held| seen_by_signatures(&compiled.image, &input, held).unwrap();
-        let difference = first_difference(&seen(HELD_BY_DEFAULT), &seen(NONE_HELD));
-        assert_eq!(difference, None, "{REQUIREMENT} {what}");
-        let none_held = debar_scan(
-            &directory,
-            &compiled.image,
-            carrier,
-            &[NO_PRODUCED_BYTES_HELD],
-        );
-        for told in ["verdict", "detections", "findings"] {
-            assert_eq!(
-                none_held[told], native[told],
-                "{REQUIREMENT} {what} {none_held}"
-            );
-        }
+        it_is_scanned_alike_with_no_produced_bytes_held(&directory, &compiled.image, what, &native);
     }
-    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", &small)]);
-    let contents: Vec<String> = (0..FILES_WHOSE_RECORDS_FILL_THE_ROOM)
-        .map(|file| format!("the words of file {file}"))
-        .collect();
-    let mut members: Vec<(&str, &[u8])> = contents
-        .iter()
-        .map(|file| ("other.txt", file.as_bytes()))
-        .collect();
-    members.push(("member.rar", &rar5));
-    let records_past_their_room = debar_scan(
+    it_is_named_where_the_records_of_the_files_overfill_their_room(
         &directory,
         &compiled.image,
-        &SEVEN_ZIP_AND_CAB[0].1(&members),
-        &[
-            NO_PRODUCED_BYTES_HELD,
-            "--limits.objects=100000",
-            "--limits.scan-work=300s",
-        ],
-    );
-    assert_eq!(
-        records_past_their_room["verdict"], "detected",
-        "{REQUIREMENT} {records_past_their_room}"
-    );
-    assert!(
-        limits_named(&records_past_their_room).contains(&"not-built".to_owned()),
-        "{REQUIREMENT} {records_past_their_room}"
+        &small,
     );
     a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         &directory,
