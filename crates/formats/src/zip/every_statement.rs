@@ -4,9 +4,11 @@ use crate::accounts::ContentOwed;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ToldOfItsContent;
 use crate::object::Object;
-use crate::zip::directories::SIZE_IN_A_ZIP64_FIELD;
+use crate::zip::carried_data::data_of_a_header_at;
+use crate::zip::directories::{SIZE_IN_A_ZIP64_FIELD, as_offset, charge_searched};
 use crate::zip::headers::{
-    DATA_DESCRIPTOR_MAGIC, ENCRYPTED, LOCAL_HEADER_LENGTH, Record, SIZES_IN_A_DATA_DESCRIPTOR,
+    DATA_DESCRIPTOR_MAGIC, ENCRYPTED, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, Record,
+    SIZES_IN_A_DATA_DESCRIPTOR,
 };
 
 const ANOTHER_ENCRYPTION: u16 = 0x0040;
@@ -67,10 +69,14 @@ impl EveryStatement {
             packed: record.compressed_size,
             real: record.real_size,
         };
-        match told_by_its_listing {
-            Some(told) => Ok(Self::in_its_header_and_its_listing(&local, data, told)),
-            None => Self::in_its_header_and_behind_its_data(&local, data, archive),
-        }
+        let Some(told) = told_by_its_listing else {
+            return Self::in_its_header_and_behind_its_data(&local, data, archive);
+        };
+        let mut every = Self::in_its_header_and_its_listing(&local, data, told);
+        every
+            .each
+            .extend(told_in_other_headers_of(data, &local, archive)?);
+        Ok(every)
     }
 
     pub fn in_its_header_and_its_listing(
@@ -90,22 +96,22 @@ impl EveryStatement {
     ) -> Result<Self, InputError> {
         let in_its_header = told_in_a_header(local, data);
         let mut each = vec![in_its_header];
-        if follows_the_data(local) {
-            let behind = told_behind(data, archive)?;
-            if behind.is_empty() {
-                each.push(ToldOfItsContent {
-                    check: None,
-                    real_size: data.real,
-                    is_understood: false,
-                    ..in_its_header
-                });
-            }
-            each.extend(behind.into_iter().map(|content| ToldOfItsContent {
-                check: Some(content.check),
-                real_size: content.length,
+        let is_owed = follows_the_data(local);
+        let behind = told_behind(data, is_owed, archive)?;
+        if is_owed && behind.is_empty() {
+            each.push(ToldOfItsContent {
+                check: None,
+                real_size: data.real,
+                is_understood: false,
                 ..in_its_header
-            }));
+            });
         }
+        each.extend(behind.into_iter().map(|content| ToldOfItsContent {
+            check: Some(content.check),
+            real_size: content.length,
+            ..in_its_header
+        }));
+        each.extend(told_in_other_headers_of(data, local, archive)?);
         Ok(Self { each })
     }
 
@@ -186,7 +192,42 @@ impl ToldOfItsContent {
     }
 }
 
-fn told_behind(data: DataOfAMember, archive: &Object<'_>) -> Result<Vec<Content>, InputError> {
+fn told_in_other_headers_of(
+    data: DataOfAMember,
+    local: &Fields<'_>,
+    archive: &Object<'_>,
+) -> Result<Vec<ToldOfItsContent>, InputError> {
+    let between = data_of_a_header_at(0, local).saturating_sub(LOCAL_HEADER_LENGTH);
+    let from = data.at.saturating_sub(between);
+    if between < LOCAL_HEADER_MAGIC.as_slice().length() {
+        return Ok(Vec::new());
+    }
+    charge_searched(archive, between)?;
+    let names_and_fields = read_within(archive, from, between)?.unwrap_or_default();
+    Ok(
+        memchr::memmem::find_iter(&names_and_fields, &LOCAL_HEADER_MAGIC)
+            .filter_map(|at| names_and_fields.get(at..).zip(Some(at)))
+            .map(|(rest, at)| {
+                let header: [u8; 30] = rest.first_chunk().copied().unwrap_or([0; 30]);
+                let another = Fields::of(&header);
+                let its_data_at = data_of_a_header_at(from.saturating_add(as_offset(at)), &another);
+                let told = told_in_a_header(&another, data);
+                ToldOfItsContent {
+                    is_understood: told.is_understood
+                        && rest.len() >= header.len()
+                        && its_data_at == data.at,
+                    ..told
+                }
+            })
+            .collect(),
+    )
+}
+
+fn told_behind(
+    data: DataOfAMember,
+    is_owed: bool,
+    archive: &Object<'_>,
+) -> Result<Vec<Content>, InputError> {
     let at = data.at.saturating_add(data.packed);
     let length = archive
         .length()
@@ -194,7 +235,7 @@ fn told_behind(data: DataOfAMember, archive: &Object<'_>) -> Result<Vec<Content>
         .min(BYTES_OF_A_MARKED_DESCRIPTOR_WITH_WIDE_SIZES);
     let behind = read_within(archive, at, length)?.unwrap_or_default();
     let past_its_mark = behind.strip_prefix(DATA_DESCRIPTOR_MAGIC.as_slice());
-    Ok([Some(behind.as_slice()), past_its_mark]
+    Ok([is_owed.then_some(behind.as_slice()), past_its_mark]
         .into_iter()
         .flatten()
         .filter_map(|told| told_in_a_descriptor(told, data))
@@ -253,6 +294,38 @@ mod tests {
             &[1, 0, 0, 0],
         ]
         .concat()
+    }
+
+    #[test]
+    fn a_member_is_judged_by_every_header_and_descriptor_that_tells_of_its_data() {
+        let another = [header_telling(CONTENT.check ^ 1, 9), b"n".to_vec()].concat();
+        let extra = u8::try_from(another.len()).unwrap();
+        let mut around = header_telling(CONTENT.check, 9);
+        around[6] = 1;
+        around[28] = extra;
+        around.push(b'm');
+        let data_at = around.len() + another.len();
+        let behind = [
+            DATA_DESCRIPTOR_MAGIC.as_slice(),
+            &(CONTENT.check ^ 2).to_le_bytes(),
+            &21u32.to_le_bytes(),
+            &9u32.to_le_bytes(),
+        ]
+        .concat();
+        let file = [around, another, vec![0; 21], behind].concat();
+        let record = Record {
+            header_length: u64::try_from(data_at).unwrap(),
+            compressed_size: 21,
+            real_size: 9,
+            flags: 1,
+            encrypted: true,
+            ..Record::UNREAD
+        };
+        let archive = Object::held(file, WorkMeter::unlimited());
+        let every = EveryStatement::a_member_is_judged_by(&record, &archive, None).unwrap();
+        let checks: Vec<_> = every.each().iter().map(|told| told.check).collect();
+        assert_eq!(checks, [0, 2, 1].map(|turned| Some(CONTENT.check ^ turned)));
+        assert!(every.borne_out_by(CONTENT).is_none());
     }
 
     #[test]

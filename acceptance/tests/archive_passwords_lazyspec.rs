@@ -14,7 +14,7 @@ use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::zip_encryption::{
     BehindItsData, CheckBytes, Locked, MODIFIED_AT, TellsOtherwise, listed_within_a_stored_member,
-    locked_archive,
+    locked_archive, wherever_its_record_stands,
 };
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -229,7 +229,9 @@ fn an_encrypted_zip_member_no_listed_password_opens_is_named() {
 
 type Case = (&'static str, Locked);
 
-fn telling(member: Locked, change: fn(&mut TellsOtherwise, [u32; 3])) -> Locked {
+type Change = fn(&mut TellsOtherwise, [u32; 3]);
+
+fn telling(member: Locked, change: Change) -> Locked {
     let told = member.told();
     member.whose(|member| change(&mut member.tells_otherwise, told))
 }
@@ -419,6 +421,45 @@ fn a_member_stays_named_where_any_statement_of_it_is_not_borne_out() {
             let of = format!("{REQUIREMENT}: {case}, {where_it_lies}: {scan:?}");
             assert_eq!(scan.signatures_found(), [FOUND], "{of}");
             assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+        }
+    }
+}
+
+#[test]
+fn every_record_of_the_directory_that_tells_of_a_member_is_compared() {
+    const REQUIREMENT: &str =
+        "Every Record Of The Directory That Tells Of A Member Is Compared, Wherever It Stands";
+    let folder = Folder::of("passwords-records");
+    let image = folder.image("listed", &in_clear(&[PASSWORD]));
+    let told_otherwise: [(&str, Change); 4] = [
+        ("another CRC-32", |tells, told| {
+            tells.in_the_directory = Some(other_check(told));
+        }),
+        ("another length", |tells, told| {
+            tells.in_the_directory = Some(other_length(told));
+        }),
+        ("another method", |tells, _| {
+            tells.method_in_the_directory = Some(12);
+        }),
+        ("another encryption", |tells, _| {
+            tells.flags_turned_in_the_directory = 0x0040;
+        }),
+    ];
+    for member in [locked(), stored()] {
+        for (where_it_stands, file) in wherever_its_record_stands(&member).unwrap() {
+            let scan = folder.scanned(&image, &file);
+            let of = format!("{REQUIREMENT}: {where_it_stands}: {scan:?}");
+            assert_eq!(scan.signatures_found(), [FOUND], "{of}");
+            assert!(!scan.named.contains(&NAMED.to_owned()), "{of}");
+        }
+        for (told, change) in told_otherwise {
+            let member = telling(member.clone(), change);
+            for (where_it_stands, file) in wherever_its_record_stands(&member).unwrap() {
+                let scan = folder.scanned(&image, &file);
+                let of = format!("{REQUIREMENT}: {told}, {where_it_stands}: {scan:?}");
+                assert_eq!(scan.signatures_found(), [FOUND], "{of}");
+                assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+            }
         }
     }
 }

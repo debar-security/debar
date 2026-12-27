@@ -242,6 +242,46 @@ pub fn listed_within_a_stored_member(member: &Locked) -> Option<Vec<u8>> {
     Some([holder, &directory, &end].concat())
 }
 
+#[must_use]
+pub fn wherever_its_record_stands(member: &Locked) -> Option<Vec<(&'static str, Vec<u8>)>> {
+    const OTHER_BYTES: [u8; 600] = [0x90; 600];
+    let told_alike = Locked {
+        tells_otherwise: TellsOtherwise::default(),
+        ..member.clone()
+    };
+    let sound = locked_archive(&[told_alike]);
+    let archive = locked_archive(std::slice::from_ref(member));
+    let (header_and_data, record) = members_and_directory(&archive)?;
+    let ends_at = archive.len().checked_sub(END_RECORD)?;
+    let mut comment_follows = sound.clone();
+    comment_follows
+        .last_chunk_mut::<2>()?
+        .copy_from_slice(&u16::try_from(record.len()).ok()?.to_le_bytes());
+    let mut leads_elsewhere = archive.clone();
+    leads_elsewhere
+        .get_mut(ends_at.checked_add(12)?..ends_at.checked_add(20)?)?
+        .copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
+    let behind = |ahead: &[u8]| [ahead, header_and_data, record].concat();
+    Some(vec![
+        ("behind the member", behind(b"")),
+        ("behind the member and other bytes", behind(&OTHER_BYTES)),
+        (
+            "in a page",
+            [
+                behind(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n").as_slice(),
+                b"\ntrailer<<>>\n%%EOF\n",
+            ]
+            .concat(),
+        ),
+        ("beside another end", leads_elsewhere),
+        ("behind the archive", [sound.as_slice(), record].concat()),
+        (
+            "in the archive's comment",
+            [comment_follows.as_slice(), record].concat(),
+        ),
+    ])
+}
+
 fn members_and_directory(archive: &[u8]) -> Option<(&[u8], &[u8])> {
     let (before, end) = archive.split_at_checked(archive.len().checked_sub(END_RECORD)?)?;
     let directory_at = u32::from_le_bytes(*end.get(16..)?.first_chunk()?);

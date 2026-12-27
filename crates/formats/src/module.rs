@@ -171,6 +171,7 @@ pub struct MembersReadInside<'a> {
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
     pub bytes_in_no_member: JudgedBytesInNoMember<'a>,
+    pub passwords_are_listed: bool,
 }
 
 #[derive(Clone, Copy)]

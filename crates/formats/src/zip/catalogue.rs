@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use debar_image::ArchivePasswords;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
@@ -427,7 +428,8 @@ impl Catalogue {
         }
         self.left_out_by_name_at.sort_by_key(|at| *at);
         let read =
-            MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
+            MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice())
+                .beside(context.archive_passwords());
         let most_files = context.most_files().unwrap_or(u64::MAX);
         let mut not_read = 0u64;
         let mut every_one_fits = true;
@@ -473,6 +475,7 @@ struct MembersOfTheCatalogue<'a> {
     at_the_start: Option<&'a Record>,
     past_the_start: &'a [Record],
     left_out_by_name_at: &'a [u64],
+    passwords_are_listed: bool,
 }
 
 impl<'a> MembersOfTheCatalogue<'a> {
@@ -483,7 +486,13 @@ impl<'a> MembersOfTheCatalogue<'a> {
             at_the_start: at_the_start.iter().find(|record| record.header_length > 0),
             past_the_start,
             left_out_by_name_at,
+            passwords_are_listed: false,
         }
+    }
+
+    const fn beside(mut self, passwords: Option<ArchivePasswords<'_>>) -> Self {
+        self.passwords_are_listed = passwords.is_some();
+        self
     }
 
     fn record_from(&self, at: u64) -> Option<&'a Record> {
@@ -526,6 +535,10 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
 
     fn is_the_archives_own_module(&self) -> bool {
         true
+    }
+
+    fn passwords_are_listed(&self) -> bool {
+        self.passwords_are_listed
     }
 
     fn scanned_apart_around(&self, _record: &Range<u64>) -> Option<Range<u64>> {

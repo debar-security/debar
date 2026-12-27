@@ -24,10 +24,17 @@ What the passwords of a `.pwdb` database, `Name;Attributes;Storage;Password` a l
 
 ## A Member Stays Named Where Any Statement Of It Is Not Borne Out
 
-- A member counts as opened only where what a listed password gives has the CRC-32 and the length told in its local header, in every record that leads to its data in a directory an end record leads to, and behind its data, whichever of them a program goes by. Where one of them says otherwise, contents with the CRC-32 any of them tells are scanned, whatever length is told, and the file is `incomplete`, naming `encrypted-archive-member`.
+- A member counts as opened only where what a listed password gives has the CRC-32 and the length told in its local header, in every record of the directory that tells of it ("Every Record Of The Directory That Tells Of A Member Is Compared, Wherever It Stands"), in every local header among the name and extra fields of its own, and behind its data, whichever of them a program goes by. Where one of them says otherwise, contents with the CRC-32 any of them tells are scanned, whatever length is told, and the file is `incomplete`, naming `encrypted-archive-member`.
 - Each method, length and encryption the header and the directory tell of is held to that on its own.
 - A header that leaves its CRC-32 and sizes to what follows the data, as its flags say, tells nothing with a zero there, nor with the time of the last change in the upper half of the CRC-32, as Info-ZIP writes it. What follows may stand with its mark or without, in sizes of four bytes or eight. A header that says they follow where nothing that fits does leaves the member named.
 - A member said to be in another encryption, or with encrypted fields, in its header or in the directory, stays named, wherever the archive starts and wherever its sizes stand.
+
+## Every Record Of The Directory That Tells Of A Member Is Compared, Wherever It Stands
+
+- With passwords listed, each central directory record in the file is held against the encrypted member it leads to, whether or not an end record leads to that record: its CRC-32, length, method and encryption. Its place counts from the start of the file, from the first local header, or from where the last end record or the next one behind it says. Where it agrees, it changes nothing.
+- Where it does not, the member stays named as in the requirement above, or the file is `incomplete`, naming `damaged-structure`.
+- Beside an encrypted member, a record outside every member's data that leads to no member or is cut short, or an end record that lists members and leads to no directory, leaves the file `incomplete`, naming `damaged-structure`.
+- The records are looked for once for each archive, as scan work that grows with its length. Without a password database nothing more is looked for.
 
 ## A Password That Passes The Header's Check By Chance Hides No Other In Native Mode
 

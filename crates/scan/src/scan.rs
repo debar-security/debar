@@ -2217,6 +2217,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.settings.limits.extra_content.most_bytes_held,
         );
         let in_no_member = Cell::new(Ok(None));
+        let passwords_are_listed = self.image.archive_passwords().is_some();
         let scan = RefCell::new(&mut *self);
         let settled = modules.archives_inside_settled(
             &apart,
@@ -2244,6 +2245,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     },
                     not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
                 },
+                passwords_are_listed,
             },
             &mut |member| not_read.add(member),
         );

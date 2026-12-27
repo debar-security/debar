@@ -55,6 +55,8 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
+    fn passwords_are_listed(&self) -> bool;
+
     fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>>;
 
     fn bytes_in_no_member(&self) -> Option<JudgedBytesInNoMember<'_>>;
@@ -80,6 +82,10 @@ impl MembersRead for MembersReadInside<'_> {
 
     fn is_the_archives_own_module(&self) -> bool {
         false
+    }
+
+    fn passwords_are_listed(&self) -> bool {
+        self.passwords_are_listed
     }
 
     fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>> {
@@ -274,6 +280,7 @@ pub fn settled(
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
         end_records_followed_to: 0,
+        leads_to_no_directory_at: None,
         made: ReadingsMade::none(),
     }
     .settled()
@@ -289,6 +296,7 @@ struct Settling<'a, 'o> {
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
     end_records_followed_to: u64,
+    leads_to_no_directory_at: Option<u64>,
     made: ReadingsMade,
 }
 
@@ -324,7 +332,7 @@ enum Standing {
 
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
-        if self.marked.holds_no_record()? {
+        if self.marked.holds_no_record()? && !self.read.passwords_are_listed() {
             return self.settled_by_its_first_header();
         }
         let by_its_own_statements = self.settled_by_its_own_statements()?;
@@ -334,6 +342,7 @@ impl Settling<'_, '_> {
             &mut self.marked,
             &mut self.made,
             self.not_read,
+            self.leads_to_no_directory_at,
         )?;
         Ok(match (by_its_own_statements, left_out_at) {
             (Settled::Contradicted { at }, _) => Settled::Contradicted { at },
@@ -352,7 +361,10 @@ impl Settling<'_, '_> {
             }
             let statement = Statement::of(self.archive, end_record)?;
             match &statement.leads_to {
-                LeadsTo::NoDirectory => {}
+                LeadsTo::NoDirectory if statement.lists_nothing => {}
+                LeadsTo::NoDirectory => {
+                    self.leads_to_no_directory_at.get_or_insert(at);
+                }
                 LeadsTo::Several => return Ok(Self::contradicted(&statement)),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     match self.followed(directory, *ends_at)? {
@@ -601,7 +613,9 @@ impl Settling<'_, '_> {
             return Ok(Standing::AsListed);
         }
         let agree = is_whole
-            && headers_agree(&local, record)
+            && record
+                .sizes
+                .is_some_and(|told| headers_agree(&local, &Fields::of(&record.fixed), told))
             && read.is_none_or(|read| read_as_listed(read, &local, record))
             && self.names_agree(record, place, &local)?;
         if !agree {
@@ -738,11 +752,7 @@ const NOTHING: DeclaredSizes = DeclaredSizes {
     real: 0,
 };
 
-fn headers_agree(local: &Fields<'_>, record: &CentralRecord) -> bool {
-    let central = Fields::of(&record.fixed);
-    let Some(told) = record.sizes else {
-        return false;
-    };
+pub fn headers_agree(local: &Fields<'_>, central: &Fields<'_>, told: DeclaredSizes) -> bool {
     let follow_the_data = local.u16_at(6) & SIZES_IN_A_DATA_DESCRIPTOR != 0;
     let size_agrees = |field: usize, told: u64| match local.u32_at(field) {
         SIZE_IN_A_ZIP64_FIELD => true,

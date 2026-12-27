@@ -25,6 +25,7 @@ const NO_MARK: [u8; 4] = *b"PK\x03\x05";
 const ELSEWHERE: u32 = u32::MAX;
 const STILL_ELSEWHERE: u64 = 0xffff_ffff;
 const NOWHERE: u64 = 0xfff0_0000;
+const NOTHING_SO_LONG: u32 = 0x7fff_0000;
 const HEADER: u64 = 30;
 const ZIP64_SIZES: u64 = 20;
 const RECORD: u64 = 46;
@@ -228,6 +229,7 @@ impl Reading {
 struct AlreadyRead {
     opened_at: Vec<u64>,
     apart: Vec<Range<u64>>,
+    beside_listed_passwords: bool,
 }
 
 impl AlreadyRead {
@@ -277,6 +279,7 @@ fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
                     each: &|_| AfterTheWindow::GoOn,
                     not_learned: &|| {},
                 },
+                passwords_are_listed: read.beside_listed_passwords,
             },
             &mut |member: ListedMember| match member.told.read_as {
                 ReadAs::AMemberBehindItsHeader => behind_their_headers += 1,
@@ -1445,6 +1448,101 @@ fn a_listed_member_is_read_again_as_its_record_tells_where_its_header_tells_othe
             found.readings
         );
     }
+}
+
+fn beside_listed_passwords(file: Vec<u8>) -> HandedOn {
+    let read = AlreadyRead {
+        beside_listed_passwords: true,
+        ..AlreadyRead::at_the_start()
+    };
+    handed_on(file, &read)
+}
+
+#[test]
+fn each_record_that_tells_of_an_encrypted_member_is_read_beside_listed_passwords() {
+    let encrypted = member().flagged(ENCRYPTED);
+    let header_and_data = encrypted.holding(&DATA);
+    let another = Fields {
+        method: BZIP2,
+        ..encrypted.clone()
+    };
+    let with = |record: &[u8]| [&header_and_data[..], record].concat();
+
+    let alike = beside_listed_passwords(with(&encrypted.listed_at(0)));
+    assert_eq!(alike.readings, []);
+    assert_eq!(alike.settled, Settled::EveryListedMemberIsAccountedFor);
+
+    let otherwise = beside_listed_passwords(with(&another.listed_at(0)));
+    assert!(
+        otherwise
+            .readings
+            .iter()
+            .any(|reading| (reading.method, reading.flags) == (BZIP2, ENCRYPTED)),
+        "{:?}",
+        otherwise.readings
+    );
+    let at = length_of(&header_and_data);
+    assert_eq!(otherwise.settled, Settled::SomeReadingIsLeftOut { at });
+
+    let end_leading_nowhere = [end_record([1, 1], 1, 1), vec![0; 40]].concat();
+    for record in [
+        another.listed_at(NOWHERE),
+        another.listed_at(0)[..40].to_vec(),
+        end_leading_nowhere,
+    ] {
+        let found = beside_listed_passwords(with(&record));
+        assert_eq!(found.readings, []);
+        assert_eq!(found.settled, Settled::SomeReadingIsLeftOut { at });
+
+        let plain = [&member().holding(&DATA)[..], &record].concat();
+        let beside_a_plain_member = beside_listed_passwords(plain);
+        assert_eq!(beside_a_plain_member.readings, []);
+        assert_eq!(
+            beside_a_plain_member.settled,
+            Settled::EveryListedMemberIsAccountedFor
+        );
+    }
+
+    let marks_a_program_knows_archives_by = [
+        b"\x7fELF".to_vec(),
+        fields(DEFLATED, NOTHING_SO_LONG, 0)
+            .flagged(ENCRYPTED)
+            .header(),
+        another.listed_at(NOWHERE),
+        vec![0; 40],
+    ]
+    .concat();
+    let in_a_program = AlreadyRead {
+        beside_listed_passwords: true,
+        ..AlreadyRead::default()
+    };
+    let found = handed_on(marks_a_program_knows_archives_by, &in_a_program);
+    assert_eq!(found.readings, []);
+    assert_eq!(found.settled, Settled::EveryListedMemberIsAccountedFor);
+
+    let without_passwords = handed_on(with(&another.listed_at(0)), &AlreadyRead::at_the_start());
+    assert_eq!(without_passwords.readings, []);
+    assert_eq!(
+        without_passwords.settled,
+        Settled::EveryListedMemberIsAccountedFor
+    );
+}
+
+#[test]
+fn records_found_by_their_mark_are_charged_for_as_their_number_grows() {
+    let encrypted = member().flagged(ENCRYPTED);
+    let units = |records: usize| {
+        let directory = encrypted.listed_at(0).repeat(records);
+        beside_listed_passwords([encrypted.holding(&DATA), directory].concat()).units
+    };
+    let [some, twice, four_times] = [2_000, 4_000, 8_000].map(units);
+    let more = twice - some;
+    assert!(more > 2_000, "{more}");
+    let again = four_times - twice;
+    assert!(
+        (more * 19 / 10..=more * 21 / 10).contains(&again),
+        "{more}, then {again}"
+    );
 }
 
 #[test]

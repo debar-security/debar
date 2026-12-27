@@ -1,3 +1,5 @@
+mod records_found_by_their_mark;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -13,6 +15,7 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
+use crate::zip::every_reading::records_found_by_their_mark::RecordsLedTo;
 use crate::zip::every_statement::{
     DataOfAMember, EveryStatement, FLAGS_ENCRYPTED_DATA_GOES_BY, is_understood_with,
 };
@@ -192,6 +195,7 @@ enum Way {
     WhereTheLastSaysItIs,
     ByTheLengthOfTheLastZip64Record,
     FromTheNextMark,
+    ByItsMarkAlone,
 }
 
 impl Way {
@@ -208,6 +212,7 @@ impl Way {
             Self::FromTheNextMark => 1 << 8,
             Self::WhereTheLastSaysItIs => 1 << 9,
             Self::ByTheLengthOfTheLastZip64Record => 1 << 10,
+            Self::ByItsMarkAlone => 1 << 11,
         }
     }
 }
@@ -241,6 +246,7 @@ impl Ways {
         Way::FromTheFirstHeader,
         Way::FromTheFirstHeaderWhereTheLastMisleads,
         Way::FromTheNextMark,
+        Way::ByItsMarkAlone,
     ]);
     const ALIKE_IN_A_COPY: Self = Self::of(&[
         Way::ByItsLength,
@@ -322,6 +328,9 @@ pub struct EveryReading<'a, 'b, 'o> {
     left_for_records: u64,
     left_for_packed_bytes: u64,
     first_left_out_at: Option<u64>,
+    led_to: Option<RecordsLedTo>,
+    led_to_an_encrypted_member: bool,
+    leads_to_no_member_at: Option<u64>,
 }
 
 impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
@@ -331,6 +340,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         marked: &'a mut RecordsMarked<'b, 'o>,
         made: &'a mut ReadingsMade,
         not_made: &'a mut dyn FnMut(ListedMember),
+        leads_to_no_directory_at: Option<u64>,
     ) -> Result<Option<u64>, InputError> {
         let for_each_byte = |units: u64| {
             archive
@@ -359,6 +369,9 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             left_for_records: for_each_byte(RECORDS_READ_FOR_EACH_BYTE),
             left_for_packed_bytes: for_each_byte(PACKED_BYTES_READ_FOR_EACH_BYTE),
             first_left_out_at: None,
+            led_to: read.passwords_are_listed().then(RecordsLedTo::default),
+            led_to_an_encrypted_member: false,
+            leads_to_no_member_at: leads_to_no_directory_at,
         };
         every.has_a_zip64_record = every.marked.zip64_records.next_from(0)?.is_some();
         loop {
@@ -368,6 +381,9 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             }
             every.left_untold = every.left_untold_now;
             every.followed.clear();
+        }
+        if let Some(led_to) = every.led_to.take() {
+            every.each_record_no_end_record_leads_to(&led_to)?;
         }
         Ok(every.first_left_out_at)
     }
@@ -672,7 +688,10 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             let ends_at = at.saturating_add(length);
             let record = RecordRead { at, fixed };
             let around = copy.filter(|copy| copy.start <= at && ends_at <= copy.end);
-            self.each_reading_of(&record, way, around)?;
+            let leads_to_a_header = self.each_reading_of(&record, way, around)?;
+            if let Some(led_to) = self.led_to.as_mut().filter(|_| leads_to_a_header) {
+                led_to.note(at);
+            }
             if let Some(also_at) = self.where_a_full_zip64_field_leads(&record, ends_at)? {
                 self.also_from.push(Followed {
                     starts_at: also_at,
@@ -710,7 +729,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         record: &RecordRead,
         way: &Followed,
         copy: Option<&Range<u64>>,
-    ) -> Result<(), InputError> {
+    ) -> Result<bool, InputError> {
         let central = Fields::of(&record.fixed);
         let told = self.each_way_told_at(record.at, &central, way.base)?;
         if way.ways.hold_any_of(Ways::LEADING_WHEREVER_A_RECORD_SAYS)
@@ -719,13 +738,14 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         {
             self.left_out(record.at);
         }
+        let mut leads_to_a_header = false;
         for told in told.ways {
             let Some(place) = self.place_in_the_file(told.local_header_at) else {
                 continue;
             };
-            self.member_read_at(place, &central, told, way, copy)?;
+            leads_to_a_header |= self.member_read_at(place, &central, told, way, copy)?;
         }
-        Ok(())
+        Ok(leads_to_a_header)
     }
 
     fn leads_outside_the_file(&self, told: &EachWayTold, base: u64) -> bool {
@@ -778,17 +798,18 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         told: ReadByOneWay,
         way: &Followed,
         copy: Option<&Range<u64>>,
-    ) -> Result<(), InputError> {
+    ) -> Result<bool, InputError> {
         charge_a_structure(self.archive)?;
         let Some(header) = self.headers.read::<30>(place)? else {
-            return Ok(());
+            return Ok(false);
         };
         let is_marked = header.starts_with(LOCAL_HEADER_MAGIC);
         if !is_marked && !way.ways.hold_any_of(Ways::TAKEN_WITHOUT_A_HEADERS_MARK) {
-            return Ok(());
+            return Ok(false);
         }
         let local = Fields::of(&header);
         let data_at = data_of_a_header_at(place, &local);
+        self.led_to_an_encrypted_member |= central.u16_at(8) & ENCRYPTED != 0;
         let by_its_record = ReadAsTold {
             method: central.u16_at(10),
             packed: told.compressed,
@@ -811,7 +832,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             .max()
             .unwrap_or(data_at);
         if is_marked && copy.is_some_and(|copy| copy.start <= place && ends_at <= copy.end) {
-            return Ok(());
+            return Ok(true);
         }
         let if_it_fails = if way.ways.hold_any_of(Ways::GOING_ON_PAST_DAMAGE) && is_marked {
             IfItFails::TheFileIsNamed
@@ -822,7 +843,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         for read in read_as {
             self.with_each_content_told(data_at, read, central, beside, if_it_fails)?;
         }
-        Ok(())
+        Ok(is_marked)
     }
 
     fn with_each_content_told(
