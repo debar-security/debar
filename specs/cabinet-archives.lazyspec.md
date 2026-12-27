@@ -25,6 +25,8 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 ## A CAB Archive After Other Bytes Is Scanned From Its Header When Every Entry Reads
 
 - An object that is not a cabinet and holds the cabinet signature after its first byte has a cabinet one level below it, from the signature for the length its header declares, and that cabinet's files are scanned.
+- One whose header declares a length of 0 reaches to the end of that object.
+- One whose header declares a length from 6 to 35, too short to hold that header, is scanned as the bytes it declares, and none of its files. One that declares 1 to 5 is not scanned. Either is named damaged, and behind the end of a document or an archive its files are still scanned as what follows that end.
 - Such a cabinet holding an entry whose folder does not exist is not scanned.
 
 ## A CAB Entry Whose Folder Does Not Exist Is Passed Over
