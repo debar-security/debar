@@ -1,3 +1,4 @@
+use crate::macro_turns::TurnsSeen;
 use crate::measured_cache::StateMade;
 use crate::verification::{Examined, Kept};
 
@@ -39,7 +40,11 @@ const INSTRUCTIONS_FOR_ROOM_FOR_A_STATE: u64 = 10;
 const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
-const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 2_900;
+const INSTRUCTIONS_FOR_A_TURN_TAKEN: u64 = 1_600;
+const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP: u64 = 120;
+const INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN: u64 = 350;
+const INSTRUCTIONS_FOR_A_TURN_COMPLETING_A_BODY: u64 = 150;
+const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 2_550;
 const INSTRUCTIONS_FOR_A_TRIGGER_WEIGHED: u64 = 700;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
 const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
@@ -68,6 +73,7 @@ pub(crate) enum CandidateWork {
     Placed { signatures: u64 },
     Found { candidates: u64 },
     TypeFound,
+    TurnsOfMacros(TurnsSeen),
     Counted,
     Armed { subsignatures: u32, steps: u32 },
     JudgedUnmatched { steps: u32 },
@@ -121,6 +127,22 @@ impl CandidateWork {
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
+            Self::TurnsOfMacros(seen) => parts_for_instructions(
+                seen.turns
+                    .saturating_mul(INSTRUCTIONS_FOR_A_TURN_TAKEN)
+                    .saturating_add(
+                        seen.by_groups
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_GROUP),
+                    )
+                    .saturating_add(
+                        seen.by_chains
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_SEEN_BY_A_CHAIN),
+                    )
+                    .saturating_add(
+                        seen.completing_a_body
+                            .saturating_mul(INSTRUCTIONS_FOR_A_TURN_COMPLETING_A_BODY),
+                    ),
+            ),
             Self::Counted => parts_for_instructions(INSTRUCTIONS_FOR_A_MATCH_COUNTED),
             Self::Armed {
                 subsignatures,

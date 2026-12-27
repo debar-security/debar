@@ -45,6 +45,7 @@ pub struct FileAccount {
     pub kind: &'static str,
     pub lines: Vec<LineOutcome>,
     pub signed: bool,
+    pub needs: Vec<ProgramNeed>,
 }
 
 impl FileAccount {
@@ -67,6 +68,12 @@ impl FileAccount {
             file: self.file.clone(),
             member: self.member.clone(),
             holds: self.kind.to_owned(),
+            needs: match because {
+                LeftOutBecause::NotSupported => {
+                    self.needs.iter().map(ProgramNeed::to_string).collect()
+                }
+                LeftOutBecause::SwitchedOff | LeftOutBecause::Damaged => Vec::new(),
+            },
             lines: u64::try_from(lines).unwrap_or(u64::MAX),
             signed_by_the_publisher: self.signed,
             because,
@@ -133,7 +140,7 @@ impl Account {
 pub struct ProgramAccount {
     pub container: String,
     pub identifier: String,
-    pub image_program: debar_image::SignatureProgramId,
+    pub image_program: Option<debar_image::SignatureProgramId>,
     pub readiness: ProgramReadiness,
 }
 

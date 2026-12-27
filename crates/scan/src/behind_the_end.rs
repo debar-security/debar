@@ -12,7 +12,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::format_modules::FormatModules;
 use crate::not_scanned::kind_left_unopened;
-use crate::opened_stretches::OpenedStretches;
+use crate::opened_stretches::OpenedInOrder;
 use crate::report::ScanFailure;
 use crate::scan::left_unopened_by_its_own_marks;
 use crate::typing::{TypingError, kind_from_first_bytes_and_structure};
@@ -110,7 +110,7 @@ impl Recognised<'_, '_, '_, '_> {
         kind: ObjectKind,
         ends_of_the_first: EndsOfAnObject,
         object: &Object<'_>,
-        opened: &OpenedStretches,
+        opened: &OpenedInOrder,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
         let object = &object.clone().metered_by(self.work.clone());
         let mut ends = BTreeSet::from_iter(ends_of_the_first(object, self.memory)?);
@@ -255,7 +255,7 @@ impl Recognised<'_, '_, '_, '_> {
         shown: Shown,
         object: &Object<'_>,
         at: ObjectWindow,
-        opened: &OpenedStretches,
+        opened: &OpenedInOrder,
     ) -> Result<Option<BTreeSet<u64>>, ScanFailure> {
         let Shown::AsAKind(kind) = shown else {
             return Ok(None);

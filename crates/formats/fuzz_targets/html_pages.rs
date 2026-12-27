@@ -11,7 +11,7 @@ use debar_fuzz::{
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules, WideTextRetry,
 };
 use debar_scan::{
     DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime, scan_with_modules,
@@ -23,9 +23,13 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const SETTINGS_BYTES: usize = 2;
 const PAGE_START: &[u8] = b"<html>";
+const LITTLE_ENDIAN_PAGE_START: &[u8] = b"<\0h\0t\0m\0l\0>\0";
+const MARKED_BIG_ENDIAN_PAGE_START: &[u8] = b"\xfe\xff\0<\0h\0t\0m\0l\0>";
+const MARKED_FOUR_BYTE_START: &[u8] = b"\xff\xfe\0\0";
 const DATA_URI_MESSAGE_START: &[u8] = b"From ";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const WEB_PAGES: SignatureGroup = SignatureGroup(3);
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -68,11 +72,15 @@ fn compiled_image() -> &'static [u8] {
         let mut builder = ImageBuilder::new();
         builder.set_typing(TypingRules {
             prefix_length: 1024,
-            recognition_group: None,
+            recognition_group: Some(RECOGNITION),
             entries_beyond_the_reference: 0,
             recognition_beyond_the_reference: None,
             text_bytes: ByteSet::of(0x09..=0xff),
-            wide_text_retry: None,
+            wide_text_retry: Some(WideTextRetry {
+                found: ObjectKind::Html,
+                becomes: ObjectKind::HtmlUtf16,
+                in_a_marked_encoding_becomes: Some(ObjectKind::Html),
+            }),
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, PAGE_START, ObjectKind::Html);
@@ -83,9 +91,23 @@ fn compiled_image() -> &'static [u8] {
             ObjectKind::Mail,
         );
         describe(&mut builder, ObjectKind::Html, vec![GENERIC, WEB_PAGES]);
+        describe(&mut builder, ObjectKind::HtmlUtf16, vec![GENERIC]);
         describe(&mut builder, ObjectKind::Mail, vec![GENERIC]);
         describe(&mut builder, ObjectKind::Untyped, vec![GENERIC]);
         describe(&mut builder, ObjectKind::BinaryData, vec![GENERIC]);
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(PAGE_START),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found: ObjectKind::Html,
+                    required: None,
+                }),
+            })
+            .unwrap();
         for (group, body, name) in [
             (WEB_PAGES, b"<b>x</b>".as_slice(), "Test.WithoutComments"),
             (GENERIC, b" a b ".as_slice(), "Test.WithoutTags"),
@@ -146,7 +168,13 @@ fn fuzzed(input: &[u8]) {
         limits,
         ..ScanSettings::default()
     });
-    let page = [PAGE_START, rest].concat();
+    let start = match flags >> 6 {
+        0 => PAGE_START,
+        1 => LITTLE_ENDIAN_PAGE_START,
+        2 => MARKED_BIG_ENDIAN_PAGE_START,
+        _ => MARKED_FOUR_BYTE_START,
+    };
+    let page = [start, rest].concat();
     let image = opened_image();
     let mut bounds = ObjectsWithinTheLimits::of(&settings.limits);
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
