@@ -12,6 +12,8 @@ const FREE_STAMP: u16 = 0;
 const GUARD_STAMP: u16 = 1;
 const GLUED_UNITS_BELOW: u32 = 0x1_0000;
 const STEPS_FOR_A_BLOCK_JOINED: u32 = 12;
+const STEPS_FOR_A_BLOCK_NOT_LISTED_AS_FREE: u32 = 20;
+const STEPS_FOR_A_BLOCK_SPLIT: u32 = 20;
 const GLUES_BEFORE_THE_NEXT: u32 = 255;
 const UNITS_FIELD: u32 = 2;
 const NEXT_FIELD: u32 = 4;
@@ -28,6 +30,41 @@ pub trait Steps {
     fn take(&mut self, steps: u32) -> Result<(), Stop>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SizesOfBlocks(u64);
+
+impl SizesOfBlocks {
+    const NONE: Self = Self(0);
+
+    fn of(index: usize) -> Self {
+        Self(
+            u32::try_from(index)
+                .ok()
+                .and_then(|index| 1u64.checked_shl(index))
+                .unwrap_or(0),
+        )
+    }
+
+    const fn and_smaller(self) -> Self {
+        Self(self.0 | self.0.wrapping_sub(1))
+    }
+
+    const fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    fn smallest(self) -> Option<usize> {
+        if self == Self::NONE {
+            return None;
+        }
+        usize::try_from(self.0.trailing_zeros()).ok()
+    }
+}
+
 pub struct UnitArea {
     size: u32,
     text: u32,
@@ -36,6 +73,7 @@ pub struct UnitArea {
     high_unit: u32,
     glues_left: u32,
     free: [u32; INDEXES],
+    sizes_that_were_freed: SizesOfBlocks,
     index_of_units: [u8; BLOCK_SIZES],
 }
 
@@ -62,12 +100,14 @@ impl UnitArea {
             high_unit: 0,
             glues_left: 0,
             free: [0; INDEXES],
+            sizes_that_were_freed: SizesOfBlocks::NONE,
             index_of_units,
         }
     }
 
     pub fn restart(&mut self) {
         self.free = [0; INDEXES];
+        self.sizes_that_were_freed = SizesOfBlocks::NONE;
         self.text = 0;
         self.high_unit = self.size;
         let units_bytes = (self.size / EIGHTHS / UNIT_BYTES)
@@ -116,14 +156,24 @@ impl UnitArea {
             .ok_or(Stop::Broken)
     }
 
-    pub fn has_free(&self, index: usize) -> bool {
-        self.free.get(index).is_some_and(|head| *head != 0)
+    fn next_larger_with_a_free_block(&mut self, index: usize) -> Option<usize> {
+        let not_larger = SizesOfBlocks::of(index).and_smaller();
+        loop {
+            let larger = self.sizes_that_were_freed.without(not_larger).smallest()?;
+            if self.free.get(larger).is_some_and(|head| *head != 0) {
+                return Some(larger);
+            }
+            self.sizes_that_were_freed = self
+                .sizes_that_were_freed
+                .without(SizesOfBlocks::of(larger));
+        }
     }
 
     pub fn inserted(&mut self, heap: &mut [u8], node: u32, index: usize) -> Result<(), Stop> {
         let first_free = self.free.get_mut(index).ok_or(Stop::Broken)?;
         set_u32(heap, node, *first_free)?;
         *first_free = node;
+        self.sizes_that_were_freed = self.sizes_that_were_freed.and(SizesOfBlocks::of(index));
         Ok(())
     }
 
@@ -169,13 +219,15 @@ impl UnitArea {
         self.allocated_rarely(heap, 0, steps)
     }
 
-    pub fn split(
+    pub fn split<S: Steps>(
         &mut self,
         heap: &mut [u8],
         block: u32,
         old_index: usize,
         new_index: usize,
+        steps: &mut S,
     ) -> Result<(), Stop> {
+        steps.take(STEPS_FOR_A_BLOCK_SPLIT)?;
         let kept = units_of(new_index)?;
         let left = units_of(old_index)?.wrapping_sub(kept);
         let rest = block.wrapping_add(kept.wrapping_mul(UNIT_BYTES));
@@ -194,24 +246,18 @@ impl UnitArea {
                 return Ok(Some(node));
             }
         }
-        let mut larger = index;
-        loop {
-            larger = larger.wrapping_add(1);
-            if larger == INDEXES {
-                let bytes = units_of(index)?.wrapping_mul(UNIT_BYTES);
-                self.glues_left = self.glues_left.wrapping_sub(1);
-                if self.units_start.wrapping_sub(self.text) > bytes {
-                    self.units_start = self.units_start.wrapping_sub(bytes);
-                    return Ok(Some(self.units_start));
-                }
-                return Ok(None);
+        steps.take(STEPS_FOR_A_BLOCK_NOT_LISTED_AS_FREE)?;
+        let Some(larger) = self.next_larger_with_a_free_block(index) else {
+            let bytes = units_of(index)?.wrapping_mul(UNIT_BYTES);
+            self.glues_left = self.glues_left.wrapping_sub(1);
+            if self.units_start.wrapping_sub(self.text) > bytes {
+                self.units_start = self.units_start.wrapping_sub(bytes);
+                return Ok(Some(self.units_start));
             }
-            if self.has_free(larger) {
-                break;
-            }
-        }
+            return Ok(None);
+        };
         let block = self.removed(heap, larger)?.ok_or(Stop::Broken)?;
-        self.split(heap, block, larger, index)?;
+        self.split(heap, block, larger, index, steps)?;
         Ok(Some(block))
     }
 
@@ -398,6 +444,8 @@ pub fn moved(heap: &mut [u8], from: u32, to: u32, bytes: u32) -> Result<(), Stop
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -447,6 +495,31 @@ mod tests {
         let mut steps = Counted(0);
         assert_eq!(units.glued(&mut heap, &mut steps), Ok(()));
         assert_eq!(steps.0, FREE_BLOCKS * 36);
-        assert!(units.has_free(0));
+        assert_ne!(units.free[0], 0);
+    }
+
+    #[test]
+    fn a_unit_no_list_holds_is_charged_each_time_it_is_sought_and_split_off() {
+        let mut units = UnitArea::new(1 << 20);
+        units.restart();
+        let mut heap = vec![0u8; 1 << 20];
+        units.low_unit = units.high_unit;
+        units.glues_left = GLUES_BEFORE_THE_NEXT;
+        let mut steps = Counted(0);
+        for sought in 1..=10 {
+            assert!(units.context_unit(&mut heap, &mut steps).unwrap().is_some());
+            assert_eq!(steps.0, sought * STEPS_FOR_A_BLOCK_NOT_LISTED_AS_FREE);
+        }
+
+        let block = units.units_start;
+        assert_eq!(units.inserted(&mut heap, block, 5), Ok(()));
+        let mut steps = Counted(0);
+        assert_eq!(units.context_unit(&mut heap, &mut steps), Ok(Some(block)));
+        assert_eq!(
+            steps.0,
+            STEPS_FOR_A_BLOCK_NOT_LISTED_AS_FREE + STEPS_FOR_A_BLOCK_SPLIT
+        );
+        assert_eq!(units.next_larger_with_a_free_block(5), None);
+        assert!(units.next_larger_with_a_free_block(0).is_some());
     }
 }
