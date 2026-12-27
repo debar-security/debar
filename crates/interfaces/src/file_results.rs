@@ -199,6 +199,7 @@ pub enum FileErrorKind {
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
+    LongerThanStated,
     SpillDiskFull,
     SpillShort,
     SpillWriteFailed,
@@ -222,6 +223,7 @@ impl FileErrorKind {
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
+            Self::LongerThanStated => "longer-than-stated",
             Self::SpillDiskFull => "spill-disk-full",
             Self::SpillShort => "spill-short",
             Self::SpillWriteFailed => "spill-write-failed",
@@ -661,6 +663,7 @@ fn input_bound_that_ended(error: &InputError) -> Option<SettingId> {
         | InputError::StreamLongerThanAnnounced { .. }
         | InputError::Unreadable { .. }
         | InputError::ChangedWhileScanned(_)
+        | InputError::LongerThanStated { .. }
         | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::SpillUnreadable(_) => None,
@@ -761,6 +764,7 @@ fn failed_by_input(
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
         InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
+        InputError::LongerThanStated { .. } => FileErrorKind::LongerThanStated,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
         InputError::StreamCutShort { .. } => FileErrorKind::StreamCutShort,

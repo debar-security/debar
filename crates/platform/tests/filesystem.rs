@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use debar_platform::filesystem::{
-    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, PrivateFileRefused,
-    folders_in, make_file_read_only_by_all, read_file_of_at_most, read_private_file, real_path_of,
+    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, PreparedFile,
+    PrivateFileRefused, folders_in, make_file_read_only_by_all, read_file_of_at_most,
+    read_private_file, real_path_of,
 };
 
 fn empty_directory(test: &str) -> PathBuf {
@@ -239,5 +240,41 @@ fn a_private_file_is_read_only_while_no_other_user_may_read_or_write_it() {
             "{}",
             name.display()
         );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot flush a file to disk")]
+fn an_output_path_that_stops_being_a_file_before_it_is_published_is_refused_and_left() {
+    use std::os::unix::fs::symlink;
+
+    type Change = fn(&std::path::Path);
+    let changes: [(&str, Change); 2] = [
+        ("a folder", |path| std::fs::create_dir(path).unwrap()),
+        ("a link", |path| symlink("elsewhere", path).unwrap()),
+    ];
+    for (what, change) in changes {
+        let directory = empty_directory("changed-before-publishing");
+        let path = directory.join("output");
+        std::fs::write(&path, b"old").unwrap();
+        let mut prepared = PreparedFile::to_write(&path).unwrap();
+        assert!(prepared.refuse_unless_still_replaceable().is_ok());
+        std::fs::remove_file(&path).unwrap();
+        change(&path);
+
+        let judged = prepared.refuse_unless_still_replaceable().unwrap_err();
+        let refused = prepared.move_into_place(b"new").unwrap_err();
+
+        for error in [judged, refused] {
+            assert_eq!(error.operation, Operation::Rename, "{what}");
+            assert!(
+                error.to_string().contains("left as it is"),
+                "{what}: {error}"
+            );
+        }
+        let found = std::fs::symlink_metadata(&path).unwrap();
+        assert!(!found.is_file(), "{what}");
+        prepared.abandon().unwrap();
+        assert_eq!(names_in(&directory), ["output"], "{what}");
     }
 }

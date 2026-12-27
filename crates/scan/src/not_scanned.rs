@@ -83,6 +83,10 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+pub(crate) const BINHEX_FILE_NOT_OPENED: LeftUnscanned = LeftUnscanned {
+    what: "binhex-file",
+    cause: NotScannedCause::NotBuilt,
+};
 const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
@@ -430,6 +434,13 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "encrypted-document",
             cause: NotScannedCause::Encrypted,
         }),
+        Fact::Encrypted {
+            content: EncryptedContent::MailPart,
+            ..
+        } => Some(LeftUnscanned {
+            what: "encrypted-mail-part",
+            cause: NotScannedCause::Encrypted,
+        }),
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
@@ -462,6 +473,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
+        Fact::Unsupported(Unsupported::SmimeMessage) => Some(not_built("s-mime-message")),
+        Fact::Unsupported(Unsupported::MailMessageFragment) => {
+            Some(not_built("mail-message-fragment"))
+        }
+        Fact::Unsupported(Unsupported::BinhexFile) => Some(not_built("binhex-file")),
+        Fact::Unsupported(Unsupported::UuencodedText) => Some(not_built("uuencoded-file")),
         Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
             Some(not_built("vba-project-code-page"))
         }

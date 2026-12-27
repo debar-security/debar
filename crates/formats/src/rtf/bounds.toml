@@ -7,3 +7,13 @@ observed = "knowledge/format-modules-rtf.md"
 path = "crates/formats/src/rtf/tokens.rs"
 name = "LONGEST_CONTROL_WORD"
 observed = "knowledge/format-modules-rtf.md"
+
+[[bound]]
+path = "crates/formats/src/rtf/end.rs"
+name = "MOST_DIGITS_OF_A_LENGTH"
+format = "the number behind an RTF control word is a signed 32-bit integer, which has ten digits at most"
+
+[[bound]]
+path = "crates/formats/src/rtf/end.rs"
+name = "LONGEST_WORD_READ"
+format = "an RTF control word that starts binary data is a backslash, `bin`, a number of ten digits at most and one space"

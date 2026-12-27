@@ -49,6 +49,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
 
+## A Condition On What Holds A Match Finds The OLE2 Document Around Its Macro Text
+
+- A logical signature that matches in a VBA project's text or in a workbook's record listing is tested as in an object the document holds: `Container:CL_TYPE_MSOLE2` holds there, and a `Container` naming what holds the document does not.
+- `Intermediates` counts the document as the nearest kind, and what holds the document before it.
+
 ## A VBA Project's Text Is Converted From The Code Page It Names
 
 - The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, those that switch between character sets as the text goes on (ISO 2022) included, UTF-7, UTF-8, UTF-16 and UTF-32.
@@ -92,8 +97,14 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - In a document whose `Workbook` or `Book` stream names an Excel 4 macro sheet or holds a drawing group, each `Workbook` stream is written out as a listing: a header line, then one line per record giving its type, length and name, with the cell, formula, name, sheet or string it holds.
 - What is matched is the header line and the record lines up to their last whole 4,096 bytes.
 - The listing is matched as a script; its detections are reported on the document, and it is not an object of its own.
-- A `Workbook` stream holding a record longer than 8,228 bytes, a record cut short, or a drawing group whose records add up to zero bytes or to more than 1 GiB gives no listing and no pictures, and names `damaged-structure` among the limits reached.
+- A `Workbook` stream holding, before its last sheet has ended, a record longer than 8,228 bytes, a record cut short, or a drawing group whose records add up to zero bytes or to more than 1 GiB gives no listing and no pictures, and names `damaged-structure` among the limits reached.
 - A `Book` stream is never listed.
+
+## Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back
+
+- Excel leaves bytes that are no records behind the last sheet of a workbook it embeds in another document. The reference scanner takes them for records, and gives up the listing and the pictures at the first that cannot be one.
+- In native mode such a `Workbook` stream is listed up to there, and its listing and its drawing group's pictures are scanned as extra content (`extra-content`). `damaged-structure` is not named, unless the reference scanner reads the stream from another place in the document than the format says.
+- The last sheet has ended where the workbook's own part and every sheet begun in it have each met their end record, behind the furthest place a sheet's record says a sheet begins at.
 
 ## The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own
 

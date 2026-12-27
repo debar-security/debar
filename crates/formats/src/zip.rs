@@ -1,10 +1,12 @@
 mod bytes_in_use;
+mod carried_data;
 mod catalogue;
 mod copied_out;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
 mod directories;
+mod every_reading;
 mod headers;
 mod imploded;
 mod listed_sizes;
@@ -27,9 +29,10 @@ use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ListedMember,
-    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage, ToldInSeveralWays,
+    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 use crate::zip::headers::{
     ItsStartHeld, LocalParse, SizesTold, holds_nothing, local_record_at, reads_as_a_local_header,
 };
@@ -47,6 +50,8 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::ZipSelfExtracting],
     opened_by: &[&ZIP_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEndsIfItStandsFirst(settlement::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 5] = [
@@ -139,15 +144,9 @@ impl FormatModule for ZipArchives {
         &self,
         object: &Object<'_>,
         read: &MembersReadInside<'_>,
-        told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
-        Ok(settlement::settled(
-            object,
-            read,
-            told_in_several_ways,
-            not_read,
-        )?)
+        Ok(settlement::settled(object, read, not_read)?)
     }
 
     fn refined_kind(

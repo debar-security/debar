@@ -32,6 +32,16 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - A group's first byte is written, then its second byte twice, so `é` (`c3 a9`) is written `c3 c3` and `中` (`e4 b8 ad`) is written `e4 b8 b8`.
 - The page without comments keeps those bytes as they are.
 
+## A Page's Odd Spellings Are Read As The Supported Format Reads Them
+
+- In a script or a style, the byte right after a `<` that opens no end tag is written as it stands, so `<'` stays `<'`.
+- A reference by number is hexadecimal when an `x` follows nothing but zeros, so `&#0x41;` is `A`, as `&#x41;` is.
+- A letter that a link names by number keeps its case in the page without tags.
+- The two bytes `a1 43` are a full stop in a link, as they are in text.
+- A quote in a link that does not end it is written as `"`.
+- A `data:` URI starts after its scheme however the scheme is written, by references too.
+- A page's scripts hold each script up to the first byte after its end tag that is not whitespace.
+
 ## A Hash Of A Page's View Detects The Page
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.
@@ -112,4 +122,5 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Where the page's style holds a `data:` after data that is not decoded, the page is not wholly scanned, naming `web-page-style-after-undecodable-data`.
 - An image the scan's limits do not admit is not matched, and the limit is named.
 - Where a `</style>` is acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in, the page's normalising stops there, no image in its style is matched, and the page is not wholly scanned, naming `web-page-cut-short-at-a-style-end`.
+- In a page only Debar finds, the normalising goes on past such a `</style>`, and the images in its style and the rest of the page are matched.
 - A page whose style images are all matched is not reported not wholly scanned.

@@ -1,9 +1,11 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
     FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
-    OpenedByAMarkAlone, Settled, Stage, ToldInSeveralWays,
+    OpenedByAMarkAlone, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
+
+use crate::report::ScanFailure;
 
 #[derive(Clone, Copy)]
 pub struct FormatModules<'r> {
@@ -89,12 +91,10 @@ impl<'r> FormatModules<'r> {
         self,
         object: &Object<'_>,
         read: &MembersReadInside<'_>,
-        told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
         for module in self.modules {
-            let settled =
-                module.archives_inside_settled(object, read, told_in_several_ways, not_read)?;
+            let settled = module.archives_inside_settled(object, read, not_read)?;
             if settled != Settled::EveryListedMemberIsAccountedFor {
                 return Ok(settled);
             }
@@ -128,14 +128,23 @@ impl<'r> FormatModules<'r> {
         Ok(false)
     }
 
-    pub(crate) fn open_the_whole_object_beyond_the_reference(
+    pub(crate) fn starts_as(
         self,
         kind: ObjectKind,
         object: &Object<'_>,
-    ) -> Result<bool, ModuleError> {
+    ) -> Result<bool, ScanFailure> {
         for module in self.claiming(kind) {
-            if module.ends_with_an_archive_found_beyond_the_reference(object)? {
-                return Ok(true);
+            match module.ends_with_an_archive_found_beyond_the_reference(object) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(
+                    ModuleError::Damaged { .. }
+                    | ModuleError::Input(_)
+                    | ModuleError::Store(StoreError::Refused(_)),
+                ) => return Ok(false),
+                Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                    return Err(ScanFailure::Store(fault));
+                }
             }
         }
         Ok(false)

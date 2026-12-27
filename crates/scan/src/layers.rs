@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable,
-    ReleasedLater, TablesRead, ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
+    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -19,6 +19,7 @@ use crate::program_runs::BlocksRead;
 use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
+use crate::texts_read::{TextId, Within};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
@@ -26,6 +27,20 @@ pub(crate) enum Embedding {
     InBytesAPartWasScannedFrom,
     MemberToldOfByItsListing(ToldByItsListing),
     ObjectOfItsOwn,
+    TheObjectAsAnotherFormat,
+    WhatStandsBehindAnEnd,
+}
+
+impl Embedding {
+    pub(crate) const fn was_found_by_marks_inside_another(self) -> bool {
+        match self {
+            Self::FragmentOfAMemberAPartScanned
+            | Self::InBytesAPartWasScannedFrom
+            | Self::MemberToldOfByItsListing(_)
+            | Self::ObjectOfItsOwn => true,
+            Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +50,7 @@ pub(crate) enum Arrival {
     OwnBytesOnly,
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
-    View,
+    View(ViewOf),
     Embedded(Embedding),
     Retyped,
 }
@@ -43,7 +58,7 @@ pub(crate) enum Arrival {
 impl Arrival {
     const fn taken_up(self) -> SetupWork {
         match self {
-            Self::View => SetupWork::ViewTakenUp,
+            Self::View(_) => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
@@ -60,20 +75,34 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::OwnBytesOnly
             | Self::NormalisedPart
-            | Self::View => true,
+            | Self::View(_) => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
 
     const fn holds_text_made_from_a_layer(self) -> bool {
-        matches!(self, Self::View | Self::NormalisedPart)
+        matches!(self, Self::View(_) | Self::NormalisedPart)
+    }
+
+    const fn is_held_by_the_layer_it_was_taken_from(self) -> bool {
+        !matches!(self, Self::View(ViewOf::TheObject) | Self::NormalisedPart)
     }
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
             Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
-            Self::Embedded(_) | Self::OwnBytesOnly | Self::View | Self::NormalisedPart => false,
+            Self::Embedded(_) | Self::OwnBytesOnly | Self::View(_) | Self::NormalisedPart => false,
         }
+    }
+
+    pub(crate) const fn brings_data_alone(self) -> bool {
+        matches!(
+            self,
+            Self::Embedded(Embedding::MemberToldOfByItsListing(ToldByItsListing {
+                read_as: ReadAs::DataAlone { .. },
+                ..
+            }))
+        )
     }
 
     pub(crate) const fn listing(self) -> Option<ToldByItsListing> {
@@ -84,7 +113,7 @@ impl Arrival {
             | Self::OwnBytesOnly
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
-            | Self::View
+            | Self::View(_)
             | Self::Embedded(_)
             | Self::Retyped => None,
         }
@@ -147,6 +176,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) within: Within,
+    pub(crate) places_once_decoded: PlacesOnceDecoded,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
@@ -164,6 +195,7 @@ pub(crate) struct PlaceInTheTree {
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
+    within: Within,
 }
 
 impl PlaceInTheTree {
@@ -178,13 +210,19 @@ pub(crate) enum ProgramExecutable {
     Read(Option<Rc<ExecutableFacts>>),
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Begins {
+    pub(crate) tables_read: TablesRead,
+    pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) text: Option<TextId>,
+}
+
 pub(crate) struct FoundChild<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
-    pub(crate) tables_read: TablesRead,
-    pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) begins: Begins,
 }
 
 impl<'o> FoundChild<'o> {
@@ -198,8 +236,7 @@ impl<'o> FoundChild<'o> {
             kind: Some(kind),
             bytes: opened.into_bytes(),
             held: None,
-            tables_read: TablesRead::default(),
-            reading_of_other_parts: None,
+            begins: Begins::default(),
         }
     }
 }
@@ -240,6 +277,17 @@ impl<'o> Layer<'o> {
             naming: Naming::NothingYet,
             broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
+            within: parent.map_or(Within::Nothing, |parent| match arrival {
+                Arrival::Retyped => parent.within,
+                Arrival::TopLevel
+                | Arrival::Part
+                | Arrival::OwnBytesOnly
+                | Arrival::PartAnotherOpensAs(_)
+                | Arrival::NormalisedPart
+                | Arrival::View(_)
+                | Arrival::Embedded(_) => parent.within.of_a_part(),
+            }),
+            places_once_decoded: PlacesOnceDecoded::default(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
@@ -372,6 +420,7 @@ impl<'o> Layers<'o> {
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
         child.reading_of_other_parts = place.reading_of_other_parts;
+        child.within = place.within;
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -425,8 +474,9 @@ impl<'o> Layers<'o> {
             parent: current.id,
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
-            kinds_above: chain.object_kinds_up().collect(),
+            kinds_above: chain.kinds_holding_each_other_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
+            within: current.within.of_a_part(),
         }
     }
 
@@ -461,11 +511,11 @@ impl<'o> Layers<'o> {
     }
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
-        self.chain().object_kinds_up().skip(1).collect()
+        self.chain().kinds_holding_each_other_up().skip(1).collect()
     }
 
     pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
-        self.chain().object_kinds_up().nth(1)
+        self.chain().kinds_holding_each_other_up().nth(1)
     }
 
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
@@ -489,7 +539,7 @@ impl<'o> Layers<'o> {
     pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
         if let Some(owner) = self
             .each_from_the_current_up()
-            .find(|layer| layer.arrival != Arrival::View)
+            .find(|layer| !matches!(layer.arrival, Arrival::View(_)))
             && !owner.programs_waiting_at_its_hook_points.contains(&program)
         {
             owner.programs_waiting_at_its_hook_points.push(program);
@@ -532,16 +582,35 @@ impl<'a, 'o> Chain<'a, 'o> {
     }
 
     fn object_kinds_up(&self) -> impl Iterator<Item = ObjectKind> + use<'a, 'o> {
+        self.kinds_up_of(self.objects_up())
+    }
+
+    fn kinds_holding_each_other_up(&self) -> impl Iterator<Item = ObjectKind> + use<'a, 'o> {
+        self.kinds_up_of(
+            self.layers_up()
+                .filter(|layer| layer.arrival.is_held_by_the_layer_it_was_taken_from()),
+        )
+    }
+
+    fn kinds_up_of<L>(&self, layers: L) -> impl Iterator<Item = ObjectKind> + use<'a, 'o, L>
+    where
+        L: Iterator<Item = &'a Layer<'o>>,
+    {
         let above = self
             .place()
             .into_iter()
             .flat_map(|place| place.kinds_above.iter().copied());
-        self.objects_up()
+        layers
             .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
             .chain(above)
     }
 
     fn objects_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
+        self.layers_up()
+            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
+    }
+
+    fn layers_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
         let placed_at = self.placed_at();
         let top_level = placed_at.is_none().then_some(self.top_level);
         self.nested
@@ -550,7 +619,6 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
     }
 
     fn placed_at(&self) -> Option<usize> {
