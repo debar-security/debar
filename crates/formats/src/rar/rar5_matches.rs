@@ -155,7 +155,12 @@ impl RecentMatches {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::*;
+    use crate::object::Object;
+    use crate::rar::rar_codes::RarCode;
+    use crate::rar::rar5_blocks::LOW_DISTANCE_SYMBOLS;
 
     fn intervals_at(symbols: &[u16], intervals: &[Interval]) -> Vec<Option<(u64, u32)>> {
         symbols
@@ -197,6 +202,30 @@ mod tests {
             ]
         );
         assert_eq!(end_of_the_last(&DISTANCES), 1 << 40);
+    }
+
+    #[test]
+    fn the_last_extended_distance_is_read_from_all_its_bits() {
+        let packed = Object::held(
+            vec![0b0111_1111, 0xff, 0xff, 0xff, 0xff],
+            WorkMeter::unlimited(),
+        );
+        let code_of_the_last = |symbols: usize| {
+            let mut lengths = vec![0; symbols];
+            *lengths.last_mut().unwrap() = 1;
+            RarCode::of(&lengths, &packed).unwrap()
+        };
+        let tables = Tables {
+            main: code_of_the_last(1),
+            distance: code_of_the_last(EXTENDED_DISTANCE_SYMBOLS),
+            low_distance: code_of_the_last(LOW_DISTANCE_SYMBOLS),
+            length: code_of_the_last(LENGTH_SYMBOLS),
+        };
+        let mut bits = PackedBits::new(packed.clone());
+        assert_eq!(
+            distance_of(&tables, Rar5Distances::Extended, &mut bits).unwrap(),
+            1 << 40
+        );
     }
 
     #[test]

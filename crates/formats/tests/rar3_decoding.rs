@@ -503,6 +503,40 @@ fn standard_filters_turn_their_blocks_back_into_the_bytes_they_stood_for() {
     assert_eq!(calls.parts, [expected]);
 }
 
+#[test]
+fn a_delta_block_is_decoded_in_up_to_1024_channels_and_stays_as_it_was_in_more() {
+    let stored = noise(2 * 1024, 71);
+    let (differences_in_each_channel, _) = stored.as_chunks::<2>();
+    let first_row = differences_in_each_channel
+        .iter()
+        .map(|[first, _]| 0u8.wrapping_sub(*first));
+    let second_row = differences_in_each_channel
+        .iter()
+        .map(|[first, second]| 0u8.wrapping_sub(*first).wrapping_sub(*second));
+    let decoded: Vec<u8> = first_row.chain(second_row).collect();
+    let in_channels =
+        |channels| filtered_by(StandardFilter::Delta, &[(0, channels)], &stored).parts;
+    assert_eq!(in_channels(1024), [decoded]);
+    assert_eq!(in_channels(1025), std::slice::from_ref(&stored));
+}
+
+#[test]
+fn a_block_of_half_the_filter_memory_is_decoded_behind_its_input() {
+    let stored = noise(128 * 1024, 73);
+    let walked = filtered_by(StandardFilter::Delta, &[(0, 1)], &stored);
+    assert!(
+        walked.parts == [delta_of_one_channel(&stored)],
+        "the content differs"
+    );
+}
+
+#[test]
+fn a_picture_whose_first_pixel_begins_past_the_third_colour_stays_as_it_was() {
+    let stored = noise(90, 79);
+    let walked = filtered_by(StandardFilter::Picture, &[(0, 33), (1, 3)], &stored);
+    assert_eq!(walked.parts, [stored]);
+}
+
 fn delta_block_over(stored: &[u8]) -> Vec<Token> {
     let length = u32::try_from(stored.len()).unwrap();
     let mut tokens = vec![Token::Filter(
@@ -619,33 +653,59 @@ fn a_filter_over_the_block_the_filter_before_wrote_runs_over_its_bytes() {
     assert!(walked.reached.is_empty(), "{:?}", walked.reached);
 }
 
-#[test]
-fn a_filter_whose_block_begins_a_window_later_leaves_the_unreleased_bytes_at_its_place_plain() {
-    const WINDOW: usize = 256 * 1024;
-    const BEFORE: usize = 100;
-    const BLOCK: std::ops::Range<usize> = WINDOW + 50..WINDOW + 70;
-    let mut contents = noise(BEFORE, 31);
+const SMALLEST_WINDOW: usize = 256 * 1024;
+const DECODED_BEFORE_THE_FILTERS: usize = 100;
+
+fn assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(
+    blocks: &[std::ops::Range<usize>],
+) {
+    let mut contents = noise(DECODED_BEFORE_THE_FILTERS, 31);
     let mut tokens = literals(&contents);
-    tokens.push(Token::Filter(
-        FilterRecord::new_program(
-            StandardFilter::Delta.program(),
-            u32::try_from(BLOCK.start - BEFORE).unwrap(),
-            u32::try_from(BLOCK.len()).unwrap(),
-        )
-        .with_registers(&[(0, 1)]),
-    ));
-    while contents.len() < WINDOW + 500 {
+    let mut program = Some(StandardFilter::Delta.program());
+    for block in blocks {
+        tokens.push(Token::Filter(FilterRecord {
+            number: None,
+            start: u32::try_from(block.start - DECODED_BEFORE_THE_FILTERS).unwrap(),
+            length: Some(u32::try_from(block.len()).unwrap()),
+            registers: vec![(0, 1)],
+            program: program.take(),
+        }));
+    }
+    while contents.len() < SMALLEST_WINDOW + 500 {
         tokens.push(Token::Match {
             length: 100,
             distance: 100,
         });
         contents.extend_from_within(contents.len() - 100..);
     }
-    let block = delta_of_one_channel(&contents[BLOCK]);
-    contents[BLOCK].copy_from_slice(&block);
+    for block in blocks {
+        let decoded = delta_of_one_channel(&contents[block.clone()]);
+        contents[block.clone()].copy_from_slice(&decoded);
+    }
     let walked = walked(archive(&[packed("w.bin", &contents, one_block(tokens))]));
-    assert!(walked.parts == [contents], "the content differs");
+    assert!(
+        walked.parts == [contents],
+        "{blocks:?}: the content differs"
+    );
     assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_filter_whose_block_begins_a_window_later_leaves_the_unreleased_bytes_at_its_place_plain() {
+    for a_window_after in [0, 50] {
+        let start = SMALLEST_WINDOW + a_window_after;
+        let block = start..start + 20;
+        assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(std::slice::from_ref(
+            &block,
+        ));
+    }
+}
+
+#[test]
+fn two_filters_aimed_at_one_place_a_window_apart_each_run_over_their_own_block() {
+    let first = DECODED_BEFORE_THE_FILTERS..DECODED_BEFORE_THE_FILTERS + 20;
+    let a_window_later = SMALLEST_WINDOW + first.start..SMALLEST_WINDOW + first.end;
+    assert_a_file_longer_than_its_window_decodes_with_delta_blocks_at(&[first, a_window_later]);
 }
 
 struct AudioChannelModel {
