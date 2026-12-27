@@ -1194,7 +1194,51 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
             .all(|record| record["skipped"]["reason"] != "other-filesystem"),
         "{REQUIREMENT}: {records:?}"
     );
+
+    let tree = scratch_directory("scan-results-one-filesystem-without-waiting")?;
+    write_file(&tree.join("file"), &clean_contents())?;
+    std::fs::create_dir(tree.join("directory"))?;
+    write_file(&tree.join("directory").join("inner"), &clean_contents())?;
+    std::os::unix::fs::symlink("file", tree.join("link-to-file"))?;
+    std::os::unix::fs::symlink(&mounted_inside[0], tree.join("link-to-mount"))?;
+    let on_the_tree = [
+        format!("OtherFilesystem {}", tree.join("link-to-mount").display()),
+        format!("file {}", tree.join("directory").join("inner").display()),
+        format!("file {}", tree.join("file").display()),
+        format!("file {}", tree.join("link-to-file").display()),
+    ];
+    for refusing in [
+        "refusing-nothing",
+        "refusing-to-wait",
+        "refusing-statx-as-not-permitted",
+        "refusing-statx-as-not-existing",
+    ] {
+        let mut reached = walked_on_one_filesystem(refusing, &tree)?;
+        reached.sort();
+        assert_eq!(reached, on_the_tree, "{REQUIREMENT}: {refusing}");
+    }
+    let reached = walked_on_one_filesystem("refusing-to-wait", named)?;
+    for mount in &mounted_inside {
+        assert!(
+            reached.contains(&format!("OtherFilesystem {}", mount.display())),
+            "{REQUIREMENT}: {}: {reached:?}",
+            mount.display()
+        );
+    }
     Ok(())
+}
+
+fn walked_on_one_filesystem(refusing: &str, named: &Path) -> Checked<Vec<String>> {
+    let output = Command::new(&release_binaries()?.process_gate_probe)
+        .arg("walk-one-filesystem")
+        .arg(refusing)
+        .arg(named)
+        .output()?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    Ok(String::from_utf8(output.stderr)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 #[test]
