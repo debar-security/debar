@@ -1,13 +1,12 @@
 use crate::pdf::ciphers::Method;
 use crate::pdf::file_key::Revision;
 use crate::pdf::searchable::Searchable;
+use crate::pdf::security_handler::{LEAST_KEY_BITS, MOST_RC4_KEY_BITS};
 use crate::pdf::string_values::{StringStart, is_a_string_read_alike, string_start_at};
 use crate::pdf::syntax::{Entry, Given, Token, Word, entries_read_alike};
 use crate::pdf::tokens::{read_long, truncated_to_int};
 
 pub const WRAPPED_KEY_BYTES: usize = 32;
-const LEAST_KEY_BITS: u64 = 40;
-const MOST_RC4_KEY_BITS: u64 = 128;
 const BITS_PER_BYTE: u64 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,8 +168,8 @@ impl<T: Searchable + ?Sized> CryptFilters<'_, T> {
 }
 
 fn key_bytes(length: Option<Entry>) -> Option<usize> {
-    let bits = length.map_or(Some(LEAST_KEY_BITS), count)?;
-    let is_a_length = (LEAST_KEY_BITS..=MOST_RC4_KEY_BITS).contains(&bits);
+    let bits = length.map_or(Some(u64::from(LEAST_KEY_BITS)), count)?;
+    let is_a_length = (u64::from(LEAST_KEY_BITS)..=u64::from(MOST_RC4_KEY_BITS)).contains(&bits);
     let bytes = bits
         .checked_div(BITS_PER_BYTE)
         .filter(|bytes| is_a_length && bytes.checked_mul(BITS_PER_BYTE) == Some(bits))?;
