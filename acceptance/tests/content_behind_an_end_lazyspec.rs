@@ -51,7 +51,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "ole2",
     "hangul",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 13] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
     "autoit-ea06",
     "binhex",
     "hangul",
@@ -59,6 +59,10 @@ const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 13] = [
     "help-file",
     "hwpml-behind-a-byte-order-mark",
     "installshield-cabinet-FilesInRecords-InChunks",
+    "nsis",
+    "nsis-solid-bzip2",
+    "nsis-solid-lzma",
+    "ole2-under-the-default-password",
     "solid-egg",
     "symbian-Later-Compressed",
     "symbian-of-fields-Compressed",
@@ -300,7 +304,8 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
     for (name, first) in files_that_tell_their_end() {
         for between in [&b""[..], &[0; 700]] {
             let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
-            assert_eq!(plain.verdict, "clean", "{requirement}: behind {name}");
+            let alone = samples::named_in_a_sample_alone(&name);
+            assert_eq!(plain.named, alone, "{requirement}: behind {name}");
             for installer in &installers {
                 let setup = [&program[..], &installer.file].concat();
                 let found = bench.scan(&[&first[..], between, &setup].concat(), &[]);
@@ -310,8 +315,16 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
                     installer.name
                 );
                 assert_eq!(
-                    found.named,
-                    ["nsis-installer"],
+                    found
+                        .named
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>(),
+                    alone
+                        .iter()
+                        .copied()
+                        .chain(["nsis-installer"])
+                        .collect::<BTreeSet<_>>(),
                     "{requirement}: {} in a program behind {name}",
                     installer.name
                 );
