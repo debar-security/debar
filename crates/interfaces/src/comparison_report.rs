@@ -8,8 +8,9 @@ use debar_platform::filesystem::{
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError, MappingRules};
 use debar_scan::{
-    Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
-    OmittedContent, ScanReport, ScanSettings, UnprovedExtraContent, Verdict, scan_for_a_comparison_report,
+    Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, OmittedContent,
+    ScanFailure, ScanReport, ScanSettings, UnprovedExtraContent, Verdict,
+    scan_for_a_comparison_report,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
