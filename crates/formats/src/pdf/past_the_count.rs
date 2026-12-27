@@ -8,7 +8,8 @@ use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::{
-    Extracted, Extraction, PageText, PageTextBytes, Wanted, dumped, page_text_bytes,
+    Extracted, ExtractedBefore, Extraction, PageText, PageTextBytes, Wanted, dumped,
+    page_text_bytes,
 };
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::FoundObjects;
@@ -34,9 +35,8 @@ pub struct ReadingPastTheCount<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    FindTheObjects,
+    LookAgain { next: usize },
     ExtractPastTheCount { next: usize },
-    ExtractWhatIsMarkedSince { next: usize },
     Ended,
 }
 
@@ -62,11 +62,15 @@ impl<'o> PastTheCount<'o> {
         }
         let read_again = document.object().clone().read_again_and_metered_by(work);
         Some(Self {
-            document: document.read_beside(read_again),
+            document: if context.records_wanted() || context.facts_wanted() {
+                document.read_from_the_start_watching_for_an_encrypt_key(read_again)
+            } else {
+                document.read_beside(read_again)
+            },
             reading: ReadingPastTheCount {
                 left_in_the_document: before.left_in_the_document,
                 marks_before,
-                step: Step::FindTheObjects,
+                step: Step::LookAgain { next: 0 },
                 page_text: PageText::NotWanted,
                 an_lzw_stream_was_left_encoded: false,
             },
@@ -91,12 +95,6 @@ impl<'o> ReadingPastTheCount<'o> {
         extraction: &mut Extraction<'_, 'o>,
         context: &mut ModuleContext,
     ) -> Result<Option<Part<'o>>, ModuleError> {
-        if self.step == Step::FindTheObjects {
-            self.step = Step::ExtractPastTheCount {
-                next: self.marks_before.len(),
-            };
-            self.find_the_objects(extraction, context)?;
-        }
         while !context.scan_stopped() {
             let page_text = std::mem::replace(&mut self.page_text, PageText::NotWanted);
             if matches!(page_text, PageText::Wanted(_)) {
@@ -105,7 +103,7 @@ impl<'o> ReadingPastTheCount<'o> {
                 }
                 continue;
             }
-            let Some((index, wanted)) = self.next_object(extraction.table) else {
+            let Some((index, wanted)) = self.next_object(extraction, context)? else {
                 return Ok(None);
             };
             if let Some(limit) = context.no_place_beyond_the_reference() {
@@ -120,40 +118,110 @@ impl<'o> ReadingPastTheCount<'o> {
         Ok(None)
     }
 
-    fn next_object(&mut self, table: &ObjectTable) -> Option<(usize, Wanted)> {
+    fn next_object(
+        &mut self,
+        extraction: &mut Extraction<'_, 'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<(usize, Wanted)>, ModuleError> {
         loop {
             match self.step {
-                Step::FindTheObjects | Step::Ended => return None,
+                Step::Ended => return Ok(None),
+                Step::LookAgain { next } => {
+                    let marks = self.marks_before.as_slice().get(next).copied();
+                    self.step =
+                        marks.map_or(Step::ExtractPastTheCount { next }, |_| Step::LookAgain {
+                            next: next.saturating_add(1),
+                        });
+                    self.read_the_members_left_before(next, extraction, context)?;
+                    if self.step != Step::Ended
+                        && let Some(marks) = marks
+                        && let Some(wanted) = self.wanted_again(next, marks, extraction, context)?
+                    {
+                        return Ok(Some((next, wanted)));
+                    }
+                }
                 Step::ExtractPastTheCount { next } => {
-                    let Some(object) = table.get(next) else {
-                        self.step = Step::ExtractWhatIsMarkedSince { next: 0 };
-                        continue;
+                    let Some(object) = extraction.table.get(next) else {
+                        self.step = Step::Ended;
+                        return Ok(None);
                     };
                     self.step = Step::ExtractPastTheCount {
                         next: next.saturating_add(1),
                     };
                     if dumped(object.marks) {
-                        return Some((next, Wanted::EveryPart));
-                    }
-                }
-                Step::ExtractWhatIsMarkedSince { next } => {
-                    let before = self.marks_before.as_slice().get(next);
-                    let Some((before, object)) = before.zip(table.get(next)) else {
-                        self.step = Step::Ended;
-                        return None;
-                    };
-                    self.step = Step::ExtractWhatIsMarkedSince {
-                        next: next.saturating_add(1),
-                    };
-                    if let Some(wanted) = Wanted::once_marked_since(*before, object) {
-                        return Some((next, wanted));
+                        return Ok(Some((next, Wanted::EveryPart)));
                     }
                 }
             }
         }
     }
 
-    fn find_the_objects(
+    fn wanted_again(
+        &mut self,
+        index: usize,
+        marks: Marks,
+        extraction: &mut Extraction<'_, 'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Wanted>, ModuleError> {
+        let before = ExtractedBefore {
+            marks,
+            among: self.marks_before.len(),
+        };
+        let wanted = extraction.wanted_again(index, before);
+        let is_extracted = extraction
+            .table
+            .get(index)
+            .is_some_and(|object| dumped(object.marks));
+        let is_read_afresh = matches!(
+            wanted,
+            Some(Wanted::EveryPart | Wanted::EveryPartAtAnotherLength { .. })
+        );
+        if is_read_afresh || !is_extracted {
+            extraction.streams.pass_over_the_one_left_whole_in(index);
+        }
+        if !is_extracted
+            && extraction
+                .by_the_format
+                .remembered(index)
+                .is_some_and(|read| !read.decoded_whole)
+        {
+            extraction.by_the_format.forget(index, context);
+        }
+        let read = extraction.document.take_failure();
+        Ok(match self.read(read.map_err(ModuleError::from), context)? {
+            Read::Whole(()) => wanted,
+            Read::LeftOut | Read::WorkIsSpent => None,
+        })
+    }
+
+    fn read_the_members_left_before(
+        &mut self,
+        index: usize,
+        extraction: &mut Extraction<'_, 'o>,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        while let Some(left) = extraction.streams.next_left_at_the_count_before(index) {
+            let Some(work) = context.work_beyond_the_reference() else {
+                return Ok(());
+            };
+            let found = extraction.streams.go_on_past_the_count(
+                left,
+                extraction.document.object(),
+                &mut FoundObjects {
+                    holder: index,
+                    table: extraction.table,
+                    signs: extraction.signs,
+                    work,
+                },
+            );
+            if let Read::WorkIsSpent = self.read(found.map_err(ModuleError::from), context)? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn find_the_objects(
         &mut self,
         extraction: &mut Extraction<'_, 'o>,
         context: &mut ModuleContext,
@@ -173,20 +241,6 @@ impl<'o> ReadingPastTheCount<'o> {
         }
         if extraction.streams.one_left_at_the_count_had_no_room() {
             context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
-        }
-        while let Some(left) = extraction.streams.next_left_at_the_count() {
-            let found = extraction.streams.go_on_past_the_count(
-                left,
-                extraction.document.object(),
-                &mut FoundObjects {
-                    table: extraction.table,
-                    signs: extraction.signs,
-                    work: work.clone(),
-                },
-            );
-            if let Read::WorkIsSpent = self.read(found.map_err(ModuleError::from), context)? {
-                return Ok(());
-            }
         }
         Ok(())
     }
@@ -235,21 +289,31 @@ impl<'o> ReadingPastTheCount<'o> {
         let Read::Whole(extracted) = self.read(extracted, context)? else {
             return Ok(None);
         };
+        let was_handed_on_before = read_as_the_reference_does
+            .zip(extraction.by_the_format.remembered(index))
+            .is_some_and(|(read, before)| read.is_what_was_decoded_before(&before));
         if let Some(read) = read_as_the_reference_does
-            && index >= self.marks_before.len()
+            && wanted != Wanted::ThePageTextAlone
         {
             extraction
                 .by_the_format
-                .remember_past_the_count(index, read, context);
+                .remember_later(index, read, context);
         }
         let Extracted::Part { bytes, page_text } = extracted else {
             return Ok(None);
         };
-        self.page_text = page_text;
-        Ok(match wanted {
-            Wanted::EveryPart => Some(found_by_debar_alone(bytes)),
-            Wanted::ThePageTextAlone => None,
-        })
+        let (part_is_new, page_text_is_new) = match wanted {
+            Wanted::EveryPart => (true, true),
+            Wanted::ThePageTextAlone => (false, true),
+            Wanted::EveryPartAtAnotherLength { is_a_content_since } => (
+                !was_handed_on_before,
+                !was_handed_on_before || is_a_content_since,
+            ),
+        };
+        if page_text_is_new {
+            self.page_text = page_text;
+        }
+        Ok(part_is_new.then(|| found_by_debar_alone(bytes)))
     }
 
     fn part_of_the_page_text(

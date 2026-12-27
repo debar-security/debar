@@ -51,6 +51,7 @@ pub enum LastTrailer {
     ReadFirstWithoutAnEncryption,
 }
 
+#[derive(Clone, Copy)]
 pub enum Part<'p> {
     Plain(&'p [u8]),
     Script(&'p [u8]),

@@ -17,7 +17,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
-use crate::pdf::past_the_count::{Before, PastTheCount};
+use crate::pdf::past_the_count::{Before, PastTheCount, ReadingPastTheCount};
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
@@ -79,10 +79,7 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                         let still_encrypted = open.still_encrypted();
                         *self = Self::Open(Box::new(open));
                         if still_encrypted {
-                            return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
-                                content: EncryptedContent::Document,
-                                decryptable: false,
-                            })));
+                            return Ok(Some(is_still_encrypted()));
                         }
                     }
                 }
@@ -196,13 +193,16 @@ impl<'o> OpenDocument<'o> {
             self.read_by_the_format_until = Some(until);
             if until == Until::TheEnd && self.is_read_beyond_the_reference(context) {
                 self.goes_past_the_count(context)?;
+                if self.still_encrypted() {
+                    return Ok(Next::Output(is_still_encrypted()));
+                }
             }
         }
         let until = self.read_by_the_format_until.unwrap_or(Until::TheEnd);
+        if let Some(part) = self.next_part_past_the_count(context)? {
+            return Ok(Next::Output(ModuleOutput::Part(part)));
+        }
         if self.is_read_beyond_the_reference(context) {
-            if let Some(part) = self.next_part_past_the_count(context)? {
-                return Ok(Next::Output(ModuleOutput::Part(part)));
-            }
             let part = self.extraction().next_part_by_the_format(until, context)?;
             if let Some(part) = part {
                 return Ok(Next::Output(ModuleOutput::Part(part)));
@@ -232,28 +232,50 @@ impl<'o> OpenDocument<'o> {
             context,
         )
         .map(Box::new);
+        self.with_what_is_past_the_count(|reading, extraction| {
+            reading.find_the_objects(extraction, context)
+        })
+        .transpose()?;
+        let Some(past_the_count) = &mut self.past_the_count else {
+            return Ok(());
+        };
+        self.encrypted |= past_the_count.document.encrypt_key_seen();
+        past_the_count.document.stop_watching_for_an_encrypt_key();
         Ok(())
+    }
+
+    fn with_what_is_past_the_count<T>(
+        &mut self,
+        read: impl FnOnce(&mut ReadingPastTheCount<'o>, &mut Extraction<'_, 'o>) -> T,
+    ) -> Option<T> {
+        let mut past_the_count = self.past_the_count.take()?;
+        let PastTheCount { document, reading } = &mut *past_the_count;
+        let read = read(
+            reading,
+            &mut Extraction {
+                document,
+                ..self.extraction()
+            },
+        );
+        self.lzw_streams_left_encoded |= reading.left_an_lzw_stream_encoded();
+        self.past_the_count = Some(past_the_count);
+        Some(read)
     }
 
     fn next_part_past_the_count(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<Part<'o>>, ModuleError> {
-        let Some(mut past_the_count) = self.past_the_count.take() else {
-            return Ok(None);
-        };
-        let PastTheCount { document, reading } = &mut *past_the_count;
-        let part = reading.next_part(
-            &mut Extraction {
-                document,
-                ..self.extraction()
-            },
-            context,
-        );
-        self.lzw_streams_left_encoded |= reading.left_an_lzw_stream_encoded();
-        self.past_the_count = Some(past_the_count);
-        self.name_refused_walk_state(FoundBy::DebarAlone, context);
-        part
+        let part = self
+            .with_what_is_past_the_count(|reading, extraction| {
+                reading.next_part(extraction, context)
+            })
+            .transpose()?
+            .flatten();
+        if self.past_the_count.is_some() {
+            self.name_refused_walk_state(FoundBy::DebarAlone, context);
+        }
+        Ok(part)
     }
 
     fn start_after_the_last_object_found(&self) -> u64 {
@@ -392,6 +414,13 @@ impl<'o> OpenDocument<'o> {
 
 fn refused(context: &ModuleContext) -> bool {
     matches!(context.last_part(), Some(PartOutcome::Refused(_)))
+}
+
+const fn is_still_encrypted<'o>() -> ModuleOutput<'o> {
+    ModuleOutput::Fact(Fact::Encrypted {
+        content: EncryptedContent::Document,
+        decryptable: false,
+    })
 }
 
 fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {

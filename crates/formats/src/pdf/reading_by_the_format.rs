@@ -67,6 +67,15 @@ impl ReadByTheReference {
         }
     }
 
+    pub fn is_what_was_decoded_before(&self, before: &Self) -> bool {
+        let end = self.start.saturating_add(self.length);
+        self.decoded_whole
+            && before.decoded_whole
+            && self.first_tried_at == before.first_tried_at
+            && self.start == before.start
+            && end <= before.start.saturating_add(before.length)
+    }
+
     const fn how_it_was_decoded(&self) -> Decoded {
         Decoded {
             filters: if self.refused_by_a_filter || self.damaged {
@@ -142,7 +151,11 @@ impl Default for ReadingByTheFormat<'_> {
 }
 
 impl ReadingByTheFormat<'_> {
-    pub fn remember_past_the_count(
+    pub fn remembered(&self, index: usize) -> Option<ReadByTheReference> {
+        self.remembered.as_ref()?.of(index)
+    }
+
+    pub fn remember_later(
         &mut self,
         index: usize,
         read: ReadByTheReference,
@@ -154,8 +167,18 @@ impl ReadingByTheFormat<'_> {
                 .map(RememberedReadings::within);
         }
         let _read_afresh_by_the_format_where_not = self.remembered.as_mut().is_some_and(|all| {
-            all.remembered_past_the_count(index, read, context.regenerated_reading())
+            all.remembered_later(index, Some(read), context.regenerated_reading())
         });
+    }
+
+    pub fn forget(&mut self, index: usize, context: &mut ModuleContext) {
+        let was_forgotten = self
+            .remembered
+            .as_mut()
+            .is_none_or(|all| all.remembered_later(index, None, context.regenerated_reading()));
+        if !was_forgotten {
+            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+        }
     }
 
     pub fn remember(

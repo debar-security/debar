@@ -301,13 +301,17 @@ impl ObjectTable {
     }
 
     pub fn find_from(&self, current: usize, id: u32) -> Option<usize> {
-        let current = u32::try_from(current).ok()?;
-        let of_that_id = (id, 0)..=(id, u32::MAX);
+        self.find_from_among(self.len(), current, id)
+    }
+
+    pub fn find_from_among(&self, first: usize, current: usize, id: u32) -> Option<usize> {
+        let end = u32::try_from(first).ok()?;
+        let current = u32::try_from(current).ok()?.min(end);
         let (_, index) = self
             .by_id
-            .range((id, current)..=(id, u32::MAX))
+            .range((id, current)..(id, end))
             .next()
-            .or_else(|| self.by_id.range(of_that_id).next())?;
+            .or_else(|| self.by_id.range((id, 0)..(id, end)).next())?;
         usize::try_from(*index).ok()
     }
 }

@@ -81,6 +81,7 @@ impl Default for ObjectStreams<'_> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamLeftAtTheCount {
+    holder: usize,
     stream: u32,
     layout: ObjectStreamLayout,
     from: PlaceInAStream,
@@ -170,6 +171,7 @@ impl<'o> ObjectStreams<'o> {
         let left = objects_found_in(text, layout, stream, PlaceInAStream::default(), found);
         if let Some(from) = left {
             let left = StreamLeftAtTheCount {
+                holder: found.holder,
                 stream,
                 layout,
                 from,
@@ -186,14 +188,28 @@ impl<'o> ObjectStreams<'o> {
         self.one_left_at_the_count_had_no_room
     }
 
-    pub fn next_left_at_the_count(&mut self) -> Option<StreamLeftAtTheCount> {
+    pub fn next_left_at_the_count_before(&mut self, index: usize) -> Option<StreamLeftAtTheCount> {
+        self.next_left_at_the_count_if(|left| left.holder < index)
+    }
+
+    pub fn pass_over_the_one_left_whole_in(&mut self, index: usize) {
+        self.next_left_at_the_count_if(|left| {
+            left.holder == index && left.from == PlaceInAStream::default()
+        });
+    }
+
+    fn next_left_at_the_count_if(
+        &mut self,
+        is_wanted: impl Fn(&StreamLeftAtTheCount) -> bool,
+    ) -> Option<StreamLeftAtTheCount> {
         let left = self
             .left_at_the_count
             .as_slice()
             .get(self.next_left_at_the_count)
-            .copied();
+            .copied()
+            .filter(is_wanted)?;
         self.next_left_at_the_count = self.next_left_at_the_count.saturating_add(1);
-        left
+        Some(left)
     }
 
     pub fn meter_later_readings_by(&mut self, work: &WorkMeter, reading_memory: &BoundedMemory) {
@@ -215,6 +231,7 @@ impl<'o> ObjectStreams<'o> {
             stream,
             layout,
             from,
+            holder: _,
         } = left;
         let (text, decoded) = match numbered(&self.streams, stream) {
             None => return Ok(()),
@@ -347,6 +364,7 @@ fn numbered<'s, 'o>(
 }
 
 pub struct FoundObjects<'f> {
+    pub holder: usize,
     pub table: &'f mut ObjectTable,
     pub signs: &'f mut DocumentSigns,
     pub work: WorkMeter,
@@ -492,6 +510,7 @@ mod tests {
                 decoded(),
                 layout,
                 &mut FoundObjects {
+                    holder: 0,
                     table: &mut table,
                     signs: &mut DocumentSigns::default(),
                     work: WorkMeter::unlimited(),
@@ -549,6 +568,7 @@ mod tests {
             KeptObjectStream::new(kept(stream), AuxiliaryContentKept::default().keep()),
             layout,
             &mut FoundObjects {
+                holder: 0,
                 table,
                 signs: &mut DocumentSigns::default(),
                 work: work.clone(),
@@ -573,6 +593,7 @@ mod tests {
                 length,
                 layout,
                 &mut FoundObjects {
+                    holder: 0,
                     table,
                     signs: &mut DocumentSigns::default(),
                     work: work.clone(),
@@ -833,6 +854,7 @@ mod tests {
             0,
             super::PlaceInAStream::default(),
             &mut FoundObjects {
+                holder: 0,
                 table: &mut table,
                 signs: &mut DocumentSigns::default(),
                 work: WorkMeter::unlimited(),
@@ -853,6 +875,7 @@ mod tests {
                 0,
                 super::PlaceInAStream::default(),
                 &mut FoundObjects {
+                    holder: 0,
                     table: &mut ObjectTable::default(),
                     signs: &mut DocumentSigns::default(),
                     work: WorkMeter::unlimited(),

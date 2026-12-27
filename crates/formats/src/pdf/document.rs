@@ -70,6 +70,13 @@ impl<'o> DocumentBytes<'o> {
         Self::keeping(Rc::clone(&self.pages), self.kept_inflater.clone(), document)
     }
 
+    pub fn read_from_the_start_watching_for_an_encrypt_key(&self, document: Object<'o>) -> Self {
+        self.pages.borrow_mut().clear();
+        let mut watching = self.read_beside(document);
+        watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
+        watching
+    }
+
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
         self.encrypt_key_watch = None;
     }
