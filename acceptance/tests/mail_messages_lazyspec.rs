@@ -2129,29 +2129,83 @@ fn mime_parts_nested_more_than_64_deep_are_not_opened_whatever_the_recursion_lim
     }
 }
 
+const IN_A_STYLE: &str = "\
+Test.ImageInMail;Engine:51-255,Container:CL_TYPE_MAIL,Target:0;0;696d61676520627974657320
+Test.ImageInAPage;Engine:51-255,Container:CL_TYPE_HTML,Target:0;0;696d61676520627974657320
+";
+
+fn text_with_an_image_in_its_style(before: &str, image: &[u8], after: &str) -> Vec<u8> {
+    format!(
+        "{before}<style>a{{b:url(data:image/png;base64,{})}}</style>{after}",
+        Base64::encode_string(image)
+    )
+    .into_bytes()
+}
+
+fn message_of(kind: &str, text: &[u8]) -> Vec<u8> {
+    format!(
+        "From: a\nContent-Type: {kind}\nContent-Transfer-Encoding: base64\n\n{}\n",
+        Base64::encode_string(text)
+    )
+    .into_bytes()
+}
+
+fn message_attaching(page: &[u8]) -> Vec<u8> {
+    format!(
+        "From: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/html\nContent-Disposition: attachment\nContent-Transfer-Encoding: base64\n\n{}\n--b--\n",
+        Base64::encode_string(page)
+    )
+    .into_bytes()
+}
+
+fn found_in_the_style_of(
+    message: &[u8],
+    trusted: &[u8],
+    added: &[(&str, &str)],
+) -> (Vec<String>, String) {
+    let directory = scratch_directory("mail-style-images").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let types = format!("{FILE_TYPES}0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n");
+    let listed = format!("{}:{}:Test.Listed:73\n", sha256(trusted), trusted.len());
+    for (name, lines) in [
+        ("types.ftm", types.as_str()),
+        ("local.ldb", IN_A_STYLE),
+        ("local.sfp", &listed),
+    ]
+    .into_iter()
+    .chain(added.iter().copied())
+    {
+        write_file(&databases.join(name), lines.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let input = directory.join("message");
+    write_file(&input, message).unwrap();
+
+    let scanned = native_scan(&compiled.image, &["--matching.every-match=true"], &input).unwrap();
+
+    let mut names: Vec<String> = scanned["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    (names, scanned["verdict"].as_str().unwrap().to_owned())
+}
+
 #[test]
 fn an_image_in_the_style_of_a_messages_text_is_scanned_as_a_part_of_the_message() {
     const REQUIREMENT: &str =
         "An Image In The Style Of A Message's Text Is Scanned As A Part Of The Message";
-    const PAGE_TYPE: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
-    const IN_THE_MESSAGE: &str = "\
-Test.ImageInMail;Engine:51-255,Container:CL_TYPE_MAIL,Target:0;0;696d61676520627974657320
-Test.ImageInAPage;Engine:51-255,Container:CL_TYPE_HTML,Target:0;0;696d61676520627974657320
-";
     const LARGEST_TEXT: usize = 100 * 1024;
-    let styled = |before: &str, image: &[u8], after: &str| {
-        format!(
-            "{before}<style>a{{b:url(data:image/png;base64,{})}}</style>{after}",
-            Base64::encode_string(image)
-        )
-        .into_bytes()
-    };
     let image = b"image bytes  ";
-    let page = styled("<html>", image, "<p>words</p></html>");
-    let prose = styled("words before ", image, " words after\n");
+    let page = text_with_an_image_in_its_style("<html>", image, "<p>words</p></html>");
+    let prose = text_with_an_image_in_its_style("words before ", image, " words after\n");
     let two = [
-        styled("words ", b"another image", ""),
-        styled("", image, " after"),
+        text_with_an_image_in_its_style("words ", b"another image", ""),
+        text_with_an_image_in_its_style("", image, " after"),
     ]
     .concat();
     let sized = |length: usize| {
@@ -2159,26 +2213,12 @@ Test.ImageInAPage;Engine:51-255,Container:CL_TYPE_HTML,Target:0;0;696d6167652062
         [&page[..], words.as_bytes()].concat()
     };
     let wide: Vec<u8> = page.iter().flat_map(|byte| [0, *byte]).collect();
-    let message = |kind: &str, text: &[u8]| {
-        format!(
-            "From: a\nContent-Type: {kind}\nContent-Transfer-Encoding: base64\n\n{}\n",
-            Base64::encode_string(text)
-        )
-        .into_bytes()
-    };
-    let attached = |text: &[u8]| {
-        format!(
-            "From: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/html\nContent-Disposition: attachment\nContent-Transfer-Encoding: base64\n\n{}\n--b--\n",
-            Base64::encode_string(text)
-        )
-        .into_bytes()
-    };
     let off: &[(&str, &str)] = &[("own.cfg", "PHISHING:0x2\n")];
     let in_mail: &[&str] = &["Test.ImageInMail"];
     let in_both: &[&str] = &["Test.ImageInAPage", "Test.ImageInMail"];
     let in_the_page: &[&str] = &["Test.ImageInAPage"];
     let nothing: &[u8] = b"nothing here";
-    let page_message = message("text/html", &page);
+    let page_message = message_of("text/html", &page);
 
     for (case, contents, trusted, added, reported) in [
         ("a page", &page_message, nothing, &[][..], in_both),
@@ -2187,91 +2227,62 @@ Test.ImageInAPage;Engine:51-255,Container:CL_TYPE_HTML,Target:0;0;696d6167652062
         ("switched off", &page_message, nothing, off, in_the_page),
         (
             "a page in UTF-16 no part is read as",
-            &message("text/html", &wide),
+            &message_of("text/html", &wide),
             nothing,
             &[],
             in_mail,
         ),
         (
             "plain text",
-            &message("text/plain", &prose),
+            &message_of("text/plain", &prose),
             nothing,
             &[],
             in_mail,
         ),
         (
             "a trusted text",
-            &message("text/plain", &prose),
+            &message_of("text/plain", &prose),
             &prose,
             &[],
             in_mail,
         ),
         (
             "a second image",
-            &message("text/plain", &two),
+            &message_of("text/plain", &two),
             nothing,
             &[],
             in_mail,
         ),
         (
             "an attached page",
-            &attached(&page),
+            &message_attaching(&page),
             nothing,
             &[],
             in_the_page,
         ),
         (
             "the largest text",
-            &message("text/html", &sized(LARGEST_TEXT)),
+            &message_of("text/html", &sized(LARGEST_TEXT)),
             nothing,
             &[],
             in_both,
         ),
         (
             "a larger text",
-            &message("text/html", &sized(LARGEST_TEXT + 1)),
+            &message_of("text/html", &sized(LARGEST_TEXT + 1)),
             nothing,
             &[],
             in_the_page,
         ),
     ] {
-        let directory = scratch_directory("mail-style-images").unwrap();
-        let databases = directory.join("databases");
-        std::fs::create_dir(&databases).unwrap();
-        let types = format!("{FILE_TYPES}{PAGE_TYPE}");
-        let listed = format!("{}:{}:Test.Listed:73\n", sha256(trusted), trusted.len());
-        for (name, lines) in [
-            ("types.ftm", types.as_str()),
-            ("local.ldb", IN_THE_MESSAGE),
-            ("local.sfp", &listed),
-        ]
-        .into_iter()
-        .chain(added.iter().copied())
-        {
-            write_file(&databases.join(name), lines.as_bytes()).unwrap();
-        }
-        let compiled = compile(&databases, &directory, "loose").unwrap();
-        let input = directory.join("message");
-        write_file(&input, contents).unwrap();
-
-        let scanned =
-            native_scan(&compiled.image, &["--matching.every-match=true"], &input).unwrap();
-
-        let mut names: Vec<&str> = scanned["detections"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|detection| detection["name"].as_str().unwrap())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
+        let (names, verdict) = found_in_the_style_of(contents, trusted, added);
         let reported: Vec<String> = reported
             .iter()
             .map(|name| format!("{name}.UNOFFICIAL"))
             .collect();
         assert_eq!(names, reported, "{REQUIREMENT}: {case}");
         assert_eq!(
-            scanned["verdict"],
+            verdict,
             if reported.is_empty() {
                 "clean"
             } else {
