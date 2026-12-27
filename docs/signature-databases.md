@@ -30,7 +30,7 @@ One hash listed more than once at one size is reported under one name. With `mat
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.ioc` | a document that declares an encoding whose bytes do not include those of ASCII, below |
+| `.ioc` | a document that declares an encoding Debar does not know, below |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
@@ -88,7 +88,12 @@ An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the has
 - The logic of the document is not followed: one hash detects alone, though the document asks for others with it or negates it. Take a hash that marks no malware out of the document.
 - File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from, as does the `debar update` that publishes.
 - An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
-- A document is read in UTF-8, UTF-16 or UTF-32, told by its first bytes, or in the encoding it declares when the bytes of that include those of ASCII: ASCII and its national forms, the ISO 8859, Windows, DOS and Macintosh code pages, KOI8, Shift JIS, EUC, Big5, GBK, GB 18030, Johab, TCVN, T.61 and the like, about 700 names in any capitals. One that declares UTF-7, an EBCDIC code page, an ISO-2022 encoding, a 7-bit set without Latin letters, or a name Debar does not know, is refused by name, with or without a byte order mark.
+- A document is read in UTF-8, UTF-16 or UTF-32, told by its first bytes, or in the encoding it declares, under about 1,050 names in any capitals:
+  - those whose bytes include those of ASCII: ASCII and its national forms, the ISO 8859, Windows, DOS and Macintosh code pages, KOI8, Shift JIS, EUC, Big5, GBK, GB 18030, Johab, TCVN, T.61 and the like;
+  - ISO-2022-JP, -JP-2, -JP-3, -KR, -CN and -CN-EXT, UTF-7, and UTF-7-IMAP, which has no line ends, so only a document on one line is read in it;
+  - the EBCDIC code pages, when the document itself is in EBCDIC and begins with its declaration.
+
+  A document in ASCII that declares an EBCDIC code page is damaged from its start, and so is one in EBCDIC that declares an encoding of another kind, unless that is UTF-8 or UTF-16. One that declares a 7-bit set without Latin letters, an EBCDIC code page that begins a declaration with other bytes, such as IBM930, or a name Debar does not know, is refused by name, with or without a byte order mark.
 - Entities and attribute defaults the document itself declares count, those in its parameter entities too. Nothing a document refers to is fetched. An entity nobody declared is passed over where the document names an outside definition or uses a parameter entity of its own, unless it says `standalone='yes'`; elsewhere it is damage. So are entities more than 40 deep and parameter entities that add more text than the document is long, or more than 64 KiB to a shorter one. An attribute value above 256 bytes names no hash. These bounds are fixed.
 
 **A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep, or in which a kind or a context holds an entity from outside the document, or a kind, a context or a hash an `&` that starts no reference. An entity the document names in a hash is no damage: what stands before it is read as the hash, so `HASH&x;` detects, and where that is no hash, none is loaded there. Its hashes before the damage detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler`, and the `debar update` that publishes, print a line such as `indicators: own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.

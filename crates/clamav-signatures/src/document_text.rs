@@ -2,10 +2,14 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::ascii_extensions::ascii_extension_named;
+use crate::ebcdic::{CodePage, begins_with_a_declaration};
+use crate::iso_2022::Iso2022;
+use crate::utf_7::Utf7;
 use crate::xml_declaration::Declaration;
 
 const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
-const EBCDIC_DECLARATION: &[u8] = b"\x4c\x6f\xa7\x94";
+
+const NAMES_THAT_LEAVE_EBCDIC_AS_IT_BEGAN: [&str; 4] = ["utf-8", "utf8", "utf-16", "utf16"];
 
 const UNICODE_ENCODINGS: [&str; 16] = [
     "utf-8",
@@ -54,8 +58,8 @@ pub struct DocumentText<'b> {
 }
 
 pub fn text_of(document: &[u8]) -> Result<DocumentText<'_>, EncodingNotRead> {
-    if document.starts_with(EBCDIC_DECLARATION) {
-        return Err(EncodingNotRead);
+    if begins_with_a_declaration(document) {
+        return in_ebcdic(document);
     }
     let marked = document.strip_prefix(UTF_8_MARK);
     let bytes = marked.unwrap_or(document);
@@ -65,26 +69,64 @@ pub fn text_of(document: &[u8]) -> Result<DocumentText<'_>, EncodingNotRead> {
     };
     let declaration = Declaration::of(wide.as_ref().map_or(bytes, |wide| wide.text.as_bytes()));
     let Ok(declaration) = declaration else {
-        return Ok(DocumentText {
-            damage: Some((0, TextDamage::DeclarationNotWritten)),
-            ..wide.unwrap_or_else(|| utf_8(bytes))
-        });
+        return Ok(without_a_readable_declaration(
+            wide.unwrap_or_else(|| utf_8(bytes)),
+        ));
     };
     let decoded = match wide {
         Some(wide) => wide,
         None => in_the_encoding_named(declaration.encoding.as_deref(), bytes)?,
     };
+    Ok(as_declared(decoded, &declaration))
+}
+
+fn in_ebcdic(document: &[u8]) -> Result<DocumentText<'_>, EncodingNotRead> {
+    let us = CodePage::before_a_declaration_is_read().ok_or(EncodingNotRead)?;
+    let as_it_began = collected(us.characters_of(document));
+    let Ok(declaration) = Declaration::of(as_it_began.text.as_bytes()) else {
+        return Ok(without_a_readable_declaration(as_it_began));
+    };
+    let decoded = match declaration.encoding.as_deref() {
+        None => as_it_began,
+        Some(name) if is_one_of(&NAMES_THAT_LEAVE_EBCDIC_AS_IT_BEGAN, name) => as_it_began,
+        Some(name) => {
+            if let Some(page) = CodePage::named(name) {
+                collected(page.characters_of(document))
+            } else {
+                in_the_encoding_named(Some(name), &[])?;
+                in_another_encoding_than_declared(as_it_began)
+            }
+        }
+    };
+    Ok(as_declared(decoded, &declaration))
+}
+
+fn without_a_readable_declaration(document: DocumentText<'_>) -> DocumentText<'_> {
+    DocumentText {
+        damage: Some((0, TextDamage::DeclarationNotWritten)),
+        ..document
+    }
+}
+
+fn in_another_encoding_than_declared(document: DocumentText<'_>) -> DocumentText<'_> {
+    DocumentText {
+        damage: Some((0, TextDamage::NotInItsEncoding)),
+        ..document
+    }
+}
+
+fn as_declared<'b>(decoded: DocumentText<'b>, declaration: &Declaration) -> DocumentText<'b> {
     let damaged_at = decoded.damage.map_or(decoded.text.len(), |(at, _)| at);
     let forbidden = decoded
         .text
         .get(..damaged_at)
         .and_then(|readable| readable.find(is_forbidden))
         .map(|at| (at, TextDamage::CharacterNoDocumentHolds));
-    Ok(DocumentText {
+    DocumentText {
         damage: forbidden.or(decoded.damage),
         is_standalone: declaration.is_standalone,
         ..decoded
-    })
+    }
 }
 
 pub const fn is_forbidden(character: char) -> bool {
@@ -112,21 +154,28 @@ fn in_the_encoding_named<'b>(
     name: Option<&str>,
     document: &'b [u8],
 ) -> Result<DocumentText<'b>, EncodingNotRead> {
-    let Some(name) = name.filter(|name| !is_unicode(name)) else {
+    let Some(name) = name.filter(|name| !is_one_of(&UNICODE_ENCODINGS, name)) else {
         return Ok(utf_8(document));
     };
-    let encoding = ascii_extension_named(name).ok_or(EncodingNotRead)?;
-    Ok(DocumentText {
-        text: encoding.ascii_characters_of(document),
-        damage: None,
-        is_standalone: false,
-    })
+    if let Some(encoding) = ascii_extension_named(name) {
+        return Ok(DocumentText {
+            text: encoding.ascii_characters_of(document),
+            damage: None,
+            is_standalone: false,
+        });
+    }
+    if let Some(encoding) = Iso2022::named(name) {
+        return Ok(collected(encoding.characters_of(document)));
+    }
+    if let Some(encoding) = Utf7::named(name) {
+        return Ok(collected(encoding.characters_of(document)));
+    }
+    CodePage::named(name).ok_or(EncodingNotRead)?;
+    Ok(in_another_encoding_than_declared(utf_8(document)))
 }
 
-fn is_unicode(encoding: &str) -> bool {
-    UNICODE_ENCODINGS
-        .iter()
-        .any(|unicode| unicode.eq_ignore_ascii_case(encoding))
+fn is_one_of(names: &[&str], name: &str) -> bool {
+    names.iter().any(|known| known.eq_ignore_ascii_case(name))
 }
 
 fn utf_8(text: &[u8]) -> DocumentText<'_> {
@@ -147,19 +196,16 @@ fn utf_8(text: &[u8]) -> DocumentText<'_> {
 fn utf_16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> DocumentText<'static> {
     let (units, rest) = bytes.as_chunks::<2>();
     let characters = char::decode_utf16(units.iter().map(|bytes| unit(*bytes))).map(Result::ok);
-    collected(characters, !rest.is_empty())
+    collected(characters.chain((!rest.is_empty()).then_some(None)))
 }
 
 fn utf_32(bytes: &[u8], unit: fn([u8; 4]) -> u32) -> DocumentText<'static> {
     let (units, rest) = bytes.as_chunks::<4>();
     let characters = units.iter().map(|bytes| char::from_u32(unit(*bytes)));
-    collected(characters, !rest.is_empty())
+    collected(characters.chain((!rest.is_empty()).then_some(None)))
 }
 
-fn collected(
-    characters: impl Iterator<Item = Option<char>>,
-    ends_within_a_character: bool,
-) -> DocumentText<'static> {
+fn collected(characters: impl Iterator<Item = Option<char>>) -> DocumentText<'static> {
     let mut text = String::new();
     let mut damaged_at = None;
     for character in characters {
@@ -167,9 +213,6 @@ fn collected(
             damaged_at = damaged_at.or(Some(text.len()));
         }
         text.push(character.unwrap_or(char::REPLACEMENT_CHARACTER));
-    }
-    if ends_within_a_character {
-        damaged_at = damaged_at.or(Some(text.len()));
     }
     DocumentText {
         text: Cow::Owned(text),
