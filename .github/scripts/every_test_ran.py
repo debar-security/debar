@@ -41,12 +41,16 @@ def some(tests):
 def every_test_ran_once(shares):
     if not shares:
         raise NotAll("no share says what it ran")
-    whole = listed(shares[0])
-    if not whole:
-        raise NotAll("the list of the tests is empty")
-    for share in shares[1:]:
-        if listed(share) != whole:
-            raise NotAll(f"{share.name} and {shares[0].name} list different tests")
+    lists = {}
+    for share in shares:
+        tests = frozenset(listed(share))
+        if not tests:
+            raise NotAll("the list of the tests is empty")
+        for others, first in lists.items():
+            if tests != others and tests & others:
+                raise NotAll(f"{share.name} and {first} list different tests")
+        lists.setdefault(tests, share.name)
+    whole = frozenset().union(*lists)
     seconds = [test for share in shares for test in ran(share)]
     times = Counter(name for name, _ in seconds)
     for what, tests in (

@@ -10,7 +10,11 @@ use std::process::{Command, Output};
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
 const ONLY_ON_MAIN: &str = "\n    if: github.event_name == 'push'\n";
-const SPLITS_THE_WORK_ACROSS_MACHINES: [&str; 2] = [" --shard \"$PART\"", " --built-before"];
+const SPLITS_THE_WORK_ACROSS_MACHINES: [&str; 3] = [
+    " --shard \"$PART\"",
+    " --built-before",
+    " --but-those-of-acceptance",
+];
 const BUILDS_FOR_ANOTHER_MACHINE: [&str; 2] = [
     "./in-toolchain cargo xtask build-tests",
     "./in-toolchain cargo xtask build-programs",

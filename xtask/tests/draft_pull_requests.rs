@@ -361,7 +361,7 @@ fn both_architectures_run_the_same_steps_each_on_its_own_machines() {
     };
     let (amd64, arm64) = (on("-amd64"), on("-arm64"));
 
-    assert_eq!(amd64.len(), 5);
+    assert_eq!(amd64.len(), 6);
     assert_eq!(arm64.len(), amd64.len());
     for (one, other) in amd64.into_iter().zip(arm64) {
         let expected = one

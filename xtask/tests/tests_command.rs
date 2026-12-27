@@ -210,7 +210,7 @@ fn what_one_machine_builds_another_runs_and_builds_nothing() {
     assert_eq!(
         builder.cargo_runs(),
         [
-            "nextest archive --workspace --locked --archive-file target/built/tests.tar.zst",
+            "nextest archive --locked --archive-file target/built/tests.tar.zst --package acceptance --package cost-search --package debar-platform --package debar-updater",
             "release-binaries"
         ]
     );
@@ -275,6 +275,92 @@ fn what_one_machine_builds_another_runs_and_builds_nothing() {
     ] {
         assert_eq!(is_a_program(&programs.join(path)), brought, "{path}");
     }
+}
+
+#[test]
+fn the_tests_built_apart_from_those_of_acceptance_are_all_the_others() {
+    let workspace = Workspace::new("others");
+    std::fs::write(workspace.root.join("runs/the-release-build"), "").unwrap();
+    std::fs::create_dir_all(workspace.root.join("target/nextest/default")).unwrap();
+    std::fs::write(
+        workspace.root.join("target/nextest/default/junit.xml"),
+        "ran",
+    )
+    .unwrap();
+
+    let output = workspace.run_tests(&["--but-those-of-acceptance"], "nothing");
+
+    assert!(output.status.success(), "{output:?}");
+    let others = "--workspace --locked --exclude acceptance --exclude cost-search \
+                  --exclude debar-platform --exclude debar-updater";
+    assert_eq!(
+        workspace.cargo_runs(),
+        [
+            format!("nextest run {others} --no-run"),
+            format!("nextest list --message-format json {others}"),
+            format!("nextest run {others}"),
+        ]
+    );
+    for run in ["run", "list"] {
+        assert_eq!(
+            std::fs::read_to_string(workspace.root.join(format!("runs/settings-of-{run}")))
+                .unwrap(),
+            "CARGO_INCREMENTAL=0\nCARGO_PROFILE_DEV_DEBUG=0\n"
+        );
+    }
+    let share = workspace.root.join("target/tests-of-the-share");
+    assert_eq!(
+        std::fs::read_to_string(share.join("junit.xml")).unwrap(),
+        "ran"
+    );
+    assert_eq!(
+        std::fs::read_to_string(share.join("listed.json")).unwrap(),
+        LISTING
+    );
+    let failed = workspace.run_tests(
+        &["--but-those-of-acceptance"],
+        &format!("nextest run {others}"),
+    );
+    assert!(!failed.status.success());
+}
+
+fn crates_with_their_features(packages: &[&str]) -> BTreeSet<String> {
+    let tree = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--offline", "--prefix", "none"])
+        .args(["--edges", "features,no-proc-macro", "--format", "{p} {f}"])
+        .args(packages)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .output()
+        .unwrap();
+    assert!(tree.status.success(), "{tree:?}");
+    String::from_utf8(tree.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.trim_end_matches(" (*)").trim_end().to_owned())
+        .filter(|line| !line.is_empty() && !line.contains(" feature \""))
+        .collect()
+}
+
+#[test]
+fn what_is_built_apart_has_the_features_it_has_in_the_whole() {
+    let whole = crates_with_their_features(&["--workspace"]);
+    let of = |option: &'static str| -> Vec<&str> {
+        xtask::test_shares::BUILT_WITH_ACCEPTANCE
+            .iter()
+            .flat_map(|package| [option, package])
+            .collect()
+    };
+    let acceptance = crates_with_their_features(&of("--package"));
+    let others = crates_with_their_features(&[&["--workspace"], &of("--exclude")[..]].concat());
+
+    let differ: Vec<&String> = acceptance.difference(&whole).collect();
+    assert!(differ.is_empty(), "{differ:?}");
+    let differ: Vec<&String> = others.difference(&whole).collect();
+    assert_eq!(differ.len(), 1, "{differ:?}");
+    assert!(differ[0].starts_with("debar-platform "), "{differ:?}");
+    assert!(whole.iter().any(|package| {
+        package.starts_with("debar-platform ") && package.ends_with(" processor-work")
+    }));
 }
 
 #[test]

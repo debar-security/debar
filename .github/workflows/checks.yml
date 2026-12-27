@@ -56,7 +56,7 @@ jobs:
         run: ./in-toolchain cargo xtask check --without-tests
 
   build-tests-amd64:
-    name: ${{ github.event.pull_request.draft && 'build the tests (ubuntu-24.04), not run on a draft' || 'build the tests (ubuntu-24.04)' }}
+    name: ${{ github.event.pull_request.draft && 'build the tests of acceptance (ubuntu-24.04), not run on a draft' || 'build the tests of acceptance (ubuntu-24.04)' }}
     needs: earlier-proof
     if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
     runs-on: ubuntu-24.04
@@ -95,13 +95,13 @@ jobs:
           retention-days: 7
 
   tests-amd64:
-    name: tests, share ${{ matrix.part }} (ubuntu-24.04)
+    name: tests of acceptance, share ${{ matrix.part }} (ubuntu-24.04)
     needs: [earlier-proof, build-tests-amd64, build-programs-amd64]
     if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run && needs.build-tests-amd64.result == 'success' && needs.build-programs-amd64.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        part: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+        part: [1/5, 2/5, 3/5, 4/5, 5/5]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -139,9 +139,29 @@ jobs:
           path: target/acceptance/official-image.sha256
           if-no-files-found: ignore
 
+  other-tests-amd64:
+    name: ${{ github.event.pull_request.draft && 'every test but those of acceptance (ubuntu-24.04), not run on a draft' || 'every test but those of acceptance (ubuntu-24.04)' }}
+    needs: earlier-proof
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo xtask tests --but-those-of-acceptance
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-of-the-share-amd64-others
+          path: |
+            target/tests-of-the-share/listed.json
+            target/tests-of-the-share/junit.xml
+          if-no-files-found: error
+
   check-amd64:
     name: ${{ github.event.pull_request.draft && 'cargo xtask check (ubuntu-24.04), not run on a draft' || 'cargo xtask check (ubuntu-24.04)' }}
-    needs: [earlier-proof, other-checks-amd64, build-tests-amd64, build-programs-amd64, tests-amd64]
+    needs: [earlier-proof, other-checks-amd64, build-tests-amd64, build-programs-amd64, tests-amd64, other-tests-amd64]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     permissions:
@@ -153,8 +173,9 @@ jobs:
           TESTS_BUILT: ${{ needs.build-tests-amd64.result }}
           PROGRAMS_BUILT: ${{ needs.build-programs-amd64.result }}
           TESTS: ${{ needs.tests-amd64.result }}
+          OTHER_TESTS: ${{ needs.other-tests-amd64.result }}
           EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}
-        run: test "$OTHERS" = "$EXPECTED" && test "$TESTS_BUILT" = "$EXPECTED" && test "$PROGRAMS_BUILT" = "$EXPECTED" && test "$TESTS" = "$EXPECTED"
+        run: test "$OTHERS" = "$EXPECTED" && test "$TESTS_BUILT" = "$EXPECTED" && test "$PROGRAMS_BUILT" = "$EXPECTED" && test "$TESTS" = "$EXPECTED" && test "$OTHER_TESTS" = "$EXPECTED"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !needs.earlier-proof.outputs.run }}
         with:
@@ -192,7 +213,7 @@ jobs:
         run: ./in-toolchain cargo xtask check --without-tests
 
   build-tests-arm64:
-    name: ${{ github.event.pull_request.draft && 'build the tests (ubuntu-24.04-arm), not run on a draft' || 'build the tests (ubuntu-24.04-arm)' }}
+    name: ${{ github.event.pull_request.draft && 'build the tests of acceptance (ubuntu-24.04-arm), not run on a draft' || 'build the tests of acceptance (ubuntu-24.04-arm)' }}
     needs: earlier-proof
     if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
     runs-on: ubuntu-24.04-arm
@@ -231,13 +252,13 @@ jobs:
           retention-days: 7
 
   tests-arm64:
-    name: tests, share ${{ matrix.part }} (ubuntu-24.04-arm)
+    name: tests of acceptance, share ${{ matrix.part }} (ubuntu-24.04-arm)
     needs: [earlier-proof, build-tests-arm64, build-programs-arm64]
     if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run && needs.build-tests-arm64.result == 'success' && needs.build-programs-arm64.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        part: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+        part: [1/5, 2/5, 3/5, 4/5, 5/5]
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -275,9 +296,29 @@ jobs:
           path: target/acceptance/official-image.sha256
           if-no-files-found: ignore
 
+  other-tests-arm64:
+    name: ${{ github.event.pull_request.draft && 'every test but those of acceptance (ubuntu-24.04-arm), not run on a draft' || 'every test but those of acceptance (ubuntu-24.04-arm)' }}
+    needs: earlier-proof
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo xtask tests --but-those-of-acceptance
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-of-the-share-arm64-others
+          path: |
+            target/tests-of-the-share/listed.json
+            target/tests-of-the-share/junit.xml
+          if-no-files-found: error
+
   check-arm64:
     name: ${{ github.event.pull_request.draft && 'cargo xtask check (ubuntu-24.04-arm), not run on a draft' || 'cargo xtask check (ubuntu-24.04-arm)' }}
-    needs: [earlier-proof, other-checks-arm64, build-tests-arm64, build-programs-arm64, tests-arm64]
+    needs: [earlier-proof, other-checks-arm64, build-tests-arm64, build-programs-arm64, tests-arm64, other-tests-arm64]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     permissions:
@@ -289,8 +330,9 @@ jobs:
           TESTS_BUILT: ${{ needs.build-tests-arm64.result }}
           PROGRAMS_BUILT: ${{ needs.build-programs-arm64.result }}
           TESTS: ${{ needs.tests-arm64.result }}
+          OTHER_TESTS: ${{ needs.other-tests-arm64.result }}
           EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}
-        run: test "$OTHERS" = "$EXPECTED" && test "$TESTS_BUILT" = "$EXPECTED" && test "$PROGRAMS_BUILT" = "$EXPECTED" && test "$TESTS" = "$EXPECTED"
+        run: test "$OTHERS" = "$EXPECTED" && test "$TESTS_BUILT" = "$EXPECTED" && test "$PROGRAMS_BUILT" = "$EXPECTED" && test "$TESTS" = "$EXPECTED" && test "$OTHER_TESTS" = "$EXPECTED"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !needs.earlier-proof.outputs.run }}
         with:
@@ -317,7 +359,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Every test on both platforms passed, or an earlier run checked these files
+      - name: Every share of the tests of acceptance on both platforms passed, or an earlier run checked these files
         env:
           AMD64: ${{ needs.tests-amd64.result }}
           ARM64: ${{ needs.tests-arm64.result }}

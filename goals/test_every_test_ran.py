@@ -79,6 +79,13 @@ class EveryTestRan(unittest.TestCase):
         self.assert_refused("share-1 and share-0 list different tests",
                             (WHOLE, [SLOW, QUICK, OTHER]), ({"scan": {"quick": False}}, []))
 
+    def test_programs_built_apart_are_judged_together(self):
+        apart = {"debar-scan": {"quick": False}}
+        ran = ("debar-scan", "quick", "2", "")
+        self.assertEqual(self.judged((WHOLE, [SLOW, QUICK]), (WHOLE, [OTHER]), (apart, [ran]))[0], 0)
+        self.assert_refused("no share ran debar-scan quick", (WHOLE, [SLOW, QUICK, OTHER]), (apart, []))
+        self.assert_refused("no share ran debar::limits quick", (WHOLE, [SLOW, QUICK]), (apart, [ran]))
+
     def test_a_test_that_did_not_pass_fails(self):
         for ending in ("<failure/>", "<error/>", "<skipped/>"):
             self.assert_refused("share-0 did not pass scan slow", (WHOLE, [("scan", "slow", "1", ending)]))
