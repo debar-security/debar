@@ -104,8 +104,8 @@ pub use names::NameId;
 pub use object_kind::ObjectKind;
 pub use object_kinds::{
     EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, KindDescription, KindView,
-    KindsMalformed, KindsNotBuilt, ObjectKinds, OffsetAction, OffsetsRecorded, OwnBytes,
-    RecognitionRank, TextNormalisation, TypingRules, WideTextRetry,
+    KindsMalformed, KindsNotBuilt, NormalisedTextTrusted, ObjectKinds, OffsetAction,
+    OffsetsRecorded, OwnBytes, RecognitionRank, TextNormalisation, TypingRules, WideTextRetry,
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,

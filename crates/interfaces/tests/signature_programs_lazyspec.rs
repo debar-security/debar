@@ -30,10 +30,10 @@ use debar_image::{
     Digest, EngineFeature, Expression, Fact, FactField, FactRegion, GlobalSpan, HashPurpose,
     HashSignature, HashedSize, HookRules, HostCall, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, Operand, OwnBytes, PartMemory, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
+    NameClasses, NormalisedTextTrusted, ObjectKind, Operand, OwnBytes, PartMemory, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind,
+    ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
     TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
@@ -258,6 +258,7 @@ fn builder_with_kinds() -> ImageBuilder {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: TEXT_PIECE_LENGTH,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     for (magic, kind) in [
         (PDF_MAGIC, ObjectKind::Pdf),
