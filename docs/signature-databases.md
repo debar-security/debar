@@ -62,6 +62,10 @@ The name is the `filename` of the attachment's headers, or else their `name`. Fo
 
 An attachment that states neither is `attachment`.
 
+A name whose bytes hold 80 in hexadecimal is cut there, since that byte loses its only bit and nothing behind it is read. In UTF-8 this byte is in the Cyrillic `р`, in `À`, in dashes and curved quotation marks, among others: `name="Rechnung – 2024.exe"` is `Rechnung_b`. In `Content-Disposition` such a name also keeps its opening quotation mark, as `_`: `filename="Договор.exe"` is `_P_P_P3P_P2P_Q`. So an expression that starts with `^` or ends with `$` can miss such an attachment. A percent-encoded name is not cut.
+
+The names are held in the memory `memory.container-reading` allows, and only while a loaded signature has a name to test on mail. When that memory runs short the names are left out and the attachments still scanned; the result then says that this limit was reached.
+
 Not tested, since the scanner the format was written for does not test them: the content of a message without parts sent as 7bit or without a stated encoding, a uuencoded block, a message attached without an encoding, and the parts of an attached message Debar scans as extra content. What a message attached without an encoding holds is tested as its own attachments: the container size is the length of the attached message, and what matches is reported on it.
 
 A line for `CL_TYPE_MAIL` or `CL_TYPE_MHTML` that asks for an encrypted attachment, a position other than 0, or a compressed and a real size that cannot be equal can match nothing. It does not fail the compile, as it does not there: the account counts it under `never_reports` and lists its line.

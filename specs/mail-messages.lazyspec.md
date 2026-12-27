@@ -82,10 +82,12 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - One that names `CL_TYPE_MAIL`, and one for any container, is tested on each part of a multipart message and on each bounced message found in a text. A message without parts is tested when its headers state one encoding, other than 7bit and uuencode. What matches is reported on the message.
 - A message attached without an encoding is not tested. The parts inside it are, as parts of the attached message, and what matches is reported on that one.
 - The entry's name is the `filename` the part's headers state, or else their `name`; for a yEnc file whose headers state an encoding it is the name its yEnc line states. Each byte but an ASCII letter, a digit, `.` and `_` is `_`, a byte above 127 first losing its highest bit unless the name is percent-encoded.
+- A name ends before a byte left without any bit. In a disposition its opening quotation mark then stays, as `_`.
 - Without a `filename`, and whatever `name` is stated, it is `unknown` when the headers hold a disposition, `mixedtextportion` for text shown in the message and not sent as unencoded plain text, and `textportion` for a message's own text and a message attached in an encoding.
 - With neither it is `attachment`. A bounced message is `bounce`.
 - Its two sizes are the length of the bytes the part is scanned as, even when a limit leaves the part unscanned. Its position is 0, it is never encrypted, and no CRC-32 is compared.
 - It is not tested on the parts of a message scanned as extra content.
+- Names leave the parts the memory they need: when it runs short, the names are left out, the parts are still scanned, and the limit is reported as reached. Without a signature that tests a name, none is held.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

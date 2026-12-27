@@ -73,6 +73,7 @@ pub struct ModuleContext<'s> {
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    names_of_mail_parts: NamesOfMailParts,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
     tables_read: TablesRead,
@@ -316,6 +317,12 @@ pub enum LinksInMail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesOfMailParts {
+    Tested,
+    NotTested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Residence {
     Held,
     MadeAgain,
@@ -395,6 +402,7 @@ impl<'s> ModuleContext<'s> {
             its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            names_of_mail_parts: NamesOfMailParts::Tested,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
             rooms_for_the_lines: Vec::new(),
@@ -447,8 +455,19 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn testing_the_names_of_mail_parts(mut self, names: NamesOfMailParts) -> Self {
+        self.names_of_mail_parts = names;
+        self
+    }
+
+    #[must_use]
     pub const fn accounts(&self) -> Option<&Accounts> {
         self.accounts.as_ref()
+    }
+
+    #[must_use]
+    pub const fn names_of_mail_parts(&self) -> NamesOfMailParts {
+        self.names_of_mail_parts
     }
 
     #[must_use]

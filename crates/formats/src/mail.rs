@@ -36,7 +36,7 @@ use crate::charged_list::ChargedItems;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
-use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::context::{ContentBeingScanned, ModuleContext, NamesOfMailParts};
 use crate::formats::Format;
 use crate::limits::Limit;
 use crate::lines_read::LinesRead;
@@ -45,7 +45,7 @@ use crate::mail::handed_on::HandedOn;
 use crate::mail::lines::Reading;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
 use crate::mail::messages_opened::{OpenedBefore, StatedContent};
-use crate::mail::named_parts::NamedOutput;
+use crate::mail::named_parts::{PartName, entry_of_a_part};
 use crate::mail::output::{Output, Planned, Written, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
@@ -171,7 +171,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         continue;
                     };
                     let (output, name) = match planned {
-                        PlannedOutput::Named(NamedOutput { output, name }) => (output, Some(name)),
+                        PlannedOutput::AtOnce(output, name) => (output, Some(name)),
                         PlannedOutput::InTheFolder(Planned::Output(output)) => (output, None),
                         PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)) => {
                             let Some(from) = next_uuencoded_block(&self.object, blocks, finding)?
@@ -211,7 +211,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         && let Some(name) = name
                     {
                         self.after_its_entry = part;
-                        return Ok(Some(ModuleOutput::Entry(name.entry_of(length))));
+                        return Ok(Some(ModuleOutput::Entry(entry_of_a_part(name, length))));
                     }
                     if let Some(part) = part {
                         return Ok(Some(part.output_noted_in(context)));
@@ -264,6 +264,7 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
             texts_with_links: plan.texts_with_links,
             resumed: None,
             at_once: plan.at_once,
+            names: plan.names,
             folder,
         }),
         finding: None,
@@ -274,12 +275,13 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
 struct PlannedOutputs {
     texts_with_links: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
-    at_once: ChargedItems<NamedOutput>,
+    at_once: ChargedItems<Output>,
+    names: Option<ChargedItems<PartName>>,
     folder: Option<ChargedItems<Planned>>,
 }
 
 enum PlannedOutput {
-    Named(NamedOutput),
+    AtOnce(Output, Option<PartName>),
     InTheFolder(Planned),
 }
 
@@ -288,8 +290,9 @@ impl PlannedOutputs {
         if let Some(blocks) = self.resumed.take() {
             return Some(PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)));
         }
-        if let Some(named) = self.at_once.next() {
-            return Some(PlannedOutput::Named(named));
+        if let Some(output) = self.at_once.next() {
+            let name = self.names.as_mut().and_then(Iterator::next);
+            return Some(PlannedOutput::AtOnce(output, name));
         }
         self.folder.as_mut()?.next().map(PlannedOutput::InTheFolder)
     }
@@ -427,6 +430,10 @@ impl<'o> MessageParts<'o> {
             context.most_files(),
             deepest_mime_nesting(context),
             context.links_in_mail(),
+            match context.content_being_scanned() {
+                ContentBeingScanned::Required => context.names_of_mail_parts(),
+                ContentBeingScanned::Extra => NamesOfMailParts::NotTested,
+            },
             context.regenerated_reading(),
         )
     }

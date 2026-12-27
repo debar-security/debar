@@ -1,16 +1,10 @@
+use crate::charged_list::{ChargedItems, ChargedList};
+use crate::context::NamesOfMailParts;
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
-use crate::mail::lines::up_to_the_first_nul;
-use crate::mail::output::Output;
 use crate::module::ContainerEntry;
 
 const NAME_OF_A_PART_WITHOUT_ONE: &[u8] = b"attachment";
 const BYTE_IN_PLACE_OF_ONE_NO_NAME_KEEPS: u8 = b'_';
-
-#[derive(Debug)]
-pub struct NamedOutput {
-    pub output: Output,
-    pub name: PartName,
-}
 
 #[derive(Debug)]
 pub enum PartName {
@@ -23,8 +17,8 @@ pub enum PartName {
 }
 
 impl PartName {
-    pub fn within(memory: &BoundedMemory, stated: Option<&[u8]>) -> Self {
-        let stated = up_to_the_first_nul(stated.unwrap_or_default());
+    fn within(memory: &BoundedMemory, stated: Option<&[u8]>) -> Self {
+        let stated = stated.unwrap_or_default();
         if stated.is_empty() {
             return Self::Fixed(NAME_OF_A_PART_WITHOUT_ONE);
         }
@@ -38,20 +32,71 @@ impl PartName {
         }
     }
 
-    pub fn entry_of(self, length: u64) -> ContainerEntry {
-        let name = match self {
+    fn into_bytes(self) -> Option<Vec<u8>> {
+        match self {
             Self::Fixed(name) => Some(name.to_vec()),
             Self::Stated { name, .. } => Some(name.into_vec()),
             Self::NotHeld => None,
-        };
-        ContainerEntry {
-            name,
-            compressed_size: length,
-            real_size: length,
-            encrypted: false,
-            position: 0,
-            stated_check: None,
         }
+    }
+}
+
+pub struct NamesHeld {
+    memory: BoundedMemory,
+    names: Option<ChargedList<PartName>>,
+    no_place_for_another: bool,
+}
+
+impl NamesHeld {
+    pub fn within(memory: &BoundedMemory, names: NamesOfMailParts) -> Self {
+        Self {
+            memory: memory.clone(),
+            names: match names {
+                NamesOfMailParts::Tested => Some(ChargedList::within(memory)),
+                NamesOfMailParts::NotTested => None,
+            },
+            no_place_for_another: false,
+        }
+    }
+
+    pub const fn are_wanted(&self) -> bool {
+        self.names.is_some()
+    }
+
+    #[must_use]
+    pub fn held_as_stated(&mut self, stated: Option<&[u8]>) -> bool {
+        let name = PartName::within(&self.memory, stated);
+        self.held(name)
+    }
+
+    #[must_use]
+    pub fn held(&mut self, name: PartName) -> bool {
+        let Some(names) = &mut self.names else {
+            return true;
+        };
+        let room_for_the_name = !matches!(name, PartName::NotHeld);
+        self.no_place_for_another = self.no_place_for_another || !names.pushed(name);
+        room_for_the_name && !self.no_place_for_another
+    }
+
+    #[must_use]
+    pub fn give_way(&mut self) -> bool {
+        self.names.take().is_some()
+    }
+
+    pub fn in_order(self) -> Option<ChargedItems<PartName>> {
+        self.names.map(ChargedList::into_items)
+    }
+}
+
+pub fn entry_of_a_part(name: Option<PartName>, length: u64) -> ContainerEntry {
+    ContainerEntry {
+        name: name.and_then(PartName::into_bytes),
+        compressed_size: length,
+        real_size: length,
+        encrypted: false,
+        position: 0,
+        stated_check: None,
     }
 }
 

@@ -9,8 +9,9 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartBytes, PartRole,
-    ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
+    NamesOfMailParts, OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES,
+    PartBytes, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
@@ -98,6 +99,7 @@ struct Settings {
     regenerated_reading: BoundedMemory,
     work: WorkMeter,
     type_magic: Option<TypeMagic<'static>>,
+    names_of_mail_parts: NamesOfMailParts,
 }
 
 impl Settings {
@@ -109,6 +111,7 @@ impl Settings {
             regenerated_reading: BoundedMemory::bounded_by(None),
             work: WorkMeter::unlimited(),
             type_magic: None,
+            names_of_mail_parts: NamesOfMailParts::Tested,
         }
     }
 
@@ -145,6 +148,7 @@ impl Settings {
         )
         .keeping_produced_bytes_in(&CountingOnly)
         .typing_by(self.type_magic)
+        .testing_the_names_of_mail_parts(self.names_of_mail_parts)
     }
 }
 
@@ -154,6 +158,7 @@ struct Walked {
     views: usize,
     parts: usize,
     kept_parts: usize,
+    names: usize,
     work_spent: u64,
     refusals: Vec<Reached>,
 }
@@ -188,6 +193,7 @@ fn walked(
     let mut views = 0usize;
     let mut parts_scanned = 0usize;
     let mut kept_parts = 0usize;
+    let mut names = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -205,6 +211,9 @@ fn walked(
             kept_parts =
                 kept_parts.saturating_add(usize::from(matches!(part.bytes, PartBytes::Kept(_))));
         }
+        if let ModuleOutput::Entry(entry) = &output {
+            names = names.saturating_add(usize::from(entry.name.is_some()));
+        }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
         }
@@ -218,6 +227,7 @@ fn walked(
         views,
         parts: parts_scanned,
         kept_parts,
+        names,
         work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
@@ -1357,6 +1367,149 @@ fn a_message_of_many_typed_bounces_holds_them_within_the_regenerated_reading_mem
         "{} bytes held at once walking a message of {} outputs",
         walked.most_held_at_once,
         walked.outputs
+    );
+    Ok(())
+}
+
+fn message_of_parts_named(names: &[usize]) -> Vec<u8> {
+    let mut file = b"From: a@b.c\nContent-Type: multipart/mixed; boundary=b\n\n".to_vec();
+    for name in names {
+        file.extend_from_slice(b"--b\nContent-Type: application/x;\n name=\"");
+        for _ in 0..name.div_ceil(500) {
+            file.extend(std::iter::repeat_n(b'n', 499));
+            file.extend_from_slice(b"\n ");
+        }
+        file.extend_from_slice(b"\"\nContent-Transfer-Encoding: base64\n\nQUJD\n");
+    }
+    file.extend_from_slice(b"--b--\n");
+    file
+}
+
+#[test]
+fn names_of_a_messages_parts_leave_the_parts_the_room_they_need() -> Outcome {
+    const NAME: usize = 1000;
+    const READING_MEMORY: usize = 256 * KIBIBYTE;
+    const PARTS: usize = 1000;
+    let file = message_of_parts_named(&[NAME; PARTS]);
+    let within = |names_of_mail_parts| -> Result<Settings, Box<dyn std::error::Error>> {
+        Ok(Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(READING_MEMORY)?)),
+            names_of_mail_parts,
+            ..Settings::unbounded(ObjectKind::Mail)
+        })
+    };
+
+    let not_tested = walked(
+        &MAIL_MESSAGES,
+        file.clone(),
+        &within(NamesOfMailParts::NotTested)?,
+    )?;
+    let tested = walked(&MAIL_MESSAGES, file, &within(NamesOfMailParts::Tested)?)?;
+
+    assert_eq!((not_tested.parts, not_tested.names), (PARTS, 0));
+    assert!(!not_tested.named(Limit::RegeneratedReadingMemory));
+    assert_eq!(tested.parts, PARTS);
+    assert!(tested.names < PARTS);
+    assert!(
+        tested.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        tested.refusals
+    );
+    assert!(
+        tested.most_held_at_once <= READING_MEMORY + WORKING_STATE_BYTES,
+        "{} bytes held at once",
+        tested.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_name_held_for_a_part_is_charged_for_its_length() -> Outcome {
+    let work_beyond_the_names_not_tested =
+        |length: usize| -> Result<u64, Box<dyn std::error::Error>> {
+            let file = message_of_parts_named(&[length; 50]);
+            let spent = |names_of_mail_parts| {
+                walked(
+                    &MAIL_MESSAGES,
+                    file.clone(),
+                    &Settings {
+                        names_of_mail_parts,
+                        ..Settings::unbounded(ObjectKind::Mail)
+                    },
+                )
+                .map(|walked| walked.work_spent)
+            };
+            Ok(
+                spent(NamesOfMailParts::Tested)?
+                    .saturating_sub(spent(NamesOfMailParts::NotTested)?),
+            )
+        };
+
+    let short = work_beyond_the_names_not_tested(5_000)?;
+    let long = work_beyond_the_names_not_tested(50_000)?;
+
+    assert!(short > 0);
+    assert!(
+        long > 9 * short,
+        "{long} for ten times the names of {short}"
+    );
+    Ok(())
+}
+
+#[test]
+fn names_left_out_for_the_room_of_the_parts_name_the_limit_whatever_the_room() -> Outcome {
+    const PARTS: usize = 100;
+    let file = message_of_parts_named(&[500; PARTS]);
+    let within = |memory: usize, names_of_mail_parts| {
+        walked(
+            &MAIL_MESSAGES,
+            file.clone(),
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(memory)?)),
+                names_of_mail_parts,
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )
+    };
+    let mut left_out = 0usize;
+    for memory in (0..128 * KIBIBYTE).step_by(512) {
+        let without_names = within(memory, NamesOfMailParts::NotTested)?;
+        let with_names = within(memory, NamesOfMailParts::Tested)?;
+        assert_eq!(
+            with_names.parts, without_names.parts,
+            "within {memory} bytes"
+        );
+        if with_names.names < PARTS {
+            left_out = left_out.saturating_add(1);
+            assert!(
+                with_names.named(Limit::RegeneratedReadingMemory),
+                "{} names within {memory} bytes",
+                with_names.names
+            );
+        }
+    }
+    assert!(left_out > 0);
+    Ok(())
+}
+
+#[test]
+fn a_name_of_a_part_without_room_is_left_out_alone_and_names_the_limit() -> Outcome {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(20_000)),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(
+        &MAIL_MESSAGES,
+        message_of_parts_named(&[5, 30_000, 5]),
+        &settings,
+    )?;
+
+    assert_eq!((walked.parts, walked.names), (3, 2));
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
     );
     Ok(())
 }

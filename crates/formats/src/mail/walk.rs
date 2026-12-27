@@ -1,7 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::LinksInMail;
+use crate::context::{LinksInMail, NamesOfMailParts};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
@@ -16,7 +16,7 @@ use crate::mail::message::{
     MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
     read_inner_message,
 };
-use crate::mail::named_parts::{NamedOutput, PartName};
+use crate::mail::named_parts::{NamesHeld, PartName};
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::stored::{
@@ -118,7 +118,8 @@ struct Section<'t> {
 }
 
 pub struct Plan {
-    pub at_once: ChargedItems<NamedOutput>,
+    pub at_once: ChargedItems<Output>,
+    pub names: Option<ChargedItems<PartName>>,
     pub folder: ChargedItems<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
@@ -152,7 +153,8 @@ pub struct Walker<'r, 'o> {
     deepest_level: u32,
     links: LinksInMail,
     files: u64,
-    at_once: ChargedList<NamedOutput>,
+    at_once: ChargedList<Output>,
+    names: NamesHeld,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
     texts_with_links: ChargedList<Output>,
@@ -167,6 +169,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         most_files: Option<u64>,
         deepest_level: u32,
         links: LinksInMail,
+        names: NamesOfMailParts,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -177,6 +180,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             links,
             files: 0,
             at_once: ChargedList::within(memory),
+            names: NamesHeld::within(memory, names),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
             texts_with_links: ChargedList::within(memory),
@@ -197,6 +201,9 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn held_text(&mut self, segments: Vec<TextSegment>) -> Option<HeldText> {
+        if !HeldText::fits(&self.memory, &segments) {
+            self.names_give_way();
+        }
         let held = HeldText::within(&self.memory, segments);
         if held.is_none() {
             self.reached(Limit::RegeneratedReadingMemory);
@@ -204,14 +211,29 @@ impl<'r, 'o> Walker<'r, 'o> {
         held
     }
 
-    fn planned_at_once(&mut self, output: Output, name: PartName) {
-        let name_left_out = matches!(name, PartName::NotHeld);
-        if !self.at_once.pushed(NamedOutput { output, name }) || name_left_out {
+    fn names_give_way(&mut self) -> bool {
+        let gave_way = self.names.give_way();
+        if gave_way {
             self.reached(Limit::RegeneratedReadingMemory);
         }
+        gave_way
+    }
+
+    fn planned_at_once(&mut self, output: Output) -> bool {
+        if !self.at_once.room_for_one_more() {
+            self.names_give_way();
+        }
+        let planned = self.at_once.pushed(output);
+        if !planned {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        planned
     }
 
     fn planned_in_the_folder(&mut self, planned: Planned) {
+        if !self.folder.room_for_one_more() {
+            self.names_give_way();
+        }
         if !self.folder.pushed(planned) {
             self.reached(Limit::RegeneratedReadingMemory);
         }
@@ -311,6 +333,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             .retain(|reached| Some(*reached) != limit);
         Plan {
             at_once: self.at_once.into_items(),
+            names: self.names.in_order(),
             folder: self.folder.into_items(),
             folder_scanned,
             limit,
@@ -421,7 +444,11 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
-        let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        let mut found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        if found.cut && self.names_give_way() {
+            drop(found);
+            found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        }
         if found.cut {
             self.reached(Limit::RegeneratedReadingMemory);
         }
@@ -433,15 +460,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         for bounce in bounces {
-            self.planned_at_once(
-                Output::TypedBounce {
-                    text: held.clone(),
-                    from: bounce.from,
-                    until: bounce.until,
-                    lines: bounce.lines,
-                },
-                NAME_OF_A_BOUNCE,
-            );
+            let planned = self.planned_at_once(Output::TypedBounce {
+                text: held.clone(),
+                from: bounce.from,
+                until: bounce.until,
+                lines: bounce.lines,
+            });
+            if planned && !self.names.held(NAME_OF_A_BOUNCE) {
+                self.reached(Limit::RegeneratedReadingMemory);
+            }
             self.files = self.files.saturating_add(1);
         }
         Ok(())
@@ -916,6 +943,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                 },
                 decoding: *decoding,
             };
+            if !self.texts_with_links.room_for_one_more() {
+                self.names_give_way();
+            }
             if !self.texts_with_links.pushed(text) {
                 self.reached(Limit::RegeneratedReadingMemory);
             }
@@ -956,7 +986,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                             && encoding != TransferEncoding::AsWritten
                     }
                 };
-            if at_once {
+            if !at_once {
+                self.planned_in_the_folder(output.into());
+            } else if self.planned_at_once(output) && self.names.are_wanted() {
                 let named_by_its_yenc_line = from.is_some() && !exports.named_by_the_headers_alone;
                 let stated = if named_by_its_yenc_line {
                     markers.yenc_name.as_deref()
@@ -964,10 +996,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                     part.message.headers.filename()
                 };
                 charge_work_on(self.object, stated.map_or(0, <[u8]>::len))?;
-                let name = PartName::within(&self.memory, stated);
-                self.planned_at_once(output, name);
-            } else {
-                self.planned_in_the_folder(output.into());
+                if !self.names.held_as_stated(stated) {
+                    self.reached(Limit::RegeneratedReadingMemory);
+                }
             }
         }
         Ok(exports.completed)
@@ -1185,6 +1216,7 @@ mod tests {
             None,
             64,
             LinksInMail::NotChecked,
+            NamesOfMailParts::NotTested,
             &BoundedMemory::bounded_by(None),
         );
         walker
@@ -1196,7 +1228,6 @@ mod tests {
             .unwrap();
         let plan = walker.walk(message, None).unwrap();
         plan.at_once
-            .map(|named| named.output)
             .chain(plan.folder.filter_map(|planned| match planned {
                 Planned::Output(output) => Some(output),
                 Planned::UuencodedBlocks(_) => None,

@@ -436,12 +436,12 @@ mod tests {
             None,
             64,
             crate::context::LinksInMail::NotChecked,
+            crate::context::NamesOfMailParts::NotTested,
             &crate::held_bytes::BoundedMemory::bounded_by(None),
         )
         .walk(message, None)
         .unwrap();
         plan.at_once
-            .map(|named| named.output)
             .filter(|output| matches!(output, Output::TypedBounce { .. }))
             .collect()
     }

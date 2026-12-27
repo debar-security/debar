@@ -5,18 +5,21 @@
 mod mail_message_from_fuzz_input;
 
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, ContainerSignature, Image, ImageBuilder, Indicator, KindCondition,
+    KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, SizeCondition,
+    TypingRules,
 };
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings,
-    Unobserved, Verdict, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, Limits, Matching, ObjectObserver,
+    ScanSettings, Unobserved, Verdict, scan_with_modules,
 };
 use mail_message_from_fuzz_input::{
     MAIL_MARKER, MailShape, STARTS_OF_MAIL, base64, mail_message_with_a_marker_from,
     quoted_printable, uuencoded, yenc as in_yenc,
 };
+
+use regex_syntax::parse;
 
 const MESSAGES_TRIED: u64 = 20_000;
 const CHOICES_FOR_EACH_MESSAGE: usize = 200;
@@ -1360,6 +1363,122 @@ fn no_object_holds_what_two_parts_between_undeclared_delimiters_decode_to() {
         }
     }
     assert_eq!(detected, Vec::<&str>::new());
+}
+
+#[test]
+fn a_part_a_limit_leaves_out_is_not_scanned_as_extra_content_either() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let content = String::from_utf8(base64(&[b'a'; 3000])).unwrap();
+    let message = in_one_part("base64", &content);
+    let default = Limits::default();
+    for (left_out_by, limits) in [
+        (
+            Limit::LargestScan,
+            Limits {
+                largest_scan: Some(5000),
+                ..default
+            },
+        ),
+        (
+            Limit::MostFiles,
+            Limits {
+                most_files: Some(1),
+                ..default
+            },
+        ),
+    ] {
+        let mut objects = ObjectsScanned::default();
+        let report = scan_with_modules(
+            &image,
+            &message.as_bytes(),
+            &ScanSettings {
+                limits,
+                ..ScanSettings::default()
+            },
+            FormatModules::built_in(),
+            &mut objects,
+        );
+        let reached: Vec<_> = report.limits.iter().map(|event| event.limit).collect();
+        assert_eq!((reached, objects.0), (vec![left_out_by], 1));
+    }
+}
+
+fn a_container_signature(
+    container: KindCondition,
+    entry_name: Option<&str>,
+) -> ContainerSignature<'static> {
+    ContainerSignature {
+        name: "Test.Entry",
+        indicator: Indicator::Strong,
+        container,
+        container_size: SizeCondition::Any,
+        entry_name: entry_name.map(|name| parse(name).unwrap()),
+        compressed_size: SizeCondition::Exactly(1),
+        real_size: SizeCondition::Any,
+        encrypted: None,
+        position: SizeCondition::Any,
+        stated_check: None,
+    }
+}
+
+#[test]
+fn names_of_parts_take_memory_only_when_a_signature_can_be_tested_on_them() {
+    const PARTS: usize = 400;
+    const READING_MEMORY: u64 = 128 * 1024;
+    let name = "n".repeat(900);
+    let part = format!(
+        "--abcd\nContent-Type: application/x; name={name}\nContent-Transfer-Encoding: base64\n\nd29yZHM=\n"
+    );
+    let marked = attachment(
+        "base64",
+        &format!("{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}"),
+    );
+    let message = section(&format!("{}{marked}", part.repeat(PARTS)));
+    for (container, entry_name, names_are_tested) in [
+        (None, None, false),
+        (Some(KindCondition::Kind(ObjectKind::Zip)), Some("a"), false),
+        (Some(KindCondition::Kind(ObjectKind::Mail)), None, false),
+        (Some(KindCondition::Kind(ObjectKind::Mail)), Some("a"), true),
+        (
+            Some(KindCondition::Kind(ObjectKind::Mhtml)),
+            Some("a"),
+            true,
+        ),
+        (Some(KindCondition::AnyKind), Some("a"), true),
+    ] {
+        let mut builder = ImageBuilder::new();
+        if let Some(container) = container {
+            builder
+                .add_container_signature(&a_container_signature(container, entry_name))
+                .unwrap();
+        }
+        let image = image_of(builder, MAIL_MARKER);
+        let image = Image::open(&image).unwrap();
+        let report = scan_with_modules(
+            &image,
+            &message.as_bytes(),
+            &ScanSettings {
+                limits: Limits {
+                    most_regenerated_reading_memory: Some(READING_MEMORY),
+                    ..Limits::default()
+                },
+                ..ScanSettings::default()
+            },
+            FormatModules::built_in(),
+            &mut Unobserved,
+        );
+        let memory_ran_out = report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::RegeneratedReadingMemory);
+        assert_eq!(
+            (report.verdict, memory_ran_out),
+            (Verdict::StrongIndicator, names_are_tested),
+            "{container:?} {entry_name:?}: {:?}",
+            report.limits
+        );
+    }
 }
 
 fn letters_decoded(text: &str) -> Vec<u8> {
