@@ -14,6 +14,7 @@ mod names;
 mod present;
 mod rar14_headers;
 mod rar15_decoder;
+mod rar20_audio;
 mod rar20_decoder;
 mod rar20_tables;
 mod rar3_decoder;
