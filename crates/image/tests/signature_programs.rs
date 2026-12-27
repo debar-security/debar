@@ -4,18 +4,37 @@
 use std::collections::BTreeSet;
 
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DetectsOnlyWith, DivisionOverflow, Fact,
-    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Image, ImageBuilder, ImageError,
-    Indicator, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord, Shift,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86_OPERATIONS,
-    X86InstructionRecord, build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
+    DetectsOnlyWith, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HandBackAnswers,
+    HookRules, HostCall, Image, ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD,
+    MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, X86_OPERATIONS, X86InstructionRecord, build_program_section,
 };
+
+const KIND_NUMBER: u32 = 0x5a5a_5a5a;
 
 fn rules() -> ProgramRules {
     ProgramRules {
-        hooks: HookRules::default(),
+        hooks: HookRules {
+            result_that_stops: Some(5),
+            hand_back_answers: HandBackAnswers {
+                scanned: 1,
+                too_deep: 2,
+                passed_over: 3,
+            },
+            host_description: b"a host".to_vec(),
+            content_kinds: ContentKinds {
+                by_ascending_number: vec![
+                    (0, ContentScannedAs::WhatItIsRecognisedAs),
+                    (KIND_NUMBER, ContentScannedAs::Given(ObjectKind::Elf)),
+                    (KIND_NUMBER + 2, ContentScannedAs::Nothing),
+                ],
+                last_number: KIND_NUMBER + 3,
+            },
+            name_classes: name_classes(),
+        },
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -984,10 +1003,62 @@ fn an_earlier_prefix_decides_a_name_two_prefixes_begin() {
 fn a_name_class_rule_with_an_empty_prefix_is_not_built() {
     let mut empty = rules();
     empty.name_classes.by_prefix[1].prefix.clear();
-    assert_eq!(
-        build_program_section(&empty, &[returning_operand(Operand::Zero)]),
-        Err(ProgramsNotBuilt::EmptyNamePrefix)
-    );
+    let mut empty_at_a_hook_point = rules();
+    empty_at_a_hook_point.hooks.name_classes.by_prefix[1]
+        .prefix
+        .clear();
+    for empty in [empty, empty_at_a_hook_point] {
+        assert_eq!(
+            build_program_section(&empty, &[returning_operand(Operand::Zero)]),
+            Err(ProgramsNotBuilt::EmptyNamePrefix)
+        );
+    }
+}
+
+#[test]
+fn a_kind_a_program_chooses_is_the_one_its_number_names_or_the_kind_without_a_name() {
+    let section = build_program_section(&rules(), &[returning_operand(Operand::Zero)]).unwrap();
+    let programs = SignaturePrograms::read(&section).unwrap();
+    let kinds = &programs.rules().hooks.content_kinds;
+    let without_a_name = Some(ContentScannedAs::Given(ObjectKind::Untyped));
+    for (number, scanned_as) in [
+        (0, Some(ContentScannedAs::WhatItIsRecognisedAs)),
+        (1, without_a_name),
+        (KIND_NUMBER, Some(ContentScannedAs::Given(ObjectKind::Elf))),
+        (KIND_NUMBER + 1, without_a_name),
+        (KIND_NUMBER + 2, Some(ContentScannedAs::Nothing)),
+        (KIND_NUMBER + 3, without_a_name),
+        (KIND_NUMBER + 4, None),
+    ] {
+        assert_eq!(kinds.numbered(number), scanned_as, "{number}");
+    }
+}
+
+#[test]
+fn kinds_a_program_chooses_are_refused_out_of_order_or_unknown() {
+    let program = returning_operand(Operand::Zero);
+    for (first, second) in [(2, 1), (1, 1)] {
+        let mut unordered = rules();
+        unordered.hooks.content_kinds.by_ascending_number = vec![
+            (first, ContentScannedAs::Nothing),
+            (second, ContentScannedAs::Nothing),
+        ];
+        assert_eq!(
+            build_program_section(&unordered, std::slice::from_ref(&program)),
+            Err(ProgramsNotBuilt::ContentKindsOutOfOrder)
+        );
+    }
+    let section = build_program_section(&rules(), &[program]).unwrap();
+    let number = section
+        .windows(4)
+        .position(|window| window == KIND_NUMBER.to_le_bytes())
+        .unwrap();
+    let mut out_of_order = section.clone();
+    out_of_order[number..number + 4].copy_from_slice(&0u32.to_le_bytes());
+    assert!(SignaturePrograms::read(&out_of_order).is_err());
+    let mut unknown = section.clone();
+    unknown[number + 4..number + 6].copy_from_slice(&0xfffe_u16.to_le_bytes());
+    assert!(SignaturePrograms::read(&unknown).is_err());
 }
 
 #[test]

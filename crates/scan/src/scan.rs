@@ -20,10 +20,10 @@ use debar_formats::{
     released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
-    IndexedProgram, Indicator, KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes,
-    ProgramCode, ProgramIndex, ProgramKind, ProgramRules, SecondsSinceTheEpoch, SectionKind,
-    SignatureProgramId, TypingRules,
+    ContentScannedAs, EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image,
+    ImageError, IndexedProgram, Indicator, KindView, LogicalOutcome, NameClasses, ObjectKind,
+    OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramKind, ProgramRules,
+    SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
@@ -1890,6 +1890,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.run_those_for(kind, modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        for hook in HOOK_POINTS_AFTER_AN_OBJECT {
+            if self.hook_point_reached(hook, None)? == HookPassed::ScanEnded {
+                return Ok(Flow::Abort);
+            }
+        }
         match self.content {
             Content::Required => self.run_the_modules_its_marks_alone_ask_for(),
             Content::Extra => Ok(Flow::Continue),
@@ -2168,7 +2173,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::ListedMember(member))) => self.listed_member_scanned(member)?,
             Ok(Some(ModuleOutput::HookPoint { kind, executable })) => {
-                match self.hook_point_reached(kind, &executable)? {
+                match self.hook_point_reached(kind, Some(&executable))? {
                     HookPassed::On => {
                         run.last_part = None;
                         Flow::Continue
@@ -4064,7 +4069,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             LogicalOutcome::Detection => return Ok(TriggerAsks::Nothing),
         };
         if program.proven_inert {
-            return Ok(TriggerAsks::Nothing);
+            return Ok(waits_as.map_or(TriggerAsks::Nothing, TriggerAsks::RunAtItsHookPoint));
         }
         Ok(match (self.switch_holding_off(program), &program.code) {
             (None, Some(code)) => match waits_as {
@@ -4104,7 +4109,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
         let run = self.program_run(program, code, facts.facts(), executable.as_deref())?;
-        self.program_run_ended(program, run).map(|ended| ended.flow)
+        let named_by = &self.program_rules()?.name_classes;
+        self.program_run_ended(program, run, named_by, None)
+            .map(|ended| ended.flow)
     }
 
     fn left_out_for_the_program_time(
@@ -4116,9 +4123,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn hook_points_given(&self) -> HookPoints {
-        let a_program_waits = HOOK_POINTS_OF_AN_EXECUTABLE
-            .into_iter()
-            .any(|kind| self.programs_waiting_at(kind).next().is_some());
+        let a_program_waits = HOOK_POINTS_OF_AN_EXECUTABLE.into_iter().any(|kind| {
+            self.programs_waiting_at(kind)
+                .any(|(_, asks)| matches!(asks, HookProgram::Runs(_)))
+        });
         if a_program_waits {
             HookPoints::Given
         } else {
@@ -4129,12 +4137,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn programs_waiting_at(
         &self,
         kind: ProgramKind,
-    ) -> impl Iterator<Item = (&'i IndexedProgram<'m>, &'i ProgramCode<'m>)> {
+    ) -> impl Iterator<Item = (&'i IndexedProgram<'m>, HookProgram<'i, 'm>)> {
         let image = self.image;
         image
             .program_index()
             .into_iter()
-            .flat_map(move |index| index.hooks_not_proven_inert(kind))
+            .flat_map(move |index| index.hooks(kind))
             .filter(|(id, program)| {
                 self.scan_reaches_the_hook_of(program)
                     && self.switch_holding_off(program).is_none()
@@ -4144,34 +4152,57 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                             .programs_waiting_at_its_hook_points
                             .contains(id))
             })
-            .filter_map(|(_, program)| Some((program, program.code.as_ref()?)))
+            .filter_map(|(_, program)| {
+                let asks = match &program.code {
+                    _ if program.proven_inert => HookProgram::EndsWithNoEffect,
+                    Some(code) => HookProgram::Runs(code),
+                    None => return None,
+                };
+                Some((program, asks))
+            })
     }
 
     fn hook_point_reached(
         &mut self,
         kind: ProgramKind,
-        executable: &ExecutableFacts,
+        executable: Option<&ExecutableFacts>,
     ) -> Result<HookPassed, ScanFailure> {
         let programs: Vec<_> = self.programs_waiting_at(kind).collect();
-        let result_that_stops = if programs.is_empty() {
-            None
-        } else {
-            self.program_rules()?.hooks.result_that_stops
-        };
+        if programs.is_empty() {
+            return Ok(HookPassed::On);
+        }
+        let hooks = &self.program_rules()?.hooks;
         let mut stopped_by = None;
-        for (program, code) in programs {
+        let mut named_by_a_failed_run: Option<Vec<u8>> = None;
+        for (program, asks) in programs {
+            let HookProgram::Runs(code) = asks else {
+                if let Some(name) = named_by_a_failed_run.take()
+                    && self.named_by_a_program(&name, &hooks.name_classes)? == Flow::Abort
+                {
+                    return Ok(HookPassed::ScanEnded);
+                }
+                continue;
+            };
             if self.ledger.program_work().has_none_left_for(program.id) {
                 if self.left_out_for_the_program_time(program)? == Flow::Abort {
                     return Ok(HookPassed::ScanEnded);
                 }
                 continue;
             }
-            let run = self.program_run(program, code, NO_TRIGGER, Some(executable))?;
-            let ended = self.program_run_ended(program, run)?;
+            let mut run = self.program_run(program, code, NO_TRIGGER, executable)?;
+            let name_left = match (&run.end, run.named_before_its_fault.take()) {
+                (RunEnd::Finished { .. }, _) => named_by_a_failed_run.take(),
+                (_, Some(name)) => {
+                    named_by_a_failed_run = Some(name);
+                    None
+                }
+                (_, None) => None,
+            };
+            let ended = self.program_run_ended(program, run, &hooks.name_classes, name_left)?;
             if ended.flow == Flow::Abort {
                 return Ok(HookPassed::ScanEnded);
             }
-            if ended.result.is_some() && ended.result == result_that_stops {
+            if ended.result.is_some() && ended.result == hooks.result_that_stops {
                 stopped_by = Some(program);
             }
         }
@@ -4217,6 +4248,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             scan: self,
             scan_work: scan_work.clone(),
             written: None,
+            is_read: false,
+            read_since_handed_back: None,
+            scanned_as: ContentScannedAs::default(),
             state_held_by_others,
             ended: None,
         };
@@ -4241,8 +4275,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let run = program_work.within_the_bound_of(program.id, || {
             scan_work.charging_instead_while(program_work.meter(), run_it)
         });
+        let mut named_before_its_fault = None;
         let end = match run {
-            Ok(run) => Ok(run.end),
+            Ok(run) => {
+                named_before_its_fault = run.named_before_its_fault;
+                Ok(run.end)
+            }
             Err(RunFailure::Input(InputError::WorkSpent))
                 if program_work.meter().stopped_for().is_none() =>
             {
@@ -4256,6 +4294,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let scan_ended = content.scanned_what_is_left(&end);
         Ok(EndOfARun {
             end: end?,
+            named_before_its_fault,
             scan_ended: scan_ended?,
             allowance,
         })
@@ -4282,6 +4321,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         program: &IndexedProgram<'_>,
         run: EndOfARun,
+        name_classes: &NameClasses,
+        named_by_a_failed_run: Option<Vec<u8>>,
     ) -> Result<ProgramEnded, ScanFailure> {
         let ended = |flow| ProgramEnded { flow, result: None };
         if run.scan_ended {
@@ -4293,12 +4334,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 detection,
                 result: returned,
             } => {
+                let detection = detection.or(named_by_a_failed_run);
                 result = detection.is_none().then_some(returned);
                 match detection {
-                    Some(name) => {
-                        let indicator = self.program_rules()?.name_classes.class_of(&name);
-                        self.alert(String::from_utf8_lossy(&name).into_owned(), indicator)?
-                    }
+                    Some(name) => self.named_by_a_program(&name, name_classes)?,
                     None => Flow::Continue,
                 }
             }
@@ -4326,6 +4365,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.limit_reached(Limit::ScanTime).map(ended);
         }
         Ok(ProgramEnded { flow, result })
+    }
+
+    fn named_by_a_program(
+        &mut self,
+        name: &[u8],
+        name_classes: &NameClasses,
+    ) -> Result<Flow, ScanFailure> {
+        self.alert(
+            String::from_utf8_lossy(name).into_owned(),
+            name_classes.class_of(name),
+        )
     }
 
     fn program_rules(&self) -> Result<&'i ProgramRules, ScanFailure> {
@@ -6882,6 +6932,9 @@ const HOOK_POINTS_OF_AN_EXECUTABLE: [ProgramKind; 2] = [
     ProgramKind::EveryExecutable,
     ProgramKind::ExecutableUnpacker,
 ];
+const HOOK_POINTS_AFTER_AN_OBJECT: [ProgramKind; 2] =
+    [ProgramKind::ElfUnpacker, ProgramKind::MachOUnpacker];
+
 const NO_TRIGGER: TriggerFacts<'static> = TriggerFacts {
     counts: &[0; SUBSIGNATURE_FACTS],
     first_offsets: &[Some(0); SUBSIGNATURE_FACTS],
@@ -6896,6 +6949,7 @@ enum HookPassed {
 
 struct EndOfARun {
     end: RunEnd,
+    named_before_its_fault: Option<Vec<u8>>,
     scan_ended: bool,
     allowance: RunAllowance,
 }
@@ -6909,6 +6963,9 @@ struct ContentOfARun<'c, 'i, 'm, 's, 'r, 'o, 'b> {
     scan: &'c mut Scan<'i, 'm, 's, 'r, 'o, 'b>,
     scan_work: WorkMeter,
     written: Option<Box<dyn Production>>,
+    is_read: bool,
+    read_since_handed_back: Option<Rc<dyn ObjectBytes>>,
+    scanned_as: ContentScannedAs,
     state_held_by_others: u64,
     ended: Option<Result<(), ScanFailure>>,
 }
@@ -6949,6 +7006,14 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         let Some(written) = self.written.take() else {
             return Ok(Some(HandedBack::NothingWritten));
         };
+        let kind = match self.scanned_as {
+            ContentScannedAs::WhatItIsRecognisedAs => None,
+            ContentScannedAs::Given(kind) => Some(kind),
+            ContentScannedAs::Nothing => {
+                released_unfinished(written);
+                return Ok(Some(HandedBack::PassedOver));
+            }
+        };
         if self
             .scan
             .ledger
@@ -6963,14 +7028,20 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
             });
         }
         let room = self.scan.ledger.room_of_a_module_run();
+        let written = written.finished();
+        let read_after =
+            (self.is_read && self.read_since_handed_back.is_none()).then(|| Rc::clone(&written));
         let part = Part {
-            bytes: PartBytes::Kept(written.finished()),
+            bytes: PartBytes::Kept(written),
             role: PartRole::Child {
-                kind: None,
+                kind,
                 found_by: FoundBy::TheReference,
             },
         };
         let child = self.scan.part_scanned_or_contained(part, &room)?;
+        if matches!(child, Child::Scanned | Child::Trusted) {
+            self.read_since_handed_back = self.read_since_handed_back.take().or(read_after);
+        }
         Ok(match child {
             Child::Aborted => None,
             Child::Refused(Limit::DeepestLevel) => Some(HandedBack::TooDeep),
@@ -6987,6 +7058,7 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         mut self,
         run: &Result<RunEnd, ScanFailure>,
     ) -> Result<bool, ScanFailure> {
+        self.stop_reading();
         if self.ended.is_none() && run.is_ok() {
             let handed_back = self.handed_back();
             let _ended = self.after(handed_back);
@@ -7026,6 +7098,38 @@ impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         self.scan.state_held_by_waiting_programs = self.state_held_by_others;
         self.after(handed_back)
     }
+
+    fn scan_what_is_handed_back_as(&mut self, scanned_as: ContentScannedAs) {
+        self.scanned_as = scanned_as;
+    }
+
+    fn length_to_read(&self) -> u64 {
+        self.read_since_handed_back
+            .as_ref()
+            .map_or_else(|| self.length_written(), |handed_back| handed_back.length())
+    }
+
+    fn start_reading(&mut self) {
+        self.is_read = true;
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        match (&self.read_since_handed_back, &self.written) {
+            (Some(handed_back), _) => handed_back.read_at(offset, into),
+            (None, Some(written)) => written.read_back(offset, into),
+            (None, None) => [].as_slice().read_at(offset, into),
+        }
+    }
+
+    fn stop_reading(&mut self) {
+        self.is_read = false;
+        self.read_since_handed_back = None;
+    }
+}
+
+enum HookProgram<'i, 'm> {
+    Runs(&'i ProgramCode<'m>),
+    EndsWithNoEffect,
 }
 
 enum TriggerAsks<'i, 'm> {
