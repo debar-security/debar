@@ -1,6 +1,8 @@
 mod arithmetic;
 mod host_calls;
 mod memory;
+mod needle_search;
+mod work_of_a_run;
 
 use debar_image::{
     ArgumentRange, Fact, FactField, FunctionView, InstructionKind, InstructionRecord, Operand,
@@ -13,7 +15,8 @@ use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
-use memory::{Memory, Pointer, TextPiece, write_value};
+use memory::{Memory, Pointer, TextPiece, room_in, write_value};
+use work_of_a_run::{ByteWork, WorkOfARun};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
 
@@ -179,32 +182,9 @@ impl From<InputError> for RunStop {
 }
 
 const ENTRY_FUNCTION: u32 = 0;
-const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
 const NAME_PIECE_BYTES: usize = 4_096;
+const BUFFER_REACHED_WORK: u64 = 2;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
-
-#[derive(Debug, Clone, Copy)]
-enum ByteWork {
-    Fill,
-    Copy,
-    Compare,
-    ObjectRead,
-    ObjectSearch,
-    NumberParse,
-}
-
-impl ByteWork {
-    const fn bytes_per_unit(self) -> u64 {
-        match self {
-            Self::Fill => 293,
-            Self::Copy => 235,
-            Self::Compare => 159,
-            Self::ObjectRead => 123,
-            Self::ObjectSearch => 93,
-            Self::NumberParse => 3,
-        }
-    }
-}
 
 pub fn run_program(
     rules: &ProgramRules,
@@ -252,7 +232,6 @@ pub fn run_program_charged(
         buffers,
         content,
     } = host;
-    let first_segment = bounds.work.min(PROGRAM_WORK_BETWEEN_CHARGES);
     let mut run = Run {
         rules,
         code,
@@ -264,18 +243,15 @@ pub fn run_program_charged(
         settings,
         content,
         memory: Memory::unheld(rules.pointers, buffers),
-        search_chunk: Vec::new(),
+        piece: Vec::new(),
         search_needle: Vec::new(),
         position: 0,
         detection: None,
         result: 0,
-        work_left: first_segment,
-        work_beyond_the_segment: bounds.work.saturating_sub(first_segment),
-        charge,
-        units_charged: 0,
+        work: WorkOfARun::bounded_by(bounds.work, charge),
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
-        bounds,
+        state_bytes: bounds.state_bytes,
     };
     let mut named_before_its_fault = None;
     let ended = match run.execute(facts) {
@@ -298,7 +274,7 @@ pub fn run_program_charged(
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
-    let settled = run.charge_what_is_left();
+    let settled = run.work.charge_what_is_left();
     let end = match (ended, settled) {
         (Err(RunStop::Input(error)), _) => return Err(RunFailure::Input(*error)),
         (Err(RunStop::Store(fault)), _) => return Err(RunFailure::Store(*fault)),
@@ -309,7 +285,7 @@ pub fn run_program_charged(
     Ok(ProgramRun {
         end,
         named_before_its_fault,
-        work: run.work_done(),
+        work: run.work.done(),
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run.memory.most_frames_visited_per_lookup(),
         most_functions_visited_per_lookup: run.most_functions_visited_per_lookup,
@@ -358,18 +334,15 @@ struct Run<'r> {
     settings: &'r [SettingInForce],
     content: &'r mut dyn ProgramContent,
     memory: Memory<'r>,
-    search_chunk: Vec<u8>,
+    piece: Vec<u8>,
     search_needle: Vec<u8>,
     position: u64,
     detection: Option<Pointer>,
     result: u32,
-    work_left: u64,
-    work_beyond_the_segment: u64,
-    charge: ScanTimeCharge<'r>,
-    units_charged: u64,
+    work: WorkOfARun<'r>,
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
-    bounds: ProgramBounds,
+    state_bytes: u64,
 }
 
 fn malformed() -> RunStop {
@@ -386,7 +359,7 @@ impl<'r> Run<'r> {
             self.rules.pointers,
             self.code.globals,
             &self.rules.facts,
-            self.bounds.state_bytes,
+            self.state_bytes,
             self.memory.store(),
         )?;
         self.fill_fact_regions(facts);
@@ -438,7 +411,7 @@ impl<'r> Run<'r> {
             match reached {
                 Next::At(next) => at = next,
                 Next::Enter(callee) => {
-                    function = self.function(callee)?;
+                    function = callee;
                     at = 0;
                 }
                 Next::Returned => {
@@ -562,6 +535,7 @@ impl<'r> Run<'r> {
         self.write_result(record.destination(), width, value, fits)
     }
 
+    #[inline(never)]
     fn element_address(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let index_width = record.width().ok_or_else(malformed)?;
         let index = arithmetic::signed_word(self.value(record.second(), index_width)?);
@@ -570,12 +544,14 @@ impl<'r> Run<'r> {
         self.write(record.destination(), Width::Double, address.0)
     }
 
+    #[inline(never)]
     fn member_address(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let offset = record.second_word().cast_signed();
         let address = self.address(record.first(), offset)?;
         self.write(record.destination(), Width::Double, address.0)
     }
 
+    #[inline(never)]
     fn load(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let pointer = self.pointer(record.first())?;
@@ -583,6 +559,7 @@ impl<'r> Run<'r> {
         self.write(record.destination(), width, value)
     }
 
+    #[inline(never)]
     fn store(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let value = self.value(record.first(), width)?;
@@ -593,6 +570,7 @@ impl<'r> Run<'r> {
         self.memory.write(pointer, written)
     }
 
+    #[inline(never)]
     fn fill_memory(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let length_width = record.width().ok_or_else(malformed)?;
         let fill = self.value(record.second(), Width::Word)?.to_le_bytes()[0];
@@ -600,9 +578,11 @@ impl<'r> Run<'r> {
         let pointer = self.pointer(record.first())?;
         self.memory.check(pointer, length)?;
         self.charge_bytes(ByteWork::Fill, u64::from(length))?;
+        self.charge_reaching_a_buffer(pointer, length)?;
         self.memory.fill(pointer, length, fill)
     }
 
+    #[inline(never)]
     fn copy_memory(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let length_width = record.width().ok_or_else(malformed)?;
         let length = low_word(self.value(record.third(), length_width)?);
@@ -613,9 +593,12 @@ impl<'r> Run<'r> {
         self.memory.check(to, length)?;
         self.memory.check(from, length)?;
         self.charge_bytes(ByteWork::Copy, u64::from(length))?;
+        self.charge_reaching_a_buffer(to, length)?;
+        self.charge_reaching_a_buffer(from, length)?;
         self.memory.copy_bytes(to, from, length)
     }
 
+    #[inline(never)]
     fn compare_memory(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let length_width = record.second_width().ok_or_else(malformed)?;
@@ -627,6 +610,8 @@ impl<'r> Run<'r> {
         self.memory.check(left, length)?;
         self.memory.check(right, length)?;
         self.charge_bytes(ByteWork::Compare, u64::from(length))?;
+        self.charge_reaching_a_buffer(left, length)?;
+        self.charge_reaching_a_buffer(right, length)?;
         let order = self.memory.compare(left, right, length)?;
         let sign: i32 = match order {
             std::cmp::Ordering::Less => -1,
@@ -637,7 +622,7 @@ impl<'r> Run<'r> {
     }
 
     #[inline]
-    fn branch(&mut self, record: InstructionRecord<'_>, fits: bool) -> Result<Next, RunStop> {
+    fn branch(&mut self, record: InstructionRecord<'_>, fits: bool) -> Result<Next<'r>, RunStop> {
         let set = self
             .operand(record.first(), Width::Bit, fits)
             .ok_or(OUTSIDE_REGION)?
@@ -649,6 +634,7 @@ impl<'r> Run<'r> {
         }))
     }
 
+    #[inline(never)]
     fn host(
         &mut self,
         function: &'r FunctionView<'r>,
@@ -661,7 +647,11 @@ impl<'r> Run<'r> {
     }
 
     #[inline]
-    fn return_value(&mut self, record: InstructionRecord<'_>, fits: bool) -> Result<Next, RunStop> {
+    fn return_value(
+        &mut self,
+        record: InstructionRecord<'_>,
+        fits: bool,
+    ) -> Result<Next<'r>, RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let value = self
             .operand(record.first(), width, fits)
@@ -699,63 +689,34 @@ impl<'r> Run<'r> {
 
     #[inline]
     fn charge_work(&mut self, units: u64) -> Result<(), RunStop> {
-        match self.work_left.checked_sub(units) {
-            Some(left) => {
-                self.work_left = left;
-                Ok(())
-            }
-            None => self.next_segment(units),
+        if self.work.charged_within_the_segment(units) {
+            Ok(())
+        } else {
+            self.next_segment(units)
         }
+    }
+
+    fn charge_reaching_a_buffer(&mut self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
+        if self.memory.is_a_buffer(pointer) {
+            self.charge_work(BUFFER_REACHED_WORK)?;
+            self.charge_bytes(ByteWork::BufferReached, u64::from(length))?;
+        }
+        Ok(())
     }
 
     #[cold]
     #[inline(never)]
     fn next_segment(&mut self, units: u64) -> Result<(), RunStop> {
-        self.settle_lookup_work()?;
-        let left = self.work_left.saturating_add(self.work_beyond_the_segment);
-        let Some(left_after) = left.checked_sub(units) else {
-            return Err(RunStop::Limit(ProgramLimit::Work));
-        };
-        self.charge_the_scan_time_owed()?;
-        let segment = left_after.min(PROGRAM_WORK_BETWEEN_CHARGES);
-        self.work_left = segment;
-        self.work_beyond_the_segment = left_after.saturating_sub(segment);
-        Ok(())
+        let owed = self.memory.take_lookup_work_owed();
+        self.work.begin_another_segment(units.saturating_add(owed))
     }
 
     fn settle_lookup_work(&mut self) -> Result<(), RunStop> {
-        let left = self.work_left.saturating_add(self.work_beyond_the_segment);
-        let left_after = left.checked_sub(self.memory.take_lookup_work_owed());
-        self.work_beyond_the_segment = left_after.unwrap_or(0);
-        self.work_left = 0;
-        if left_after.is_none() {
-            return Err(RunStop::Limit(ProgramLimit::Work));
-        }
-        Ok(())
-    }
-
-    fn work_done(&self) -> u64 {
-        self.bounds
-            .work
-            .saturating_sub(self.work_left.saturating_add(self.work_beyond_the_segment))
-    }
-
-    fn charge_the_scan_time_owed(&mut self) -> Result<(), RunStop> {
-        self.charge_what_is_left()?;
-        Ok(())
-    }
-
-    fn charge_what_is_left(&mut self) -> Result<(), InputError> {
-        let owed = self
-            .work_done()
-            .saturating_mul(self.charge.units_for_program_work)
-            .saturating_sub(self.units_charged);
-        self.units_charged = self.units_charged.saturating_add(owed);
-        self.charge.meter.charge_within_the_budget(owed)
+        self.work.charge(self.memory.take_lookup_work_owed())
     }
 
     fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
-        self.charge_work(bytes.div_ceil(kind.bytes_per_unit()))
+        self.work.charge_bytes(kind, bytes)
     }
 
     fn admitted_fixed_state(&self) -> Result<u64, RunStop> {
@@ -765,7 +726,7 @@ impl<'r> Run<'r> {
             .try_fold(u64::from(self.code.globals.length), |held, region| {
                 held.checked_add(u64::from(region.bytes))
             })
-            .filter(|held| *held <= self.bounds.state_bytes)
+            .filter(|held| *held <= self.state_bytes)
             .ok_or(RunStop::Limit(ProgramLimit::State))
     }
 
@@ -852,21 +813,21 @@ impl<'r> Run<'r> {
             return Ok(None);
         };
         let mut name = Vec::new();
-        let mut piece = [0u8; NAME_PIECE_BYTES];
         loop {
             let at = u32::try_from(name.len())
                 .map_err(|_| RunStop::Fault(ProgramFault::NameUnreadable))?
                 .cast_signed();
-            let read = self
-                .memory
-                .text_piece(pointer.moved_within_region(at), &mut piece)?;
+            let read = self.memory.text_piece(
+                pointer.moved_within_region(at),
+                room_in(&mut self.piece, NAME_PIECE_BYTES)?,
+            )?;
             let (read, text, ended) = match read {
                 TextPiece::Ended { read, text } => (read, text, true),
                 TextPiece::Continues { read } => (read, read, false),
             };
             self.charge_bytes(ByteWork::Copy, bytes_in(read))?;
             self.memory.hold(bytes_in(text))?;
-            name.extend_from_slice(piece.get(..text).ok_or_else(malformed)?);
+            name.extend_from_slice(self.piece.get(..text).ok_or_else(malformed)?);
             if ended {
                 return Ok(Some(name));
             }
@@ -929,6 +890,7 @@ impl<'r> Run<'r> {
         }
     }
 
+    #[inline(never)]
     fn call(
         &mut self,
         caller: &'r FunctionView<'r>,
@@ -936,7 +898,7 @@ impl<'r> Run<'r> {
         destination: u32,
         arguments: ArgumentRange,
         resume_at: u32,
-    ) -> Result<Next, RunStop> {
+    ) -> Result<Next<'r>, RunStop> {
         self.charge_work(u64::from(arguments.count))?;
         let passed = caller.arguments(arguments).ok_or_else(malformed)?;
         for argument in passed.each() {
@@ -967,10 +929,10 @@ impl<'r> Run<'r> {
             };
             self.write(argument.to, argument.width, value)?;
         }
-        Ok(Next::Enter(target))
+        Ok(Next::Enter(function))
     }
 
-    fn return_from(&mut self, returned: Option<(Width, u64)>) -> Result<Next, RunStop> {
+    fn return_from(&mut self, returned: Option<(Width, u64)>) -> Result<Next<'r>, RunStop> {
         self.memory.pop_frame()?;
         if let Some((width, value)) = returned {
             match self.memory.frames.last() {
@@ -1101,9 +1063,9 @@ fn word_stored(bytes: &[u8], index: usize) -> Option<u64> {
     Some(u64::from(u32::from_le_bytes(*word)))
 }
 
-enum Next {
+enum Next<'r> {
     At(u32),
-    Enter(u32),
+    Enter(&'r FunctionView<'r>),
     Returned,
 }
 

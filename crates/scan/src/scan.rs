@@ -4777,6 +4777,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if programs.is_empty() {
             return Ok(HookPassed::On);
         }
+        let state_held_by_others = self.state_held_by_waiting_programs;
+        let passed = self.programs_run_at(kind, programs, executable);
+        self.state_held_by_waiting_programs = state_held_by_others;
+        passed
+    }
+
+    fn programs_run_at(
+        &mut self,
+        kind: ProgramKind,
+        programs: Vec<(&'i IndexedProgram<'m>, HookProgram<'i, 'm>)>,
+        executable: Option<&ExecutableFacts>,
+    ) -> Result<HookPassed, ScanFailure> {
+        let state_held_by_others = self.state_held_by_waiting_programs;
         let hooks = &self.program_rules()?.hooks;
         let mut stopped_by = None;
         let mut named_by_a_failed_run: Option<Vec<u8>> = None;
@@ -4795,6 +4808,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 continue;
             }
+            self.state_held_by_waiting_programs = named_by_a_failed_run
+                .as_ref()
+                .map_or(state_held_by_others, |name| {
+                    state_held_by_others.saturating_add(name.as_slice().length())
+                });
             let mut run = self.program_run(program, code, NO_TRIGGER, executable)?;
             let name_left = match (&run.end, run.named_before_its_fault.take()) {
                 (RunEnd::Finished { .. }, _) => named_by_a_failed_run.take(),
@@ -7884,14 +7902,6 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         let Some(written) = self.written.take() else {
             return Ok(Some(HandedBack::NothingWritten));
         };
-        let kind = match self.scanned_as {
-            ContentScannedAs::WhatItIsRecognisedAs => None,
-            ContentScannedAs::Given(kind) => Some(kind),
-            ContentScannedAs::Nothing => {
-                released_unfinished(written);
-                return Ok(Some(HandedBack::PassedOver));
-            }
-        };
         if self
             .scan
             .ledger
@@ -7905,6 +7915,15 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
                 Flow::Abort => None,
             });
         }
+        let kind = match self.scanned_as {
+            ContentScannedAs::WhatItIsRecognisedAs => None,
+            ContentScannedAs::Given(kind) => Some(kind),
+            ContentScannedAs::Nothing => {
+                let length = written.length();
+                released_unfinished(written);
+                return Ok(Some(HandedBack::PassedOver { length }));
+            }
+        };
         let room = self.scan.ledger.room_of_a_module_run();
         let written = written.finished();
         let read_after =

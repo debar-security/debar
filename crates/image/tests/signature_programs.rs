@@ -24,6 +24,7 @@ fn rules() -> ProgramRules {
                 scanned: 1,
                 too_deep: 2,
                 passed_over: 3,
+                passed_over_from: 4,
             },
             host_description: b"a host".to_vec(),
             content_kinds: ContentKinds {
@@ -106,6 +107,7 @@ fn host_answers() -> HostAnswers {
             recognised: 10,
             otherwise: 11,
         },
+        length_no_text_has: 12,
     }
 }
 
@@ -211,7 +213,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 9] = [
+const HOST_CALLS: [HostCall; 10] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -220,6 +222,7 @@ const HOST_CALLS: [HostCall; 9] = [
     HostCall::ReadNumber,
     HostCall::ReportDetection,
     HostCall::CheckText,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::CheckTextNotEmpty,
 ];
 
@@ -1170,7 +1173,7 @@ const EVERY_COMPARISON: [Comparison; 10] = [
     Comparison::SignedLessOrEqual,
 ];
 
-const EVERY_HOST_CALL: [HostCall; 9] = [
+const EVERY_HOST_CALL: [HostCall; 10] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -1179,6 +1182,7 @@ const EVERY_HOST_CALL: [HostCall; 9] = [
     HostCall::ReadNumber,
     HostCall::ReportDetection,
     HostCall::CheckText,
+    HostCall::CheckTextOfALengthTextsHave,
     HostCall::CheckTextNotEmpty,
 ];
 
