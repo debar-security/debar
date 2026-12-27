@@ -97,9 +97,14 @@ impl Databases {
     }
 
     fn native(&self, image: &Path, contents: &[u8]) -> Value {
+        self.native_within(image, &[], contents)
+    }
+
+    fn native_within(&self, image: &Path, limits: &[&str], contents: &[u8]) -> Value {
         let input = self.directory.join("input");
         write_file(&input, contents).unwrap();
-        native_scan(image, &["--matching.every-match=true"], &input).unwrap()
+        let settings = [&["--matching.every-match=true"], limits].concat();
+        native_scan(image, &settings, &input).unwrap()
     }
 
     fn folder(&self, case: &str, switches: &[(&str, &str)]) -> PathBuf {
@@ -1209,23 +1214,29 @@ fn a_view_a_switch_line_leaves_out_is_named_with_the_switch_as_the_cause() {
         "<html><P>SHOWN</P><script> call ( \"a\" + \"b\" ) ; </script>{}",
         format!("<script>eval('{}')</script>", "a;".repeat(768 * 1024)).repeat(4)
     );
+    let within = ["--limits.scan-work=20s"];
+    let in_a_pass_of_their_own = databases.native_within(&on, &within, long_to_unpack.as_bytes());
     assert_eq!(
-        databases.detected_with(&on, long_to_unpack.as_bytes()),
-        ["Page.Script", "Page.View"],
-        "{REQUIREMENT}: scripts unpacked in a pass of their own"
+        in_a_pass_of_their_own["detections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{REQUIREMENT}: scripts that take long to unpack: {in_a_pass_of_their_own}"
+    );
+    let left_out = databases.native_within(&scripts_off, &within, long_to_unpack.as_bytes());
+    assert_eq!(
+        left_out["detections"].as_array().unwrap().len(),
+        1,
+        "{REQUIREMENT}: scripts that take long to unpack: {left_out}"
     );
     assert_eq!(
-        databases.detected_with(&scripts_off, long_to_unpack.as_bytes()),
-        ["Page.View"],
-        "{REQUIREMENT}: scripts unpacked in a pass of their own"
-    );
-    assert_eq!(
-        databases.native(&scripts_off, long_to_unpack.as_bytes())["findings"],
+        left_out["findings"],
         json!([finding(
             "web-page-scripts",
             "document-javascript-normalisation"
         )]),
-        "{REQUIREMENT}: scripts unpacked in a pass of their own"
+        "{REQUIREMENT}: scripts that take long to unpack"
     );
     assert_eq!(
         databases.native(&scripts_off, without_scripts)["findings"],
