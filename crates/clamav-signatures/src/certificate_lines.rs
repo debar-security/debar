@@ -310,4 +310,85 @@ mod tests {
             );
         }
     }
+
+    fn rule(trust: u8, subject: u8, serial: Option<u8>, uses: &str, not_before: i64) -> String {
+        let serial = serial.map_or_else(String::new, |byte| format!("{byte:02x}").repeat(20));
+        format!(
+            "R;{trust};{};{serial};{};010001;{uses};{not_before};;",
+            format!("{subject:02x}").repeat(20),
+            "cd".repeat(8)
+        )
+    }
+
+    fn are_in_force(lines: &[String]) -> Vec<bool> {
+        let mut in_force = CertificateRulesInForce::default();
+        lines
+            .iter()
+            .map(
+                |line| match CertificateFile::default().read_line(line.as_bytes()) {
+                    Ok(ReadCertificateLine::Rule(rule)) => in_force.add_unless_repeated(rule),
+                    other => panic!("{line}: {other:?}"),
+                },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn a_block_repeats_only_one_of_its_subject_that_covers_its_serial() {
+        let blocked = |subject, serial| rule(0, subject, serial, "1;1;1", 0);
+        for (lines, in_force) in [
+            ([blocked(1, None), blocked(1, None)], [true, false]),
+            ([blocked(1, None), blocked(1, Some(7))], [true, false]),
+            ([blocked(1, Some(7)), blocked(1, Some(7))], [true, false]),
+            ([blocked(1, Some(7)), blocked(1, Some(8))], [true, true]),
+            ([blocked(1, Some(7)), blocked(1, None)], [true, true]),
+            ([blocked(1, None), blocked(2, None)], [true, true]),
+            (
+                [blocked(1, None), rule(1, 1, None, "1;1;1", 0)],
+                [true, true],
+            ),
+        ] {
+            assert_eq!(are_in_force(&lines), in_force, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_trust_repeats_only_one_of_as_many_uses_from_no_later_a_date() {
+        let trusted = |uses, not_before| rule(1, 1, Some(7), uses, not_before);
+        for (lines, in_force) in [
+            ([trusted("1;0;1", 5), trusted("1;0;1", 5)], [true, false]),
+            ([trusted("1;0;1", 5), trusted("0;0;1", 6)], [true, false]),
+            ([trusted("1;0;1", 5), trusted("1;0;1", 4)], [true, true]),
+            ([trusted("1;0;1", 5), trusted("1;1;0", 5)], [true, true]),
+            ([trusted("1;0;0", 5), trusted("0;1;0", 5)], [true, true]),
+            (
+                [trusted("1;1;1", 5), rule(1, 1, Some(8), "1;1;1", 5)],
+                [true, true],
+            ),
+            (
+                [trusted("1;1;1", 5), rule(1, 1, None, "1;1;1", 5)],
+                [true, true],
+            ),
+            (
+                [trusted("1;1;1", 5), rule(1, 2, Some(7), "1;1;1", 5)],
+                [true, true],
+            ),
+        ] {
+            assert_eq!(are_in_force(&lines), in_force, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_trust_no_later_one_covers_stays_known() {
+        let trusted = |uses, not_before| rule(1, 1, Some(7), uses, not_before);
+        assert_eq!(
+            are_in_force(&[
+                trusted("1;0;0", 5),
+                trusted("0;1;0", 5),
+                trusted("1;0;0", 6),
+                trusted("0;1;0", 6),
+            ]),
+            [true, true, false, false]
+        );
+    }
 }

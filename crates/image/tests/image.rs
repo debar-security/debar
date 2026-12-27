@@ -598,3 +598,43 @@ fn the_recognition_beyond_the_reference_finds_only_kinds_debar_alone_finds() {
         })
     );
 }
+
+#[test]
+fn hashes_are_shared_with_unwanted_ones_only_at_the_sizes_where_both_hold_one() {
+    let unwanted = |size, digest| HashSignature {
+        category: Category::PotentiallyUnwanted,
+        ..signature(size, digest, "Unwanted")
+    };
+    let (shared, unshared) = (HashedSize::Exactly(5), HashedSize::Exactly(6));
+    let mut builder = ImageBuilder::new();
+    let ids: Vec<_> = [
+        unwanted(shared, md5(1)),
+        signature(shared, md5(1), "Malware"),
+        signature(shared, md5(2), "Malware"),
+        unwanted(shared, md5(3)),
+        signature(unshared, md5(1), "Malware"),
+        unwanted(unshared, md5(2)),
+    ]
+    .iter()
+    .map(|hash| builder.add_hash_signature(hash).unwrap())
+    .collect();
+
+    let buckets = builder.hash_buckets_shared_with_unwanted();
+
+    assert_eq!(buckets.len(), 1);
+    let (bucket, of_unwanted) = &buckets[0];
+    assert_eq!(bucket.size, shared);
+    assert_eq!(
+        bucket.entries_in_load_order,
+        [
+            (ids[0], md5(1)),
+            (ids[1], md5(1)),
+            (ids[2], md5(2)),
+            (ids[3], md5(3)),
+        ]
+    );
+    assert_eq!(
+        of_unwanted.iter().copied().collect::<Vec<_>>(),
+        [ids[0], ids[3]]
+    );
+}

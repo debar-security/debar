@@ -455,3 +455,35 @@ impl UrlRulesInForce {
         self.rules
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_allowed_digest_keeps_out_only_later_verdicts_on_it_in_its_own_list() {
+        let rule = |list, digest, verdict| UrlRule {
+            list,
+            pattern: UrlPattern::Digest {
+                digest: vec![digest],
+                verdict,
+            },
+            never_matches: false,
+        };
+        let mut in_force = UrlRulesInForce::default();
+        let added: Vec<bool> = [
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::SuspectedPhishing),
+            rule(UrlList::Monitored, 2, UrlVerdict::Blocked),
+            rule(UrlList::Allowed, 1, UrlVerdict::Blocked),
+        ]
+        .into_iter()
+        .map(|rule| in_force.add_unless_its_digest_is_allowed(rule))
+        .collect();
+        assert_eq!(added, [true, true, true, false, false, true, true]);
+        assert_eq!(in_force.into_rules().len(), 5);
+    }
+}
