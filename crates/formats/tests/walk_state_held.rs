@@ -844,7 +844,7 @@ fn an_encrypted_pdfs_object_streams_are_deciphered_again_without_a_buffer_of_the
             2_000,
             format!("{layout}[/AHx{}/JPXDecode]", "/RL".repeat(62)),
             hexadecimal(&through_every_filter),
-            5_555_908,
+            5_582_867,
         ),
         (
             3,

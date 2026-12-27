@@ -4,14 +4,14 @@ mod icon_bitmap;
 mod icon_metrics;
 mod icon_scaling;
 
-use std::collections::BTreeSet;
-
 use debar_matching::{MeasuredIcon, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
+use crate::executable_layout::walk_room::{WalkCutShort, left_some_out};
 use crate::executable_layout::windows_executable::program_resources;
+use crate::held_bytes::BoundedMemory;
 use distance_from_gray::Rounding;
 use icon_bitmap::decoded_icon;
 use icon_metrics::{Distances, measured};
@@ -23,28 +23,41 @@ const GROUP_HEADER_BYTES: u64 = 6;
 const GROUP_COUNT_AT: u64 = 4;
 const GROUP_ENTRY_BYTES: u64 = 14;
 const GROUP_ENTRY_ID_AT: u64 = 12;
+const ROOM_A_GROWN_LIST_TAKES: u64 = 2;
+const MEASURED_ICON_BYTES: u64 = 256;
+const ICON_HELD_BYTES: u64 = ROOM_A_GROWN_LIST_TAKES * MEASURED_ICON_BYTES;
+const _: () = assert!(size_of::<MeasuredIcon>() <= 256);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecutableIcons {
     pub icons: Vec<MeasuredIcon>,
     pub icon_entry_limit_reached: bool,
+    pub some_resources_left_out: bool,
+}
+
+impl ExecutableIcons {
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        u64::try_from(self.icons.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(ICON_HELD_BYTES)
+    }
 }
 
 pub fn executable_icons(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
     most_icon_entries: u64,
+    memory: &BoundedMemory,
 ) -> Result<ExecutableIcons, InputError> {
     let mut walk = IconWalk {
         work,
         most_icon_entries,
         found: ExecutableIcons::default(),
-        first_group_name: None,
         icon_entries: 0,
         at_the_entry_limit: false,
-        icons_seen: BTreeSet::new(),
     };
-    walk.every_icon(object)?;
+    walk.every_icon(object, memory)?;
     Ok(walk.found)
 }
 
@@ -52,41 +65,41 @@ struct IconWalk<'w> {
     work: &'w WorkMeter,
     most_icon_entries: u64,
     found: ExecutableIcons,
-    first_group_name: Option<u32>,
     icon_entries: u64,
     at_the_entry_limit: bool,
-    icons_seen: BTreeSet<u32>,
 }
 
 impl IconWalk<'_> {
-    fn every_icon(&mut self, object: &dyn ObjectBytes) -> Result<(), InputError> {
+    fn every_icon(
+        &mut self,
+        object: &dyn ObjectBytes,
+        memory: &BoundedMemory,
+    ) -> Result<(), InputError> {
         let Some(program) = program_resources(object)? else {
             return Ok(());
         };
-        let work = self.work;
-        let mut pages = ResourcePages::new(object, work);
-        let mut resources = Resources::new(&mut pages, &program.addresses, program.root);
-        resources.each_data_entry(
+        let walked = Resources::new(
+            ResourcePages::new(object, self.work),
+            &program.addresses,
+            program.root,
+            memory,
+        )
+        .each_data_entry(
             ResourceType::IconGroup,
-            NameWanted::Any,
-            &mut |resources, name, data_entry| self.group(resources, name, data_entry),
-        )?;
+            NameWanted::FirstWithData,
+            &mut |resources, data_entry| self.group(resources, data_entry),
+        );
+        self.found.some_resources_left_out = left_some_out(walked)?;
         Ok(())
     }
 
     fn group(
         &mut self,
         resources: &mut Resources<'_, '_>,
-        name: u32,
         data_entry: u32,
-    ) -> Result<Visited, InputError> {
-        match self.first_group_name {
-            None => self.first_group_name = Some(name),
-            Some(first) if first != name => return Ok(Visited::StopTheWalk),
-            Some(_) => {}
-        }
+    ) -> Result<Visited, WalkCutShort> {
         let Some(icon_ids) = group_icon_ids(resources, data_entry)? else {
-            return Ok(Visited::Unchanged);
+            return Ok(Visited::Settled);
         };
         if self.at_the_entry_limit && !icon_ids.is_empty() {
             self.found.icon_entry_limit_reached = true;
@@ -99,7 +112,7 @@ impl IconWalk<'_> {
             resources.each_data_entry(
                 ResourceType::Icon,
                 NameWanted::Id(u32::from(icon_id)),
-                &mut |resources, _, icon_entry| self.icon(resources, icon_entry),
+                &mut |resources, icon_entry| self.icon(resources, icon_entry),
             )?;
             self.icon_entries = self.icon_entries.saturating_add(1);
             if self.icon_entries >= self.most_icon_entries {
@@ -108,13 +121,13 @@ impl IconWalk<'_> {
                     return Ok(Visited::StopTheWalk);
                 }
                 self.at_the_entry_limit = true;
-                return Ok(Visited::Changed);
+                return Ok(Visited::ToBeVisitedAgain);
             }
         }
         Ok(if ids_counted == 0 {
-            Visited::Unchanged
+            Visited::Settled
         } else {
-            Visited::Changed
+            Visited::ToBeVisitedAgain
         })
     }
 
@@ -122,22 +135,24 @@ impl IconWalk<'_> {
         &mut self,
         resources: &mut Resources<'_, '_>,
         icon_entry: u32,
-    ) -> Result<Visited, InputError> {
-        if !self.icons_seen.insert(icon_entry) {
-            return Ok(Visited::Unchanged);
-        }
-        let Some(decoded) = decoded_icon(resources.pages, resources.addresses, icon_entry)? else {
-            return Ok(Visited::Changed);
+    ) -> Result<Visited, WalkCutShort> {
+        let addresses = resources.addresses;
+        let Some(decoded) = decoded_icon(&mut resources.pages, addresses, icon_entry)? else {
+            return Ok(Visited::Settled);
         };
         let icon = scaled(decoded);
         let mut distances = Distances::new();
         let each_rounded = measured(&icon, Rounding::EachOperation, &mut distances, self.work)?;
         let fused = measured(&icon, Rounding::FusedMultiplyAdd, &mut distances, self.work)?;
-        self.found.icons.push(each_rounded);
-        if fused != each_rounded {
-            self.found.icons.push(fused);
+        let as_a_program_measures_it = (fused != each_rounded).then_some(fused);
+        for measured in [Some(each_rounded), as_a_program_measures_it]
+            .into_iter()
+            .flatten()
+        {
+            resources.room.grown_by(ICON_HELD_BYTES)?;
+            self.found.icons.push(measured);
         }
-        Ok(Visited::Changed)
+        Ok(Visited::Settled)
     }
 }
 
@@ -145,8 +160,9 @@ fn group_icon_ids(
     resources: &mut Resources<'_, '_>,
     data_entry: u32,
 ) -> Result<Option<Vec<u16>>, InputError> {
-    let pages = &mut *resources.pages;
-    let Some(entry_at) = pages.file_offset(resources.addresses, data_entry)? else {
+    let addresses = resources.addresses;
+    let pages = &mut resources.pages;
+    let Some(entry_at) = pages.file_offset(addresses, data_entry)? else {
         return Ok(None);
     };
     if pages.bytes(entry_at, GROUP_DATA_ENTRY_BYTES)?.is_none() {
@@ -162,7 +178,7 @@ fn group_icon_ids(
     if group_bytes <= GROUP_HEADER_BYTES {
         return Ok(None);
     }
-    let Some(directory_at) = pages.file_offset(resources.addresses, directory_address)? else {
+    let Some(directory_at) = pages.file_offset(addresses, directory_address)? else {
         return Ok(None);
     };
     let fits = directory_at

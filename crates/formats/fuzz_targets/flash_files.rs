@@ -160,6 +160,7 @@ fn fuzzed(input: &[u8]) {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
         extra_content: ExtraContentLimits {
+            most_bytes_held: SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps)),
             most_files,
             ..ExtraContentLimits::default()
         },

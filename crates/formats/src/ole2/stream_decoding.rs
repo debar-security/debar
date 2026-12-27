@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -20,6 +19,7 @@ use crate::ole2::compressed_container::{
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::packaged_files::file_packaged_in;
+use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
@@ -36,7 +36,7 @@ const BYTES_THAT_INFLATE_ONLY_WHERE_COMPRESSED: u64 = 256;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
 pub const BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK: u64 = 6;
 
-pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
+pub fn carries_the_compressed_stream_mark(stream: &dyn ObjectBytes) -> Result<bool, InputError> {
     let mark_end = COMPRESSED_STREAM_MARK_AT.saturating_add(COMPRESSED_STREAM_MARK.length());
     if stream.length() < mark_end {
         return Ok(false);
@@ -141,7 +141,7 @@ pub fn inflated_stream<'o>(
         not_whole,
     }: Compressed<'_>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<Option<InflatedUpTo>, ModuleError> {
     if stream.length() == 0 {
         return Ok(None);
@@ -228,7 +228,7 @@ pub fn inflated_stream<'o>(
 pub fn file_of_the_package<'o>(
     stream: ChainedStream<'o>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<(), ModuleError> {
     let Some(reading_charged) =
         context.regenerated_reading_charged(stream.most_reading_state_bytes())
@@ -259,12 +259,13 @@ pub fn project_text_of<'o>(
     beside_them: &mut dyn ModuleStreams,
     decoding: Decoding,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<AsciiInTheText, ModuleError> {
     let mut losses = Losses::default();
     let mut written = None;
     let mut owed_for_the_text = None;
     let mut length = 0u64;
+    let mut lacking_unicode_names = LackOfUnicodeNames::NotNamed;
     for directory in directories {
         let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
             continue;
@@ -284,10 +285,17 @@ pub fn project_text_of<'o>(
             ProjectRecords::LeftOutUnder(limit) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             ProjectRecords::Unread(unread) => {
-                name_an_unread_project(unread, context, pending);
+                name_an_unread_project(
+                    unread,
+                    &mut lacking_unicode_names,
+                    beside_them,
+                    context,
+                    pending,
+                );
                 continue;
             }
         };
@@ -308,6 +316,7 @@ pub fn project_text_of<'o>(
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             noted => losses = losses.and(noted?).and(sources.losses()),
@@ -346,6 +355,17 @@ pub fn project_text_of<'o>(
         (Some(production), None) => released_unfinished(production),
         (None, _) => {}
     }
+    name_a_code_page_not_decoded(losses, decoding, beside_them, context, pending);
+    Ok(ascii)
+}
+
+fn name_a_code_page_not_decoded(
+    losses: Losses,
+    decoding: Decoding,
+    beside_them: &mut dyn ModuleStreams,
+    context: &ModuleContext,
+    pending: &mut PendingOutputs<'_>,
+) {
     if losses.codepage_is_not_decoded
         && decoding == Decoding::AsTheReference
         && (context.records_wanted() || context.facts_wanted())
@@ -353,8 +373,8 @@ pub fn project_text_of<'o>(
         pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
             Unsupported::VbaProjectCodePage,
         )));
+        beside_them.are_named_unread();
     }
-    Ok(ascii)
 }
 
 fn every_source_noted(
@@ -409,21 +429,38 @@ fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LackOfUnicodeNames {
+    NotNamed,
+    Named,
+}
+
 fn name_an_unread_project(
     unread: ProjectUnread,
+    lacking_unicode_names: &mut LackOfUnicodeNames,
+    modules: &mut dyn ModuleStreams,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'_>>,
+    pending: &mut PendingOutputs<'_>,
 ) {
-    let owed = context.content_owed();
     match unread {
-        ProjectUnread::Damaged => context
-            .left_out_under(Limit::DamagedStructure)
-            .settles(owed),
+        ProjectUnread::Damaged => {
+            let owed = context.content_owed();
+            context
+                .left_out_under(Limit::DamagedStructure)
+                .settles(owed);
+            modules.are_named_unread();
+        }
         ProjectUnread::WithoutUnicodeModuleNames => {
+            let named_before = std::mem::replace(lacking_unicode_names, LackOfUnicodeNames::Named);
+            if named_before == LackOfUnicodeNames::Named {
+                return;
+            }
+            let owed = context.content_owed();
             if context.records_wanted() || context.facts_wanted() {
                 pending.push_back(owed.named_by(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
+                modules.are_named_unread();
             }
         }
     }
@@ -495,7 +532,7 @@ pub fn listing_and_pictures_of<'o>(
     workbook: &ChainedStream<'o>,
     listed_for: ListedFor,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut PendingOutputs<'o>,
 ) -> Result<WorkbookListed, ModuleError> {
     match listing(workbook, listed_for, context)? {
         Listing::LeftToDebarAlone => return Ok(WorkbookListed::LeftToDebarAlone),
@@ -508,7 +545,9 @@ pub fn listing_and_pictures_of<'o>(
             pending.push_back(ModuleOutput::Part(matched_as_a_script(listing)));
         }
     }
-    drawing_group_pictures(workbook, context, pending)?;
+    if let Some(pictures) = drawing_group_pictures(workbook, context)? {
+        pending.push_back_pictures(pictures);
+    }
     Ok(WorkbookListed::AsFarAsItCanBe)
 }
 
@@ -570,16 +609,43 @@ const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
 }
 
 fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
-    Part {
-        bytes: PartBytes::Decoded {
-            kept: text,
-            from: ReadFrom::BytesOtherPartsHold,
-            ended: DecodingEnd::WhereTheFormatEndsIt,
-        },
-        role: PartRole::View {
+    decoded_view(
+        text,
+        PartRole::View {
             matched_as: ObjectKind::Script,
             of: ViewOf::ContentTheObjectHolds,
         },
+    )
+}
+
+pub fn what_fits_of(length: u64, context: &mut ModuleContext) -> Result<u64, Limit> {
+    let most = context.most_written_before_admission();
+    if length <= most {
+        return context.admit_a_view(length).map(|()| length);
+    }
+    match context.admit_a_view(length) {
+        Err(limit @ (Limit::MostFiles | Limit::ScanTime)) => Err(limit),
+        Ok(()) | Err(_) => context.admit_a_view(most).map(|()| most),
+    }
+}
+
+pub fn matched_as_a_macro<'o>(source: Rc<dyn ObjectBytes>) -> Part<'o> {
+    decoded_view(
+        source,
+        PartRole::MatchedAlone {
+            kind: ObjectKind::Ole2,
+        },
+    )
+}
+
+fn decoded_view<'o>(kept: Rc<dyn ObjectBytes>, role: PartRole) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept,
+            from: ReadFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
+        role,
     }
 }
 
@@ -600,7 +666,11 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         role: PartRole::Child {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as, .. } => Some(matched_as),
+                PartRole::View {
+                    matched_as: kind, ..
+                }
+                | PartRole::MatchedAlone { kind }
+                | PartRole::AnotherForm { read_as: kind } => Some(kind),
                 PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. } => None,

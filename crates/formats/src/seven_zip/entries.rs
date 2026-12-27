@@ -444,6 +444,7 @@ impl<'o> Walking<'o> {
             }
             record = file_after(&mut walk, &self.archive)?;
         }
+        members.shrink_to_fit();
         Ok(members)
     }
 
@@ -477,6 +478,13 @@ impl<'o> Walking<'o> {
             Some(source) if decoding != Decoding::Fails => (source, false),
             Some(_) | None => (FolderSource::failing(length), true),
         };
+        let Some(state_charged) = context
+            .regenerated_reading()
+            .room_for(source.held_to_decode_it())
+        else {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+            return Ok(FolderContent::NotDecoded);
+        };
         let members = self.members_of(index, length, first, context)?;
         let mut within_the_solid_blocks = context.keep_a_solid_block();
         if within_the_solid_blocks
@@ -504,6 +512,8 @@ impl<'o> Walking<'o> {
                 starts_failed,
             },
             within_the_solid_blocks,
+            state_charged,
+            context.regenerated_reading(),
         ))))
     }
 }

@@ -78,6 +78,7 @@ pub struct Publication {
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
+    pub indicators_not_read: Vec<String>,
     pub switched_off: Vec<String>,
     pub allowed_out_of_date: Vec<String>,
 }
@@ -91,6 +92,7 @@ pub enum AfterPublishing {
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
     PublishersSignaturesLeftOut(Vec<SignaturesLeftOut>),
+    OwnDatabasesWarnedOfBefore,
 }
 
 impl fmt::Display for AfterPublishing {
@@ -120,6 +122,10 @@ impl fmt::Display for AfterPublishing {
                 formatter,
                 "the image was compiled without signatures its publisher signed that Debar does not support, which every scan result names: {}",
                 first_and_how_many_more(files, MOST_FILES_NAMED)
+            ),
+            Self::OwnDatabasesWarnedOfBefore => write!(
+                formatter,
+                "the image was published all the same: see the warning above about own databases"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -158,6 +164,12 @@ pub struct CheckedImage {
 
 pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<CheckedImage, String>;
 
+#[derive(Clone, Copy)]
+pub struct DuringTheUpdate<'a> {
+    pub check_image_as_a_scanner_would: ImageCheck<'a>,
+    pub warn_before_publishing: &'a dyn Fn(&str),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaccountedImage {
     Refuse,
@@ -179,7 +191,7 @@ pub fn update_from(
     settings: &UpdateSettings,
     source: Source<'_>,
     unaccounted: UnaccountedImage,
-    check_image_as_a_scanner_would: ImageCheck<'_>,
+    during: DuringTheUpdate<'_>,
     validity_moment: DatabaseValidityMoment,
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
@@ -221,7 +233,7 @@ pub fn update_from(
         current.as_ref(),
         &staging,
         &mut binding,
-        check_image_as_a_scanner_would,
+        during,
     );
     match (outcome, staging.discard()) {
         (outcome, Ok(())) => outcome,
@@ -261,8 +273,9 @@ fn update_through(
     current: Option<&generations::Generation>,
     staging: &Staging,
     binding: &mut ImagePathBinding,
-    check_image_as_a_scanner_would: ImageCheck<'_>,
+    during: DuringTheUpdate<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
+    let own_databases = generations::OwnDatabases::read(settings)?;
     let (set, passed_over) = match take_from(source, settings, current, staging)? {
         MirrorIntake::Accepted {
             accepted,
@@ -270,14 +283,10 @@ fn update_through(
         } => (accepted, passed_over),
         MirrorIntake::Waiting(waiting) => return waiting_outcome(waiting, settings, current),
     };
-    let own_databases = generations::OwnDatabases::read(settings)?;
     let own_unchanged = current.map_or(Ok(false), |current| {
         current.own_databases_match(&own_databases)
     })?;
-    let held = match current {
-        Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
-        None => HeldImage::ToBeCompiled,
-    };
+    let held = held_image(current, settings, during.check_image_as_a_scanner_would);
     if let HeldImage::AsTheSettingsAsk(left_out) = &held
         && let Some(current) = current
         && !set.takes_anything()
@@ -289,6 +298,8 @@ fn update_through(
             warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
+    let own_databases_gone =
+        what_to_say_of_own_databases_gone(generations, current, &own_databases)?;
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
     let building = BuildingGeneration::start(generations, staging.dates())?;
     let finished = building.complete(
@@ -297,12 +308,13 @@ fn update_through(
         &own_databases,
         settings,
         TEST_OBJECT,
-        check_image_as_a_scanner_would,
+        during.check_image_as_a_scanner_would,
     )?;
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
     let mut warnings = warnings_known_so_far(passed_over, finished.signatures_left_out());
+    warnings.extend(own_databases_gone.map(|gone| warn_of_own_databases_gone(during, &gone)));
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -330,17 +342,7 @@ fn update_through(
         .iter()
         .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
     if the_rename_is_durable
-        && let Err(error) =
-            time_since_the_epoch()
-                .map_err(UpdateError::Clock)
-                .and_then(|replaced_at| {
-                    generations.remove_those_no_longer_kept(
-                        finished.name(),
-                        current.map(generations::Generation::name),
-                        settings,
-                        replaced_at,
-                    )
-                })
+        && let Err(error) = remove_earlier_generations(generations, &finished, current, settings)
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,
@@ -352,6 +354,7 @@ fn update_through(
         confinement: finished.confinement().clone(),
         replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
+        indicators_not_read: finished.indicators_not_read().to_vec(),
         switched_off: finished.lines_switching_off(),
         allowed_out_of_date: finished.allowed_out_of_date().to_vec(),
     };
@@ -363,6 +366,53 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn what_to_say_of_own_databases_gone(
+    generations: &Generations,
+    current: Option<&generations::Generation>,
+    own_databases: &generations::OwnDatabases,
+) -> Result<Option<String>, UpdateError> {
+    let gone = if let Some(current) = current {
+        current.own_databases_absent_from(own_databases)?
+    } else if let Some(newest) = generations.newest_published()? {
+        match newest.own_databases_absent_from(own_databases) {
+            Ok(gone) => gone,
+            Err(error) => {
+                return Ok(Some(format!(
+                    "the image about to be published may be without own databases the generation before it held, which could not be compared: {error}; files only they detect would scan clean, so see that update.own-databases holds every one of yours"
+                )));
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Ok((!gone.is_empty()).then(|| {
+        format!(
+            "the image about to be published is without own databases the generation before it held: {}; files only they detect will scan clean, so unless they were taken out or renamed on purpose, put them back in update.own-databases and update again",
+            gone.join(", ")
+        )
+    }))
+}
+
+fn warn_of_own_databases_gone(during: DuringTheUpdate<'_>, gone: &str) -> AfterPublishing {
+    (during.warn_before_publishing)(gone);
+    AfterPublishing::OwnDatabasesWarnedOfBefore
+}
+
+fn remove_earlier_generations(
+    generations: &Generations,
+    finished: &generations::FinishedGeneration,
+    current: Option<&generations::Generation>,
+    settings: &UpdateSettings,
+) -> Result<(), UpdateError> {
+    let replaced_at = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    generations.remove_those_no_longer_kept(
+        finished.name(),
+        current.map(generations::Generation::name),
+        settings,
+        replaced_at,
+    )
 }
 
 fn allowed_out_of_date_in(
@@ -443,7 +493,7 @@ fn take_from_mirrors(
     staging: &Staging,
 ) -> Result<MirrorIntake<DatabaseSet>, UpdateError> {
     let held = match current {
-        Some(current) => current.records(settings)?,
+        Some(current) => current.held_databases(settings)?,
         None => Vec::new(),
     };
     mirrors.take_into(staging, settings, &held, |staging| {
@@ -513,10 +563,13 @@ impl HeldImage {
 }
 
 fn held_image(
-    current: &generations::Generation,
+    current: Option<&generations::Generation>,
     settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> HeldImage {
+    let Some(current) = current else {
+        return HeldImage::ToBeCompiled;
+    };
     HeldImage::judged(
         check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT),
         settings.skip_unsupported_signatures,
@@ -676,6 +729,7 @@ mod tests {
             file: "daily.cvd".to_owned(),
             member: Some(member.to_owned()),
             holds: "logical signatures".to_owned(),
+            needs: Vec::new(),
             lines: 2,
             signed_by_the_publisher,
             because: LeftOutBecause::NotSupported,

@@ -185,6 +185,11 @@ fn hostile_messages() -> Vec<Hostile> {
     }
     vec![
         hostile(
+            "attached files whose first line reads as a field",
+            "Content-Type: multipart/mixed; boundary=b\n\n",
+            "--b\nContent-Type: message/rfc822\n\nX-A: 1\n\nx\n",
+        ),
+        hostile(
             "attached messages with a stray line",
             "",
             "Content-Type: message/rfc822\n\nstray\nFrom: a\n",
@@ -346,18 +351,13 @@ fn instructions_to_scan(image: &Path, input: &Path, into: &Path, settings: &[&st
         .unwrap()
 }
 
-#[test]
-fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
-{
-    let (directory, compiled) = image("mail-reading-cost");
+fn reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+    name: &str,
+    messages: impl IntoIterator<Item = Hostile>,
+) {
+    let (directory, compiled) = image(name);
     let input = directory.join("message");
     let mut too_costly = Vec::new();
-    let messages = hostile_messages()
-        .into_iter()
-        .chain(messages_of_encoded_blocks())
-        .chain(hostile_boundaries())
-        .chain(hostile_undeclared_delimiters())
-        .chain(hostile_mailboxes());
     for message in messages {
         let of_length = |bytes: usize| {
             let count = bytes.div_ceil(message.repeated.len());
@@ -392,6 +392,51 @@ fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_i
         }
     }
     assert_eq!(too_costly, Vec::<String>::new());
+}
+
+#[test]
+fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
+{
+    reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+        "mail-reading-cost",
+        hostile_messages(),
+    );
+}
+
+#[test]
+fn reading_a_message_of_encoded_blocks_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
+ {
+    reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+        "mail-reading-cost-blocks",
+        messages_of_encoded_blocks(),
+    );
+}
+
+#[test]
+fn reading_a_message_of_hostile_boundaries_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
+ {
+    reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+        "mail-reading-cost-boundaries",
+        hostile_boundaries(),
+    );
+}
+
+#[test]
+fn reading_a_message_of_undeclared_delimiters_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
+ {
+    reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+        "mail-reading-cost-delimiters",
+        hostile_undeclared_delimiters(),
+    );
+}
+
+#[test]
+fn reading_a_hostile_mailbox_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long()
+{
+    reading_again_is_charged_for_and_costs_twice_as_much_at_twice_the_length(
+        "mail-reading-cost-mailboxes",
+        hostile_mailboxes(),
+    );
 }
 
 #[test]

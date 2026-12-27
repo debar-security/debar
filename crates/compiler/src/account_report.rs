@@ -1,8 +1,9 @@
 use debar_clamav_signatures::{
-    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, BeyondThisDebar, FileAccount, LineOutcome, ProgramAccount, ProgramNeed,
+    ProgramReadiness,
 };
 use debar_image::{
-    Image, ImageError, LeftOutBecause, PatternSignatureId, Provenance, RecordedForm,
+    Image, ImageError, LeftOutBecause, PatternSignatureId, ProgramKind, Provenance, RecordedForm,
     RecordedOutcome, SectionExtent, SectionKind, SignatureGroup, SignaturePrograms,
     WhenSwitchedOff,
 };
@@ -57,9 +58,11 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
                 "file": left_out.file,
                 "member": left_out.member,
                 "holds": left_out.holds,
+                "needs": left_out.needs,
                 "lines": left_out.lines,
                 "signed_by_the_publisher": left_out.signed_by_the_publisher,
                 "switched_off": left_out.because == LeftOutBecause::SwitchedOff,
+                "damaged": left_out.because == LeftOutBecause::Damaged,
             })
         })
         .collect();
@@ -98,9 +101,26 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         },
         "signatures_left_out": left_out,
         "switched_off": switched_off,
+        "damaged": damaged(account),
+        "without_a_hash": account.without_a_hash,
         "allowed_with_an_expired_certificate": allowed_out_of_date(account),
         "not_databases": account.not_databases,
     }))
+}
+
+fn damaged(account: &Account) -> Vec<Value> {
+    account
+        .damaged
+        .iter()
+        .map(|document| {
+            json!({
+                "file": document.file,
+                "member": document.member,
+                "line": document.line,
+                "damage": document.damage.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn allowed_out_of_date(account: &Account) -> Vec<Value> {
@@ -263,8 +283,9 @@ fn programs_carrying_code(
 
 fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value {
     let code_in_image = |program: &ProgramAccount| {
-        usize::try_from(program.image_program.0)
-            .ok()
+        program
+            .image_program
+            .and_then(|id| usize::try_from(id.0).ok())
             .and_then(|record| carrying_code.get(record))
             .copied()
             .unwrap_or(false)
@@ -292,7 +313,7 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
                 "container": program.container,
                 "identifier": program.identifier,
                 "state": "not yet runnable",
-                "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
+                "awaits": needs.iter().map(what_is_awaited).collect::<Vec<_>>(),
                 "code_in_image": code_in_image(program),
             }),
             ProgramReadiness::Inert => json!({
@@ -311,12 +332,35 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
     })
 }
 
-fn need_name(need: ProgramNeed) -> String {
-    match need {
-        ProgramNeed::HookPoint(kind) => format!("hook point: {kind:?}"),
-        ProgramNeed::HostCall(name) => format!("host call: {name}"),
-        ProgramNeed::Operation(name) => format!("operation: {name}"),
-        ProgramNeed::LayoutBeyondForm => "a layout the program form cannot hold".to_owned(),
+fn what_is_awaited(need: &ProgramNeed) -> Value {
+    let (kind, name) = match need {
+        ProgramNeed::HookPoint(kind) => ("place", place_name(*kind).to_owned()),
+        ProgramNeed::HostCall(name) => ("call", (*name).to_owned()),
+        ProgramNeed::Operation(name) => ("operation", (*name).to_owned()),
+        ProgramNeed::LayoutBeyondForm => ("layout", "larger than a program may have".to_owned()),
+        ProgramNeed::TriggerForm => ("trigger", "of a form not matched yet".to_owned()),
+        ProgramNeed::BeyondThisDebar(beyond) => (
+            match beyond {
+                BeyondThisDebar::FormatLevel(_) => "format",
+                BeyondThisDebar::CallsUpTo(_) => "call",
+                BeyondThisDebar::EngineValuesUpTo(_) => "engine-value",
+            },
+            beyond.to_string(),
+        ),
+    };
+    json!({ "kind": kind, "name": name })
+}
+
+const fn place_name(kind: ProgramKind) -> &'static str {
+    match kind {
+        ProgramKind::Logical => "trigger",
+        ProgramKind::ExecutableUnpacker => "packed-windows-executable",
+        ProgramKind::Pdf => "pdf",
+        ProgramKind::EveryExecutable => "windows-executable",
+        ProgramKind::BeforeClassification => "every-file",
+        ProgramKind::ElfUnpacker => "elf",
+        ProgramKind::MachOUnpacker => "mach-o",
+        ProgramKind::Startup => "start-up",
     }
 }
 
@@ -388,6 +432,7 @@ fn outcome_name(outcome: LineOutcome) -> &'static str {
         LineOutcome::ShadowedByDuplicate => "shadowed_by_duplicate",
         LineOutcome::NotYetCompiled => "not_yet_compiled",
         LineOutcome::SwitchedOff => "switched_off",
+        LineOutcome::PastDamage => "past_damage",
     }
 }
 
@@ -417,6 +462,7 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::SignaturesLeftOut => "files whose signatures are left out",
         SectionKind::SwitchedOff => "parts of a scan the databases switch off",
         SectionKind::TopLevelDomains => "top-level domains",
+        SectionKind::MacroSubsignatures => "macro subsignatures",
     }
 }
 
@@ -556,7 +602,7 @@ mod tests {
         let account = |container: &str, record, readiness| ProgramAccount {
             container: container.to_owned(),
             identifier: "x.cbc".to_owned(),
-            image_program: SignatureProgramId(record),
+            image_program: Some(SignatureProgramId(record)),
             readiness,
         };
         let programs = [
@@ -576,11 +622,41 @@ mod tests {
     }
 
     #[test]
+    fn a_program_not_yet_runnable_is_listed_with_the_kind_and_name_of_each_thing_it_awaits() {
+        let program = ProgramAccount {
+            container: "bytecode.cvd".to_owned(),
+            identifier: "new.cbc".to_owned(),
+            image_program: None,
+            readiness: ProgramReadiness::NotYetRunnable(vec![
+                ProgramNeed::HookPoint(ProgramKind::MachOUnpacker),
+                ProgramNeed::HostCall("a_call_of_no_known_name"),
+                ProgramNeed::TriggerForm,
+            ]),
+        };
+        let report = programs_report(&[program], &[]);
+        assert_eq!(report["not_yet_runnable"], 1);
+        assert_eq!(
+            report["programs"],
+            serde_json::json!([{
+                "container": "bytecode.cvd",
+                "identifier": "new.cbc",
+                "state": "not yet runnable",
+                "awaits": [
+                    { "kind": "place", "name": "mach-o" },
+                    { "kind": "call", "name": "a_call_of_no_known_name" },
+                    { "kind": "trigger", "name": "of a form not matched yet" },
+                ],
+                "code_in_image": false,
+            }])
+        );
+    }
+
+    #[test]
     fn a_program_proven_inert_is_counted_and_listed_as_inert() {
         let account = |record, readiness| ProgramAccount {
             container: "bytecode.cvd".to_owned(),
             identifier: format!("{record}.cbc"),
-            image_program: SignatureProgramId(record),
+            image_program: Some(SignatureProgramId(record)),
             readiness,
         };
         let programs = [

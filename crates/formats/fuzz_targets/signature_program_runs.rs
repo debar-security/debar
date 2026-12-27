@@ -51,7 +51,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 17] = [
+const HOST_CALLS: [HostCall; 18] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -69,6 +69,7 @@ const HOST_CALLS: [HostCall; 17] = [
     HostCall::HandBackContent,
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
+    HostCall::CheckIconGroupNames,
 ];
 
 struct Bytes<'b>(&'b [u8]);

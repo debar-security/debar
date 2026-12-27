@@ -321,19 +321,23 @@ fn a_changed_byte_in_the_header_is_refused_at_opening() {
 }
 
 const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 13;
+const LAYOUT_BEFORE_THE_CALL_THAT_COMPARES_ICONS: u32 = 28;
 const LAYOUT_VERSION_AT: std::ops::Range<usize> = 8..12;
 
 #[test]
-fn an_image_of_the_layout_before_database_build_times_is_refused_at_opening() {
-    let mut bytes = image_of(&[]);
-    bytes[LAYOUT_VERSION_AT].copy_from_slice(&LAYOUT_BEFORE_DATABASE_BUILD_TIMES.to_le_bytes());
+fn an_image_of_an_earlier_layout_is_refused_at_opening() {
+    for earlier in [
+        LAYOUT_BEFORE_DATABASE_BUILD_TIMES,
+        LAYOUT_BEFORE_THE_CALL_THAT_COMPARES_ICONS,
+    ] {
+        let mut bytes = image_of(&[]);
+        bytes[LAYOUT_VERSION_AT].copy_from_slice(&earlier.to_le_bytes());
 
-    assert_eq!(
-        Image::open(&bytes).err(),
-        Some(ImageError::UnsupportedLayout {
-            found: LAYOUT_BEFORE_DATABASE_BUILD_TIMES
-        })
-    );
+        assert_eq!(
+            Image::open(&bytes).err(),
+            Some(ImageError::UnsupportedLayout { found: earlier })
+        );
+    }
 }
 
 #[test]
@@ -597,4 +601,102 @@ fn the_recognition_beyond_the_reference_finds_only_kinds_debar_alone_finds() {
             group: SignatureGroup(1)
         })
     );
+}
+
+#[test]
+fn an_unwanted_hash_is_looked_up_among_the_malware_hashes_of_its_size() {
+    let unwanted = |size, digest| HashSignature {
+        category: Category::PotentiallyUnwanted,
+        ..signature(size, digest, "Unwanted")
+    };
+    let malware = |size, digest| signature(size, digest, "Malware");
+    let (repeated, once, other) = (
+        HashedSize::Exactly(5),
+        HashedSize::Exactly(6),
+        HashedSize::Exactly(7),
+    );
+    let mut builder = ImageBuilder::new();
+    let ids: Vec<_> = [
+        unwanted(repeated, md5(1)),
+        malware(repeated, md5(2)),
+        unwanted(repeated, md5(1)),
+        malware(once, md5(1)),
+        unwanted(once, md5(2)),
+        malware(other, md5(3)),
+        malware(other, md5(3)),
+        unwanted(other, md5(3)),
+    ]
+    .iter()
+    .map(|hash| builder.add_hash_signature(hash).unwrap())
+    .collect();
+
+    let buckets: Vec<_> = builder
+        .hash_buckets_with_repeated_keys()
+        .into_iter()
+        .map(|bucket| {
+            (
+                bucket.key.category,
+                bucket.size,
+                bucket.entries_in_load_order,
+                bucket.looked_up_beside.into_iter().collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        buckets,
+        [
+            (
+                Category::Malware,
+                other,
+                vec![(ids[5], md5(3)), (ids[6], md5(3))],
+                vec![],
+            ),
+            (
+                Category::PotentiallyUnwanted,
+                repeated,
+                vec![(ids[0], md5(1)), (ids[1], md5(2)), (ids[2], md5(1))],
+                vec![ids[1]],
+            ),
+            (
+                Category::PotentiallyUnwanted,
+                other,
+                vec![(ids[5], md5(3)), (ids[6], md5(3)), (ids[7], md5(3))],
+                vec![ids[5], ids[6]],
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unwanted_hash_is_looked_up_among_the_malware_hashes_of_its_purpose() {
+    for purpose in [
+        HashPurpose::WholeObjectDetection,
+        HashPurpose::ExecutableSectionDetection,
+    ] {
+        for size in [HashedSize::Exactly(5), HashedSize::Any] {
+            let mut builder = ImageBuilder::new();
+            let mut added = |category, digest| {
+                builder
+                    .add_hash_signature(&HashSignature {
+                        purpose,
+                        category,
+                        ..signature(size, digest, "Name")
+                    })
+                    .unwrap()
+            };
+            added(Category::PotentiallyUnwanted, md5(1));
+            added(Category::PotentiallyUnwanted, md5(1));
+            let malware = added(Category::Malware, md5(2));
+
+            let buckets = builder.hash_buckets_with_repeated_keys();
+
+            assert_eq!(buckets.len(), 1, "{purpose:?} {size:?}");
+            assert_eq!(
+                buckets[0].looked_up_beside.iter().collect::<Vec<_>>(),
+                [&malware],
+                "{purpose:?} {size:?}"
+            );
+        }
+    }
 }

@@ -1,9 +1,13 @@
-use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, PlacesMarked, VersionInformationNeed, WorkMeter,
+};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
-use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
+use crate::executable_layout::version_information::{
+    AddressMap, ResourceDirectory, RoomForVersionInformation, string_keys,
+};
 use crate::little_endian::read_within;
 use crate::signature_program::{ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts};
 
@@ -23,6 +27,7 @@ const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
 const CHECKSUM_OFFSET: u64 = 64;
 const DATA_DIRECTORY_BYTES: u64 = 8;
+const IMPORT_DIRECTORY_INDEX: u32 = 1;
 const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const CERTIFICATE_TABLE_INDEX: u32 = 4;
 const DEBUG_DIRECTORY_INDEX: u32 = 6;
@@ -103,16 +108,17 @@ pub fn layout(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
     version_information: VersionInformationNeed,
+    room: &mut RoomForVersionInformation,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
     let version_information = match (version_information, &parsed.headers.resource_directory) {
         (VersionInformationNeed::Wanted, Some(resources)) => {
-            string_keys(object, resources, &parsed.addresses, work)?
+            string_keys(object, resources, &parsed.addresses, work, room)?
         }
         (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
-            Vec::new()
+            PlacesMarked::default()
         }
     };
     Ok(Some(ExecutableLayout {
@@ -147,7 +153,7 @@ fn headers_as_stored(
 ) -> Result<Option<ExecutableHeaders>, InputError> {
     let file_header_at = u64::from(parsed.headers.new_header_at);
     let optional_header_at = file_header_at.saturating_add(FILE_HEADER_BYTES);
-    let directories_at = optional_header_at.saturating_add(PE32.fixed_bytes);
+    let directories_at = narrow_data_directories_at(&parsed.headers);
     let directories_bytes =
         DATA_DIRECTORY_BYTES.saturating_mul(u64::from(parsed.headers.data_directories));
     let (Some(file_header), Some(optional_header), Some(data_directories)) = (
@@ -251,6 +257,51 @@ pub fn certificate_table_entry(
 ) -> Result<Option<CertificateTableEntry>, InputError> {
     Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?
         .map(|parsed| parsed.headers.certificate_table))
+}
+
+pub struct ImportTable {
+    pub at: u64,
+    pub bytes: u64,
+    pub addresses: AddressIndex,
+}
+
+pub fn import_table(object: &dyn ObjectBytes) -> Result<Option<ImportTable>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(None);
+    };
+    if parsed.headers.is_wide {
+        return Ok(None);
+    }
+    Ok(import_directory(object, &parsed.headers)?
+        .filter(|(address, bytes)| *address != 0 && *bytes != 0)
+        .and_then(|(address, bytes)| {
+            let at = u64::from(parsed.addresses.file_offset(address)?);
+            let bytes = u64::from(bytes);
+            (at.checked_add(bytes)? <= object.length()).then_some(ImportTable {
+                at,
+                bytes,
+                addresses: parsed.addresses,
+            })
+        }))
+}
+
+fn import_directory(
+    object: &dyn ObjectBytes,
+    headers: &Headers,
+) -> Result<Option<(u32, u32)>, InputError> {
+    let (_, directory) = data_directory_numbered(
+        object,
+        narrow_data_directories_at(headers),
+        headers.data_directories,
+        IMPORT_DIRECTORY_INDEX,
+    )?;
+    Ok(directory)
+}
+
+fn narrow_data_directories_at(headers: &Headers) -> u64 {
+    u64::from(headers.new_header_at)
+        .saturating_add(FILE_HEADER_BYTES)
+        .saturating_add(PE32.fixed_bytes)
 }
 
 pub struct ProgramResources {

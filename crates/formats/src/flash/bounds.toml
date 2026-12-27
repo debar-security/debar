@@ -2,3 +2,8 @@
 path = "crates/formats/src/flash/lzma_body.rs"
 name = "LARGEST_DICTIONARY"
 observed = "knowledge/format-modules-swf.md"
+
+[[bound]]
+path = "crates/formats/src/flash/tags.rs"
+name = "MOST_OPEN_SPRITES"
+security = "the end of each sprite that holds the next is remembered, and tags of ten bytes could state millions of them; no sprite may hold another"

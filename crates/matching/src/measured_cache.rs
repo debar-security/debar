@@ -10,6 +10,8 @@ use crate::work_meter::ExpressionWork;
 
 const BYTES_KEPT_BESIDE_A_STATE: usize = 2 * size_of::<&[u8]>() + size_of::<LazyStateID>();
 
+const BYTES_OF_AN_ENTRY_OF_A_HALF_FULL_TREE: usize = 2 * size_of::<(LazyStateID, u64)>();
+
 struct Grown {
     states: u64,
     cleared: bool,
@@ -72,6 +74,7 @@ fn enough_bytes_to_go_on(automaton: &DFA) -> usize {
 
 pub(crate) struct MeasuredCache {
     cache: Option<Cache>,
+    most_held_before_a_clearing: usize,
     states_in: BTreeMap<LazyStateID, u64>,
     states_in_a_start: u64,
     after_a_tagged_state: StepsMet,
@@ -109,6 +112,7 @@ impl MeasuredCache {
         let needs_more_than_it_holds = needs_more_than_a_cache_holds(automaton);
         Self {
             cache: (!needs_more_than_it_holds).then(|| automaton.create_cache()),
+            most_held_before_a_clearing: 0,
             states_in: BTreeMap::new(),
             states_in_a_start: 0,
             after_a_tagged_state: StepsMet::of_classes(automaton.byte_classes().alphabet_len()),
@@ -227,6 +231,18 @@ impl MeasuredCache {
         self.costs_more_than_threads = false;
     }
 
+    pub(crate) fn bytes_held(&self) -> usize {
+        let states = self
+            .states_in
+            .len()
+            .saturating_mul(BYTES_OF_AN_ENTRY_OF_A_HALF_FULL_TREE);
+        let cache = self.cache.as_ref().map_or(0, Cache::memory_usage);
+        size_of::<Self>()
+            .saturating_add(cache.max(self.most_held_before_a_clearing))
+            .saturating_add(states)
+            .saturating_add(self.after_a_tagged_state.bytes_held())
+    }
+
     pub(crate) const fn gave_up(&self) -> bool {
         self.cache.is_none() || (self.costs_more_than_threads && !self.goes_on)
     }
@@ -320,6 +336,7 @@ impl MeasuredCache {
         let cache = self.cache.as_ref()?;
         let cleared = cache.clear_count() != times_cleared;
         let states = if cleared {
+            self.most_held_before_a_clearing = self.most_held_before_a_clearing.max(held);
             self.since_cleared = SinceCleared::default();
             self.states_in.clear();
             self.after_a_tagged_state.clear();

@@ -8,6 +8,9 @@
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code)]
+mod randomised_bzip2;
 #[path = "builders/zip_of_any_fields.rs"]
 #[allow(dead_code)]
 mod zip_of_any_fields;
@@ -17,6 +20,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
+use crate::randomised_bzip2::randomised_bzip2_file;
 use crate::zip_of_any_fields::{AnyMember, archive_of, end_of, zip64_ends};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
@@ -168,6 +172,7 @@ fn a_zip_member_compressed_with_deflate64_bzip2_or_implode_is_decoded_and_scanne
         .collect();
     let deflated_64 = [far.as_slice(), MEMBER_BODY, &far[..33_000], &[0u8; 300]].concat();
     let implode_text = text_holding(MEMBER_BODY, "an imploded member, imploded, imploded");
+    let randomised_text = text_holding(MEMBER_BODY, &"a randomised block, ".repeat(50));
     let mut members = vec![
         Member::coded(
             "far.bin",
@@ -177,6 +182,13 @@ fn a_zip_member_compressed_with_deflate64_bzip2_or_implode_is_decoded_and_scanne
             &deflated_64,
         ),
         Member::coded("b.txt", BZIP2, 0, &hex_bytes(BZIP2_STREAM), BZIP2_TEXT),
+        Member::coded(
+            "r.txt",
+            BZIP2,
+            0,
+            &randomised_bzip2_file(&randomised_text),
+            &randomised_text,
+        ),
     ];
     for (large_window, literal_code) in [(true, true), (false, false), (true, false), (false, true)]
     {
@@ -237,9 +249,12 @@ fn a_zip_member_compressed_with_deflate64_bzip2_or_implode_is_decoded_and_scanne
             "{REQUIREMENT}: {case} cut short"
         );
     }
+    a_corrupt_member_is_not_scanned(REQUIREMENT, &directory, &compiled.image);
+}
 
+fn a_corrupt_member_is_not_scanned(requirement: &str, directory: &Path, image: &Path) {
     let bzip2_stream = hex_bytes(BZIP2_STREAM);
-    let mut block_type_3 = deflated_64_stream.clone();
+    let mut block_type_3 = deflate64_fixed(&text_holding(MEMBER_BODY, "a corrupt member"));
     block_type_3[0] |= 0x06;
     let mut wrong_check_value = bzip2_stream.clone();
     wrong_check_value[10] ^= 0xff;
@@ -257,10 +272,10 @@ fn a_zip_member_compressed_with_deflate64_bzip2_or_implode_is_decoded_and_scanne
         ),
     ] {
         let archive = zip_archive(&[Member::coded("bad.txt", code, 0, stream, BZIP2_TEXT)]);
-        let found = objects(&directory, &compiled.image, &archive, &[]);
+        let found = objects(directory, image, &archive, &[]);
         assert!(
             children_of(&found, &found[0]["id"]).is_empty(),
-            "{REQUIREMENT}: {case}"
+            "{requirement}: {case}"
         );
     }
 }
@@ -1945,4 +1960,72 @@ fn an_archive_found_inside_another_file_and_not_opened_is_named() {
         serde_json::json!([]),
         "{REQUIREMENT}: the comparison report"
     );
+}
+
+#[test]
+fn an_entry_name_expression_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str = "An Entry Name Expression Is Read As The Signature Format Reads It";
+    let cases = [
+        (r"evil\>", "evil.txt", "evils.txt"),
+        (r"\<evil", "dir/evil", "devil"),
+        ("evil)", "evil)", "evil"),
+        ("e()vil", "evil", "eil"),
+        ("e[[.hyphen.][=v=]]il", "e-il", "exil"),
+        ("e[%--]vil", "e)vil", "e.vil"),
+        ("ex{0}vil", "evil", "exvil"),
+    ];
+    let signatures = cases
+        .iter()
+        .enumerate()
+        .map(|(number, (expression, _, _))| {
+            format!("Test.Name{number}:CL_TYPE_ZIP:*:{expression}:*:*:*:*:*:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (directory, compiled) = databases("entry-name-expressions", &signatures);
+    for (number, (expression, matching, other)) in cases.iter().enumerate() {
+        for (name, expected) in [(matching, true), (other, false)] {
+            let archive = zip_archive(&[Member::stored(name, b"what the member holds\n")]);
+            let found = detections(&objects(&directory, &compiled.image, &archive, &[])[0]);
+            assert_eq!(
+                found.contains(&format!("Test.Name{number}.UNOFFICIAL")),
+                expected,
+                "{REQUIREMENT}: {expression} on {name}: {found:?}"
+            );
+        }
+    }
+
+    for (number, expression) in ["evil**", "^*evil", "[a-c-e]vil", "e{0}"]
+        .iter()
+        .enumerate()
+    {
+        let databases = directory.join(format!("refused-{number}"));
+        std::fs::create_dir(&databases).unwrap();
+        let line = format!("Test.Name:CL_TYPE_ZIP:*:{expression}:*:*:*:*:*:\n");
+        write_file(&databases.join("local.cdb"), line.as_bytes()).unwrap();
+        let refused = compile(&databases, &directory, "refused").err().unwrap().0;
+        assert!(
+            refused.contains("local.cdb line 1"),
+            "{REQUIREMENT}: {expression}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_name_is_matched_where_more_than_one_edge_is_asked_for_at_one_place() {
+    const REQUIREMENT: &str =
+        "An Entry Name Is Matched Where More Than One Edge Is Asked For At One Place";
+    let (directory, compiled) = databases(
+        "entry-name-edges",
+        "Test.Ending:CL_TYPE_ZIP:*:\\.exe\\>$:*:*:*:*:*:\n",
+    );
+    for (name, expected) in [("evil.exe", true), ("evil.exe.txt", false)] {
+        let archive = zip_archive(&[Member::stored(name, b"what the member holds\n")]);
+        let found = detections(&objects(&directory, &compiled.image, &archive, &[])[0]);
+        assert_eq!(
+            found.contains(&"Test.Ending.UNOFFICIAL".to_owned()),
+            expected,
+            "{REQUIREMENT}: {name}: {found:?}"
+        );
+    }
 }

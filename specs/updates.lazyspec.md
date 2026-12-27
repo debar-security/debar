@@ -40,13 +40,44 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused
 
-- One longer than 64 KiB is refused before it is decoded, naming the bound.
+- One longer than 64 KiB is refused before it is read further or decoded, naming the signature file and the bound.
 - One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
 - `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
+- A pipe without end that bears the signature's name is refused the same way.
+- The next update from the same folder, with the publisher's signature in place, is made.
+
+## A Held Detached Signature That Is Now Refused Is Replaced By The Publisher's, And Never By An Older Database
+
+- A generation in use may hold a signature file that is longer than 64 KiB or cannot be read, as one an earlier release accepted. The next update from a folder or a mirror that offers the same version of that database takes it again and publishes a new generation.
+- An older version of the database is refused as before.
+- From a source without that database the update is refused, naming the held signature file and what to do, and `image.path` is left as it was. This holds also where `update.optional-databases` names the database.
+
+## A Mirror Without A Held Database Whose Signature Is Refused Is Passed Over For The Next
+
+- It is passed over also where `update.optional-databases` names the database, with a warning, and a later mirror that has it gives it again.
+- When the mirrors asked lack only that database the update is refused, naming the held signature file and what to do, and `image.path` is left as it was.
+- The update after one that took it again finds nothing new.
+
+## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried
+
+- The download ends once it passes 64 KiB, or before it starts when the mirror states a greater length, naming the file's address and the bound.
+- The mirror is passed over without another attempt, and the update from the next one exits 2.
+- With no other mirror the update is refused, and `image.path` is left as it was.
+
+## Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory
+
+- `debar-compiler` refuses one within 10,000 million instructions and 1 MiB of memory for each of these, counted and not timed:
+  - one that carries no certificate;
+  - one whose set of certificates is as long as the file has room for;
+  - one whose certificates' names have as many parts as the file has room for;
+  - one with as many certificates, or as many signers, and as many values as are read;
+  - one with as many certificates as are read, each of the largest key that is used, two to a level of a chain to no trusted root.
+- One that holds more than 2,048 values, at whatever depth, is refused before any is decoded, naming the bound.
 
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
 - The update is refused, naming the bound.
+- The same bound holds for the members of every other set the signature holds, and is judged before any member is decoded.
 - The image at `image.path` is left unchanged.
 
 ## A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use
@@ -72,7 +103,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
 - A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
 - With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it.
-- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
+- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike, unless its held signature file is now refused. A mirror answering anything for it but that it is not found fails as for any other database.
 - A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
@@ -111,11 +142,18 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On
 
-- An update whose `update.own-databases` holds a database Debar does not support is refused, naming it, and `image.path` keeps the image it had.
+- An update whose `update.own-databases` holds a database Debar does not support, or a signature program it cannot run yet, is refused, naming it and what the program needs, and `image.path` keeps the image it had.
 - With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result says what was left out.
 - An image of another layout version compiled from such an own database is not replaced: the update is refused in the same way.
 - With the setting turned off again and nothing else changed, the next update is refused, naming the database, and once it is gone the update publishes.
 - The refusal is told in the compiler's words on one line, without the unfinished files the update has already removed.
+
+## An Update Whose Publisher Signed A Program Debar Cannot Run Yet Warns, Names It And Exits 2
+
+- The update publishes. Its warning names the program, the database that holds it and what the program waits for, such as a call Debar does not know, and it exits 2.
+- Each later update that finds nothing new warns in the same way and exits 2.
+- Every scan result counts the program in `signatures_left_out`.
+- `update.skip-unsupported-signatures` changes none of this.
 
 ## An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On
 
@@ -123,6 +161,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update that finds nothing new judges the databases of the current generation, and those of `update.own-databases`, in the same way.
 - With `update.allow-expired-database-certificates` on, the update publishes, and names each such database, as does each later update that finds nothing new.
 - With the setting on, a database whose signature does not verify is refused all the same.
+
+## An Update Names What It Did Not Read Of An Own .ioc File
+
+- An update that publishes with a damaged `.ioc` file in `update.own-databases` says its name, the line and the damage, in the compiler's words, and exits 0.
+- It names each such file it read no hash from in the same way.
 
 ## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
 
@@ -133,6 +176,28 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - An update that publishes prints one line for each switch a `.cfg` file in `update.own-databases` turns off that makes Debar scan less or match differently, naming the switch, the file and the line, and exits 0.
 - An update that finds nothing new compiles nothing again because of them.
+
+## An Update Whose update.own-databases Folder Holds No Database Is Refused
+
+- A folder `update.own-databases` names that is empty, or holds only files that are no database, such as notes or a detached signature, refuses the update before a mirror is asked for anything, and `image.path` keeps the image it had: the same file, or none.
+- The refusal names the folder, and says to leave the setting out when there are no own databases.
+
+## An Update That Publishes Without An Own Database The Generation In Use Held Warns Once
+
+- An update that publishes an image without a database the generation in use holds a copy of from `update.own-databases` says so in a warning and exits 2, whether the file was taken out, renamed or missing, or the setting was left out.
+- The next update that finds nothing new exits 0 and does not say it again.
+- Changed contents under the same name, a file that is no database gone, and the same files in another folder are not warned of.
+
+## An Update Names Every Own Database That Is Gone Before The New Image Is In Place
+
+- The warning names every one, however many there are, and is written before `image.path` names the new image, so an update killed while it warns has left the image it had, and the next update warns again.
+- Once the image is published, a second warning says that it is.
+
+## An Update With No Image In Use Compares Own Databases With The Newest Published Generation
+
+- When the image was removed from `image.path`, or `--replace-unaccounted-image` puts the new one over another file there, the newest generation in `update.directory` that was published is what the own databases are compared with; a generation that was never put in place is not.
+- Where that generation's own copy cannot be read, the update warns that nothing could be compared, naming the folder, and publishes, exiting 2.
+- An `update.directory` that holds no published generation, as one started anew, brings no warning.
 
 ## A Link Or A Folder In update.own-databases Refuses The Update
 
@@ -253,6 +318,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - The update exits 3, takes nothing, names the mirror and the time it named, says how long ago the current databases were signed, and leaves `image.path` as it was.
 - The next update makes no request to that mirror before that time.
+- A kept time more than a day ahead, which only a clock that ran ahead can have written, is no wait: the next update asks that mirror again.
 
 ## A Source That Refuses Debar Or Is Not Configured Is Named With What The Operator Provides
 
