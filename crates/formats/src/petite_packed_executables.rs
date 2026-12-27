@@ -4,6 +4,7 @@ mod original_entry;
 mod records;
 mod table;
 
+use debar_matching::UnpackingStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
@@ -248,6 +249,7 @@ impl ImagePosition {
     }
 }
 
-fn word_at(image: &WorkingImage<'_, '_>, at: ImagePosition) -> Option<u32> {
+fn word_at(image: &mut WorkingImage<'_, '_>, at: ImagePosition) -> Option<u32> {
+    image.taken(UnpackingStep::WordRead, 1)?;
     image.word(at.within(image, 4)?)
 }

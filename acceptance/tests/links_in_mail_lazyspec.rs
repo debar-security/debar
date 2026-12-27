@@ -190,6 +190,21 @@ fn a_link_in_mail_shown_as_a_monitored_domain_it_does_not_lead_to_is_reported() 
     write_file(&input, message.as_bytes()).unwrap();
     let native = native_verdict(&lists.compiled.image, &input).unwrap();
     assert_eq!(native.verdict, "detected", "{REQUIREMENT}: by default");
+    path_tail_after_two_bytes_is_still_checked(REQUIREMENT);
+}
+
+fn path_tail_after_two_bytes_is_still_checked(requirement: &str) {
+    let short_before_the_tail = Lists::of(
+        "links-tail-after-two-bytes",
+        &[("own.pdb", "R:rg([/?].*)\n")],
+    );
+    for (shows, expected) in [("www.shown.org", Some(SPOOFED)), ("www.unlisted.com", None)] {
+        assert_eq!(
+            short_before_the_tail.found_for(ELSEWHERE, shows),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{requirement}: {shows} by a path tail after two bytes"
+        );
+    }
 }
 
 #[test]
@@ -219,6 +234,74 @@ Y:.+\\.agent\\.net:www\\.bank\\.test\\.com\n",
             lists.found_for(leads_to, shows),
             reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
             "{REQUIREMENT}: {leads_to} shown as {shows}"
+        );
+    }
+
+    for (number, (allowed, reported)) in [
+        (r".*partner\.net:www\.bank\.test\.com", false),
+        (r"\<a\.partner.*:www\.bank\.test\.com", false),
+        (r".*[[:alpha:]]artner.*:www\.bank\.test\.com", false),
+        (r".*partner\.net:www\.bank\.test\.com\>", true),
+        (r".*partner\.net:www\.bank\.test\.[[:alpha:]]om", true),
+        (r".*partner\.net:www\.bank\.test\.[a-c]om", true),
+        (r".*partner\.net:www\.bank\.test\.[a-d]om", false),
+        (r".*partner\.net:www\.bank\.test\.c[a-o]m", true),
+        (r"^a\.partner\.net:www\.bank\.test\.com", false),
+        (r"^a\.partner.*:www\.bank\.test\.com", false),
+        (r"(?i).*:www\.BANK\.test\.com", true),
+        (r"(?i)www\.BANK.*com", false),
+        (r".*:ww+\.bank\.test\.com", true),
+        (r".*:www\.ban{1}k\.test\.com", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lists = Lists::of(
+            &format!("links-allowed-by-expression-{number}"),
+            &[
+                ("own.pdb", "H:bank.test.com\n"),
+                ("own.wdb", &format!("X:{allowed}\n")),
+            ],
+        );
+        assert_eq!(
+            lists.found_for("http://a.partner.net/x", "www.bank.test.com"),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: {allowed}"
+        );
+    }
+
+    let without_its_case = Lists::of(
+        "links-monitored-without-their-case",
+        &[("own.pdb", "R:(?i)bank\\.test\\.com\n")],
+    );
+    for (shows, reported) in [
+        ("www.ibank.test.com", true),
+        ("www.bank.test.com", false),
+        ("www.i)bank.test.com", false),
+    ] {
+        assert_eq!(
+            without_its_case.found_for(ELSEWHERE, shows),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: {shows} by an expression that starts with (?i)"
+        );
+    }
+
+    for (partner, reported) in [("partne.net", true), ("partner.net", false)] {
+        let allowed = partner.replace('.', r"\.");
+        let lists = Lists::of(
+            &format!("links-allowed-from-their-start-{partner}"),
+            &[
+                ("own.pdb", "H:bank.test.com\n"),
+                (
+                    "own.wdb",
+                    &format!("X:^a\\.{allowed}:www\\.bank\\.test\\.com\n"),
+                ),
+            ],
+        );
+        assert_eq!(
+            lists.found_for(&format!("http://a.{partner}/x"), "www.bank.test.com"),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: a link of a.{partner}"
         );
     }
 }
@@ -293,6 +376,20 @@ fn a_link_in_mail_to_an_address_listed_by_its_digest_is_reported() {
         plain("see http://unlisted.test/ today").is_empty(),
         "{REQUIREMENT}"
     );
+}
+
+fn no_link_is_checked_in_a_message_not_typed_as_mail(lists: &Lists, page: &str, requirement: &str) {
+    let quoted = page.replace('=', "=3D");
+    for not_typed_as_mail in [
+        format!("name: x\nfrom: a\nto: b\n\n{page}\n"),
+        format!("X-Odd: 1\nContent-Transfer-Encoding: quoted-printable\n\n{quoted}\n"),
+    ] {
+        assert_eq!(
+            lists.found_in(&not_typed_as_mail),
+            Vec::<String>::new(),
+            "{requirement}: {not_typed_as_mail}"
+        );
+    }
 }
 
 #[test]
@@ -395,6 +492,7 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
             "{REQUIREMENT}: {what}"
         );
     }
+    no_link_is_checked_in_a_message_not_typed_as_mail(&lists, &page, REQUIREMENT);
 }
 
 #[test]

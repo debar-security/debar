@@ -274,6 +274,7 @@ dependencies = [
  "memchr",
  "miniz_oxide 0.9.1",
  "num-bigint",
+ "num-traits",
  "rc4",
  "sha1",
  "sha2",

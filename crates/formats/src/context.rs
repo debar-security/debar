@@ -7,10 +7,12 @@ use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::authenticode::TrustMemory;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
+use crate::executable_layout::ImportsWanted;
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
@@ -73,11 +75,13 @@ pub struct ModuleContext<'s> {
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
     tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
+    imports_wanted: ImportsWanted,
     content_switches: ContentSwitches,
 }
 
@@ -280,7 +284,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
-    pub memory: BoundedMemory,
+    pub memory: TrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +305,12 @@ pub struct ContextOfTheObject {
     pub records_wanted: bool,
     pub current_kind: ObjectKind,
     pub text_normalised_in_pieces_of: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedAs {
+    TheKindItIsTypedAs,
+    AKindItsBeginningShows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,12 +404,14 @@ impl<'s> ModuleContext<'s> {
             its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
             rooms_for_the_lines: Vec::new(),
             tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
+            imports_wanted: ImportsWanted::NONE,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
@@ -408,6 +420,11 @@ impl<'s> ModuleContext<'s> {
     pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
         self.tables_read = tables_read;
         self
+    }
+
+    pub const fn opens_it_as_its_beginning_shows(&mut self) {
+        self.opened_as = OpenedAs::AKindItsBeginningShows;
+        self.links_in_mail = LinksInMail::NotChecked;
     }
 
     #[must_use]
@@ -440,6 +457,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn opened_as(&self) -> OpenedAs {
+        self.opened_as
+    }
+
+    #[must_use]
     pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
         self.links_in_mail = links_in_mail;
         self
@@ -465,6 +487,17 @@ impl<'s> ModuleContext<'s> {
     pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
         self.hook_points = hook_points;
         self
+    }
+
+    #[must_use]
+    pub const fn digesting_imports(mut self, wanted: ImportsWanted) -> Self {
+        self.imports_wanted = wanted;
+        self
+    }
+
+    #[must_use]
+    pub const fn imports_wanted(&self) -> ImportsWanted {
+        self.imports_wanted
     }
 
     #[must_use]

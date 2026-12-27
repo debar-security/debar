@@ -1,0 +1,1 @@
+<!DOCTYPE ioc [<!ENTITY % t "type CDATA 'm&#37;d;5'"><!ENTITY % d 'd'><!ENTITY % a '<!ATTLIST Content &#37;t;>'> %a;<!ENTITY % x SYSTEM 'x'> %x;]><ioc><Indicator><IndicatorItem><Content type='&#109;d5'>44d88612fea8a8f36de82e1278abb02f</Content></IndicatorItem></Indicator></ioc>

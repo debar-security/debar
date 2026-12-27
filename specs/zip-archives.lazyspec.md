@@ -16,7 +16,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 ## A ZIP Member Compressed With Deflate64, Bzip2 Or Implode Is Decoded And Scanned
 
-- Each such member is an object of the bytes it decodes to.
+- Each such member is an object of the bytes it decodes to, those of bzip2 blocks marked as randomised among them.
 - A deflate64 or implode member whose data ends early is the bytes decoded before the end; a bzip2 member is the blocks finished before it.
 - A member whose data is corrupt, or whose bzip2 check values are wrong, is scanned only as "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode" says.
 
@@ -123,3 +123,14 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - Where a part of the file scanned on its own holds the end records of several ZIPs, the archives are settled in the file around it too, so none is left out because the part holds it.
 - A volume of a split archive that holds only the middle of a member cannot be told from other data, and names nothing.
 - The comparison report does not change.
+
+## An Entry Name Expression Is Read As The Signature Format Reads It
+
+- `\<` matches at the start of a word and `\>` at its end; a word is made of letters, digits and `_`.
+- A closing parenthesis no parenthesis opened is text, and `()` matches empty text.
+- A repetition after a repetition or after `^`, a `-` in a class that is neither at an end of it nor between two characters, and an expression whose only parts are repeated no times, fail the compile.
+- `[.name.]` and `[=name=]` in a class are the character of that name, and a range runs from byte 0x80 through 0xff to 0x7f.
+
+## An Entry Name Is Matched Where More Than One Edge Is Asked For At One Place
+
+- `\.exe\>$` matches a name that ends in `.exe`.

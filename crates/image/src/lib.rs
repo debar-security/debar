@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_survey;
 mod expression_text;
 mod expression_tree;
 mod fuse_filter;
@@ -40,6 +41,7 @@ mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod what_may_follow;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
@@ -61,9 +63,10 @@ pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
     automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
+    compile_text_read_backwards,
 };
 pub use expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
+    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
 pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
@@ -81,13 +84,13 @@ pub use logical_group::{
 };
 pub use matching_counts::MatchingCounts;
 pub use model::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
+    ByteBeside, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, ContextTest, CountComparison, CountTest, DatabaseRecord, Digest,
     DigestAlgorithm, ExecutableAnchor, Expression, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames,
     InclusiveRange, Indicator, KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature,
     MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
+    Provenance, RegularExpressionSubsignature, ReportWindows, Side, SignatureGroup, SignatureName,
     SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
     ValueComparison, WithItsOptionsSwitchedOff,
 };
@@ -100,8 +103,9 @@ pub use object_kinds::{
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
+    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, STARTS_PER_BLOCK,
+    ShortAnchorBucket, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
+    ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,
@@ -137,8 +141,8 @@ pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalf
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
-    RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
-    UrlVerdict,
+    RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
+    UrlRulesNotBuilt, UrlVerdict,
 };
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,

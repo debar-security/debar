@@ -1,6 +1,9 @@
 {
-  "have": [],
+  "have": [
+    "Files in NSIS installers"
+  ],
   "gaps": [
-    "Installers: NSIS, InstallShield, Inno Setup"
+    "Uninstallers NSIS installers put together",
+    "Installers: InstallShield, Inno Setup"
   ]
 }

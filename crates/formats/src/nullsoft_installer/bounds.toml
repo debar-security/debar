@@ -1,0 +1,14 @@
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/in_place.rs"
+name = "MOST_BYTES_AN_INFLATING_DECODER_HOLDS"
+security = "an inflating decoder made again whose window, tables and pieces are stated too small would hold more than the setting for memory allows"
+
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/lzma_block.rs"
+name = "LARGEST_DICTIONARY"
+format = "makensis refuses a SetCompressorDictSize over 1024 MiB"
+
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/script.rs"
+name = "MOST_TIMES_OVERLAPPING_BYTES_ARE_READ"
+security = "a script can lay as many files over one another as it has entries, so any number of times they are read, chosen larger, lets a small installer ask for work that grows with the square of its length"

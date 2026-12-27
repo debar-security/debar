@@ -57,13 +57,15 @@ impl Digest {
 pub enum HashPurpose {
     WholeObjectDetection,
     ExecutableSectionDetection,
+    ExecutableImportDetection,
     WholeObjectTrust,
 }
 
 impl HashPurpose {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::WholeObjectDetection,
         Self::ExecutableSectionDetection,
+        Self::ExecutableImportDetection,
         Self::WholeObjectTrust,
     ];
 }
@@ -182,6 +184,32 @@ impl ByteSet {
             .get(usize::from(byte >> 3))
             .is_some_and(|slot| slot & (1 << (byte & 7)) != 0)
     }
+
+    #[must_use]
+    pub(crate) fn is_one_letter_or_byte(&self) -> bool {
+        let mut members = (0..=u8::MAX).filter(|byte| self.contains(*byte));
+        match (members.next(), members.next(), members.next()) {
+            (Some(_), None, _) => true,
+            (Some(byte), Some(other), None) => byte.eq_ignore_ascii_case(&other),
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with(mut self, other: &Self) -> Self {
+        for (slot, more) in self.0.iter_mut().zip(other.0) {
+            *slot |= more;
+        }
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn shared_with(mut self, other: &Self) -> Self {
+        for (slot, kept) in self.0.iter_mut().zip(other.0) {
+            *slot &= kept;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +236,21 @@ pub enum PatternElement {
         width: u32,
         excluded: Vec<Vec<MaskedByte>>,
     },
+    ByteBeside(ByteBeside),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteBeside {
+    pub side: Side,
+    pub byte: MaskedByte,
+    pub nearest: u32,
+    pub farthest: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

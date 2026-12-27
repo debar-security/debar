@@ -9,6 +9,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.cvd`, `.cld`, `.cud` | containers holding the files below |
 | `.hdb`, `.hsb`, `.hdu`, `.hsu` | hashes of whole files |
 | `.mdb`, `.msb`, `.mdu`, `.msu` | hashes of the sections of executables |
+| `.imp` | hashes of what 32-bit Windows programs import: the MD5, SHA-1 or SHA-256 of the text of their import tables, its length or `*`, and a name |
 | `.ndb`, `.ndu` | extended signatures |
 | `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
 | `.sdb` | extended signatures, which also change how every web page is matched, below |
@@ -20,17 +21,19 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
+| `.ioc` | OpenIOC documents: the hashes of files in them, below |
+
+One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb`, `.hsb`, `.mdb` or `.msb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
 
 ## Not supported
 
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.imp` | hashes of import tables |
-| `.ioc` | indicators of compromise |
+| `.ioc` | a document that declares an encoding Debar does not know, below |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
-| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
+| in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
 
@@ -52,7 +55,7 @@ bytecode.cvd: it is signed with a certificate that has expired: that of CN=..., 
 
 To use such a database all the same, set `update.allow-expired-database-certificates = true` for `debar update`, or give `debar-compiler` `--allow-expired-database-certificates`. Both then name each such database every time they use it, `debar update` also when it finds nothing new, and the account lists them in `allowed_with_an_expired_certificate`. The exit status stays that of a success. The signature itself must verify either way.
 
-A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
+A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. So does one that holds more than 16 certificates or signers, more than 16 members in any other set, or more than 2,048 values in all; the publisher's hold 3 certificates, one signer and 272 values. If the databases in use hold a `.sign` file that is now refused for one of these reasons, the next `debar update` from a source that offers the same database replaces it, asking each mirror in turn. Until one gives it, updates are refused and the image in use stays; where the source lacks only that database, the refusal names the file: take one from a source that holds that database, such as a folder given with `--from`. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
 
 ## Switches
 
@@ -68,7 +71,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
 | `unpack-upx` and the other `unpack-` switches | does not unpack executables of that packer | names the packed image, such as `upx-packed-image` |
 | `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
-| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
+| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
 | `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
@@ -77,9 +80,27 @@ A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT
 
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
+## Indicators of compromise
+
+An `.ioc` file is an OpenIOC document, version 1.0 or 1.1. **Debar takes the hashes of files from it and nothing else.** An indicator whose context is `FileItem/Md5sum`, `FileItem/Sha1sum` or `FileItem/Sha256sum`, or whose content has the type `md5`, `sha1` or `sha256`, detects every file with that hash, whatever its size.
+
+- The name reported is the document's file name, a dot and the hash as written, such as `campaign.ioc.44d88612fea8a8f36de82e1278abb02f.UNOFFICIAL`. A space, and each of `\ / ? % * : | " < >`, is an underscore in it.
+- The logic of the document is not followed: one hash detects alone, though the document asks for others with it or negates it. Take a hash that marks no malware out of the document.
+- File names, registry keys, network addresses and every other kind of indicator are not loaded. The account counts them as `not_loaded`. Most published documents hold no hash at all, and `debar-compiler` names each it read none from, as does the `debar update` that publishes.
+- An ignore list does not leave out a hash of an `.ioc` file. A false positive in a `.fp` or `.sfp` file does cancel it.
+- A document is read in UTF-8, UTF-16 or UTF-32, told by its first bytes, or in the encoding it declares, under about 1,050 names in any capitals:
+  - those whose bytes include those of ASCII: ASCII and its national forms, the ISO 8859, Windows, DOS and Macintosh code pages, KOI8, Shift JIS, EUC, Big5, GBK, GB 18030, Johab, TCVN, T.61 and the like;
+  - ISO-2022-JP, -JP-2, -JP-3, -KR, -CN and -CN-EXT, UTF-7, and UTF-7-IMAP, which has no line ends, so only a document on one line is read in it;
+  - the EBCDIC code pages, when the document itself is in EBCDIC and begins with its declaration.
+
+  A document in ASCII that declares an EBCDIC code page is damaged from its start, and so is one in EBCDIC that declares an encoding of another kind, unless that is UTF-8 or UTF-16. One that declares a 7-bit set without Latin letters, an EBCDIC code page that begins a declaration with other bytes, such as IBM930, or a name Debar does not know, is refused by name, with or without a byte order mark.
+- Entities and attribute defaults the document itself declares count, those in its parameter entities too. Nothing a document refers to is fetched. An entity nobody declared is passed over where the document names an outside definition or uses a parameter entity of its own, unless it says `standalone='yes'`; elsewhere it is damage. So are entities more than 40 deep and parameter entities that add more text than the document is long, or more than 64 KiB to a shorter one. An attribute value above 256 bytes names no hash. These bounds are fixed.
+
+**A damaged document is read up to the damage**, and so is one whose elements stand more than 257 deep, or in which a kind or a context holds an entity from outside the document, or a kind, a context or a hash an `&` that starts no reference. An entity the document names in a hash is no damage: what stands before it is read as the hash, so `HASH&x;` detects, and where that is no hash, none is loaded there. Its hashes before the damage detect, and the compile is not refused, since the scanner the format was written for loads it too. `debar-compiler`, and the `debar update` that publishes, print a line such as `indicators: own.ioc line 40: the document ends within an element; what follows is not read`, the account lists it in `damaged`, and every scan result counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
+
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with an encryption flag above 2. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, an archive entry signature with an encryption flag above 2, or a hash in an `.ioc` file that a comment or a CDATA section parts from its tag. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 
@@ -100,7 +121,7 @@ To do without a database on purpose, leave it out of the folder or mirror and na
 optional-databases = "bytecode"
 ```
 
-Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the generation in use holds is kept, whether the source is a folder or a mirror. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
+Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the generation in use holds is kept, whether the source is a folder or a mirror, unless its `.sign` file can no longer be read or is over the bounds above. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
 
 **Doing without `daily` needs `update.max-age` too.** The publisher signs `daily` every day or so and leaves `main` and `bytecode` as they are for months, so without `daily` every signed time in the set is older than the 3 days `update.max-age` allows, and the update is refused as too old. Set it to an age you accept, in minutes, such as `129600min` for 90 days, or to `unbounded`.
 
@@ -111,6 +132,12 @@ Several names are separated by commas. Any other name than those three, written 
 3. Restart every running scanner. One that holds the larger image refuses the smaller one, naming the missing database, and goes on scanning with the image it has until it is restarted.
 
 `debar update` always takes at least one of the publisher's databases. A file the publisher signed does not count as one of them when it lies in `update.own-databases`: put it in the folder or on the mirror the update takes from. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
+
+## Own databases that are gone
+
+The folder `update.own-databases` names must hold at least one database. When it is empty, or holds only files that are no database, such as notes, `debar update` is refused, naming the folder, and exits 1; the image in use stays. The files only your own signatures detect would otherwise scan clean because a volume was not mounted. When you have no databases of your own, leave the setting out.
+
+When only some of them are gone, the update warns, naming every database the generation in use held and the new one does not, publishes without them, and exits 2. It warns before the new image is in place, so an update killed before it could warn leaves the image it found. When the image was removed from `image.path`, or is replaced with `--replace-unaccounted-image`, the newest published generation in `update.directory` is compared with instead; if its copy of your databases cannot be read, the update says so, publishes and exits 2. An `update.directory` started anew holds nothing to compare with and brings no warning. Leaving the setting out is told in the same way. It is told once: the next update compares with the image just published. If you did not take the file out, put it back and run `debar update` again. A renamed file is named too, so keep a file's name when you change what it holds. A file that keeps its name but holds fewer signatures than before, or none, is taken without a warning. An update that publishes nothing, because it was refused or every mirror asked to be retried later, leaves the image in use with the databases it has.
 
 ## A folder with no signature
 

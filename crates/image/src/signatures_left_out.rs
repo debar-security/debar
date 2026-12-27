@@ -6,6 +6,30 @@ use crate::record_codec::{RecordFields, RecordMalformed, RecordTooLarge, RecordW
 pub enum LeftOutBecause {
     NotSupported,
     SwitchedOff,
+    Damaged,
+}
+
+const NOT_SUPPORTED: u8 = 0;
+const SWITCHED_OFF: u8 = 1;
+const DAMAGED: u8 = 2;
+
+impl LeftOutBecause {
+    const fn recorded(self) -> u8 {
+        match self {
+            Self::NotSupported => NOT_SUPPORTED,
+            Self::SwitchedOff => SWITCHED_OFF,
+            Self::Damaged => DAMAGED,
+        }
+    }
+
+    const fn read(recorded: u8) -> Result<Self, RecordMalformed> {
+        match recorded {
+            NOT_SUPPORTED => Ok(Self::NotSupported),
+            SWITCHED_OFF => Ok(Self::SwitchedOff),
+            DAMAGED => Ok(Self::Damaged),
+            _ => Err(RecordMalformed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +57,7 @@ impl fmt::Display for SignaturesLeftOut {
             match self.because {
                 LeftOutBecause::NotSupported => "",
                 LeftOutBecause::SwitchedOff => ", switched off by the databases",
+                LeftOutBecause::Damaged => ", not read past the damage",
             }
         )
     }
@@ -57,7 +82,7 @@ pub(crate) fn build(left_out: &[SignaturesLeftOut]) -> Result<Vec<u8>, RecordToo
             .bytes(file.holds.as_bytes())?
             .u64(file.lines)
             .flag(file.signed_by_the_publisher)
-            .flag(file.because == LeftOutBecause::SwitchedOff);
+            .byte(file.because.recorded());
         records.record(&fields)?;
     }
     Ok(records.finish())
@@ -74,11 +99,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Vec<SignaturesLeftOut>, RecordMalform
             holds: fields.text()?.to_owned(),
             lines: fields.u64()?,
             signed_by_the_publisher: fields.flag()?,
-            because: if fields.flag()? {
-                LeftOutBecause::SwitchedOff
-            } else {
-                LeftOutBecause::NotSupported
-            },
+            because: LeftOutBecause::read(fields.byte()?)?,
         })
     })?;
     if left_out.is_empty() {
@@ -112,6 +133,14 @@ mod tests {
                 signed_by_the_publisher: true,
                 because: LeftOutBecause::SwitchedOff,
             },
+            SignaturesLeftOut {
+                file: "own.ioc".to_owned(),
+                member: None,
+                holds: "indicators of compromise".to_owned(),
+                lines: 3,
+                signed_by_the_publisher: false,
+                because: LeftOutBecause::Damaged,
+            },
         ]
     }
 
@@ -123,7 +152,7 @@ mod tests {
     #[test]
     fn a_count_that_disagrees_with_the_records_is_refused_and_never_read_as_fewer_files() {
         let recorded = build(&left_out()).unwrap();
-        for count in [0_u32, 1, 3, u32::MAX] {
+        for count in [0_u32, 2, 4, u32::MAX] {
             let mut changed = recorded.clone();
             changed[..4].copy_from_slice(&count.to_le_bytes());
             assert_eq!(read(&changed), Err(RecordMalformed), "{count}");
@@ -139,8 +168,8 @@ mod tests {
         assert!(first_and_how_many_more(&files, 10).ends_with(", 9.yara and 2 more"));
         assert_eq!(first_and_how_many_more(&files[..2], 10), "0.yara, 1.yara");
         assert_eq!(
-            first_and_how_many_more(&left_out(), 2),
-            "own.yara (YARA rules, 1 line), daily.ldb in daily.cvd (logical signatures, 7 lines, switched off by the databases)"
+            first_and_how_many_more(&left_out(), 3),
+            "own.yara (YARA rules, 1 line), daily.ldb in daily.cvd (logical signatures, 7 lines, switched off by the databases), own.ioc (indicators of compromise, 3 lines, not read past the damage)"
         );
     }
 }

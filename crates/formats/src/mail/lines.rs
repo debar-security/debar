@@ -2,6 +2,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2};
 
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::object::Object;
 
 const MOST_BYTES_A_LINE_READ_TAKES: usize = 999;
@@ -57,6 +58,8 @@ pub struct LineReader<'o> {
     chunk: Vec<u8>,
     chunk_start: u64,
     likely_done_at: u64,
+    room_ahead: Option<GrowingRoom>,
+    returns_alone_up_to: u64,
 }
 
 impl<'o> LineReader<'o> {
@@ -68,7 +71,16 @@ impl<'o> LineReader<'o> {
             end: to.min(object.length()),
             chunk: Vec::new(),
             chunk_start: from,
+            returns_alone_up_to: from,
             likely_done_at: u64::MAX,
+            room_ahead: None,
+        }
+    }
+
+    pub fn reading_ahead_within(self, memory: &BoundedMemory) -> Self {
+        Self {
+            room_ahead: Some(memory.growing_room()),
+            ..self
         }
     }
 
@@ -97,6 +109,11 @@ impl<'o> LineReader<'o> {
                     0
                 }),
         )
+    }
+
+    pub fn held_between(&self, from: u64, to: u64) -> Option<&[u8]> {
+        let index = |place: u64| usize::try_from(place.checked_sub(self.chunk_start)?).ok();
+        self.chunk.get(index(from)?..index(to)?)
     }
 
     pub fn byte_at_position(&mut self) -> Result<Option<u8>, InputError> {
@@ -159,6 +176,34 @@ impl<'o> LineReader<'o> {
         }))
     }
 
+    pub fn goes_past_returns_and_a_line_feed(&mut self) -> Result<bool, InputError> {
+        if self.at < self.returns_alone_up_to {
+            return Ok(false);
+        }
+        let mut position = self.at;
+        loop {
+            let ahead = self.bytes_from(position, usize::MAX)?;
+            let returns = ahead.iter().take_while(|byte| **byte == b'\r').count();
+            let next = ahead.get(returns).copied();
+            let nothing_left = ahead.is_empty();
+            position = position.saturating_add(length_of(returns));
+            if next.is_none() && !nothing_left {
+                continue;
+            }
+            let looked_at = position.saturating_sub(self.at);
+            charge_work_on(
+                &self.object,
+                usize::try_from(looked_at).unwrap_or(usize::MAX),
+            )?;
+            if next == Some(b'\n') {
+                self.at = position.saturating_add(1);
+                return Ok(true);
+            }
+            self.returns_alone_up_to = position;
+            return Ok(false);
+        }
+    }
+
     pub fn next_line_up_to_a_line_feed(&mut self) -> Result<Option<RawLine>, InputError> {
         let start = self.at;
         let mut position = start;
@@ -207,6 +252,18 @@ impl<'o> LineReader<'o> {
         Ok(held.get(..most).unwrap_or(held))
     }
 
+    fn as_much_as_has_room(&mut self, wanted: usize) -> usize {
+        let Some(room) = &mut self.room_ahead else {
+            return wanted;
+        };
+        let more = length_of(wanted).saturating_sub(room.charged());
+        if room.grown_by(more) {
+            return wanted;
+        }
+        let charged = usize::try_from(room.charged()).unwrap_or(usize::MAX);
+        wanted.min(charged.max(BYTES_OF_A_CHUNK_AT_FIRST))
+    }
+
     fn fill_from(&mut self, offset: u64) -> Result<(), InputError> {
         let reads_on = !self.chunk.is_empty()
             && offset == self.chunk_start.saturating_add(length_of(self.chunk.len()));
@@ -226,7 +283,10 @@ impl<'o> LineReader<'o> {
             self.end
         };
         let left = usize::try_from(up_to.saturating_sub(offset)).unwrap_or(usize::MAX);
-        self.chunk.resize(chunk.min(left), 0);
+        let chunk = self.as_much_as_has_room(chunk.min(left));
+        self.chunk
+            .reserve_exact(chunk.saturating_sub(self.chunk.len()));
+        self.chunk.resize(chunk, 0);
         match self.reading {
             Reading::First => self.object.read_at(offset, &mut self.chunk)?,
             Reading::Again => self.object.read_again_at(offset, &mut self.chunk)?,

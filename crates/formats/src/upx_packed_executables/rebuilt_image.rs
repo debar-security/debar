@@ -1,3 +1,5 @@
+use debar_matching::UnpackingStep;
+
 use crate::executable_layout::{aligned_down, aligned_up_without_wrapping};
 use crate::packed_executables::fixed_dos_header::{
     FIXED_DOS_HEADER_BYTES, TIME_DATE_STAMP, fixed_dos_header,
@@ -347,7 +349,7 @@ fn walked_past_the_imports(
 }
 
 fn stepped(image: &mut WorkingImage<'_, '_>, at: i64, by: i64) -> Option<i64> {
-    image.charge(u64::try_from(by).ok()?)?;
+    image.taken(UnpackingStep::PlaceLookedAt, 1)?;
     Some(at.saturating_add(by))
 }
 

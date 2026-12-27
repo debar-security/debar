@@ -16,10 +16,13 @@ Each case is one page with the same fields, in this order:
 
 These pages have no requirement of their own yet:
 
+- `docs/beyond-the-reference/a-body-with-alternatives-of-several-lengths-is-found-where-the-reference-scanner-fails-on-it.md`
 - `docs/beyond-the-reference/a-file-identical-to-one-the-scan-work-limit-cut-short-is-still-scanned.md`
 - `docs/beyond-the-reference/a-regular-expression-that-exhausts-the-reference-scanners-matching-limits-still-matches.md`
 - `docs/beyond-the-reference/a-regular-expression-with-the-global-flag-that-can-match-empty-text-does-not-stop-the-scan.md`
 - `docs/beyond-the-reference/an-excel-workbook-with-an-unreadable-macro-sheet-or-drawing-group-still-has-its-streams-matched.md`
+- `docs/beyond-the-reference/an-ioc-file-in-an-unsigned-container-loads.md`
+- `docs/beyond-the-reference/an-ioc-file-the-reference-scanner-gives-up-on-is-read-to-its-end.md`
 - `docs/beyond-the-reference/inputs-that-stop-the-reference-scanner-get-a-verdict.md`
 
 [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

@@ -15,7 +15,7 @@ use crate::rar::entry_production::{
 use crate::rar::headers::{EntryData, Rar4Compression, Rar4Method};
 use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
-use crate::rar::rar3_decoder::{EntryEnd, Ppmd, Rar3Decoder};
+use crate::rar::rar3_decoder::{DECODER_HELD_BYTES, EntryEnd, Ppmd, Rar3Decoder};
 use crate::rar::rar3_ppmd::PpmdModelHeld;
 use crate::rar::rar3_releases::{EntryOutput, LastWrite};
 use crate::rar::rar3_transforms::FILTER_MEMORY_BYTES;
@@ -275,6 +275,7 @@ impl Rar3ArchiveDecoder {
         let incomplete = output.short_of_the_declared_size()
             || output.bytes_left_out()
             || decoder.bytes_held_back();
+        decoder.entry_ended();
         Ok(Ending {
             end: Some(end),
             incomplete,
@@ -322,7 +323,18 @@ impl Rar3ArchiveDecoder {
             Ok(memory) => memory,
             Err(limit) => return Ok(Err(limit)),
         };
-        self.decoder = Some(Rar3Decoder::new(larger, filter_memory, packed)?);
+        let Some(state_charged) = context
+            .regenerated_reading()
+            .room_for(u64::try_from(DECODER_HELD_BYTES).unwrap_or(u64::MAX))
+        else {
+            return Ok(Err(Limit::RegeneratedReadingMemory));
+        };
+        self.decoder = Some(Rar3Decoder::new(
+            larger,
+            filter_memory,
+            state_charged,
+            packed,
+        )?);
         Ok(Ok(()))
     }
 }

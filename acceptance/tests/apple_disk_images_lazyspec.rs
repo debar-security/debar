@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code)]
+mod randomised_bzip2;
+
 use std::io::Write as _;
 use std::path::Path;
 
@@ -20,6 +24,7 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
+use randomised_bzip2::randomised_bzip2_file;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -156,6 +161,12 @@ fn a_dmgs_property_list_and_partitions_are_scanned_as_objects_of_their_own() {
         partitions.push(one_run("second", holding, &second));
     }
     partitions.push(one_run("volume", Holding::Zlib, &volume));
+    let randomised = text_of("randomised", 2);
+    partitions.push(
+        Partition::named("randomised")
+            .followed_by(Holding::Bzip2, 2, randomised_bzip2_file(&randomised))
+            .terminated(),
+    );
     let written = apple_disk_image(&DiskImage::of(partitions));
 
     let found = objects(&directory, &compiled.image, &written.bytes, &[]);
@@ -169,6 +180,7 @@ fn a_dmgs_property_list_and_partitions_are_scanned_as_objects_of_their_own() {
         expected.extend([partition(&first), partition(&second)]);
     }
     expected.push(("CL_TYPE_PART_HFSPLUS".to_owned(), sha256(&volume)));
+    expected.push(partition(&randomised));
     assert_eq!(seen[1..], expected, "{REQUIREMENT}");
     let holding_first = found
         .iter()

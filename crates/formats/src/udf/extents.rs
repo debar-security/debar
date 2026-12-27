@@ -36,6 +36,12 @@ pub struct Extents {
     length: u64,
 }
 
+pub enum FilledPart {
+    Nothing,
+    Filled(Extents),
+    NoRoom,
+}
+
 pub struct RunsOfExtents<'e> {
     pub extents: &'e Extents,
     pub volume: &'e Volume,
@@ -139,7 +145,22 @@ impl Extents {
         self.in_order.pushed(PlacedExtent { position, extent })
     }
 
-    pub fn part(&self, from: u64, length: u64, memory: &BoundedMemory) -> Option<Self> {
+    pub fn narrowed_to(mut self, from: u64, length: u64) -> Self {
+        self.cut_to(from.saturating_add(length));
+        let passed = self
+            .in_order
+            .as_slice()
+            .partition_point(|placed| placed.position.saturating_add(placed.extent.length) <= from);
+        self.in_order.remove_range(0, passed);
+        self.in_order.for_each_mut(|placed| {
+            placed.extent = placed.extent.after(from.saturating_sub(placed.position));
+            placed.position = placed.position.saturating_sub(from);
+        });
+        self.length = self.length.saturating_sub(from);
+        self
+    }
+
+    fn part(&self, from: u64, length: u64, memory: &BoundedMemory) -> Option<Self> {
         let mut part = Self::within(memory);
         while let Some(extent) = self
             .extent_at(from.saturating_add(part.length))
@@ -178,13 +199,13 @@ impl Extents {
         }
     }
 
-    pub fn filled_part(
-        &self,
+    pub fn narrowed_to_what_is_filled(
+        self,
         volume: &Volume,
         object: &Object<'_>,
-        memory: &BoundedMemory,
     ) -> Result<Option<Self>, InputError> {
-        self.filled_part_beside(&|_, _| Ok(()), volume, object, memory)
+        let filled = self.filled_from_and_up_to(&|_, _| Ok(()), volume, object)?;
+        Ok(filled.map(|(from, end)| self.narrowed_to(from, end.saturating_sub(from))))
     }
 
     pub fn filled_part_beside(
@@ -193,7 +214,22 @@ impl Extents {
         volume: &Volume,
         object: &Object<'_>,
         memory: &BoundedMemory,
-    ) -> Result<Option<Self>, InputError> {
+    ) -> Result<FilledPart, InputError> {
+        let filled = self.filled_from_and_up_to(what_is_blank, volume, object)?;
+        Ok(match filled {
+            None => FilledPart::Nothing,
+            Some((from, end)) => self
+                .part(from, end.saturating_sub(from), memory)
+                .map_or(FilledPart::NoRoom, FilledPart::Filled),
+        })
+    }
+
+    fn filled_from_and_up_to(
+        &self,
+        what_is_blank: &ReaderOfABlankPiece<'_>,
+        volume: &Volume,
+        object: &Object<'_>,
+    ) -> Result<Option<(u64, u64)>, InputError> {
         let mut piece = [0u8; PIECE_BYTES];
         let mut at = 0u64;
         let mut filled: Option<(u64, u64)> = None;
@@ -212,7 +248,7 @@ impl Extents {
             }
             at = end;
         }
-        Ok(filled.and_then(|(from, end)| self.part(from, end.saturating_sub(from), memory)))
+        Ok(filled)
     }
 
     pub fn as_far_as(&self, length: u64, memory: &BoundedMemory) -> Option<Self> {

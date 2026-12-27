@@ -49,6 +49,10 @@ pub enum Sight {
         length: u32,
         digests: ObjectDigests,
     },
+    ImportsHashed {
+        text_length: u64,
+        digests: ObjectDigests,
+    },
     Entry(EntrySeen),
     Fact(Fact),
     Alert {

@@ -3,9 +3,10 @@ use debar_scan::{
     DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
     DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME,
-    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXECUTABLE_IMPORTS,
+    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -128,6 +129,7 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
+    ExecutableImports,
     RtfObjectDataDepth,
     RegularExpressionSteps,
     RegularExpressionChoices,
@@ -416,13 +418,13 @@ const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memo
 const ALL_PROGRAMS_WORK_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's programs do at most nine eighths of this, its reserve included, 180 s at the default, and its processor work is at most the sum of that, `limits.scan-work` and `limits.certificate-trust-work`, 490 s at the defaults, and of `limits.extra-content-work` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
 
 const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows took 3.3 s to scan through every view and held at most 23 MiB of memory of its own, and pages built to be slow stopped at `limits.scan-work` after 13 to 15 s, measured on one arm64 machine with the official databases; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture-or-script`";
-const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state`, `memory.picture-or-script` and `memory.extra-content`. Processor and disk: none";
+const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, 1MiB for the accounts of which bytes of each object were scanned, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 16KiB and 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state`, `memory.picture-or-script` and `memory.extra-content`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 87] {
+pub fn settings_table() -> [Setting; 88] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -686,6 +688,22 @@ pub fn settings_table() -> [Setting; 87] {
             applies: Applies::Live,
         },
         Setting {
+            id: SettingId::ExecutableImports,
+            scope: Scope::Limits,
+            setting: "executable-imports",
+            kind: Kind::BoundedCountFromOne {
+                unit: "functions",
+                default: DEFAULT_MOST_EXECUTABLE_IMPORTS,
+            },
+            does: "How many functions a Windows program's import table may name and still be hashed, for import table hash signatures; the table of a program that names more is not compared, and `executable-imports` is named among the limits reached and the scan is not complete, with no limit alert. No table is read unless such a signature is loaded.",
+            bound: Bound::Ceiling {
+                bounds: "the functions read from one Windows program's import table",
+                sizing: "processor: a program with ordinary names at the default was hashed in 0.06 s, and one naming a 256-byte function of a 256-byte library as many times in 0.6 s, with MD5, SHA-1 and SHA-256 signatures loaded, all of it counted in `limits.scan-work`; memory: 16KiB whatever the value; the longest table of 59 real programs measured names under 1,000 functions",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
             id: SettingId::RtfObjectDataDepth,
             scope: Scope::Limits,
             setting: "rtf-object-data-depth",
@@ -850,10 +868,10 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             },
-            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified; a signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
+            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified. What a judgement leaves free remembers which signatures the scan has already verified, so that one shared by many executables is verified once; these give way to a judgement that needs their room, and forgetting them never names the limit. A signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to judge a Windows executable's signature",
-                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the signatures remembered as verified, 99 bytes each, are held until the scan ends; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -865,9 +883,9 @@ pub fn settings_table() -> [Setting; 87] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             },
-            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document. It also holds what a container keeps to find such content in itself: an OLE2 document's sector tables and chains, a bit for each directory entry its walk can reach, the entries and folders its walk keeps, each stream it keeps for its own findings or its VBA project, and a bit for each sector of a stream while its length is measured, a ZIP archive's list of members until they are extracted, a mail message's plan of its parts until they are scanned, a PDF's table of the objects it finds and list of its object streams for as long as it is scanned, and the readings a PDF object stream decoded again keeps between its objects. Sector tables and chains that do not fit are read again from the document each time they are needed instead of being kept, and a PDF object stream's reading that does not fit is decoded again from the stream's start for each read; content whose reading does not fit, the streams of an OLE2 document past where its walk stops fitting, the members of a ZIP archive past those its list fits, the parts of a mail message past those its plan fits, and the objects of a PDF past those its table and list fit, are not scanned, the limit is named and the scan is not wholly scanned",
+            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document. It also holds what a container keeps to find such content in itself: an OLE2 document's sector tables and chains, a bit for each directory entry its walk can reach, the entries and folders its walk keeps, each stream it keeps for its own findings or its VBA project, and a bit for each sector of a stream while its length is measured, a ZIP archive's list of members, and of those its directory names that were not read, until they are extracted, a mail message's plan of its parts until they are scanned, and a text of it, twice, with the links it shows while they are checked, up to 16 KiB of places its text is counted at, thinned out where they do not fit and nothing left out, up to 64 KiB of it read ahead, read in smaller pieces where they do not fit, and 128 bytes for each message opened as extra content, which is opened again where they do not fit, from 1 to 16 pages of 16 KiB of a PDF kept to be read again, its table of the objects it finds and list of its object streams for as long as it is scanned, an RTF document's record of each group open inside object data and of each piece an object's bytes are kept in, a web page's list of the files its data URIs hold and the arguments of a script's tag, the readings a PDF object stream decoded again keeps between its objects, a CAB archive's catalogue of its folders and files for as long as they are scanned, what the reader of an XML document or of a XAR archive's table keeps of the text ahead of it, the names of the elements open and of the attributes of the tag it reads, and the list of the contents in that tag's attributes, the nodes read of an HFS+ volume's catalog and attributes, up to 32 KiB each, the list of the files of an ISO 9660 or UDF image, 44 bytes for a file in one piece and 132 for another, and of its packed files that wait to be unpacked, a UDF image's descriptors, partition maps and sparing tables, up to 32 KiB of the directory it reads and a block of its table of free space, and the members an archive inside another file lists and no search of that file opened, until they are scanned. What is read of an ISO 9660 image or an HFS+ volume beyond what the reference reads is held within `memory.extra-content` instead. And it holds what an archive's decoder keeps between the files it hands on, beside the history and the tables `memory.decoder` holds, until the decoder is let go: 64 KiB for each compressed CAB folder and for a Windows help file's section decoded from one place to the next, up to about 1.6 MiB for a 7z folder, most of it the last 1 MiB an LZMA folder decoded, 208 KiB for a RAR 1.5 to 4.x archive and 32 KiB for a RAR 5 one, 112 KiB for a file an HFS+ volume or an Apple disk image holds packed with zlib, 128 KiB for one an HFS+ volume holds packed with LZVN and 1 MiB for one packed with LZFSE, the list of the pieces a decoded folder or a stored CAB file is kept in, and a help file's listing chunk. Seventeen archives one inside another, each with the costliest of these decoders, take about 26 MiB of the default 40 MiB. Sector tables and chains that do not fit are read again from the document each time they are needed instead of being kept, and a PDF object stream's reading that does not fit is decoded again from the stream's start for each read; content whose reading does not fit, the streams of an OLE2 document past where its walk stops fitting, the members of a ZIP archive past those its list fits, the parts of a mail message past those its plan fits, the objects of a PDF past those its table and list fit, or all of them when not even one of its pages does, the objects of an RTF document past where its records stop fitting, the data files of a web page past those its list fits, the files of a CAB archive past those its catalogue fits, the contents of an XML document and the members of a XAR archive past where what their reader keeps stops fitting, the files of an ISO 9660 or UDF image past those its list or its structures fit, the members an archive inside another file lists past those there is room for, the links of a mail's text past those that fit, and the folder or file of an archive or a volume whose decoder does not fit, are not scanned, and an encoded script's tag is matched with the arguments that fit; the limit is named and the scan is not wholly scanned",
             bound: Bound::Ceiling {
-                bounds: "the memory one scan holds to read content decoded again instead of kept",
+                bounds: "the memory one scan holds to read content decoded again instead of kept, and what its containers and their decoders keep between their parts",
                 sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
@@ -1315,7 +1333,7 @@ pub fn settings_table() -> [Setting; 87] {
             scope: Scope::Update,
             setting: "own-databases",
             kind: Kind::OptionalDirectory,
-            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. A file-type database (`.ftm`) of theirs is refused when none of its entries loads; when no database lists a file magic, files are typed by the signature format's default types. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database's place in the comparison.",
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. A folder that holds no database refuses the update, so leave this out when there are none. An update that publishes without a database of theirs the generation in use holds, or after this was left out, warns once, naming every one. A file-type database (`.ftm`) of theirs is refused when none of its entries loads; when no database lists a file magic, files are typed by the signature format's default types. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database's place in the comparison.",
             bound: Bound::Ceiling {
                 bounds: "the operator's own files compiled into each image",
                 sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",

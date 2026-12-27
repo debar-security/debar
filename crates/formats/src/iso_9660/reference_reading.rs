@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
-use crate::held_bytes::BoundedMemory;
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::iso_9660::directory_records::{
     DirectoryRecord, LONGEST_RECORD_READ, SHORTEST_RECORD, StoredExtent,
 };
@@ -23,6 +23,7 @@ pub const SUPPLEMENTARY: u8 = 2;
 const TERMINATOR: u8 = 0xff;
 const JOLIET_ESCAPES: [&[u8]; 3] = [b"%/@", b"%/C", b"%/E"];
 const BLOCK_SIZES_READ: [u32; 3] = [512, 1024, 2048];
+const HELD_FOR_A_BLOCK_SEEN_BYTES: u64 = 20;
 const MOST_DIRECTORY_BLOCKS_THE_REFERENCE_READS: usize = 1024;
 const SMALLEST_DIRECTORY: u32 = 34;
 const UNITS_FOR_A_RECORD: u64 = 24;
@@ -140,6 +141,7 @@ pub struct TreeTheReferenceReads {
     names: NamesStoredAs,
     directories: ChargedList<Directory>,
     blocks_seen: BTreeSet<u32>,
+    room_for_blocks_seen: GrowingRoom,
     had_no_room: bool,
 }
 
@@ -185,6 +187,7 @@ impl TreeTheReferenceReads {
             names,
             directories: ChargedList::within(memory),
             blocks_seen: BTreeSet::new(),
+            room_for_blocks_seen: memory.growing_room(),
             had_no_room: false,
         };
         tree.open_a_directory(root);
@@ -220,10 +223,17 @@ impl TreeTheReferenceReads {
                     return Ok(FoundInTheTree::EndedWithTheReading);
                 }
                 object.work().charge_within_the_budget(UNITS_FOR_A_RECORD)?;
-                if !self.blocks_seen.insert(directory.block) {
+                if self.blocks_seen.contains(&directory.block) {
                     directory.goes_on_after_a_block_of(self.volume.block_bytes);
                     continue;
                 }
+                if !self
+                    .room_for_blocks_seen
+                    .grown_by(HELD_FOR_A_BLOCK_SEEN_BYTES)
+                {
+                    return Ok(FoundInTheTree::EndedForWantOfRoom);
+                }
+                self.blocks_seen.insert(directory.block);
                 match self
                     .volume
                     .place_of_a_block_the_reference_reads(u64::from(directory.block))

@@ -10,6 +10,7 @@ use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
 use crate::html::script_writer::Written;
+use crate::html::tag_arguments::ScriptTagMemory;
 use crate::html::view_work::{MostToWrite, UnpackingBound, UnpackingSoFar, ViewWork};
 use crate::object::Object;
 
@@ -121,19 +122,21 @@ struct OpenScript {
     text_started: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PageReading {
     pub references: CharacterReferences,
     pub content: ContentBeingScanned,
     pub scripts: ScriptsOfThePage,
+    pub script_tags: ScriptTagMemory,
 }
 
 impl PageReading {
-    pub const fn passing_over_scripts(
+    pub fn passing_over_scripts(
         references: CharacterReferences,
         content: ContentBeingScanned,
     ) -> Self {
         Self {
+            script_tags: ScriptTagMemory::NONE,
             references,
             content,
             scripts: ScriptsOfThePage::PassedOver,
@@ -142,7 +145,7 @@ impl PageReading {
 }
 
 impl<'o> PageInChunks<'o> {
-    pub fn new(page: Object<'o>, reading: PageReading) -> Self {
+    pub fn new(page: Object<'o>, reading: &PageReading) -> Self {
         let unpacking = match reading.scripts {
             ScriptsOfThePage::Normalised { unpacking, .. } => unpacking,
             ScriptsOfThePage::PassedOver => UnpackingBound::NONE,
@@ -151,14 +154,19 @@ impl<'o> PageInChunks<'o> {
         Self::charged_to(work, page, reading)
     }
 
-    fn charged_to(work: ViewWork, page: Object<'o>, reading: PageReading) -> Self {
+    fn charged_to(work: ViewWork, page: Object<'o>, reading: &PageReading) -> Self {
         Self {
             page,
             next_chunk_at: 0,
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(reading.references, reading.content, &work),
+            normaliser: PageNormaliser::new(
+                reading.references,
+                reading.content,
+                &reading.script_tags,
+                &work,
+            ),
             open_script: None,
             scripts: Output::new(work.clone()),
             being_written: VecDeque::new(),
@@ -177,7 +185,7 @@ impl<'o> PageInChunks<'o> {
 
     pub fn resumed_at(
         page: Object<'o>,
-        reading: PageReading,
+        reading: &PageReading,
         place: &ChunkPlace,
         made_for: View,
     ) -> Self {
@@ -196,7 +204,7 @@ impl<'o> PageInChunks<'o> {
             return Self {
                 next_chunk_at: place.next_chunk_at,
                 normaliser: place.normaliser.charged_to(&work),
-                ..Self::charged_to(work, page, without_scripts)
+                ..Self::charged_to(work, page, &without_scripts)
             };
         };
         let work = ViewWork::unpacking_on(page.work(), unpacking, scripts.unpacking);
@@ -295,9 +303,10 @@ impl<'o> PageInChunks<'o> {
         content: ContentBeingScanned,
     ) -> Self {
         let reading = PageReading::passing_over_scripts(references, content);
-        let mut chunks = Self::new(page, reading);
+        let mut chunks = Self::new(page, &reading);
         chunks.normaliser =
-            PageNormaliser::new(references, content, &chunks.work).noting_its_links();
+            PageNormaliser::new(references, content, &ScriptTagMemory::NONE, &chunks.work)
+                .noting_its_links();
         chunks
     }
 
@@ -343,6 +352,18 @@ impl<'o> PageInChunks<'o> {
 
     pub const fn a_script_was_left_out_for_its_memory(&self) -> bool {
         self.a_script_was_left_out_for_its_memory
+    }
+
+    pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
+        self.normaliser.a_script_tag_was_cut_for_its_memory()
+    }
+
+    pub fn give_back_its_buffers(&mut self) {
+        self.raw = Vec::new();
+        self.chunk = Vec::new();
+        self.style_text = Vec::new();
+        self.scripts.give_back_its_buffer();
+        self.normaliser.give_back_its_buffers();
     }
 
     pub fn unpacking_was_stopped(&self) -> bool {
