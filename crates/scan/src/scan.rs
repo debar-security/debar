@@ -1708,7 +1708,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(ends_of_the_first) = ends_told_by_the_format_of(kind) else {
             return Ok(Flow::Continue);
         };
-        if !self.modules.claim(kind) || self.switch_leaving_unopened(kind)?.is_some() {
+        if !self.modules.claim(kind)
+            || self.switch_leaving_unopened(kind)?.is_some()
+            || self.its_message_reads_the_lines_of(kind)
+        {
             return Ok(Flow::Continue);
         }
         let parent = self.current().id;
@@ -3898,10 +3901,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             }
         }
-        let its_message_reads_its_lines =
-            kind == ObjectKind::Uuencoded && self.is_a_text_of_a_message();
         if self.modules.claim(kind)
-            && !its_message_reads_its_lines
+            && !self.its_message_reads_the_lines_of(kind)
             && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
             && self.switch_leaving_unopened(kind)?.is_none()
         {
@@ -5531,6 +5532,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn is_a_text_of_a_message(&self) -> bool {
         self.current().within.the_text().is_some()
+    }
+
+    fn its_message_reads_the_lines_of(&self, kind: ObjectKind) -> bool {
+        kind == ObjectKind::Uuencoded && self.is_a_text_of_a_message()
     }
 
     fn uuencoded_data_in_its_text_opened(&mut self) -> Result<Flow, ScanFailure> {

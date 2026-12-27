@@ -47,6 +47,7 @@ pub struct BlockSearch {
     yenc: Option<YencBlock>,
     quoted: Option<Start>,
     after_a_binhex_notice: bool,
+    a_block_took_the_line: bool,
     ended: Vec<BlockEnded>,
 }
 
@@ -124,9 +125,10 @@ impl BlockSearch {
             self.ended.push(BlockEnded::QuotedTextNotDecoded);
         }
         let start = start_of_a_block(text);
-        self.uuencoded.next(line, start, &mut self.ended);
-        self.next_of_base64(line, start);
-        self.next_of_yenc(line);
+        let of_uuencoding = self.uuencoded.next(line, start, &mut self.ended);
+        let of_base64 = self.next_of_base64(line, start);
+        let of_yenc = self.next_of_yenc(line);
+        self.a_block_took_the_line = of_uuencoding || of_base64 || of_yenc;
         let Some(start) = start else {
             return;
         };
@@ -146,6 +148,10 @@ impl BlockSearch {
         } else if start.kind == Kind::Uuencoded && !only_once_decoded {
             self.uuencoded.starts(line.start, after);
         }
+    }
+
+    pub const fn a_block_took_the_line(&self) -> bool {
+        self.a_block_took_the_line
     }
 
     pub fn any_block_is_open(&self) -> bool {
@@ -196,9 +202,9 @@ impl BlockSearch {
         std::mem::take(&mut self.ended)
     }
 
-    fn next_of_base64(&mut self, line: &RawLine, start: Option<Start>) {
+    fn next_of_base64(&mut self, line: &RawLine, start: Option<Start>) -> bool {
         let Some(block) = &mut self.base64 else {
-            return;
+            return false;
         };
         let text = line.text.as_slice();
         if text.starts_with(BASE64_END) {
@@ -207,7 +213,9 @@ impl BlockSearch {
             self.base64_ended(line.start, true);
         } else {
             block.padding.note(&line.text);
+            return true;
         }
+        false
     }
 
     fn base64_ended(&mut self, to: u64, damaged: bool) {
@@ -226,9 +234,9 @@ impl BlockSearch {
         }
     }
 
-    fn next_of_yenc(&mut self, line: &RawLine) {
+    fn next_of_yenc(&mut self, line: &RawLine) -> bool {
         let Some(block) = &mut self.yenc else {
-            return;
+            return false;
         };
         let text = line.text.as_slice();
         if text.starts_with(YENC_END) {
@@ -239,7 +247,9 @@ impl BlockSearch {
             block.from.get_or_insert(line.start);
             block.has_another_reading |=
                 may_be_read_another_way(line) || text.contains(&YENC_ESCAPE);
+            return true;
         }
+        false
     }
 
     fn yenc_ended(&mut self, to: u64, damaged: bool) {
@@ -278,19 +288,20 @@ impl UuencodedSearch {
         });
     }
 
-    fn next(&mut self, line: &RawLine, start: Option<Start>, ended: &mut Vec<BlockEnded>) {
+    fn next(&mut self, line: &RawLine, start: Option<Start>, ended: &mut Vec<BlockEnded>) -> bool {
         let text = line.text.as_slice();
         let Some(block) = &mut self.open else {
             if self.after_a_line_of_no_data && start.is_none() {
                 self.data_after_a_line_of_no_data(line, ended);
             }
-            return;
+            return self.open.is_some();
         };
         match uuencoded(text) {
             UuencodedLine::Decodes => {
                 block.decoded_a_line = true;
                 block.has_another_reading |=
                     may_be_read_another_way(line) || lacks_blanks_at_its_end(text);
+                return true;
             }
             UuencodedLine::EndsTheBlock => {
                 self.after_a_line_of_no_data = !text.eq_ignore_ascii_case(UUENCODE_END);
@@ -313,6 +324,7 @@ impl UuencodedSearch {
             }
             UuencodedLine::Damaged => block.damaged = true,
         }
+        false
     }
 
     fn data_after_a_line_of_no_data(&mut self, line: &RawLine, ended: &mut Vec<BlockEnded>) {
@@ -466,10 +478,6 @@ fn starts_uuencoded_text(text: &[u8]) -> bool {
     let mode = after.trim_ascii_start();
     let digits = mode.iter().take_while(|byte| byte.is_ascii_digit()).count();
     mode.len() < after.len() && digits > 0 && mode.get(digits).is_none_or(u8::is_ascii_whitespace)
-}
-
-pub fn does_not_decode(line: &[u8]) -> bool {
-    uuencoded(line) == UuencodedLine::Damaged
 }
 
 fn uuencoded(line: &[u8]) -> UuencodedLine {

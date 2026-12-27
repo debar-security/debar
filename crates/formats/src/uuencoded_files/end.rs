@@ -7,6 +7,8 @@ use crate::encoded_lines::uuencoded_block::{
 use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
 
+const START_OF_ANOTHER_FILE: &[u8] = b"begin ";
+
 pub fn end_of_the_blocks(text: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
     let mut reader = LineReader::new(text, 0, text.length(), Reading::Again);
     let mut last_end = None;
@@ -14,8 +16,11 @@ pub fn end_of_the_blocks(text: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64
         if line.text.trim_ascii().is_empty() {
             continue;
         }
-        if !is_uuencode_begin(&line.text) || !passed_a_whole_block(&mut reader)? {
+        if !line.text.starts_with(START_OF_ANOTHER_FILE) {
             break;
+        }
+        if !is_uuencode_begin(&line.text) || !passed_a_whole_block(&mut reader)? {
+            return Ok(Vec::new());
         }
         last_end = Some(reader.position());
     }

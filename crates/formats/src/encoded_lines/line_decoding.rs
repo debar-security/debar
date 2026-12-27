@@ -259,7 +259,7 @@ pub fn uudecoded_line_with_its_blanks(line: &[u8], out: &mut Vec<u8>) -> bool {
     uudecoded_line(&whole, out)
 }
 
-fn whole_length_of_a_uuencoded_line(line: &[u8]) -> usize {
+pub fn whole_length_of_a_uuencoded_line(line: &[u8]) -> usize {
     line.first().map_or(0, |count| {
         usize::from(count.wrapping_sub(b' '))
             .div_ceil(3)

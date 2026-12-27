@@ -4,7 +4,7 @@ use debar_platform::input::ObjectBytes;
 use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
-use crate::encoded_lines::lines::{LineReader, Reading, up_to_the_first_nul};
+use crate::encoded_lines::lines::{LineReader, Reading, up_to_the_first_nul, without_line_ends};
 use crate::encoded_lines::uuencoded_block::{
     UuencodedLine, announces_a_uuencoded_block, next_line_of_a_uuencoded_block,
     reached_the_end_line,
@@ -28,12 +28,12 @@ pub fn first_block<'o>(
     context: &mut ModuleContext,
 ) -> Result<(Option<ModuleOutput<'o>>, ReadAlready), ModuleError> {
     let mut reader = LineReader::new(text, 0, text.length(), Reading::First);
-    let is_announced = reader
+    let Some(first) = reader
         .next_line_up_to_a_line_feed()?
-        .is_some_and(|line| announces_a_uuencoded_block(up_to_the_first_nul(&line.text)));
-    if !is_announced {
+        .filter(|line| announces_a_uuencoded_block(up_to_the_first_nul(&line.text)))
+    else {
         return Ok((None, ReadAlready::Nothing));
-    }
+    };
     let owed = context.content_owed();
     let from = reader.position();
     let read = context
@@ -50,7 +50,7 @@ pub fn first_block<'o>(
         }
         read => read?,
     };
-    let read = if lines.make_a_whole_block {
+    let read = if lines.make_a_whole_block && holds_no_line_but_one(&first.text) {
         ReadAlready::AWholeBlock {
             up_to: reader.position(),
         }
@@ -78,6 +78,12 @@ pub fn first_block<'o>(
         },
     };
     Ok((Some(owed.handed_on_as(part)), read))
+}
+
+fn holds_no_line_but_one(text: &[u8]) -> bool {
+    !without_line_ends(text)
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | 0))
 }
 
 struct LinesDecoded {

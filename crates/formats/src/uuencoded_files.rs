@@ -1,8 +1,10 @@
+mod data_a_line_shows;
 mod end;
 mod every_block;
 mod first_block;
 mod one_byte_a_character;
 mod prefixed_blocks;
+mod what_was_left;
 
 use debar_image::ObjectKind;
 
@@ -99,7 +101,10 @@ impl<'o> PartSource<'o> for Blocks<'o> {
                         self.next = Next::OfEvery(text, blocks);
                         return Ok(found);
                     }
-                    if let Some(blocks) = EveryBlock::of_two_bytes_a_character(&text, context)? {
+                    let left = blocks.what_was_left();
+                    if let Some(blocks) =
+                        EveryBlock::of_two_bytes_a_character(&text, left, context)?
+                    {
                         self.next = Next::OfEveryInCharactersOfTwoBytes(Box::new(blocks));
                     }
                 }

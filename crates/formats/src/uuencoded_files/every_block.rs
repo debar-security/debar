@@ -1,21 +1,17 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_image::FoundBy;
+use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::encoded_lines::decoded_text::{DecodedLast, DecodedText};
-use crate::encoded_lines::decoding::EncodedLines;
-use crate::encoded_lines::encoded_blocks::{
-    BlockEnded, BlockSearch, EncodedBlock, does_not_decode, starts_a_block,
-};
+use crate::encoded_lines::decoding::{Decoding, EncodedLines};
+use crate::encoded_lines::encoded_blocks::{BlockEnded, BlockSearch, EncodedBlock, starts_a_block};
 use crate::encoded_lines::line_decoding::characters_past_a_uuencoded_line;
-use crate::encoded_lines::lines::{
-    LineReader, RawLine, Reading, charge_work_on, without_line_ends,
-};
-use crate::encoded_lines::uuencoded_block::announces_a_uuencoded_block;
+use crate::encoded_lines::lines::{LineReader, RawLine, Reading, charge_work_on};
 use crate::encoded_text::{
     CHECKSUM_AND_PADDING_CHARACTERS, EncodedDataInAText, EncodedText,
     characters_before_a_quoted_line,
@@ -25,26 +21,21 @@ use crate::limits::Limit;
 use crate::lines_read::Decoded;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
+use crate::uuencoded_files::data_a_line_shows::shows_encoded_data;
 use crate::uuencoded_files::first_block::ReadAlready;
 use crate::uuencoded_files::one_byte_a_character::OneByteACharacter;
 use crate::uuencoded_files::prefixed_blocks::{EndedBehindAPrefix, PrefixedBlocks};
+use crate::uuencoded_files::what_was_left::WhatWasLeft;
 
 const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
 const START_OF_A_BLOCK: &[u8] = b"begin";
-const END_OF_A_BLOCK: &[u8] = b"end";
 const WORK_OF_LOOKING_FOR_BLOCKS_IN_A_LINE_IN_BYTES: usize = 48;
 const WORK_OF_A_BLOCK_IN_BYTES: usize = 1024;
+const BYTES_WRITTEN_TOGETHER: usize = 8 * 1024;
 
 enum Found {
     Lines(EncodedLines),
     DataNotDecoded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Announced {
-    Nothing,
-    NextLineIsItsFirst,
-    StartsWithALineThatDoesNotDecode,
 }
 
 struct Characters {
@@ -59,28 +50,24 @@ impl Characters {
     }
 }
 
-struct Noted {
-    characters_were_passed_over: bool,
-    data_was_shown: bool,
-    an_announced_block_is_damaged: bool,
-}
-
 pub struct EveryBlock<'o> {
     text: Object<'o>,
     characters: Characters,
     recognised: EncodedDataInAText<'o>,
     lines: LineReader<'o>,
     read_already: ReadAlready,
+    start_passed_over: Option<u64>,
     search: BlockSearch,
     prefixed: Option<PrefixedBlocks>,
     line_goes_on: bool,
+    quoted_from_its_start: bool,
+    after_a_lone_return: bool,
     read_by_another_walk: Option<OneByteACharacter<'o>>,
-    data_shown: bool,
-    announced: Announced,
-    data_shown_and_not_met: Option<u64>,
+    shown_and_not_met: Option<u64>,
+    is_made_again_as_it_is_read: bool,
     decoded_last: Option<Rc<DecodedLast>>,
     found: VecDeque<Found>,
-    noted: Noted,
+    left: WhatWasLeft,
     finished: bool,
 }
 
@@ -99,14 +86,19 @@ impl<'o> EveryBlock<'o> {
             first_at: 0,
             bytes_each: 1,
         };
+        let left = WhatWasLeft {
+            the_text_shows_data: context.current_kind() != ObjectKind::Uuencoded,
+            ..WhatWasLeft::default()
+        };
         Ok(Some(Self {
             read_by_another_walk: wide,
-            ..Self::of(text.clone(), text, characters, read_already)
+            ..Self::of(text.clone(), text, characters, read_already, left)
         }))
     }
 
     pub fn of_two_bytes_a_character(
         text: &Object<'o>,
+        left: WhatWasLeft,
         context: &ModuleContext,
     ) -> Result<Option<Self>, InputError> {
         let Some(beyond) = context.beyond_the_reference() else {
@@ -120,7 +112,7 @@ impl<'o> EveryBlock<'o> {
                 bytes_each: 2,
             };
             let text = Object::kept(Rc::new(wide), beyond.work());
-            Self::of(text, written, characters, ReadAlready::Nothing)
+            Self::of(text, written, characters, ReadAlready::Nothing, left)
         }))
     }
 
@@ -129,33 +121,36 @@ impl<'o> EveryBlock<'o> {
         written: Object<'o>,
         characters: Characters,
         read_already: ReadAlready,
+        left: WhatWasLeft,
     ) -> Self {
-        let from = match read_already {
-            ReadAlready::AWholeBlock { up_to } => up_to,
-            ReadAlready::Nothing | ReadAlready::Lines { .. } => 0,
+        let (from, start_passed_over) = match read_already {
+            ReadAlready::AWholeBlock { up_to } => (up_to, Some(0)),
+            ReadAlready::Nothing | ReadAlready::Lines { .. } => (0, None),
         };
         Self {
             lines: LineReader::new(&text, from, text.length(), Reading::Again),
             text,
             characters,
+            is_made_again_as_it_is_read: written.is_regenerated(),
             recognised: EncodedDataInAText::new(written).in_a_shell_archive_too(),
             read_already,
+            start_passed_over,
             search: BlockSearch::default(),
             prefixed: None,
             line_goes_on: false,
+            quoted_from_its_start: false,
+            after_a_lone_return: false,
             read_by_another_walk: None,
-            data_shown: false,
-            announced: Announced::Nothing,
-            data_shown_and_not_met: None,
+            shown_and_not_met: None,
             decoded_last: None,
             found: VecDeque::new(),
-            noted: Noted {
-                characters_were_passed_over: false,
-                data_was_shown: read_already != ReadAlready::Nothing,
-                an_announced_block_is_damaged: false,
-            },
+            left,
             finished: false,
         }
+    }
+
+    pub const fn what_was_left(&self) -> WhatWasLeft {
+        self.left
     }
 
     pub fn next(
@@ -211,6 +206,9 @@ impl<'o> EveryBlock<'o> {
     }
 
     fn look_at_the_next_line(&mut self, beyond: &mut ModuleContext) -> Result<(), InputError> {
+        if let Some(mark_at) = self.start_passed_over.take() {
+            self.data_is_shown_at(mark_at)?;
+        }
         let Some(line) = self.lines.next_line()? else {
             self.finished = true;
             return self.end(beyond);
@@ -220,31 +218,43 @@ impl<'o> EveryBlock<'o> {
             WORK_OF_LOOKING_FOR_BLOCKS_IN_A_LINE_IN_BYTES.saturating_add(line.text.len()),
         )?;
         if std::mem::replace(&mut self.line_goes_on, line.cut) {
-            self.search.goes_on(&line);
-            if let Some(prefixed) = &mut self.prefixed {
-                prefixed.goes_on(&line);
-            }
-            return Ok(());
+            return self.look_at_more_of_a_line(&line);
         }
-        self.look_for_characters_no_decoder_takes(&line);
+        self.look_for_characters_no_decoder_takes(&line)?;
         self.search.next(&line, line.after(), false, false);
         for ended in self.search.take_ended() {
-            self.block_ended(ended, 0, true, beyond)?;
+            self.block_ended(ended, 0, true)?;
         }
-        if line.leaves_bytes_out() && self.data_shown && self.search.any_block_is_open() {
-            self.name_damage(beyond);
-        }
+        let mut was_read = self.search.a_block_took_the_line()
+            && !self.the_block_open_is_read_by_another_walk()?;
         if let Some(mut prefixed) = self.prefixed.take() {
             let ended = prefixed.next(&line);
             let went_on = ended.prefix_went_on;
-            self.blocks_ended_behind_a_prefix(ended, &prefixed, beyond)?;
+            was_read |= went_on && prefixed.took_the_line();
+            self.blocks_ended_behind_a_prefix(ended, &prefixed)?;
             self.prefixed = went_on.then_some(prefixed);
         }
-        self.look_at_a_line_of_an_announced_block(&line);
+        self.account_for(&line, was_read)?;
         self.look_for_a_start(&line)
     }
 
-    fn look_for_characters_no_decoder_takes(&mut self, line: &RawLine) {
+    fn look_at_more_of_a_line(&mut self, line: &RawLine) -> Result<(), InputError> {
+        self.search.goes_on(line);
+        if let Some(prefixed) = &mut self.prefixed {
+            prefixed.goes_on(line);
+        }
+        if !self.quoted_from_its_start {
+            return Ok(());
+        }
+        let quoted = characters_before_a_quoted_line(&line.text);
+        self.quoted_from_its_start = quoted == line.text.len();
+        if !self.quoted_from_its_start && self.data_is_shown_at(self.place_in(line, quoted))? {
+            self.left.data_was_not_decoded = true;
+        }
+        Ok(())
+    }
+
+    fn look_for_characters_no_decoder_takes(&mut self, line: &RawLine) -> Result<(), InputError> {
         let data = if self.search.a_uuencoded_block_is_open() {
             Some(line.text.as_slice())
         } else {
@@ -256,25 +266,52 @@ impl<'o> EveryBlock<'o> {
             u64::try_from(characters_past_a_uuencoded_line(data))
                 .is_ok_and(|past| past > CHECKSUM_AND_PADDING_CHARACTERS)
         });
-        if are_passed_over && self.data_shown && !self.noted.characters_were_passed_over {
-            self.noted.characters_were_passed_over = true;
-            self.found.push_back(Found::DataNotDecoded);
+        if are_passed_over && !self.another_walk_reads_the_line_at(line.start)? {
+            self.left.data_was_not_decoded = true;
         }
+        Ok(())
+    }
+
+    fn account_for(&mut self, line: &RawLine, was_read: bool) -> Result<(), InputError> {
+        let after_a_lone_return =
+            std::mem::replace(&mut self.after_a_lone_return, line.ended_by == b"\r");
+        let read_with_the_first_block = match self.read_already {
+            ReadAlready::Lines { from, to } => {
+                line.start >= from
+                    && line.after() <= to
+                    && !after_a_lone_return
+                    && !line.cut
+                    && !line.is_not_kept_as_written()
+            }
+            ReadAlready::Nothing | ReadAlready::AWholeBlock { .. } => false,
+        };
+        if self.another_walk_reads_the_line_at(line.start)? {
+            return Ok(());
+        }
+        self.left.a_block_is_damaged |= line.leaves_bytes_out() && self.search.any_block_is_open();
+        self.left.data_was_not_decoded |= !was_read
+            && !read_with_the_first_block
+            && shows_encoded_data(&line.text)
+            && !starts_a_block(&line.text);
+        Ok(())
     }
 
     fn end(&mut self, beyond: &mut ModuleContext) -> Result<(), InputError> {
         let end = self.text.length();
         self.search.end(end);
         for ended in self.search.take_ended() {
-            self.block_ended(ended, 0, true, beyond)?;
+            self.block_ended(ended, 0, true)?;
         }
         if let Some(mut prefixed) = self.prefixed.take() {
             let ended = prefixed.end(end);
-            self.blocks_ended_behind_a_prefix(ended, &prefixed, beyond)?;
+            self.blocks_ended_behind_a_prefix(ended, &prefixed)?;
         }
-        self.name_what_was_shown_and_not_met();
-        if self.noted.data_was_shown && self.noted.an_announced_block_is_damaged {
-            beyond.reached_silently(Limit::DamagedStructure);
+        self.left.data_was_not_decoded |= self.shown_and_not_met.is_some();
+        if self.read_by_another_walk.is_none() {
+            self.left.names_its_damage(beyond);
+            if self.left.is_data_no_decoder_takes() {
+                self.found.push_back(Found::DataNotDecoded);
+            }
         }
         Ok(())
     }
@@ -287,60 +324,42 @@ impl<'o> EveryBlock<'o> {
         };
         let prefix = characters_before_a_quoted_line(unmarked);
         let (before, start) = unmarked.split_at_checked(prefix).unwrap_or_default();
-        if !start.starts_with(START_OF_A_BLOCK) {
-            if starts_a_block(text) {
-                self.data_shown = false;
-            }
+        self.quoted_from_its_start = line.cut && start.is_empty();
+        if !start.starts_with(START_OF_A_BLOCK)
+            || !self.data_is_shown_at(self.place_in(line, marked.saturating_add(prefix)))?
+            || self.another_walk_reads_the_line_at(line.start)?
+        {
             return Ok(());
         }
-        let ahead = u64::try_from(marked.saturating_add(prefix)).unwrap_or(u64::MAX);
-        let mark_at = self.characters.place_of(line.start.saturating_add(ahead));
-        self.data_shown = self.recognised.starts_at(EncodedText::Uuencoded, mark_at)?;
-        let shows_no_data = !self.data_shown
-            && prefix == 0
-            && announces_a_uuencoded_block(start)
-            && !self.another_walk_reads_the_line_at(line.start)?;
-        self.announced = if shows_no_data {
-            Announced::NextLineIsItsFirst
-        } else {
-            Announced::Nothing
-        };
-        if !self.data_shown || self.another_walk_reads_the_line_at(line.start)? {
-            self.data_shown = false;
-            return Ok(());
-        }
-        self.noted.data_was_shown = true;
-        self.name_what_was_shown_and_not_met();
-        self.data_shown_and_not_met = Some(line.start);
+        self.left.data_was_not_decoded |= self.shown_and_not_met.is_some();
+        self.shown_and_not_met = Some(line.start);
         if prefix > 0 {
             self.prefixed = Some(PrefixedBlocks::starting_with(before, line));
         }
         Ok(())
     }
 
-    fn name_what_was_shown_and_not_met(&mut self) {
-        if self.data_shown_and_not_met.take().is_some() {
-            self.found.push_back(Found::DataNotDecoded);
-        }
+    fn data_is_shown_at(&mut self, mark_at: u64) -> Result<bool, InputError> {
+        let is_shown = self.recognised.starts_at(EncodedText::Uuencoded, mark_at)?;
+        self.left.the_text_shows_data |= is_shown;
+        Ok(is_shown)
     }
 
-    fn name_damage(&mut self, beyond: &mut ModuleContext) {
-        self.data_shown_and_not_met = None;
-        beyond.reached_silently(Limit::DamagedStructure);
+    fn place_in(&self, line: &RawLine, characters: usize) -> u64 {
+        let ahead = u64::try_from(characters).unwrap_or(u64::MAX);
+        self.characters.place_of(line.start.saturating_add(ahead))
     }
 
     fn blocks_ended_behind_a_prefix(
         &mut self,
         behind: EndedBehindAPrefix,
         blocks: &PrefixedBlocks,
-        beyond: &mut ModuleContext,
     ) -> Result<(), InputError> {
         for ended in behind.ended {
             self.block_ended(
                 ended,
                 blocks.characters_before_each_line(),
                 behind.prefix_went_on,
-                beyond,
             )?;
         }
         Ok(())
@@ -351,30 +370,27 @@ impl<'o> EveryBlock<'o> {
         ended: BlockEnded,
         characters_before_each: usize,
         ended_by_a_line: bool,
-        beyond: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        match ended {
+        let (announced_at, block, damaged) = match ended {
             BlockEnded::BinhexFile { .. }
             | BlockEnded::EncryptedText
-            | BlockEnded::QuotedTextNotDecoded => {}
-            BlockEnded::Damaged { .. } => {
-                if self.data_shown {
-                    self.name_damage(beyond);
-                }
-            }
-            BlockEnded::Block { block, .. }
-                if self.another_walk_reads_the_line_at(block.announced_at)? => {}
-            BlockEnded::Block { block, damaged } => {
-                let is_cut_short = block.decoded == Decoded::Uuencoded
-                    && (!ended_by_a_line || block.to >= self.text.length());
-                if self.data_shown && (damaged || is_cut_short) {
-                    self.name_damage(beyond);
-                }
-                if self.data_shown_and_not_met == Some(block.announced_at) {
-                    self.data_shown_and_not_met = None;
-                }
-                self.lines_found(block, characters_before_each);
-            }
+            | BlockEnded::QuotedTextNotDecoded => return Ok(()),
+            BlockEnded::Damaged { announced_at } => (announced_at, None, true),
+            BlockEnded::Block { block, damaged } => (block.announced_at, Some(block), damaged),
+        };
+        if self.another_walk_reads_the_line_at(announced_at)? {
+            return Ok(());
+        }
+        if self.shown_and_not_met == Some(announced_at) {
+            self.shown_and_not_met = None;
+        }
+        let is_cut_short = block.is_some_and(|block| {
+            block.decoded == Decoded::Uuencoded
+                && (!ended_by_a_line || block.to >= self.text.length())
+        });
+        self.left.a_block_is_damaged |= damaged || is_cut_short;
+        if let Some(block) = block {
+            self.lines_found(block, characters_before_each);
         }
         Ok(())
     }
@@ -387,22 +403,10 @@ impl<'o> EveryBlock<'o> {
             })
     }
 
-    fn look_at_a_line_of_an_announced_block(&mut self, line: &RawLine) {
-        let text = without_line_ends(&line.text);
-        match self.announced {
-            Announced::NextLineIsItsFirst => {
-                self.announced = if line.leaves_bytes_out() || does_not_decode(text) {
-                    Announced::StartsWithALineThatDoesNotDecode
-                } else {
-                    Announced::Nothing
-                };
-            }
-            Announced::StartsWithALineThatDoesNotDecode if text == END_OF_A_BLOCK => {
-                self.announced = Announced::Nothing;
-                self.noted.an_announced_block_is_damaged = true;
-            }
-            Announced::StartsWithALineThatDoesNotDecode | Announced::Nothing => {}
-        }
+    fn the_block_open_is_read_by_another_walk(&self) -> Result<bool, InputError> {
+        self.search
+            .last_announced_of_those_open()
+            .map_or(Ok(false), |at| self.another_walk_reads_the_line_at(at))
     }
 
     fn lines_found(&mut self, block: EncodedBlock, characters_before_each: usize) {
@@ -414,26 +418,17 @@ impl<'o> EveryBlock<'o> {
         if was_read && !block.has_another_reading {
             return;
         }
-        let others: &[Decoded] = if block.goes_on_after_padding {
-            &[
-                Decoded::Base64StartedAgainAfterPadding,
-                Decoded::Base64WithPaddingPassedOver,
-            ]
-        } else {
-            &[]
-        };
-        self.found.extend(
-            std::iter::once(&block.decoded)
-                .chain(others)
-                .map(|decoded| {
-                    Found::Lines(EncodedLines {
-                        from: block.from,
-                        to: block.to,
-                        decoded: *decoded,
-                        characters_before_each,
-                    })
-                }),
-        );
+        self.left.data_was_not_decoded |= block.goes_on_after_padding;
+        self.found.push_back(Found::Lines(EncodedLines {
+            from: block.from,
+            to: block.to,
+            decoded: if block.goes_on_after_padding {
+                Decoded::Base64StartedAgainAfterPadding
+            } else {
+                block.decoded
+            },
+            characters_before_each,
+        }));
     }
 
     fn decoded(
@@ -445,7 +440,51 @@ impl<'o> EveryBlock<'o> {
             return Err(ModuleError::Store(StoreError::Refused(limit)));
         }
         charge_work_on(&self.text, WORK_OF_A_BLOCK_IN_BYTES)?;
+        let bytes = if self.is_made_again_as_it_is_read {
+            self.kept_whole(lines, beyond)?
+        } else {
+            self.made_again_as_it_is_read(lines, beyond)?
+        };
+        Ok((bytes.length() > 0).then_some(Part {
+            bytes,
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::DebarAlone,
+            },
+        }))
+    }
+
+    fn kept_whole(
+        &self,
+        lines: EncodedLines,
+        beyond: &ModuleContext,
+    ) -> Result<PartBytes<'o>, ModuleError> {
+        let mut production = beyond.produce()?;
+        let mut decoding = Decoding::of(&self.text, lines);
+        let mut piece = Vec::new();
+        while decoding.next_line(&mut piece)? {
+            if piece.len() >= BYTES_WRITTEN_TOGETHER {
+                production.write(&piece)?;
+                piece.clear();
+            }
+        }
+        production.write(&piece)?;
+        let mut lies = WhereItLies::noted_in(beyond.accounts());
+        lies.read_on_from(self.window_of(lines));
+        Ok(PartBytes::Decoded {
+            kept: production.finished(),
+            from: ReadFrom::TheObject(Box::new(lies)),
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        })
+    }
+
+    fn made_again_as_it_is_read(
+        &mut self,
+        lines: EncodedLines,
+        beyond: &ModuleContext,
+    ) -> Result<PartBytes<'o>, ModuleError> {
         let refused = || ModuleError::Store(StoreError::Refused(Limit::ExtraSize));
+        let window = self.window_of(lines);
         let last = if let Some(last) = &self.decoded_last {
             last
         } else {
@@ -456,21 +495,17 @@ impl<'o> EveryBlock<'o> {
             self.decoded_last.insert(last)
         };
         let decoded = DecodedText::of(&self.text, lines, last)?.ok_or_else(refused)?;
-        if decoded.length() == 0 {
-            return Ok(None);
-        }
+        Ok(PartBytes::Regenerable(Box::new(
+            decoded.lying_in(beyond.accounts(), window),
+        )))
+    }
+
+    const fn window_of(&self, lines: EncodedLines) -> ObjectWindow {
         let from = self.characters.place_of(lines.from);
-        let window = ObjectWindow {
+        ObjectWindow {
             offset: from,
             length: self.characters.place_of(lines.to).saturating_sub(from),
-        };
-        Ok(Some(Part {
-            bytes: PartBytes::Regenerable(Box::new(decoded.lying_in(beyond.accounts(), window))),
-            role: PartRole::Child {
-                kind: None,
-                found_by: FoundBy::DebarAlone,
-            },
-        }))
+        }
     }
 }
 
