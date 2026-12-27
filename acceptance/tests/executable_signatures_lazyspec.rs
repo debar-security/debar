@@ -2140,10 +2140,7 @@ fn cases_trust_must_leave_no_trace_on(chain: &Chain) -> Vec<UntrustedCase> {
     let mut signing = by_the_leaf(chain);
     signing.unauthenticated = vec![attribute(
         UNKNOWN_ATTRIBUTE,
-        &element(
-            OCTET_STRING,
-            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
-        ),
+        &element(OCTET_STRING, &what_the_costly_expression_backtracks_over()),
     )];
     let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
     let mut cases: Vec<UntrustedCase> = SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED
@@ -2266,6 +2263,15 @@ fn an_executable_in_an_ole2_stream_produced_again_is_scanned_as_with_trust_off(
 const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =
     "Test.Exhausting;Target:0;0&1;4:00020200;0/(a+)+\\1b/\n";
 const RUN_THE_EXPRESSION_BACKTRACKS_OVER: usize = 4096;
+
+fn what_the_costly_expression_backtracks_over() -> Vec<u8> {
+    [
+        vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
+        b"-b".to_vec(),
+    ]
+    .concat()
+}
+
 const MEMBER_DETECTION: &str = "Test.Member.UNOFFICIAL";
 const MEMBER: &[u8] = b"a member scanned after the signed executable";
 const SCAN_TIME_FOR_BOTH_MEMBERS: &str = "200ms";
@@ -2278,10 +2284,7 @@ fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
     let mut signing = by_the_leaf(chain);
     signing.unauthenticated = vec![attribute(
         UNKNOWN_ATTRIBUTE,
-        &element(
-            OCTET_STRING,
-            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
-        ),
+        &element(OCTET_STRING, &what_the_costly_expression_backtracks_over()),
     )];
     let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
     let later = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));

@@ -414,6 +414,7 @@ fn random_subject(random: &mut Random) -> Vec<u8> {
 fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut compared = 0;
+    let mut matches_with_a_needed_byte = 0;
     for _ in 0..4_000 {
         let mut groups = 0;
         let tree = random_tree(&mut random, 4, &mut groups);
@@ -454,10 +455,25 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
                 "pattern {hir} on {:?}",
                 String::from_utf8_lossy(&subject)
             );
+            if let (Some((start, end)), Some(needed)) = (expected, tree.byte_every_match_needs()) {
+                let from = start + needed.least_before as usize;
+                assert!(
+                    subject[from..end]
+                        .iter()
+                        .any(|byte| needed.set.contains(*byte)),
+                    "pattern {hir} on {:?} needs {needed:?}",
+                    String::from_utf8_lossy(&subject)
+                );
+                matches_with_a_needed_byte += 1;
+            }
             compared += 1;
         }
     }
     assert!(compared > 20_000);
+    assert!(
+        matches_with_a_needed_byte > 2_000,
+        "{matches_with_a_needed_byte}"
+    );
 }
 
 fn random_run_of_repeats(random: &mut Random) -> ExpressionTree {
@@ -543,8 +559,14 @@ fn repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a
 fn lengths_a_repeat_passes_over_count_towards_the_steps_of_a_start() {
     const RUN: usize = 100;
     let tree = alternation(vec![
-        concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"x")]),
-        concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"y")]),
+        concat(vec![
+            repeat(set(b"axy"), 0, None, Greed::Greedy),
+            bytes(b"x"),
+        ]),
+        concat(vec![
+            repeat(set(b"axy"), 0, None, Greed::Greedy),
+            bytes(b"y"),
+        ]),
     ]);
     let program = compile_backtracking(&tree).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
@@ -562,4 +584,125 @@ fn lengths_a_repeat_passes_over_count_towards_the_steps_of_a_start() {
         searched(RUN + RUN / 2),
         BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
     );
+}
+
+fn steps_needed(tree: &ExpressionTree, subject: &[u8]) -> u64 {
+    let program = compile_backtracking(tree).unwrap();
+    let program = BacktrackingProgram::read(&program).unwrap();
+    (0..1_000)
+        .find(|steps| {
+            let bounds = BacktrackingBounds {
+                steps_per_start: Some(*steps),
+                ..BacktrackingBounds::default()
+            };
+            !matches!(
+                backtracking_search(&program, subject, 0, true, bounds).unwrap(),
+                BacktrackingSearch::GaveUp(_)
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_run_that_nothing_behind_it_can_stand_in_takes_no_steps_to_give_up() {
+    const RUN: usize = 100;
+    let subject = [[b' '; RUN].as_slice(), b"-{"].concat();
+    let spaces = |greed| repeat(set(b" \n"), 0, None, greed);
+    for greed in [Greed::Greedy, Greed::Lazy] {
+        let run = || spaces(greed);
+        let optional_x = || repeat(bytes(b"x"), 0, Some(1), Greed::Greedy);
+        for tree in [
+            concat(vec![run(), bytes(b"{")]),
+            concat(vec![run(), optional_x(), bytes(b"{")]),
+            concat(vec![capture(1, run()), bytes(b"{")]),
+            concat(vec![run(), alternation(vec![bytes(b"x"), bytes(b"{")])]),
+            concat(vec![
+                look(LookDirection::Ahead, true, bytes(b"q")),
+                run(),
+                bytes(b"{"),
+            ]),
+            concat(vec![
+                run(),
+                look(LookDirection::Ahead, false, bytes(b"{")),
+                any(),
+            ]),
+        ] {
+            assert!(steps_needed(&tree, &subject) <= 2, "{tree:?}");
+        }
+        for tree in [
+            concat(vec![run(), bytes(b" "), bytes(b"{")]),
+            concat(vec![run(), look(LookDirection::Behind, false, bytes(b"x"))]),
+            concat(vec![
+                run(),
+                repeat(set(b" x"), 0, Some(1), Greed::Greedy),
+                bytes(b"{"),
+            ]),
+        ] {
+            assert!(steps_needed(&tree, &subject) >= RUN as u64 - 1, "{tree:?}");
+        }
+    }
+}
+
+#[test]
+fn a_greedy_run_takes_a_step_for_each_length_but_its_shortest() {
+    let tree = concat(vec![
+        repeat(set(b"a"), 0, None, Greed::Greedy),
+        bytes(b"ab"),
+    ]);
+    for run in [1, 2, 5, 40] {
+        assert_eq!(
+            steps_needed(&tree, &[vec![b'a'; run], b"-b".to_vec()].concat()),
+            run as u64
+        );
+    }
+}
+
+#[test]
+fn a_start_is_given_up_only_where_the_byte_every_match_needs_lies_ahead() {
+    let nested = |end: ExpressionTree| {
+        concat(vec![
+            bytes(b"b"),
+            repeat(
+                capture(1, repeat(set(b"a"), 1, None, Greed::Greedy)),
+                1,
+                None,
+                Greed::Greedy,
+            ),
+            end,
+            repeat(set(b"xyz"), 0, None, Greed::Greedy),
+        ])
+    };
+    let gave_up = BacktrackingSearch::GaveUp(BacktrackingBound::Steps);
+    let after_the_run = |rest: &[u8]| [b"cb", [b'a'; 40].as_slice(), rest].concat();
+    let either_b = || alternation(vec![bytes(b"qb"), bytes(b"b")]);
+    let either = || alternation(vec![bytes(b"c"), bytes(b"b")]);
+    for (end, rest, expected) in [
+        (bytes(b"b"), &b"--"[..], BacktrackingSearch::NotFound),
+        (bytes(b"b"), b"-b", gave_up),
+        (set(b"bB"), b"--", BacktrackingSearch::NotFound),
+        (set(b"bB"), b"-B", gave_up),
+        (either_b(), b"--", BacktrackingSearch::NotFound),
+        (either_b(), b"-b", gave_up),
+        (either(), b"--", gave_up),
+    ] {
+        assert_eq!(
+            search(&nested(end.clone()), &after_the_run(rest)),
+            expected,
+            "{end:?} {rest:?}"
+        );
+    }
+}
+
+#[test]
+fn no_start_is_tried_without_room_for_the_shortest_match() {
+    let two_letters_or_more = || {
+        concat(vec![
+            repeat(word(), 0, None, Greed::Greedy),
+            repeat(word(), 2, Some(2), Greed::Greedy),
+            repeat(any(), 100, Some(100), Greed::Greedy),
+        ])
+    };
+    assert_eq!(steps_needed(&two_letters_or_more(), &[b'a'; 101]), 0);
+    assert!(steps_needed(&two_letters_or_more(), &[b'a'; 102]) > 90);
+    assert_eq!(found(&two_letters_or_more(), &[b'a'; 103]), Some((0, 103)));
 }
