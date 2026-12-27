@@ -2,19 +2,23 @@
  "acceptance": {},
  "acceptance::active_mime_files_lazyspec": {},
  "acceptance::alz_archives_lazyspec": {
-  "a_damaged_alz_is_never_clean": 9,
-  "damaged_alz_archives_hold_what_the_reference_scanner_reads_in_them": 15
+  "a_damaged_alz_is_never_clean": 5,
+  "damaged_alz_archives_hold_what_the_reference_scanner_reads_in_them": 12
  },
- "acceptance::apple_disk_images_lazyspec": {},
+ "acceptance::apple_disk_images_lazyspec": {
+  "a_dmg_ends_at_the_first_partition_that_cannot_be_unpacked": 2,
+  "a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it": 2,
+  "a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_forks_blocks": 2
+ },
  "acceptance::archive_entry_signatures": {
-  "a_container_signature_of_an_official_database_keeps_its_name": 80
+  "a_container_signature_of_an_official_database_keeps_its_name": 67
  },
  "acceptance::archive_walk_cost": {
-  "walking_an_archive_never_costs_more_than_twice_what_it_is_charged": 29
+  "walking_an_archive_never_costs_more_than_twice_what_it_is_charged": 47
  },
  "acceptance::arj_archives_lazyspec": {
-  "an_arj_with_one_byte_of_a_header_changed_is_never_clean": 18,
-  "damaged_arj_archives_hold_what_the_reference_scanner_reads_in_them": 5
+  "an_arj_with_one_byte_of_a_header_changed_is_never_clean": 48,
+  "damaged_arj_archives_hold_what_the_reference_scanner_reads_in_them": 4
  },
  "acceptance::aspack_packed_executables": {
   "an_aspack_block_is_held_at_most_twice_while_unpacking": 3
@@ -28,94 +32,99 @@
  "acceptance::bin/icon-cost": {},
  "acceptance::binhex_files_lazyspec": {},
  "acceptance::binhex_work_cost": {
-  "reading_a_binhex_file_is_charged_what_it_costs": 11
+  "reading_a_binhex_file_is_charged_what_it_costs": 15
  },
  "acceptance::byte_comparison_windows": {},
  "acceptance::bzip2_files": {
-  "a_written_bzip2_file_decodes_to_the_contents_it_was_written_from": 1,
-  "scanning_a_bzip2_archive_decoding_past_the_held_room_with_a_member_nearly_filling_it_holds_at_most_32_mib": 21
+  "scanning_a_bzip2_archive_decoding_past_the_held_room_with_a_member_nearly_filling_it_holds_at_most_32_mib": 15
  },
  "acceptance::cabinet_archives": {
-  "the_record_of_the_bytes_stored_files_carry_is_charged_as_work": 2
+  "the_record_of_the_bytes_stored_files_carry_is_charged_as_work": 4
  },
  "acceptance::cabinet_archives_lazyspec": {
-  "a_cab_file_compressed_with_quantum_is_decoded_at_every_window_size": 2,
-  "a_cab_file_of_a_quantum_folder_that_fails_to_decode_keeps_the_whole_windows_before_the_failure": 3
+  "a_cab_file_compressed_with_quantum_is_decoded_at_every_window_size": 1,
+  "a_cab_file_of_a_quantum_folder_that_fails_to_decode_keeps_the_whole_windows_before_the_failure": 1
  },
  "acceptance::command_output_lazyspec": {},
  "acceptance::comparison_report_objects": {},
  "acceptance::compile_confinement": {},
  "acceptance::compressed_files_lazyspec": {
-  "an_xz_block_referring_back_further_than_64_mib_is_decoded_whole": 8
+  "an_xz_block_referring_back_further_than_64_mib_is_decoded_whole": 12
  },
  "acceptance::confinement_lazyspec": {},
  "acceptance::containers_accounted_for": {
-  "a_container_damaged_in_one_byte_never_loses_a_part_silently": 46,
-  "a_disk_image_damaged_in_one_byte_never_loses_a_part_silently": 58,
-  "a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently": 1,
-  "a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently": 14,
-  "a_help_file_damaged_in_one_byte_never_loses_a_part_silently": 8,
-  "a_partition_table_damaged_in_one_byte_never_loses_a_part_silently": 17,
-  "a_rar_archive_damaged_in_one_byte_never_loses_a_part_silently": 7,
-  "a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently": 59,
-  "a_symbian_package_of_compressed_files_damaged_in_one_byte_never_loses_one_silently": 7,
-  "a_symbian_package_of_stored_files_damaged_in_one_byte_never_loses_one_silently": 6,
-  "a_tar_or_cpio_archive_damaged_in_one_byte_never_loses_a_part_silently": 3,
-  "a_xar_archive_damaged_in_one_byte_never_loses_a_part_silently": 5,
-  "a_xar_archive_whose_table_is_changed_in_one_byte_never_loses_a_part_silently": 2,
-  "a_zip_archive_damaged_in_one_byte_never_loses_a_part_silently": 1,
-  "an_hfs_plus_volume_damaged_in_one_byte_never_loses_a_part_silently": 2,
-  "an_installshield_cabinet_of_the_first_versions_holding_files_as_one_stream_never_loses_one_silently": 7,
-  "an_installshield_cabinet_of_the_first_versions_holding_files_as_they_are_never_loses_one_silently": 8,
-  "an_installshield_cabinet_of_the_first_versions_holding_files_in_chunks_never_loses_one_silently": 7,
-  "an_installshield_cabinet_of_the_later_versions_holding_files_as_one_stream_never_loses_one_silently": 8,
-  "an_installshield_cabinet_of_the_later_versions_holding_files_as_they_are_never_loses_one_silently": 9,
-  "an_installshield_cabinet_of_the_later_versions_holding_files_in_chunks_never_loses_one_silently": 8,
-  "an_installshield_package_damaged_in_one_byte_never_loses_a_file_silently": 6,
-  "three_archives_behind_each_other_never_lose_a_file_silently": 86
+  "a_cabinet_damaged_in_one_byte_never_loses_a_part_silently": 1,
+  "a_container_damaged_in_one_byte_never_loses_a_part_silently": 61,
+  "a_disk_image_damaged_in_one_byte_never_loses_a_part_silently": 235,
+  "a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently": 2,
+  "a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently": 19,
+  "a_help_file_damaged_in_one_byte_never_loses_a_part_silently": 13,
+  "a_partition_table_damaged_in_one_byte_never_loses_a_part_silently": 44,
+  "a_rar_archive_damaged_in_one_byte_never_loses_a_part_silently": 8,
+  "a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently": 82,
+  "a_symbian_package_of_compressed_files_damaged_in_one_byte_never_loses_one_silently": 10,
+  "a_symbian_package_of_stored_files_damaged_in_one_byte_never_loses_one_silently": 12,
+  "a_tar_or_cpio_archive_damaged_in_one_byte_never_loses_a_part_silently": 5,
+  "a_xar_archive_damaged_in_one_byte_never_loses_a_part_silently": 7,
+  "a_xar_archive_whose_table_is_changed_in_one_byte_never_loses_a_part_silently": 4,
+  "a_zip_archive_damaged_in_one_byte_never_loses_a_part_silently": 2,
+  "an_hfs_plus_volume_damaged_in_one_byte_never_loses_a_part_silently": 5,
+  "an_installshield_cabinet_of_the_first_versions_holding_files_as_one_stream_never_loses_one_silently": 8,
+  "an_installshield_cabinet_of_the_first_versions_holding_files_as_they_are_never_loses_one_silently": 20,
+  "an_installshield_cabinet_of_the_first_versions_holding_files_in_chunks_never_loses_one_silently": 15,
+  "an_installshield_cabinet_of_the_later_versions_holding_files_as_one_stream_never_loses_one_silently": 9,
+  "an_installshield_cabinet_of_the_later_versions_holding_files_as_they_are_never_loses_one_silently": 15,
+  "an_installshield_cabinet_of_the_later_versions_holding_files_in_chunks_never_loses_one_silently": 18,
+  "an_installshield_package_damaged_in_one_byte_never_loses_a_file_silently": 15,
+  "three_archives_behind_each_other_never_lose_a_file_silently": 207
  },
  "acceptance::content_behind_an_end_lazyspec": {
+  "an_archive_behind_a_file_typed_as_never_scanned_is_looked_for_as_behind_a_picture": 13,
   "an_lha_or_tar_archive_or_a_dmg_image_that_starts_as_another_format_is_scanned_as_what_it_is": 2,
-  "what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned": 7
+  "what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned": 10
  },
  "acceptance::cpio_archives_lazyspec": {},
  "acceptance::database_switches_lazyspec": {},
  "acceptance::decoding_costs": {
-  "decoding_is_charged_for_what_it_costs_whatever_the_stream_holds": 29
+  "decoding_is_charged_for_what_it_costs_whatever_the_stream_holds": 56
+ },
+ "acceptance::default_password_cost": {
+  "a_unit_costs_what_it_stands_for_on_a_document_the_default_password_opens": 13
  },
  "acceptance::drawing_group_cost": {
-  "a_drawing_group_of_any_shape_costs_what_it_is_charged_and_grows_in_step_with_its_length": 28
+  "a_drawing_group_of_any_shape_costs_what_it_is_charged_and_grows_in_step_with_its_length": 49
  },
  "acceptance::egg_archives_lazyspec": {
-  "an_egg_changed_in_one_byte_is_never_clean": 15,
-  "damaged_egg_archives_hold_what_the_reference_scanner_reads_in_them": 13
+  "an_egg_changed_in_one_byte_is_never_clean": 13,
+  "damaged_egg_archives_hold_what_the_reference_scanner_reads_in_them": 11
  },
  "acceptance::embedded_executables": {
   "every_generated_case_gives_the_reference_s_embedded_executables": 3
  },
  "acceptance::encoded_text_cost": {
-  "reading_what_follows_a_mark_of_encoded_data_is_charged_what_it_costs": 32
+  "reading_what_follows_a_mark_of_encoded_data_is_charged_what_it_costs": 34
  },
  "acceptance::every_database_switch": {},
  "acceptance::executable_hook_programs": {},
  "acceptance::executable_signatures_lazyspec": {
-  "a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trusted_and_not_scanned": 3,
-  "an_executables_signer_must_be_valid_at_the_validity_moment": 53,
-  "reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_signature": 21
+  "a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trusted_and_not_scanned": 8,
+  "an_executables_signer_must_be_valid_at_the_validity_moment": 37,
+  "reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_signature": 31
  },
  "acceptance::executables_lazyspec": {
-  "a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected": 3
+  "a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected": 4
  },
  "acceptance::expression_search_cost": {
-  "searching_an_expression_never_costs_more_than_twice_what_it_is_charged_at_any_length": 130
+  "searching_an_expression_never_costs_more_than_twice_what_it_is_charged_at_any_length": 78
  },
  "acceptance::extra_content_lazyspec": {},
  "acceptance::file_typing_lazyspec": {},
  "acceptance::flash_files_lazyspec": {
-  "a_zlib_compressed_flash_files_body_is_everything_its_stream_inflates_to": 6
+  "a_compressed_flash_files_body_is_cut_to_fit_the_size_limits": 1,
+  "a_zlib_compressed_flash_files_body_is_everything_its_stream_inflates_to": 5
  },
  "acceptance::formats_beside_each_other": {
-  "a_format_beside_another_is_read_or_named_but_for_exactly_the_known_limits": 37,
+  "a_format_beside_another_is_read_or_named_but_for_exactly_the_known_limits": 38,
   "a_format_hands_on_what_it_holds_and_names_nothing": 2
  },
  "acceptance::fsg_packed_executables": {
@@ -123,161 +132,179 @@
  },
  "acceptance::fsg_packed_executables_lazyspec": {},
  "acceptance::hangul_3_document_cost": {
-  "a_unit_of_work_on_a_hangul_3_document_costs_what_a_unit_stands_for": 18
+  "a_unit_of_work_on_a_hangul_3_document_costs_what_a_unit_stands_for": 20
  },
- "acceptance::hangul_3_documents_lazyspec": {
-  "everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode": 2
- },
+ "acceptance::hangul_3_documents_lazyspec": {},
  "acceptance::hangul_document_cost": {
   "a_unit_of_work_on_a_hangul_document_costs_what_a_unit_stands_for": 15
  },
  "acceptance::hangul_documents_lazyspec": {
-  "no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode": 1,
-  "what_an_hwp_5_document_keeps_uncompressed_is_no_damage": 2
+  "no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode": 1
  },
  "acceptance::hash_detection_lazyspec": {
-  "a_signature_from_a_file_outside_a_signed_container_is_reported_with_unofficial_after_its_name": 151
+  "a_signature_from_a_file_outside_a_signed_container_is_reported_with_unofficial_after_its_name": 68
  },
  "acceptance::help_file_cost": {
-  "reading_a_help_file_is_charged_what_it_costs": 147
+  "reading_a_help_file_is_charged_what_it_costs": 124
  },
  "acceptance::help_files_lazyspec": {},
  "acceptance::hfs_plus_volumes_lazyspec": {},
  "acceptance::hfs_plus_walk_cost": {
-  "reading_an_hfs_plus_volume_costs_what_it_is_charged": 46
+  "reading_an_hfs_plus_volume_costs_what_it_is_charged": 35
  },
  "acceptance::image_swap_lazyspec": {},
+ "acceptance::import_table_cost": {
+  "hashing_an_import_table_costs_about_what_it_is_charged_whatever_the_table_repeats": 74
+ },
  "acceptance::install_shield_files_lazyspec": {
-  "a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too": 4,
+  "a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too": 2,
   "the_files_of_an_installshield_cabinet_are_scanned_in_native_mode_as_its_format_defines": 2,
+  "the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode": 1,
   "the_files_that_follow_an_installshield_program_are_each_scanned_as_one_object": 2,
-  "what_debar_cannot_read_of_an_installshield_installer_is_named": 2
+  "what_debar_cannot_read_of_an_installshield_installer_is_named": 9
  },
  "acceptance::install_shield_work_cost": {
-  "reading_an_installshield_file_is_charged_what_it_costs": 70
+  "reading_an_installshield_file_is_charged_what_it_costs": 53
+ },
+ "acceptance::installer_reading_cost": {
+  "reading_an_installer_costs_about_what_it_is_charged_whatever_the_installer_repeats": 18
  },
  "acceptance::instruction_decoding_programs": {},
  "acceptance::iso_9660_images_lazyspec": {},
  "acceptance::iso_9660_walk_cost": {
-  "reading_an_iso_9660_image_costs_what_it_is_charged": 115
+  "reading_an_iso_9660_image_costs_what_it_is_charged": 107
  },
  "acceptance::large_pages_only_debar_finds": {
-  "a_hostile_page_only_debar_finds_stops_at_the_added_scan_time_and_names_it": 3,
-  "a_page_of_100_mb_only_debar_finds_needs_no_more_memory_than_one_of_8": 38
+  "a_hostile_page_only_debar_finds_stops_at_the_added_scan_time_and_names_it": 2,
+  "a_page_of_100_mb_only_debar_finds_needs_no_more_memory_than_one_of_8": 27
  },
  "acceptance::lha_archives_lazyspec": {
-  "a_damaged_lha_is_never_clean": 4,
-  "an_lha_file_the_reference_scanner_loses_is_scanned": 1,
-  "an_lhas_files_are_scanned_as_objects_of_their_own": 2
+  "a_damaged_lha_is_never_clean": 2
  },
- "acceptance::library_lazyspec": {
-  "a_result_reaches_its_caller_only_after_its_files_scan_has_ended": 1
- },
+ "acceptance::library_lazyspec": {},
  "acceptance::link_check_cost": {
-  "checking_links_against_rules_that_no_automaton_holds_is_charged_what_it_costs": 78,
-  "checking_links_is_charged_what_it_costs": 128
+  "checking_links_against_rules_that_no_automaton_holds_is_charged_what_it_costs": 98,
+  "checking_links_is_charged_what_it_costs": 206
  },
  "acceptance::links_in_mail_lazyspec": {},
  "acceptance::logical_detection_lazyspec": {},
+ "acceptance::mail_look_alikes": {
+  "something_is_opened_in_a_text_only_where_it_is_found_at_every_depth": 2
+ },
  "acceptance::mail_messages_lazyspec": {
   "an_ordinary_mail_message_with_nothing_detected_is_clean": 2
  },
  "acceptance::mail_reading_cost": {
-  "reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 350
+  "reading_a_hostile_mailbox_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 80,
+  "reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 183,
+  "reading_a_message_of_encoded_blocks_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 129,
+  "reading_a_message_of_hostile_boundaries_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 25,
+  "reading_a_message_of_undeclared_delimiters_again_is_charged_for_and_costs_twice_as_much_when_it_is_twice_as_long": 41
  },
  "acceptance::mail_walk_cost": {
-  "walking_a_message_never_costs_more_than_twice_what_it_is_charged_at_any_depth": 205
+  "walking_a_message_never_costs_more_than_twice_what_it_is_charged_at_any_depth": 291
  },
  "acceptance::matched_content_options": {},
  "acceptance::matching_work_cost": {
-  "comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time": 2,
-  "each_kind_of_matching_work_is_charged_what_it_costs": 57,
-  "matching_costs_what_it_is_charged_however_many_signatures_begin_alike": 12
+  "comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time": 3,
+  "each_kind_of_matching_work_is_charged_what_it_costs": 114,
+  "matching_costs_what_it_is_charged_however_many_signatures_begin_alike": 13
+ },
+ "acceptance::message_start_cost": {
+  "looking_for_a_messages_header_is_charged_what_it_costs": 14,
+  "looking_for_what_is_encoded_costs_in_step_with_the_text_and_is_charged": 235
  },
  "acceptance::mew_packed_executables": {
-  "a_mew_packed_sections_bytes_are_read_into_the_working_buffer_and_held_nowhere_else": 2
+  "a_mew_packed_sections_bytes_are_read_into_the_working_buffer_and_held_nowhere_else": 3
  },
  "acceptance::mew_packed_executables_lazyspec": {},
  "acceptance::nested_objects_lazyspec": {},
  "acceptance::nspack_packed_executables_lazyspec": {},
+ "acceptance::nullsoft_installers_lazyspec": {
+  "an_nsis_installer_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_and_named": 1,
+  "the_script_of_an_nsis_installer_is_matched_as_raw_data_and_as_an_object_of_its_own": 2,
+  "what_else_an_nsis_installer_holds_is_scanned_in_native_mode_as_extra_content": 64
+ },
  "acceptance::ole2_documents_lazyspec": {
-  "a_vba_project_is_matched_whatever_its_module_sources_decompress_to_within_the_module_size_limit": 6,
-  "a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time": 8,
-  "work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says": 3
+  "a_vba_project_is_matched_whatever_its_module_sources_decompress_to_within_the_module_size_limit": 11,
+  "a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time": 9,
+  "decompressing_a_vba_project_counts_against_the_scan_work_limit": 1,
+  "every_package_the_directory_names_is_tried_with_the_default_password": 3,
+  "every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_holds": 1,
+  "work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says": 4
  },
  "acceptance::onenote_files_lazyspec": {},
  "acceptance::onenote_reading_cost": {
-  "reading_a_onenote_section_costs_about_what_it_is_charged_whatever_the_section_repeats": 13
+  "reading_a_onenote_section_costs_about_what_it_is_charged_whatever_the_section_repeats": 11
  },
  "acceptance::packed_executables_cost": {
-  "a_program_a_packer_wrote_is_unpacked_for_what_it_costs": 36
+  "a_program_a_packer_wrote_is_unpacked_for_what_it_costs": 93
  },
  "acceptance::packed_executables_lazyspec": {
-  "a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone": 1,
-  "an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit": 4,
-  "walking_short_import_names_stops_at_the_scan_work_limit": 3
+  "an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit": 3,
+  "walking_short_import_names_stops_at_the_scan_work_limit": 2
  },
  "acceptance::partition_table_walk_cost": {
-  "reading_a_partition_table_costs_what_it_is_charged": 41
+  "reading_a_partition_table_costs_what_it_is_charged": 116
  },
- "acceptance::partition_tables_lazyspec": {
-  "a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned": 2
- },
+ "acceptance::partition_tables_lazyspec": {},
  "acceptance::parts_of_large_archives": {
   "a_pdf_held_from_a_large_archive_still_scans_objects_and_scripts_larger_than_the_room_it_leaves": 1,
-  "a_pdfs_scripts_and_objects_regenerated_inside_a_large_archive_are_the_bytes_held_when_it_stands_alone": 2,
-  "an_ole2_document_held_from_a_large_archive_still_scans_project_text_larger_than_the_room_it_leaves": 1,
-  "an_ole2_project_text_regenerated_inside_a_large_archive_is_the_text_held_when_it_stands_alone": 2
+  "an_ole2_project_text_regenerated_inside_a_large_archive_is_the_text_held_when_it_stands_alone": 1
  },
  "acceptance::pattern_detection_lazyspec": {
-  "every_body_in_a_file_is_detected_however_many_signatures_share_its_anchor": 6
+  "every_body_in_a_file_is_detected_however_many_signatures_share_its_anchor": 5
  },
  "acceptance::pdf_documents_lazyspec": {
-  "a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean": 2,
-  "a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it": 3,
-  "a_pdf_stream_is_the_references_reading_only_where_its_bytes_are_the_same": 2,
-  "an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted": 2,
+  "a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean": 1,
+  "a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it": 1,
+  "an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted": 1,
   "an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_little_is_held": 1,
-  "everything_in_a_pdf_is_read_however_many_objects_it_has": 5
+  "everything_in_a_pdf_is_read_however_many_objects_it_has": 8
  },
  "acceptance::pdf_filter_cost": {
-  "bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_are_charged": 9,
-  "no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged": 47
+  "bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_are_charged": 10,
+  "no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged": 66
  },
  "acceptance::pespin_packed_executables": {
   "a_pespin_packed_file_is_held_once_while_unpacking_beside_its_unpacked_image": 4
  },
  "acceptance::pespin_packed_executables_lazyspec": {
-  "a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit": 5
+  "a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit": 7
  },
  "acceptance::petite_packed_executables": {
   "a_petite_packed_file_is_unpacked_in_one_working_image_beside_its_unpacked_image": 3
  },
  "acceptance::petite_packed_executables_lazyspec": {},
  "acceptance::picture_fingerprints_lazyspec": {
-  "a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture": 4,
+  "a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture": 7,
   "a_pictures_fingerprint_is_the_same_on_every_platform": 1,
-  "decoding_a_picture_never_costs_more_than_twice_what_it_is_charged": 171,
+  "decoding_a_picture_never_costs_more_than_twice_what_it_is_charged": 317,
   "every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings": 3,
-  "reading_the_segments_of_a_jpeg_never_costs_more_than_twice_what_it_is_charged": 138
+  "reading_the_segments_of_a_jpeg_never_costs_more_than_twice_what_it_is_charged": 150
  },
  "acceptance::plain_text_lazyspec": {
-  "text_of_any_size_the_file_size_admits_is_matched_through_its_normalised_text": 3
+  "text_of_any_size_the_file_size_admits_is_matched_through_its_normalised_text": 6
  },
  "acceptance::random_bodies": {
-  "random_bodies_are_detected_where_a_plain_model_of_them_matches": 16
+  "random_bodies_are_detected_where_a_plain_model_of_them_matches": 37
  },
  "acceptance::rar_archives_lazyspec": {
-  "a_rar_archive_inside_another_file_is_scanned_from_its_marker": 2
+  "a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their_own": 1,
+  "a_rar_archive_inside_another_file_is_scanned_from_its_marker": 3,
+  "all_of_a_rar_comment_is_scanned_as_extra_content": 1
  },
  "acceptance::rar_comment_cost": {
-  "a_rar_comment_made_by_filters_is_charged_what_it_costs": 10,
-  "a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs": 21,
-  "a_rar_comment_of_many_steps_that_write_little_is_charged_what_it_costs": 18,
-  "many_small_rar_comments_are_charged_what_they_cost": 16
+  "a_rar_comment_made_by_filters_is_charged_what_it_costs": 11,
+  "a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs": 26,
+  "a_rar_comment_of_many_steps_that_write_little_is_charged_what_it_costs": 40,
+  "many_small_rar_comments_are_charged_what_they_cost": 29
+ },
+ "acceptance::repeated_entries_cost": {
+  "compiling_entries_that_repeat_one_another_takes_work_that_grows_as_they_do": 52
  },
  "acceptance::rtf_documents_bounds": {
-  "object_data_broken_by_empty_groups_after_every_byte_holds_no_more_than_unbroken_data": 3,
+  "object_data_broken_by_empty_groups_after_every_byte_holds_no_more_than_unbroken_data": 4,
   "the_records_of_millions_of_groups_stay_within_container_reading": 2
  },
  "acceptance::rtf_documents_lazyspec": {},
@@ -288,178 +315,200 @@
   "a_file_is_scanned_to_its_end_however_many_regular_expressions_it_triggers": 10,
   "a_file_up_to_the_file_size_limit_is_scanned_to_its_end": 1,
   "a_scan_that_would_exceed_its_time_limit_stops_keeps_what_it_found_and_alerts_only_when_asked": 2,
-  "an_ordinary_windows_program_of_15_mb_is_scanned_to_its_end_within_a_fifth_of_the_default_scan_work_limit": 28,
-  "container_entry_cost::testing_an_archives_entries_against_container_signatures_never_costs_more_than_twice_what_it_is_charged": 107,
-  "content_a_limit_cuts_or_skips_is_named_among_the_limits_reached": 3,
-  "content_cost::no_formats_content_costs_more_than_twice_what_it_is_charged": 192,
-  "content_cost_by_size::lzma_that_is_kept_is_charged_for_what_it_costs_at_every_size": 80,
-  "content_cost_by_size::lzma_that_is_thrown_away_is_charged_for_what_it_costs_at_every_size": 79,
+  "an_ordinary_windows_program_of_15_mb_is_scanned_to_its_end_within_a_fifth_of_the_default_scan_work_limit": 142,
+  "container_entry_cost::testing_an_archives_entries_against_container_signatures_never_costs_more_than_twice_what_it_is_charged": 77,
+  "content_a_limit_cuts_or_skips_is_named_among_the_limits_reached": 4,
+  "content_cost::no_formats_content_costs_more_than_twice_what_it_is_charged": 210,
+  "content_cost_by_size::lzma_that_is_kept_is_charged_for_what_it_costs_at_every_size": 71,
+  "content_cost_by_size::lzma_that_is_thrown_away_is_charged_for_what_it_costs_at_every_size": 74,
   "content_cost_by_size::mszip_folders_are_charged_for_what_they_cost_at_every_size": 31,
-  "content_cost_by_size::ppmd_is_charged_for_what_it_costs_at_every_size": 29,
-  "content_cost_by_size::programs_packed_by_lzma_are_charged_for_what_they_cost_at_every_size": 24,
-  "content_cost_by_size::seven_zip_archives_are_charged_for_what_they_cost_at_every_size": 26,
+  "content_cost_by_size::ppmd_is_charged_for_what_it_costs_at_every_size": 17,
+  "content_cost_by_size::programs_packed_by_lzma_are_charged_for_what_they_cost_at_every_size": 19,
+  "content_cost_by_size::seven_zip_archives_are_charged_for_what_they_cost_at_every_size": 31,
   "every_stage_that_works_on_scanned_content_counts_against_the_scan_work_limit": 3,
-  "expression_search_cost::a_signature_that_searches_nothing_never_costs_more_than_twice_what_it_is_charged": 23,
-  "expression_search_cost::searching_for_a_signatures_regular_expression_never_costs_more_than_twice_what_it_is_charged": 270,
-  "matching_counts_every_signature_candidate_it_checks_against_the_scan_work_limit": 34,
-  "object_cost::taking_up_the_objects_a_file_holds_never_costs_more_than_twice_what_it_is_charged": 79,
-  "pdf_object_cost::reading_a_pdf_of_many_small_objects_never_costs_more_than_it_is_charged": 5,
-  "pdf_script_cost::finding_a_pdfs_scripts_and_references_takes_work_in_proportion_to_the_document": 40
+  "expression_search_cost::a_signature_that_searches_nothing_never_costs_more_than_twice_what_it_is_charged": 25,
+  "expression_search_cost::searching_for_a_signatures_regular_expression_never_costs_more_than_twice_what_it_is_charged": 77,
+  "expression_search_cost::searching_for_large_repeats_and_what_stands_beside_never_costs_more_than_twice_what_it_is_charged": 242,
+  "expression_search_cost::searching_for_long_runs_and_wide_gaps_never_costs_more_than_twice_what_it_is_charged": 89,
+  "matching_counts_every_signature_candidate_it_checks_against_the_scan_work_limit": 69,
+  "object_cost::taking_up_the_objects_a_file_holds_never_costs_more_than_twice_what_it_is_charged": 213,
+  "pdf_object_cost::reading_a_pdf_of_many_small_objects_never_costs_more_than_it_is_charged": 7,
+  "pdf_script_cost::finding_a_pdfs_scripts_and_references_takes_work_in_proportion_to_the_document": 68
  },
  "acceptance::scan_results_lazyspec": {
-  "a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content": 7,
-  "a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure": 2,
-  "debar_scan_exits_with_the_worst_outcome_of_its_files": 6,
+  "a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content": 10,
+  "a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_never_clean": 2,
+  "a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure": 3,
+  "debar_scan_exits_with_the_worst_outcome_of_its_files": 8,
   "debar_scan_writes_one_result_per_file_as_that_file_finishes": 6
  },
  "acceptance::scan_speed_lazyspec": {
-  "a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best_measured_cost": 61,
-  "debar_never_scans_slower_than_its_best_measured_speed": 144,
-  "debar_never_spends_more_on_a_small_object_than_its_best_measured_cost": 17
+  "a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best_measured_cost": 83,
+  "debar_never_scans_slower_than_its_best_measured_speed": 318,
+  "debar_never_spends_more_on_a_small_object_than_its_best_measured_cost": 33,
+  "debar_scans_at_least_twice_as_fast_as_the_reference_scanner": 112
  },
- "acceptance::scan_verdicts_lazyspec": {},
+ "acceptance::scan_verdicts_lazyspec": {
+  "every_file_gets_the_same_verdict_and_detections_however_many_files_are_scanned_at_once": 1
+ },
  "acceptance::serverless_lazyspec": {
-  "a_serverless_invocation_scans_its_object_within_50_ms_of_starting_with_spill_check_at_start_on": 2,
-  "one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_sizes": 4,
-  "the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_every_view": 1
+  "a_serverless_invocation_scans_its_object_within_50_ms_of_starting_with_spill_check_at_start_on": 3,
+  "one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_sizes": 5,
+  "the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_every_view": 2
  },
  "acceptance::settings_lazyspec": {},
  "acceptance::seven_zip_archives_lazyspec": {
-  "a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them": 2,
-  "a_7z_archives_files_are_scanned_as_objects_of_their_own": 2,
+  "a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them": 1,
+  "a_7z_archives_files_are_scanned_as_objects_of_their_own": 1,
   "a_7z_file_is_scanned_before_its_folder_is_decoded_far_past_it": 4,
-  "a_7z_folder_compressed_with_lzma_or_lzma2_is_decoded_whole_however_far_back_its_matches_refer": 8,
-  "every_file_of_a_solid_7z_folder_is_scanned_in_work_that_grows_linearly_with_the_folder": 3
+  "a_7z_folder_compressed_with_lzma_or_lzma2_is_decoded_whole_however_far_back_its_matches_refer": 7,
+  "every_file_of_a_solid_7z_folder_is_scanned_in_work_that_grows_linearly_with_the_folder": 4
  },
  "acceptance::seven_zip_header_cost": {
-  "no_header_of_a_seven_zip_archive_costs_more_than_twice_what_it_is_charged": 26
+  "no_header_of_a_seven_zip_archive_costs_more_than_twice_what_it_is_charged": 25
  },
  "acceptance::seven_zip_setup_work": {
-  "a_seven_zip_archive_of_many_empty_lzma_folders_stops_at_the_scan_work_limit": 14
+  "a_seven_zip_archive_of_many_empty_lzma_folders_stops_at_the_scan_work_limit": 4
  },
  "acceptance::signature_databases_lazyspec": {
-  "an_image_someone_else_could_change_while_debar_uses_it_is_refused": 3,
-  "every_certificate_rule_icon_signature_and_url_rule_in_the_pinned_databases_is_compiled_into_the_image": 3,
-  "every_container_signature_line_in_the_pinned_databases_is_accounted_for_in_the_image": 2,
+  "a_number_in_a_database_line_is_read_as_the_signature_format_reads_it": 2,
+  "every_certificate_rule_icon_signature_and_url_rule_in_the_pinned_databases_is_compiled_into_the_image": 2,
+  "every_container_signature_line_in_the_pinned_databases_is_accounted_for_in_the_image": 1,
   "every_extended_signature_line_in_the_pinned_databases_is_accounted_for_in_the_image": 2,
   "every_file_type_line_in_the_pinned_databases_is_accounted_for_in_the_image": 2,
   "every_line_of_every_pinned_database_file_is_accounted_for_and_none_is_left_uncompiled": 2,
   "every_logical_signature_line_in_the_pinned_databases_is_accounted_for_in_the_image": 2,
-  "every_pinned_database_is_verified_by_its_digital_signature": 2,
-  "the_same_databases_always_compile_to_the_same_image_byte_for_byte": 151
+  "every_pinned_database_is_verified_by_its_digital_signature": 1,
+  "the_same_databases_always_compile_to_the_same_image_byte_for_byte": 124
  },
  "acceptance::signature_trust_cost": {
-  "judging_a_signature_is_charged_what_it_costs": 9
+  "judging_a_signature_is_charged_what_it_costs": 10,
+  "judging_the_same_signatures_again_in_a_scan_is_charged_what_it_costs": 2
  },
  "acceptance::sizing_figures_quoted": {},
  "acceptance::slices_searched_with_no_bytes_held": {},
  "acceptance::speed_records": {},
  "acceptance::start_and_memory_lazyspec": {
-  "a_pdfs_object_streams_are_kept_in_the_byte_store": 16,
-  "a_thread_started_beside_the_newer_image_is_caught": 2,
-  "debar_is_ready_to_scan_within_50_ms_of_starting_with_every_pinned_database_in_its_image": 2,
-  "heap_held_beside_the_newer_image_is_counted_against_the_budget": 1,
-  "holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory": 3,
-  "memory_read_ahead_adds_at_most_its_pages_and_their_bookkeeping_to_a_scans_memory": 35,
-  "one_scans_peak_heap_never_passes_the_peak_its_settings_give": 628,
-  "opening_a_newer_image_takes_at_most_600_000_instructions": 10,
-  "pages_written_in_heap_reserved_before_the_first_reading_are_caught": 1,
-  "scanning_one_file_holds_at_most_32_mib_of_memory": 280,
-  "the_second_images_readings_hold_whatever_a_per_scan_allocation_grows_by": 11,
-  "what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held": 41
+  "a_pdfs_object_streams_are_kept_in_the_byte_store": 20,
+  "a_thread_started_beside_the_newer_image_is_caught": 5,
+  "debar_holds_at_most_64_mib_of_private_memory_once_ready": 3,
+  "debar_is_ready_to_scan_within_50_ms_of_starting_with_every_pinned_database_in_its_image": 4,
+  "heap_held_beside_the_newer_image_is_counted_against_the_budget": 3,
+  "holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory": 9,
+  "memory_read_ahead_adds_at_most_its_pages_and_their_bookkeeping_to_a_scans_memory": 45,
+  "one_scans_peak_heap_never_passes_the_peak_every_setting_at_the_least_gives": 163,
+  "one_scans_peak_heap_never_passes_the_peak_its_settings_give": 115,
+  "one_scans_peak_heap_never_passes_the_peak_settings_raised_give": 266,
+  "one_scans_peak_heap_never_passes_the_peak_the_defaults_give": 241,
+  "opening_a_newer_image_takes_at_most_600_000_instructions": 40,
+  "pages_written_in_heap_reserved_before_the_first_reading_are_caught": 6,
+  "scanning_one_file_holds_at_most_32_mib_of_memory": 25,
+  "scanning_one_file_holds_at_most_32_mib_of_memory_while_a_pdf_stream_is_retried": 9,
+  "scanning_one_file_holds_at_most_32_mib_of_memory_while_a_signature_waits_for_the_end": 224,
+  "the_second_images_readings_hold_whatever_a_per_scan_allocation_grows_by": 66,
+  "what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held": 118
  },
  "acceptance::streamed_input_lazyspec": {},
- "acceptance::symbian_packages_lazyspec": {},
+ "acceptance::symbian_packages_lazyspec": {
+  "damage_in_a_symbian_package_is_named": 1
+ },
  "acceptance::symbian_work_cost": {
-  "reading_a_symbian_package_is_charged_what_it_costs": 16,
-  "scanning_a_symbian_package_that_names_itself_is_charged_what_it_costs": 84
+  "reading_a_symbian_package_is_charged_what_it_costs": 19,
+  "scanning_a_symbian_package_that_names_itself_is_charged_what_it_costs": 112
  },
  "acceptance::szdd_files_lazyspec": {},
  "acceptance::tar_archives_lazyspec": {},
  "acceptance::terminal_output": {},
  "acceptance::tnef_cost": {
-  "a_tnef_file_of_any_shape_costs_what_it_is_charged_and_grows_in_step_with_its_length": 42
+  "a_tnef_file_of_any_shape_costs_what_it_is_charged_and_grows_in_step_with_its_length": 44
  },
  "acceptance::tnef_files_lazyspec": {},
  "acceptance::udf_images_lazyspec": {},
  "acceptance::udf_walk_cost": {
-  "reading_a_udf_image_costs_what_it_is_charged": 75
+  "reading_a_udf_image_costs_what_it_is_charged": 169
  },
  "acceptance::upack_packed_executables_lazyspec": {},
  "acceptance::updates_lazyspec": {
-  "a_folder_read_that_does_not_return_fails_the_update_within_update_download_time": 4,
-  "a_folder_with_patches_signatures_and_a_text_file_beside_its_databases_is_published_from_its_databases_alone": 84,
-  "a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_reported": 28,
+  "a_folder_with_patches_signatures_and_a_text_file_beside_its_databases_is_published_from_its_databases_alone": 67,
+  "a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_reported": 25,
+  "a_mirror_s_body_without_end_is_ended_at_update_download_size_and_the_current_generation_stays": 1,
   "a_mirror_s_database_below_its_floor_is_refused_and_the_current_generation_stays": 1,
-  "a_mirror_s_detached_signature_longer_than_64_kib_is_ended_there_and_the_next_mirror_is_tried": 77,
-  "a_mirror_s_old_database_under_a_relabelled_header_and_version_answer_is_refused": 2,
+  "a_mirror_s_detached_signature_longer_than_64_kib_is_ended_there_and_the_next_mirror_is_tried": 82,
+  "a_mirror_s_old_database_under_a_relabelled_header_and_version_answer_is_refused": 26,
+  "a_mirror_s_response_head_larger_than_16_kib_is_refused_and_the_current_generation_stays": 1,
   "a_mirror_s_tampered_or_unsigned_database_is_refused_and_the_current_generation_stays": 2,
-  "a_mirror_that_stalls_is_ended_at_update_receive_timeout_and_the_current_generation_stays": 3,
-  "a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it": 75,
-  "a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_for_the_next": 39,
+  "a_mirror_that_stalls_is_ended_at_update_receive_timeout_and_the_current_generation_stays": 28,
+  "a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it": 113,
+  "a_mirror_without_a_held_database_whose_signature_is_refused_is_passed_over_for_the_next": 36,
+  "a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until_the_link_is_removed": 1,
   "a_redirect_from_https_to_http_is_never_followed_and_the_current_generation_stays": 1,
-  "an_update_refuses_a_set_without_one_of_the_publisher_s_databases_unless_the_setting_names_it": 113,
-  "debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image_path": 78,
-  "debar_update_publishes_the_signed_databases_a_mirror_serves": 118,
-  "in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced_images_for_has_passed_since_its_image_was_replaced": 165,
-  "refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_of_work_and_memory": 35,
-  "the_compile_runs_in_its_own_process_within_update_compile_memory_and_update_compile_time": 88
+  "an_update_refuses_a_set_without_one_of_the_publisher_s_databases_unless_the_setting_names_it": 129,
+  "debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image_path": 68,
+  "debar_update_publishes_the_signed_databases_a_mirror_serves": 126,
+  "in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced_images_for_has_passed_since_its_image_was_replaced": 169,
+  "refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_of_work_and_memory": 50,
+  "the_compile_runs_in_its_own_process_within_update_compile_memory_and_update_compile_time": 104
  },
  "acceptance::vba_project_memory": {
   "project_text_from_two_modules_holds_no_more_than_the_produced_bytes": 5
  },
  "acceptance::version_information_cost": {
-  "reading_version_information_is_charged_what_it_costs": 23,
-  "reading_version_information_takes_work_in_proportion_to_the_program": 1
+  "reading_version_information_is_charged_what_it_costs": 31,
+  "reading_version_information_takes_work_in_proportion_to_the_program": 2
  },
  "acceptance::web_pages_lazyspec": {
-  "a_page_of_any_size_the_file_size_admits_is_matched_through_every_view": 19,
-  "making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged": 147,
-  "scripts_that_take_longer_than_the_scan_work_limit_hide_nothing_else": 5
+  "a_page_of_any_size_the_file_size_admits_is_matched_through_every_view": 43,
+  "a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_unpack": 1,
+  "making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged": 287,
+  "scripts_that_take_longer_than_the_scan_work_limit_hide_nothing_else": 6
  },
  "acceptance::what_format_modules_say_of_their_accounts": {},
  "acceptance::wwpack_packed_executables": {
-  "a_wwpack32_image_is_held_at_most_twice_while_unpacking": 2
+  "a_wwpack32_image_is_held_at_most_twice_while_unpacking": 3
  },
  "acceptance::wwpack_packed_executables_lazyspec": {},
  "acceptance::xar_archives_lazyspec": {},
  "acceptance::xar_reading_cost": {
-  "reading_a_xar_archive_costs_about_what_it_is_charged_whatever_the_archive_repeats": 11
+  "reading_a_xar_archive_costs_about_what_it_is_charged_whatever_the_archive_repeats": 20
  },
  "acceptance::xml_documents_lazyspec": {},
  "acceptance::xml_reading_cost": {
-  "reading_a_small_xml_document_costs_about_what_it_is_charged_whatever_its_declaration_repeats": 6,
-  "reading_a_small_xml_document_costs_about_what_it_is_charged_wherever_it_names_its_encoding": 5,
-  "reading_an_xml_document_costs_about_what_it_is_charged_whatever_the_document_repeats": 24
+  "reading_a_small_xml_document_costs_about_what_it_is_charged_whatever_its_declaration_repeats": 8,
+  "reading_a_small_xml_document_costs_about_what_it_is_charged_wherever_it_names_its_encoding": 4,
+  "reading_an_xml_document_costs_about_what_it_is_charged_whatever_the_document_repeats": 48
  },
  "acceptance::yc_packed_executables": {
   "a_yc_packed_file_is_held_once_while_unpacking_beside_its_unpacked_image": 6
  },
  "acceptance::yc_packed_executables_lazyspec": {
-  "a_yc_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit": 8,
+  "a_yc_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit": 5,
   "a_yc_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone": 1
  },
  "acceptance::zip_archives_lazyspec": {},
  "acceptance::zip_archives_read_in_different_ways": {},
  "cost-search::recipes": {},
  "cost-search::search": {
-  "a_counter_that_always_reads_nothing_makes_a_search_blind": 4,
+  "a_counter_that_always_reads_nothing_makes_a_search_blind": 2,
   "a_search_that_can_see_is_not_blind": 3,
-  "the_same_search_from_the_same_random_seed_makes_the_same_tries": 5,
-  "work_charged_as_it_grows_is_no_cheap_file": 3,
+  "the_same_search_from_the_same_random_seed_makes_the_same_tries": 6,
+  "work_charged_as_it_grows_is_no_cheap_file": 2,
   "work_charged_as_it_grows_is_no_finding": 2
  },
  "cost-search::seeds": {
-  "every_help_file_rebuilt_from_its_parts_is_opened_as_a_help_file": 3
+  "every_format_has_a_seed_whose_scan_ends": 1,
+  "every_help_file_rebuilt_from_its_parts_is_opened_as_a_help_file": 4
  },
  "debar": {},
- "debar-clamav-signatures": {},
+ "debar-clamav-signatures": {
+  "ascii_extensions::tests::a_pair_begins_and_ends_with_each_byte_of_its_ranges_and_no_other": 3
+ },
  "debar-clamav-signatures::archive_entry_signatures": {},
  "debar-clamav-signatures::carried_files": {},
  "debar-clamav-signatures::database_files": {},
  "debar-clamav-signatures::duplicate_hash_keys": {},
  "debar-clamav-signatures::extended_signatures": {},
  "debar-clamav-signatures::file_types": {},
+ "debar-clamav-signatures::indicator_documents": {},
  "debar-clamav-signatures::logical_signatures": {},
  "debar-clamav-signatures::plug_in_subsignatures": {},
  "debar-clamav-signatures::regular_expression_forms": {},
@@ -470,29 +519,32 @@
  "debar-compiler::expressions_nested_deep": {},
  "debar-compiler::outputs": {},
  "debar-formats": {
-  "html::page_made_again::tests::a_view_whose_places_lie_far_apart_is_made_again": 3,
-  "html::page_made_again::tests::every_view_made_again_from_any_place_is_the_view_one_pass_makes": 34,
+  "html::page_made_again::tests::a_script_tag_cut_for_its_memory_is_made_again_cut_at_the_same_argument": 1,
+  "html::page_made_again::tests::a_style_whose_characters_places_and_the_end_split_is_made_again": 1,
+  "html::page_made_again::tests::a_view_whose_places_lie_far_apart_is_made_again": 5,
+  "html::page_made_again::tests::every_view_made_again_from_any_place_is_the_view_one_pass_makes": 45,
   "html::page_made_again::tests::packed_scripts_behind_one_written_whole_leave_it_its_memory_wherever_a_reading_goes_on": 2,
   "html::page_made_again::tests::reading_a_form_backwards_costs_twice_as_much_when_the_page_is_twice_as_long": 2,
-  "html::page_made_again::tests::scripts_behind_a_long_one_leave_it_its_memory_wherever_a_reading_goes_on": 3,
-  "html::page_made_again::tests::scripts_that_wait_are_left_out_or_stop_unpacking_are_made_again_as_in_one_pass": 21,
+  "html::page_made_again::tests::scripts_behind_a_long_one_leave_it_its_memory_wherever_a_reading_goes_on": 4,
+  "html::page_made_again::tests::scripts_that_wait_are_left_out_or_stop_unpacking_are_made_again_as_in_one_pass": 37,
   "html::page_made_again::tests::what_unpacking_has_left_is_what_it_had_when_the_script_ended": 2,
-  "html::script_normaliser::tests::what_is_kept_back_and_set_aside_covers_writing_and_matching_a_script_unpacked_or_not": 1,
-  "html::tests::unpacking_is_stopped_inside_one_long_call": 1,
-  "mail::decoded_text::tests::a_text_read_from_any_place_gives_what_decoding_it_whole_gives": 1,
-  "mail::decoded_text::tests::texts_share_the_room_of_the_ones_read_last": 2,
+  "html::script_normaliser::tests::what_is_kept_back_and_set_aside_covers_writing_and_matching_a_script_unpacked_or_not": 2,
+  "mail::decoded_text::tests::a_text_decoded_within_texts_costs_no_more_at_a_deeper_level_than_at_the_one_above": 1,
+  "mail::decoded_text::tests::a_text_read_from_any_place_gives_what_decoding_it_whole_gives": 2,
+  "mail::decoded_text::tests::texts_share_the_room_of_the_ones_read_last": 4,
   "mail::places_once_decoded::tests::places_are_told_alike_in_any_room_and_are_thinned_out_where_they_do_not_fit": 1,
   "ole2::stream_texts::tests::texts_checked_together_are_checked_as_each_is_alone": 1,
-  "pdf::object_dictionary::tests::no_repeated_run_in_an_object_is_read_out_of_proportion_to_its_length": 1,
-  "seven_zip::ppmd_stream::tests::whole_and_damaged_packs_decode_to_what_the_crate_decodes": 2
+  "pdf::object_dictionary::tests::no_repeated_run_in_an_object_is_read_out_of_proportion_to_its_length": 3,
+  "pdf::script_walk::tests::no_repeated_run_of_drawn_pieces_is_read_out_of_proportion_to_its_length": 2,
+  "seven_zip::ppmd_stream::tests::whole_and_damaged_packs_decode_to_what_the_crate_decodes": 4
  },
  "debar-formats::binhex_work": {
-  "reading_a_binhex_file_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 2
+  "reading_a_binhex_file_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 3
  },
  "debar-formats::built_in_module_order": {},
  "debar-formats::cabinet_quantum": {
   "bytes_decoded_past_the_length_their_data_block_declares_are_named": 4,
-  "data_passed_over_at_the_end_of_a_frame_is_named_and_padding_is_not": 1
+  "data_passed_over_at_the_end_of_a_frame_is_named_and_padding_is_not": 2
  },
  "debar-formats::cabinet_work": {},
  "debar-formats::decoded_child_store_faults": {},
@@ -507,16 +559,16 @@
  "debar-formats::flash_and_active_mime_work": {},
  "debar-formats::gzip_padding": {},
  "debar-formats::help_file_work": {
-  "a_frame_no_page_reaches_is_not_decoded_whatever_the_order_of_the_pages": 2,
-  "a_help_file_costs_work_in_step_with_what_is_decoded_and_memory_that_does_not_grow": 3,
-  "a_window_filled_again_for_a_decoder_that_goes_on_is_paid_for_by_its_bytes": 3,
-  "an_interval_decoded_further_is_paid_for_by_whoever_needs_more_of_it": 1,
-  "intervals_there_are_no_places_for_cost_the_others_theirs_in_no_order_of_the_pages": 26,
-  "pages_that_go_from_one_interval_to_another_and_back_decode_neither_anew_each_time": 6
+  "a_help_file_costs_work_in_step_with_what_is_decoded_and_memory_that_does_not_grow": 4,
+  "a_window_filled_again_for_a_decoder_that_goes_on_is_paid_for_by_its_bytes": 4,
+  "intervals_there_are_no_places_for_cost_the_others_theirs_in_no_order_of_the_pages": 29,
+  "pages_that_go_from_one_interval_to_another_and_back_decode_neither_anew_each_time": 6,
+  "reading_a_help_file_stops_soon_after_its_work_runs_out": 1
  },
  "debar-formats::html_bytes_held": {},
  "debar-formats::install_shield_work": {
-  "reading_an_installshield_file_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 20
+  "reading_an_installshield_file_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 19,
+  "reading_an_installshield_file_stops_within_a_piece_of_where_its_work_runs_out": 1
  },
  "debar-formats::instruction_records": {},
  "debar-formats::lzfse_streams": {},
@@ -524,21 +576,39 @@
  "debar-formats::mach_o_layouts": {},
  "debar-formats::mail_messages_read_ahead": {},
  "debar-formats::memory_between_parts": {
-  "a_7z_archive_holds_nothing_between_its_files_that_no_bound_counts": 11,
+  "a_7z_archive_holds_nothing_between_its_files_that_no_bound_counts": 10,
   "no_other_archive_holds_anything_between_its_files_that_no_bound_counts": 1,
   "what_finds_no_room_for_its_state_is_left_out_by_name_and_the_rest_is_handed_on": 3
  },
- "debar-formats::memory_between_parts_of_mail_messages": {},
+ "debar-formats::memory_between_parts_of_installers": {
+  "an_installer_holds_nothing_between_its_files_that_no_bound_counts": 25,
+  "files_an_installer_leaves_out_for_want_of_memory_are_named_and_the_others_handed_on": 63
+ },
+ "debar-formats::memory_between_parts_of_mail_messages": {
+  "a_message_holds_nothing_between_its_parts_that_no_bound_counts_however_it_is_opened": 5,
+  "a_part_a_message_leaves_out_for_want_of_memory_is_named_however_it_is_opened": 3
+ },
  "debar-formats::memory_between_parts_of_packages": {
   "a_symbian_package_keeps_nothing_uncharged_between_two_files": 1,
-  "installshield_files_keep_nothing_uncharged_between_two_parts": 4
+  "installshield_files_keep_nothing_uncharged_between_two_parts": 6
  },
- "debar-formats::memory_between_parts_of_pdf_documents": {
-  "a_pdf_keeps_nothing_uncharged_between_two_streams": 1
+ "debar-formats::memory_between_parts_of_pdf_documents": {},
+ "debar-formats::memory_between_parts_of_protected_documents": {
+  "a_package_left_out_for_want_of_memory_is_named_and_the_others_are_handed_on": 52,
+  "a_protected_document_holds_nothing_between_its_packages_that_no_bound_counts": 3
  },
  "debar-formats::memory_between_parts_of_volumes_and_xml": {
-  "a_file_of_a_disc_left_out_for_want_of_room_is_named_at_whatever_room": 1,
-  "a_file_of_a_udf_volume_left_out_for_want_of_room_is_named_at_whatever_room": 2
+  "a_file_of_a_disc_left_out_for_want_of_room_is_named_at_whatever_room": 2,
+  "a_file_of_a_udf_volume_left_out_for_want_of_room_is_named_at_whatever_room": 2,
+  "a_reading_there_is_no_room_for_names_the_limit_and_leaves_what_it_found_scanned": 1
+ },
+ "debar-formats::nullsoft_installers": {
+  "an_x86_filter_is_undone_across_the_units_of_a_stream": 1
+ },
+ "debar-formats::nullsoft_installers_work": {
+  "reading_an_installer_costs_work_in_step_with_its_length_whatever_it_repeats": 6,
+  "reading_an_installer_holds_no_more_than_one_decoder_and_a_little_whatever_it_repeats": 10,
+  "reading_an_installer_stops_where_its_work_runs_out": 1
  },
  "debar-formats::onenote_encodings": {},
  "debar-formats::onenote_sharing": {},
@@ -549,74 +619,83 @@
  "debar-formats::rar14_decoding": {},
  "debar-formats::rar15_20_decoding": {},
  "debar-formats::rar3_decoding": {
-  "the_ppmd_model_codes_mixed_content_to_the_same_bytes_at_low_and_high_orders": 1
+  "the_ppmd_model_codes_mixed_content_to_the_same_bytes_at_low_and_high_orders": 2
  },
  "debar-formats::rar5_decoding": {},
  "debar-formats::rtf_limits_reached": {},
  "debar-formats::rtf_room_held": {},
  "debar-formats::script_bytes_held": {
-  "a_packed_function_called_many_times_holds_what_admits_it": 1,
-  "a_script_of_distinct_names_holds_what_admits_it": 2,
+  "a_packed_function_called_many_times_holds_what_admits_it": 2,
+  "a_script_of_distinct_names_holds_what_admits_it": 3,
+  "a_script_of_distinct_variables_holds_what_admits_it": 2,
+  "a_script_of_evaluated_strings_holds_what_admits_it": 2,
+  "a_script_of_functions_side_by_side_holds_what_admits_it": 1,
+  "a_script_of_joined_strings_holds_what_admits_it": 1,
+  "a_script_of_nested_functions_holds_what_admits_it": 1,
   "a_script_of_numbers_holds_what_admits_it": 1,
+  "a_script_of_one_name_again_and_again_holds_what_admits_it": 2,
   "a_script_of_one_name_declared_over_and_over_holds_what_admits_it": 1,
-  "a_script_of_shifted_strings_holds_what_admits_it": 2,
-  "a_small_packed_script_holds_no_more_than_the_decoding_allowance_lets_it": 1,
-  "packed_scripts_side_by_side_hold_together_what_admits_them": 9
+  "a_script_of_punctuation_holds_what_admits_it": 1,
+  "a_script_of_shifted_strings_holds_what_admits_it": 4,
+  "a_small_packed_script_holds_no_more_than_the_decoding_allowance_lets_it": 2,
+  "packed_scripts_side_by_side_hold_together_what_admits_them": 20
  },
  "debar-formats::seven_zip_found_inside_another": {},
  "debar-formats::seven_zip_members_on_demand": {},
  "debar-formats::signature_programs": {},
  "debar-formats::signature_trust_judged_first": {},
  "debar-formats::symbian_work": {
-  "reading_a_symbian_package_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 8
+  "reading_a_symbian_package_costs_work_in_step_with_its_length_and_memory_that_does_not_grow": 6
  },
  "debar-formats::szdd_work": {},
  "debar-formats::tnef_work": {},
  "debar-formats::walk_state_held": {
-  "a_pdf_whose_object_streams_decoded_again_do_not_fit_the_regenerated_reading_memory_names_it": 3,
-  "a_security_handlers_strings_and_names_are_never_held_whole": 2,
-  "an_encrypted_pdfs_object_streams_are_deciphered_again_without_a_buffer_of_their_own": 2,
-  "an_encrypted_pdfs_script_is_deciphered_in_pieces_and_never_held_whole": 3
+  "a_pdf_whose_object_streams_decoded_again_do_not_fit_the_regenerated_reading_memory_names_it": 10,
+  "a_security_handlers_strings_and_names_are_never_held_whole": 4,
+  "an_encrypted_pdfs_object_streams_are_deciphered_again_without_a_buffer_of_their_own": 3,
+  "an_encrypted_pdfs_script_is_deciphered_in_pieces_and_never_held_whole": 4
  },
  "debar-formats::windows_executable_icons": {},
+ "debar-formats::windows_executable_imports": {},
  "debar-formats::windows_executable_layouts": {},
  "debar-formats::windows_executable_version_information": {},
  "debar-formats::workbook_pictures_left_out": {},
  "debar-formats::xar_archives_work": {
-  "reading_a_xar_archive_costs_work_in_step_with_its_length_whatever_it_repeats": 4,
-  "reading_a_xar_archive_holds_no_more_than_it_was_given_room_for_and_names_the_room_it_lacked": 4
+  "reading_a_xar_archive_costs_work_in_step_with_its_length_whatever_it_repeats": 5,
+  "reading_a_xar_archive_holds_no_more_than_it_was_given_room_for_and_names_the_room_it_lacked": 5
  },
  "debar-formats::xml_documents_read_alone": {},
  "debar-formats::xml_documents_work": {
   "reading_an_xml_document_costs_work_in_step_with_its_length_whatever_it_repeats": 3,
-  "reading_an_xml_document_holds_no_more_than_it_was_given_room_for_and_names_the_room_it_lacked": 2
+  "reading_an_xml_document_holds_no_more_than_it_was_given_room_for_and_names_the_room_it_lacked": 3
  },
  "debar-formats::zip_members_left_unread": {},
  "debar-formats::zip_readings_handed_on": {},
  "debar-image": {
-  "expression_automata::tests::an_expression_compiled_from_text_finds_what_a_thread_for_each_choice_finds": 2
+  "expression_automata::tests::an_expression_compiled_from_text_finds_what_a_thread_for_each_choice_finds": 3
  },
  "debar-image-decoding": {
-  "jpeg_pictures::payment_for_scans::every_scan_that_changes_what_the_held_decoder_gives_is_followed": 6,
+  "jpeg_pictures::payment_for_scans::every_scan_that_changes_what_the_held_decoder_gives_is_followed": 12,
   "jpeg_pictures::planes_of_random_jpegs::densely_refined_progressive_pictures_get_the_held_decoders_plane": 2,
-  "jpeg_pictures::planes_of_random_jpegs::pictures_near_where_a_channel_is_clamped_get_the_held_decoders_plane": 2,
-  "jpeg_pictures::planes_of_random_jpegs::pictures_of_any_shape_get_the_held_decoders_plane": 3
+  "jpeg_pictures::planes_of_random_jpegs::pictures_near_where_a_channel_is_clamped_get_the_held_decoders_plane": 3,
+  "jpeg_pictures::planes_of_random_jpegs::pictures_of_any_shape_get_the_held_decoders_plane": 4
  },
  "debar-image-decoding::bmp_pictures": {},
  "debar-image-decoding::gif_peak_memory": {},
  "debar-image-decoding::gif_pictures": {
-  "a_gif_damaged_or_interlaced_gives_what_reading_its_frame_as_one_picture_gives": 6,
-  "a_gif_whose_codes_run_over_the_ends_of_its_rows_gives_the_fingerprint_of_its_pixels": 2
+  "a_gif_damaged_or_interlaced_gives_what_reading_its_frame_as_one_picture_gives": 9,
+  "a_gif_whose_codes_run_over_the_ends_of_its_rows_gives_the_fingerprint_of_its_pixels": 4
  },
  "debar-image-decoding::jpeg_decoder_panics": {},
  "debar-image-decoding::jpeg_mcu_rows": {
-  "a_single_scan_baseline_jpeg_is_fingerprinted_within_memory_for_rows_not_its_picture": 2,
-  "every_damaged_baseline_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does": 4
+  "a_single_scan_baseline_jpeg_is_fingerprinted_within_memory_for_rows_not_its_picture": 3,
+  "every_damaged_baseline_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does": 4,
+  "every_damaged_progressive_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does": 1
  },
  "debar-image-decoding::jpeg_peak_memory": {
   "a_baseline_jpeg_of_one_scan_is_admitted_without_memory_for_every_blocks_coefficients": 2,
-  "a_jpeg_decode_allocates_no_more_than_the_least_memory_it_is_admitted_with": 7,
-  "a_jpeg_of_damaged_headers_allocates_no_more_than_the_least_memory_it_is_admitted_with": 4
+  "a_jpeg_decode_allocates_no_more_than_the_least_memory_it_is_admitted_with": 9,
+  "a_jpeg_of_damaged_headers_allocates_no_more_than_the_least_memory_it_is_admitted_with": 7
  },
  "debar-image-decoding::png_palette_lengths": {},
  "debar-image-decoding::tiff_peak_memory": {},
@@ -625,21 +704,24 @@
  "debar-image::image": {},
  "debar-image::signature_programs": {},
  "debar-matching": {
-  "compiled_text_search::tests::taking_turns_costs_no_more_than_each_way_spending_what_the_cheapest_alone_costs": 17,
-  "ends_in_reach::tests::ends_held_answer_every_later_start_as_a_plain_set_of_every_end_does": 1,
-  "expression_search::tests::a_search_back_from_the_end_that_threads_join_finds_what_the_compiled_text_finds": 3
+  "compiled_text_search::tests::a_start_whose_automaton_makes_too_many_states_is_followed_by_threads": 1,
+  "compiled_text_search::tests::each_way_alone_and_all_in_turn_find_what_the_library_finds_however_often_they_pause": 1,
+  "compiled_text_search::tests::taking_turns_costs_no_more_than_each_way_spending_what_the_cheapest_alone_costs": 20,
+  "ends_in_reach::tests::ends_held_answer_every_later_start_as_a_plain_set_of_every_end_does": 3,
+  "expression_search::tests::a_search_back_from_the_end_that_threads_join_finds_what_the_compiled_text_finds": 7
  },
  "debar-matching::backtracking_search": {
-  "repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a_few_bytes": 1
+  "repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a_few_bytes": 2
  },
  "debar-matching::candidate_work": {},
  "debar-matching::chunked_feeding": {
-  "lists_of_awake_programs_cost_at_most_twice_visiting_every_program_whatever_the_events": 6,
-  "many_signatures_sharing_a_part_are_each_found_as_when_no_program_rests": 2,
-  "programs_put_to_rest_while_much_is_left_to_scan_give_the_outcome_of_a_scan_too_short_to_rest_them": 1,
-  "tight_bounds_give_the_whole_object_outcome_whatever_the_chunks_with_and_without_programs_at_rest": 1,
+  "chained_signatures_give_the_whole_object_outcome_whatever_the_chunks": 1,
+  "lists_of_awake_programs_cost_at_most_twice_visiting_every_program_whatever_the_events": 7,
+  "many_signatures_sharing_a_part_are_each_found_as_when_no_program_rests": 3,
+  "programs_put_to_rest_while_much_is_left_to_scan_give_the_outcome_of_a_scan_too_short_to_rest_them": 2,
+  "tight_bounds_give_the_whole_object_outcome_whatever_the_chunks_with_and_without_programs_at_rest": 2,
   "type_marks_over_ranges_of_starts_give_the_whole_object_outcome_whatever_the_chunks": 2,
-  "varied_signatures_give_the_whole_object_outcome_whatever_the_chunks": 2
+  "varied_signatures_give_the_whole_object_outcome_whatever_the_chunks": 4
  },
  "debar-matching::executable_icons": {},
  "debar-matching::executable_placements": {},
@@ -647,25 +729,27 @@
  "debar-matching::image_held_across_scans": {},
  "debar-matching::link_check": {},
  "debar-matching::link_check_memory": {
-  "what_is_kept_of_the_address_expressions_between_links_does_not_grow_with_their_number": 12
+  "what_is_kept_of_the_address_expressions_between_links_does_not_grow_with_their_number": 18
  },
  "debar-matching::logical_signatures": {},
  "debar-matching::matched_again": {},
  "debar-matching::pattern_scan": {
-  "candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_anchor_order": 7,
-  "chains_of_random_parts_are_found_as_a_naive_matcher_finds_them": 2,
+  "candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_anchor_order": 14,
+  "chains_of_random_parts_are_found_as_a_naive_matcher_finds_them": 4,
   "every_split_of_an_object_into_chunks_gives_the_same_detections_in_the_same_order": 2,
-  "parts_of_many_lengths_in_a_repeated_text_stay_within_the_ends_their_image_counts": 6
+  "parts_of_many_lengths_in_a_repeated_text_stay_within_the_ends_their_image_counts": 5
  },
  "debar-matching::plug_in_subsignatures": {
-  "a_match_of_any_length_is_found_wherever_the_run_it_requires_ends": 2,
+  "a_match_of_any_length_is_found_wherever_the_run_it_requires_ends": 3,
   "an_expression_found_everywhere_is_charged_for_each_match_held_or_paged": 2
  },
  "debar-matching::trigger_facts": {},
  "debar-matching::types_found": {},
  "debar-matching::waiting_memory": {},
  "debar-platform": {},
- "debar-platform::daemon_listeners_lazyspec": {},
+ "debar-platform::daemon_listeners_lazyspec": {
+  "a_wait_for_a_client_ends_at_its_deadline": 1
+ },
  "debar-platform::filesystem": {},
  "debar-platform::image_mapping_lazyspec": {},
  "debar-platform::input": {},
@@ -697,6 +781,7 @@
  "debar-scan::depth_refusal_before_spill": {},
  "debar-scan::embedded_objects": {},
  "debar-scan::end_of_an_unsearched_object": {},
+ "debar-scan::executable_imports": {},
  "debar-scan::executable_sections": {
   "skipping_a_section_over_one_gibibyte_ends_the_scan_at_a_limit_and_is_never_cached": 3
  },
@@ -709,10 +794,13 @@
  "debar-scan::limits_without_alerts": {},
  "debar-scan::listing_damage_facts": {},
  "debar-scan::mail_content_accounted_for": {
-  "a_block_is_found_before_after_inside_and_in_the_middle_of_anything_else": 3,
-  "a_long_attached_message_is_scanned_whole": 13,
-  "a_marker_planted_anywhere_in_a_message_is_detected_or_the_message_is_not_clean": 1,
-  "a_well_formed_message_holding_nothing_a_signature_matches_is_clean": 1
+  "a_block_is_found_before_after_inside_and_in_the_middle_of_anything_else": 10,
+  "a_long_attached_message_is_scanned_whole": 19,
+  "a_marker_planted_anywhere_in_a_message_is_detected_or_the_message_is_not_clean": 3,
+  "a_marker_planted_anywhere_in_a_well_formed_message_is_detected": 1,
+  "a_part_is_found_behind_a_delimiter_whatever_a_reader_takes_for_the_boundary": 2,
+  "a_well_formed_message_holding_nothing_a_signature_matches_is_clean": 3,
+  "an_encoded_part_is_never_passed_over_in_silence_whatever_stands_open_above_it": 1
  },
  "debar-scan::members_an_archive_left_unread": {},
  "debar-scan::modules_opened_where_a_mark_is_found": {},
@@ -754,22 +842,22 @@
  "debar::content_left_out_of_7z_headers": {},
  "debar::content_left_out_of_cabinets": {},
  "debar::content_left_out_of_iso_9660_images": {
-  "a_byte_set_to_zero_loses_no_file_silently": 1,
+  "a_byte_set_to_zero_loses_no_file_silently": 2,
   "a_byte_with_every_bit_set_loses_no_file_silently": 1,
-  "a_byte_with_its_highest_bit_changed_loses_no_file_silently": 1,
-  "a_byte_with_its_lowest_bit_changed_loses_no_file_silently": 1
+  "a_byte_with_its_highest_bit_changed_loses_no_file_silently": 2,
+  "a_byte_with_its_lowest_bit_changed_loses_no_file_silently": 2
  },
  "debar::content_left_out_of_ole2_documents": {},
  "debar::content_left_out_of_rar_archives": {},
  "debar::content_left_out_of_tar_and_cpio_archives": {},
  "debar::content_left_out_of_udf_images": {
-  "a_byte_changed_beside_a_metadata_partition_loses_no_file_silently": 9,
-  "a_byte_changed_beside_a_virtual_partition_loses_no_file_silently": 10,
-  "a_byte_changed_beside_spared_packets_loses_no_file_silently": 9,
-  "a_byte_set_to_zero_loses_no_file_silently": 1,
-  "a_byte_with_every_bit_set_loses_no_file_silently": 10,
-  "a_byte_with_its_highest_bit_changed_loses_no_file_silently": 9,
-  "a_byte_with_its_lowest_bit_changed_loses_no_file_silently": 10,
+  "a_byte_changed_beside_a_metadata_partition_loses_no_file_silently": 12,
+  "a_byte_changed_beside_a_virtual_partition_loses_no_file_silently": 12,
+  "a_byte_changed_beside_spared_packets_loses_no_file_silently": 16,
+  "a_byte_set_to_zero_loses_no_file_silently": 2,
+  "a_byte_with_every_bit_set_loses_no_file_silently": 11,
+  "a_byte_with_its_highest_bit_changed_loses_no_file_silently": 7,
+  "a_byte_with_its_lowest_bit_changed_loses_no_file_silently": 17,
   "every_file_of_the_tree_is_handed_on_once_from_every_kind_of_partition": 1
  },
  "debar::content_left_out_of_zip_archives": {},
@@ -781,13 +869,15 @@
  "debar::everything_on_a_udf_image": {
   "what_attributes_hold_is_handed_on_or_the_limit_is_named_whatever_memory_there_is": 3
  },
- "debar::everything_on_an_iso_9660_image": {},
+ "debar::everything_on_an_iso_9660_image": {
+  "what_fields_hold_is_scanned_or_the_limit_is_named_whatever_memory_there_is": 1
+ },
  "debar::forms_of_tar_headers": {},
  "debar::fragments_of_streams": {},
  "debar::help_files_accounted_for": {
   "pages_in_turn_whose_decoders_have_no_place_kept_are_named_once_the_scan_time_is_spent": 1,
-  "pages_of_several_intervals_in_turn_are_read_as_in_the_order_they_lie_in": 5,
-  "whatever_a_field_says_no_content_is_left_out_and_nothing_named": 15
+  "pages_of_several_intervals_in_turn_are_read_as_in_the_order_they_lie_in": 7,
+  "whatever_a_field_says_no_content_is_left_out_and_nothing_named": 47
  },
  "debar::hfs_plus_volumes_accounted_for": {},
  "debar::hfs_plus_volumes_and_the_partitions_that_hold_them": {},
@@ -796,29 +886,37 @@
  "debar::hfs_plus_volumes_that_hide_content": {},
  "debar::hfs_plus_volumes_with_damaged_records": {},
  "debar::hfs_plus_volumes_within_small_limits": {
-  "want_of_room_is_never_taken_for_damage": 2
+  "want_of_room_is_never_taken_for_damage": 3
  },
- "debar::iso_9660_images_that_contradict_themselves": {},
+ "debar::iso_9660_images_that_contradict_themselves": {
+  "whatever_an_image_states_in_two_ways_beside_another_contradiction_is_read_or_named": 1
+ },
  "debar::objects_counted_however_they_were_found": {},
- "debar::partition_tables_accounted_for": {},
+ "debar::partition_tables_accounted_for": {
+  "a_byte_changed_in_the_tables_never_hides_a_partition_silently": 1
+ },
  "debar::partition_tables_read_beyond_the_reference": {},
  "debar::partition_tables_that_contradict_themselves": {
-  "every_description_of_a_disk_is_read_whatever_the_others_say_and_whatever_it_is_typed_as": 5
+  "every_description_of_a_disk_is_read_whatever_the_others_say_and_whatever_it_is_typed_as": 6
  },
  "debar::partition_tables_walked_as_the_reference_walks_them": {},
  "debar::partition_tables_within_limits": {},
  "debar::parts_a_module_forgets": {},
- "debar::pdf_filter_retry_work": {},
+ "debar::pdf_filter_retry_work": {
+  "filters_rebuilt_for_a_retry_memory_decoder_cannot_hold_are_charged_and_stop_at_the_scan_work_limit_named": 1,
+  "filters_retried_cost_the_same_work_however_many_produced_bytes_are_held": 1
+ },
  "debar::pdf_length_lookup_work": {
-  "lengths_read_from_one_large_object_cost_work_linear_in_the_file": 5,
+  "lengths_read_from_one_large_object_cost_work_linear_in_the_file": 8,
   "lengths_read_from_one_large_object_stream_member_stop_at_the_scan_work_limit_named": 3,
-  "the_walk_through_one_long_document_object_stops_at_the_scan_work_limit_named": 3
+  "the_walk_through_one_long_document_object_stops_at_the_scan_work_limit_named": 4
  },
  "debar::pdf_stream_held_in_memory": {},
  "debar::records_that_overlap": {},
  "debar::scan_stop_lazyspec": {
   "a_scan_asked_to_stop_ends_with_a_result_naming_why_and_is_never_clean": 1,
-  "a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work": 77
+  "a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work": 104,
+  "a_stopped_scan_releases_the_spill_and_the_store_it_held": 1
  },
  "debar::scan_stopped_at_every_read": {
   "a_stop_at_any_read_ends_the_scan_for_its_reason_or_leaves_it_unchanged_holding_nothing": 5
@@ -828,37 +926,39 @@
   "a_comparison_report_spills_into_the_spill_its_caller_gives": 2,
   "a_scan_at_the_default_limits_keeps_a_file_decoding_past_the_file_size_to_the_file_size": 2,
   "a_scan_at_the_default_limits_keeps_nested_files_decoding_past_the_scan_size_to_the_scan_size": 4,
-  "a_scan_never_keeps_more_produced_bytes_than_its_limits_bound": 8,
-  "limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections": 3,
-  "memory_container_reading_holds_what_a_container_keeps_to_find_its_parts": 8,
+  "a_scan_never_keeps_more_produced_bytes_than_its_limits_bound": 9,
+  "limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compared": 1,
+  "limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expression_takes_from_one_position": 1,
+  "limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections": 4,
+  "memory_container_reading_holds_what_a_container_keeps_to_find_its_parts": 10,
   "memory_decoder_bounds_the_7z_header_read_and_the_memory_a_ppmd_or_bcj2_folder_is_decoded_with": 3,
-  "memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_decoded_with": 8,
+  "memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_decoded_with": 6,
+  "memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds_need": 1,
   "memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_scan_that_spills": 2,
-  "memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_once": 3,
-  "memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_producing_an_object_again_against_the_scan_work_limit": 2
+  "memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_once": 6,
+  "memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams": 1,
+  "memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_producing_an_object_again_against_the_scan_work_limit": 3
  },
  "debar::signature_programs_lazyspec": {},
  "debar::statements_of_cabinets_that_disagree": {
   "a_cabinet_that_states_one_thing_twice_and_not_alike_never_loses_a_file_silently": 1,
-  "two_statements_of_a_cabinet_changed_at_once_never_lose_a_file_silently": 38
+  "two_statements_of_a_cabinet_changed_at_once_never_lose_a_file_silently": 35
  },
  "debar::statements_of_tar_and_cpio_archives_that_disagree": {
-  "whichever_of_its_sizes_a_reader_follows_no_file_of_a_tar_is_left_out_unnamed": 1
+  "whichever_of_its_sizes_a_reader_follows_no_file_of_a_tar_is_left_out_unnamed": 2
  },
  "debar::structures_of_iso_9660_images": {},
  "debar::structures_of_udf_images": {},
  "debar::udf_images_that_contradict_themselves": {
-  "whatever_an_image_of_extended_entries_in_metadata_files_states_twice_is_read_or_named": 11,
-  "whatever_an_image_of_extended_entries_states_in_two_ways_twice_is_read_or_named": 10,
-  "whatever_an_image_states_in_two_ways_beside_another_contradiction_is_read_or_named": 8,
-  "whatever_an_image_states_in_two_ways_is_read_in_both_or_named": 1,
-  "whatever_an_image_with_metadata_files_states_in_two_ways_twice_is_read_or_named": 10
+  "whatever_an_image_of_extended_entries_in_metadata_files_states_twice_is_read_or_named": 10,
+  "whatever_an_image_of_extended_entries_states_in_two_ways_twice_is_read_or_named": 8,
+  "whatever_an_image_states_in_two_ways_beside_another_contradiction_is_read_or_named": 11,
+  "whatever_an_image_states_in_two_ways_is_read_in_both_or_named": 2,
+  "whatever_an_image_with_metadata_files_states_in_two_ways_twice_is_read_or_named": 6
  },
- "debar::vba_project_and_the_held_room": {
-  "a_dir_stream_larger_than_the_scan_size_left_still_gives_the_project_text": 2
- },
+ "debar::vba_project_and_the_held_room": {},
  "debar::web_page_views_held_in_memory": {
-  "a_web_page_whose_later_views_do_not_fit_is_charged_for_normalising_it_again": 2
+  "a_web_page_whose_later_views_do_not_fit_is_charged_for_normalising_it_again": 1
  },
  "xtask": {},
  "xtask::autofix_queue": {},
@@ -898,16 +998,16 @@
  "xtask::pull_request_size": {},
  "xtask::reference_mentions": {},
  "xtask::release_archive": {
-  "a_cargo_configuration_from_outside_the_commit_is_refused": 2,
+  "a_cargo_configuration_from_outside_the_commit_is_refused": 1,
   "a_clone_without_the_history_gives_the_same_archive": 3,
-  "a_program_does_not_tell_where_it_was_built": 2,
+  "a_program_does_not_tell_where_it_was_built": 1,
   "a_program_that_names_the_folder_it_was_built_in_is_refused": 3,
-  "a_repository_of_either_object_format_and_any_message_is_built": 2,
-  "a_second_working_folder_of_a_repository_gives_the_same_archive": 3,
-  "a_source_that_does_not_compile_gives_no_archive": 3,
-  "an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_times": 2,
-  "the_commit_is_built_whatever_git_hides_in_the_checkout": 3,
-  "the_commit_is_built_whatever_the_repository_is_set_to_do_with_it": 7,
+  "a_repository_of_either_object_format_and_any_message_is_built": 1,
+  "a_second_working_folder_of_a_repository_gives_the_same_archive": 4,
+  "a_source_that_does_not_compile_gives_no_archive": 2,
+  "an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_times": 1,
+  "the_commit_is_built_whatever_git_hides_in_the_checkout": 4,
+  "the_commit_is_built_whatever_the_repository_is_set_to_do_with_it": 8,
   "the_same_commit_gives_the_same_archive_wherever_and_however_it_is_built": 4
  },
  "xtask::release_goals": {},
