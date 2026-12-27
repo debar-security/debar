@@ -57,7 +57,7 @@ impl BlockRuns {
             if end.saturating_sub(block) <= SHORTEST_BLOCK_REMAINDER {
                 return Ok(Walked::Finished);
             }
-            resources.pages.charge(ResourceWork::PlaceLookedUp)?;
+            resources.pages.charge(ResourceWork::RunLookedFor)?;
             if let Some(&place) = self.places.get(&block) {
                 resources.pages.charge(ResourceWork::RunFollowed)?;
                 self.joined(place, &not_remembered, resources)?;

@@ -12,6 +12,7 @@ pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
     work: &'o WorkMeter,
     pages: VecDeque<(u64, Vec<u8>)>,
+    last_read: usize,
     left_to_read_in_whole_pages: u64,
 }
 
@@ -21,6 +22,7 @@ impl<'o> ResourcePages<'o> {
             object,
             work,
             pages: VecDeque::with_capacity(PAGES_KEPT),
+            last_read: 0,
             left_to_read_in_whole_pages: object.length().saturating_add(PAGE_BYTES),
         }
     }
@@ -67,12 +69,12 @@ impl<'o> ResourcePages<'o> {
         Ok(addresses.file_offset(address).map(u64::from))
     }
 
-    fn holds(&self, at: u64, length: u64) -> bool {
+    pub fn holds(&self, at: u64, length: u64) -> bool {
         at.checked_add(length)
             .is_some_and(|end| end <= self.length())
     }
 
-    fn fills(&mut self, at: u64, mut unfilled: &mut [u8]) -> Result<bool, InputError> {
+    pub fn fills(&mut self, at: u64, mut unfilled: &mut [u8]) -> Result<bool, InputError> {
         let length = u64::try_from(unfilled.len()).unwrap_or(u64::MAX);
         if !self.holds(at, length) {
             return Ok(false);
@@ -103,24 +105,32 @@ impl<'o> ResourcePages<'o> {
     }
 
     fn page(&mut self, page_start: u64) -> Result<Option<&[u8]>, InputError> {
-        let kept = self
-            .pages
-            .iter()
-            .rposition(|(start, _)| *start == page_start);
-        self.charge(ResourceWork::PagesLookedAt {
-            pages: self.pages.len().saturating_sub(kept.unwrap_or(0)),
-        })?;
-        if kept.is_none() {
-            self.charge(ResourceWork::ReadPastThePagesKept)?;
-            if !self.reads_a_page(page_start)? {
-                return Ok(None);
+        if !self.is_kept_at(self.last_read, page_start) {
+            let kept = self
+                .pages
+                .iter()
+                .rposition(|(start, _)| *start == page_start);
+            self.charge(ResourceWork::PagesLookedAt {
+                pages: self.pages.len().saturating_sub(kept.unwrap_or(0)),
+            })?;
+            if kept.is_none() {
+                self.charge(ResourceWork::ReadPastThePagesKept)?;
+                if !self.reads_a_page(page_start)? {
+                    return Ok(None);
+                }
             }
+            self.last_read = kept.unwrap_or(self.pages.len().saturating_sub(1));
         }
-        let page = match kept {
-            Some(kept) => self.pages.get(kept),
-            None => self.pages.back(),
-        };
-        Ok(page.map(|(_, contents)| contents.as_slice()))
+        Ok(self
+            .pages
+            .get(self.last_read)
+            .map(|(_, contents)| contents.as_slice()))
+    }
+
+    fn is_kept_at(&self, place: usize, page_start: u64) -> bool {
+        self.pages
+            .get(place)
+            .is_some_and(|(start, _)| *start == page_start)
     }
 
     fn reads_a_page(&mut self, page_start: u64) -> Result<bool, InputError> {

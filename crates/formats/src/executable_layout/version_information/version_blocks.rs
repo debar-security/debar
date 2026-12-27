@@ -20,6 +20,7 @@ pub const SHORTEST_BLOCK_REMAINDER: u64 = 6;
 const SHORTEST_STRING: u64 = 16;
 const SHORTEST_VALUE: u64 = 2;
 const BLOCK_ALIGNMENT: u64 = 4;
+const KEY_BYTES_READ_AT_ONCE: usize = 128;
 const VALUE_LENGTH_AT: u64 = 2;
 
 pub struct VersionBlocks<'r> {
@@ -179,14 +180,19 @@ impl VersionStrings<'_> {
             };
             let key = string.saturating_add(BLOCK_KEY_AT);
             resources.pages.charge(ResourceWork::PlaceLookedUp)?;
-            if !keys.contains(key) && !without_a_key.contains(string) {
-                let has_a_key = has_a_key_and_a_value(string, length, resources)?;
-                resources.pages.charge(ResourceWork::PlaceMarked)?;
-                if has_a_key {
-                    room_for_keys.mark(keys, key)?;
-                } else {
-                    resources.room.mark(without_a_key, string)?;
-                }
+            if keys.contains(key) {
+                return Ok(Some(length));
+            }
+            resources.pages.charge(ResourceWork::PlaceLookedUp)?;
+            if without_a_key.contains(string) {
+                return Ok(Some(length));
+            }
+            let has_a_key = has_a_key_and_a_value(string, length, resources)?;
+            resources.pages.charge(ResourceWork::PlaceMarked)?;
+            if has_a_key {
+                room_for_keys.mark(keys, key)?;
+            } else {
+                resources.room.mark(without_a_key, string)?;
             }
             Ok(Some(length))
         })
@@ -198,14 +204,32 @@ fn has_a_key_and_a_value(
     length: u64,
     resources: &mut Resources<'_, '_>,
 ) -> Result<bool, WalkCutShort> {
-    let Some(bytes) = resources.pages.bytes(string, length)? else {
+    if !resources.pages.holds(string, length) {
         return Ok(false);
-    };
-    let key_end = key_end(&bytes);
-    resources.pages.charge(ResourceWork::KeyRead {
-        characters: usize::try_from(key_end / 2).unwrap_or(usize::MAX),
-    })?;
+    }
+    let key_end = key_end(string, length, &mut resources.pages)?;
     Ok(key_end < length && length.saturating_sub(key_end) > SHORTEST_VALUE)
+}
+
+fn key_end(string: u64, length: u64, pages: &mut ResourcePages<'_>) -> Result<u64, WalkCutShort> {
+    let mut end = BLOCK_KEY_AT;
+    let mut piece = [0; KEY_BYTES_READ_AT_ONCE];
+    while end < length {
+        let left = usize::try_from(length.saturating_sub(end)).unwrap_or(usize::MAX);
+        let (read, _) = piece.split_at_mut(left.min(KEY_BYTES_READ_AT_ONCE));
+        if !pages.fills(string.saturating_add(end), read)? {
+            break;
+        }
+        let characters = read.as_chunks::<2>().0;
+        let closing = characters.iter().position(|character| *character == [0, 0]);
+        let passed = closing.map_or(characters.len(), |closing| closing.saturating_add(1));
+        pages.charge(ResourceWork::KeyRead { characters: passed })?;
+        end = end.saturating_add(u64::try_from(passed).unwrap_or(u64::MAX).saturating_mul(2));
+        if closing.is_some() || passed == 0 {
+            break;
+        }
+    }
+    Ok(aligned_to_blocks(end))
 }
 
 fn declared_length(pages: &mut ResourcePages<'_>, block: u64) -> Result<Option<u64>, WalkCutShort> {
@@ -225,22 +249,6 @@ fn has_key(pages: &mut ResourcePages<'_>, block: u64, key: &str) -> Result<bool,
             .flat_map(u16::to_le_bytes)
             .eq(found.iter().copied())
     }))
-}
-
-fn key_end(string: &[u8]) -> u64 {
-    let units = string
-        .get(usize::try_from(BLOCK_KEY_AT).unwrap_or(usize::MAX)..)
-        .unwrap_or_default()
-        .as_chunks::<2>()
-        .0;
-    let mut end = BLOCK_KEY_AT;
-    for unit in units {
-        end = end.saturating_add(2);
-        if *unit == [0, 0] {
-            break;
-        }
-    }
-    aligned_to_blocks(end)
 }
 
 const fn aligned_to_blocks(length: u64) -> u64 {
