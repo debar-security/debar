@@ -618,6 +618,11 @@ impl<'m> PlugInSubsignatures<'m> {
         expression_record(entry, self)
     }
 
+    #[must_use]
+    pub const fn trigger_steps(record: &ExpressionRecord<'m>) -> u32 {
+        record.step_count
+    }
+
     pub fn trigger_holds(
         &self,
         record: &ExpressionRecord<'m>,

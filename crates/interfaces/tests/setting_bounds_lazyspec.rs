@@ -210,6 +210,7 @@ fn text_image_typing_the_outputs() -> Vec<u8> {
 fn text_image_of(mut builder: ImageBuilder) -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
+        of_texts_found_to_be_pages: false,
     });
     builder.describe_object_kind(
         ObjectKind::Text,
@@ -8039,6 +8040,7 @@ fn kept_bound_image() -> Vec<u8> {
     }
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
+        of_texts_found_to_be_pages: false,
     });
     builder.match_group_against_normalised_text(NORMALISED);
     add_body(

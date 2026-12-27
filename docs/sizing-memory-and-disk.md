@@ -146,7 +146,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.depth`** stops nesting deeper than it.
 - **`limits.objects`** stops a scan once it has acted on that many objects.
 - **`limits.scan-work`** stops a scan that has spent its time. At the default of 300 s, scanning with the official databases, one 7z archive of Windows programs reaches it from about 200 MiB of unpacked programs compressed by PPMd, about 260 MiB by BCJ2, and about 250 MiB as 7-Zip packs programs by itself (LZMA2 behind the x86 filter). These sizes are projected from scans on either side of them; other programs and databases move them. What lies past that point is not matched: with nothing found, the file is reported `incomplete`, naming `scan-work`. A higher `limits.scan-work` scans more of it.
-- **`limits.all-programs-work`** ends the runs of signature programs for the rest of a scan, which goes on without them. Its work comes on top of `limits.scan-work`.
+- **`limits.all-programs-work`**, once spent, leaves the signature programs of a scan a reserve of one eighth more, of which each program may take a small share. A run that has taken its share ends; the scan goes on, and other programs still run in what is left. With its reserve, 180 s at the default of 160 s, its work comes on top of `limits.scan-work`: with the 10 s of `limits.certificate-trust-work`, a scan does at most 490 s of work at the defaults, and up to `limits.extra-content-work` more when it has extra content.
 - **`limits.decoded-solid-archive-size`** stops a solid folder that does not fit.
 - **`memory.picture-or-script`** leaves an oversized picture without a fingerprint.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.

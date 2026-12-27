@@ -204,6 +204,7 @@ impl<'o> FilesOfAnImage<'o> {
                         real_size: u64::from(extent.length),
                         encrypted: false,
                         position: 0,
+                        stated_check: None,
                     })));
                 }
                 FoundInTheTree::Ended => return Ok(Walked::TreeEnded),

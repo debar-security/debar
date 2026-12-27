@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use debar_formats::{
     AccountsForItself, FormatModule, Limit, ListedMember, MembersReadInside, ModuleContext,
-    ModuleError, ModuleOutput, Object, PartSource, Settled, Stage, ToldByItsListing,
-    ToldInSeveralWays, UnprovedExtraContent,
+    ModuleError, ModuleOutput, Object, PartSource, ReadAs, Settled, Stage, ToldByItsListing,
+    UnprovedExtraContent,
 };
 use debar_image::{Image, KindDescription, ObjectKind, OwnBytes, RecognitionRank};
 use debar_scan::{
@@ -65,7 +65,6 @@ impl FormatModule for ListsMembersItDidNotRead {
         &self,
         _object: &Object<'_>,
         _read: &MembersReadInside<'_>,
-        _told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
         for starts_at in (0..MEMBERS).map(|member| member.saturating_mul(MEMBER_BYTES)) {
@@ -76,6 +75,7 @@ impl FormatModule for ListsMembersItDidNotRead {
                     compressed_size: 16,
                     real_size: 16,
                     method: 0,
+                    read_as: ReadAs::AMemberBehindItsHeader,
                 },
             });
         }
@@ -160,10 +160,10 @@ fn members_listed_past_the_most_files_of_extra_content_are_named() {
 }
 
 #[test]
-fn members_told_of_by_an_archive_that_contradicts_itself_are_not_scanned() {
+fn members_told_of_by_an_archive_that_contradicts_itself_are_scanned_and_the_archive_is_named() {
     let (opened, limits) = members_opened(Settled::Contradicted { at: 0 }, None, EXTRA_FILES);
 
-    assert_eq!(opened, 0);
+    assert_eq!(opened, MEMBERS);
     assert_eq!(limits, [Limit::DamagedStructure]);
 }
 

@@ -33,6 +33,13 @@ copy-directory = "/tmp"
 - `spill.check-at-start = true`: before it scans, `debar scan` removes the spill directories an earlier invocation left (one killed at its time limit, for example), then refuses to start when the memory the process may use is below one scan's peak for each scan that can run at once (at most `memory.budget`), or when `/tmp` has less free space than `spill.space` for each of them. At `auto`, both are sized from what the function has (below), so it refuses only when even the minimum cannot fit: memory below one scan's peak, or a `/tmp` too small to give each scan one 16 MiB spill step. Memory or free space it cannot read, such as a control group limit it is not allowed to read, refuses the start too. A refused start scans nothing, exits 4 and names both amounts. Without it, an under-sized function fails only on the large object that needs the room.
 - `confinement.required` stays on where the platform offers Landlock and seccomp. A platform that does not makes `debar scan` refuse to start, naming what is missing; turn it off there only knowing that a parser a crafted object exploits is then not confined ([gVisor](#on-gvisor) is one).
 
+## Which user Debar runs as
+
+This holds wherever Debar runs, not only in a function. In a container that maps users, as one without root on the host does, or behind a mount that maps them, do not run Debar as 65534 (`nobody`): every user without a number there is shown as that one. Run it as a user with a number of its own. As 65534 there:
+
+- **Another user's files pass for Debar's own**: a spill directory, the daemon's socket, the folder `debar update` publishes into, a file of credentials, or a shared folder declared written only by the updater. Debar does not detect it.
+- **An image is refused unless the kernel confirms that it is Debar's own or it is shown as root's.** The message says what to change. A scanner already running keeps the image it has.
+
 ## How large the function must be
 
 **The defaults fit a function with 4 GiB of memory and the default 512 MiB `/tmp`.** Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
@@ -64,9 +71,9 @@ To find what a set of settings needs, run `debar settings --describe` with them 
 
 A function killed at its time limit returns no result, so set `limits.scan-work` below it: a scan that spends it ends with a result saying it was not wholly scanned. As a start, give it a third of the function's time limit, and `limits.extra-content-work`, which counts extra content's work apart, no more than that: `limits.scan-work = "100s"` and `limits.extra-content-work = "100s"` for a function of 300 s.
 
-The signature programs a scan runs have an allowance of their own, `limits.all-programs-work`, which comes on top: `limits.all-programs-work = "50s"` for the same function.
+The signature programs a scan runs have an allowance of their own, `limits.all-programs-work`, which comes on top: `limits.all-programs-work = "50s"` for the same function. Once it is spent, a reserve of one eighth more opens for the programs still to run, so this allows 56.25 s.
 
-These settings count work, not the clock. One second of any of them took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so with these, and the default 10 s of `limits.certificate-trust-work`, a scan of a function of 300 s takes at most about 65 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 150 s of `limits.scan-work`.
+These settings count work, not the clock. One second of any of them took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so with these, and the default 10 s of `limits.certificate-trust-work`, a scan of a function of 300 s takes at most about 67 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 150 s of `limits.scan-work`.
 
 ## The handler
 
@@ -97,6 +104,7 @@ gVisor, which some function platforms run containers in, gives a function less t
 
   Every result then says `"confinement":"unconfined"`, and standard error names what is missing. Starting a program and opening a socket are still refused, by the system call filter, which gVisor does have. What is lost is the rule on which files: a parser that a crafted object exploits could read every file the function's user can read, and change or remove the files that user may write. So keep nothing in the function that such a parser should not read, and rely on the platform to give each caller's objects a sandbox of their own.
 - **The image is mapped in place only when the container's root filesystem is writable**, as it is by default. Debar runs as a user who can write neither the image nor its directory. With a read-only root, gVisor shows the root as 9p, not overlay, so `image.map-overlay-in-place` does nothing, and every invocation, not only a cold start, first copies the whole image into `image.copy-directory`, about 0.5 GB with the official databases. A `/tmp` of 1 GiB is then too small, and the start is refused ([#875](https://github.com/debar-security/debar/issues/875)).
+- **A scanner that goes on running takes a newer image only when root owns it.** Once its system call filter is on, gVisor answers no question about who owns a file, so a newer image of Debar's own user is refused and the image in use stays. A function that starts `debar scan` for each object is not touched by this.
 - Memory and temporary space limits are read as on Linux, a function short of either is refused at start, and the directory a killed invocation left is swept.
 
 ## Try the recipe in a container
