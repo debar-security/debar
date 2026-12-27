@@ -16,6 +16,7 @@ Each case is one page with the same fields, in this order:
 
 These pages have no requirement of their own yet:
 
+- `docs/beyond-the-reference/a-body-with-alternatives-of-several-lengths-is-found-where-the-reference-scanner-fails-on-it.md`
 - `docs/beyond-the-reference/a-file-identical-to-one-the-scan-work-limit-cut-short-is-still-scanned.md`
 - `docs/beyond-the-reference/a-regular-expression-that-exhausts-the-reference-scanners-matching-limits-still-matches.md`
 - `docs/beyond-the-reference/a-regular-expression-with-the-global-flag-that-can-match-empty-text-does-not-stop-the-scan.md`

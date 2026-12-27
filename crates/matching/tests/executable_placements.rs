@@ -395,7 +395,7 @@ fn the_executable_layout_is_asked_for_only_for_an_executable_kind() {
 }
 
 #[test]
-fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_predecessor() {
+fn a_body_split_by_a_bounded_gap_is_found_however_many_later_parts_are_too_close() {
     let mut elements = exact(b"ABCD").elements;
     elements.push(PatternElement::PartBreak {
         minimum: 40,
@@ -424,7 +424,7 @@ fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_pre
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     describe(&mut builder, ObjectKind::BinaryData, vec![GENERIC], false);
     let image = builder.finish().unwrap();
-    for (too_close, expected) in [(6, true), (7, true), (8, false), (9, false), (10, false)] {
+    for too_close in [6, 7, 8, 9, 10, 20] {
         let mut object = b"ABCD".to_vec();
         object.extend(vec![b'.'; 300]);
         object.extend_from_slice(b"ABCD");
@@ -435,9 +435,8 @@ fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_pre
         }
         object.extend_from_slice(b"ZZZZ");
         object.extend(vec![b'.'; 10]);
-        assert_eq!(
+        assert!(
             detected(&image, ObjectKind::BinaryData, &object, None),
-            expected,
             "{too_close} too-close predecessors"
         );
     }
