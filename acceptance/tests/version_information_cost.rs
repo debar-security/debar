@@ -24,6 +24,10 @@ const DIRECTORY_ENTRY_BYTES: usize = 8;
 const DATA_ENTRY_BYTES: usize = 16;
 const HEADER_BYTES: usize = 200;
 const HEADER_AT: usize = 8;
+const FILE_INFORMATION_AT: usize = 0x5c;
+const FIRST_TABLE_AT: usize = FILE_INFORMATION_AT + 0x24;
+const EMPTY_TABLE_BYTES: usize = 28;
+const STRING_ALIGNMENT: usize = 4;
 const RESOURCES_IN_A_WINDOW: usize = 160;
 const RESOURCES_OVER_FEWER_STRINGS: usize = 300;
 const SHORT_STRING_BYTES: usize = 20;
@@ -32,6 +36,10 @@ const FEWER_SHORT_STRINGS: usize = 250;
 const LONG_STRING_BYTES: u16 = 0x4000;
 const RESOURCES_OVER_STAGGERED_STRINGS: usize = 10;
 const LENGTHS_IN_STAGGERED_STRINGS: usize = 31_000;
+const EMPTY_TABLES_IN_A_WINDOW: usize = 1_100;
+const RESOURCES_OVER_STRINGS_AT_EVERY_BYTE: usize = 260;
+const STRINGS_BEGINNING_AT_EVERY_BYTE: usize = 13_000;
+const MOST_UNITS_A_BYTE_OF_A_PROGRAM_COSTS: u64 = 100;
 
 struct Window {
     bytes: Vec<u8>,
@@ -61,10 +69,10 @@ fn nested_resources(
     bytes.extend_from_slice(strings);
     let mut resources = Vec::new();
     for resource in 0..count {
-        let start = HEADER_BYTES * resource + HEADER_AT;
+        let start = HEADER_BYTES * resource + HEADER_AT + skips(resource) % STRING_ALIGNMENT;
         let end = bytes.len() - ends_before(resource);
-        let file_info = start + 0x5c;
-        let table = file_info + 0x24;
+        let file_info = start + FILE_INFORMATION_AT;
+        let table = start + FIRST_TABLE_AT;
         let first_string = table + 24;
         put(
             &mut bytes,
@@ -89,6 +97,22 @@ fn nested_resources(
     Window { bytes, resources }
 }
 
+fn nested_resources_over_empty_tables(count: usize, tables: usize) -> Window {
+    let mut table = block_header(EMPTY_TABLE_BYTES, 0, "040904b0");
+    table.resize(EMPTY_TABLE_BYTES, 0);
+    let mut window = nested_resources(count, &table.repeat(tables), |_| 0, |_| 0);
+    for (start, _) in window.resources.clone() {
+        let first_table = start + FIRST_TABLE_AT;
+        let before_the_next = u16::try_from(HEADER_BYTES * count - first_table).unwrap();
+        put(
+            &mut window.bytes,
+            first_table,
+            &before_the_next.to_le_bytes(),
+        );
+    }
+    window
+}
+
 fn short_strings(count: usize) -> Vec<u8> {
     let mut string = block_header(SHORT_STRING_BYTES, 1, "A");
     string.extend([0, 0]);
@@ -101,6 +125,10 @@ fn long_strings() -> Vec<u8> {
     LONG_STRING_BYTES
         .to_le_bytes()
         .repeat(usize::from(LONG_STRING_BYTES))
+}
+
+fn strings_beginning_at_every_byte() -> Vec<u8> {
+    vec![1; STRINGS_BEGINNING_AT_EVERY_BYTE]
 }
 
 fn staggered_strings() -> Vec<u8> {
@@ -181,9 +209,8 @@ fn one_resource_listed(times: usize) -> Window {
     window
 }
 
-#[test]
-fn reading_version_information_is_charged_what_it_costs() {
-    let shapes = [
+fn costly_shapes() -> [Shape; 9] {
+    [
         Shape::new("resources nested over the same strings", 2, |count| {
             program(
                 &windows(count, || {
@@ -253,17 +280,56 @@ fn reading_version_information_is_charged_what_it_costs() {
                 1,
             )
         }),
+        Shape::new("strings that begin at every byte", 1, |count| {
+            program(
+                &windows(count, || {
+                    nested_resources(
+                        RESOURCES_OVER_STRINGS_AT_EVERY_BYTE,
+                        &strings_beginning_at_every_byte(),
+                        |_| 0,
+                        |resource| resource,
+                    )
+                }),
+                1,
+            )
+        }),
+        Shape::new("resources nested over the same empty tables", 1, |count| {
+            program(
+                &windows(count, || {
+                    nested_resources_over_empty_tables(
+                        RESOURCES_IN_A_WINDOW,
+                        EMPTY_TABLES_IN_A_WINDOW,
+                    )
+                }),
+                1,
+            )
+        }),
         Shape::new("a resource listed again and again", 20_000, |count| {
             program(&[one_resource_listed(count)], 1)
         }),
         Shape::new("languages named again and again", 20_000, |count| {
             program(&[one_resource_listed(1)], count)
         }),
-    ];
+    ]
+}
+
+#[test]
+fn reading_version_information_is_charged_what_it_costs() {
     work_cost::each_costs_what_it_is_charged_under(
         "version-information-cost",
         FILE_TYPES,
         &[("version.ndb", RULE_ON_VERSION_INFORMATION)],
-        &shapes,
+        &costly_shapes(),
+    );
+}
+
+#[test]
+fn reading_version_information_takes_work_in_proportion_to_the_program() {
+    work_cost::each_takes_work_in_proportion_to_its_size_under(
+        "version-information-growth",
+        FILE_TYPES,
+        &[("version.ndb", RULE_ON_VERSION_INFORMATION)],
+        &costly_shapes(),
+        MOST_UNITS_A_BYTE_OF_A_PROGRAM_COSTS,
     );
 }
