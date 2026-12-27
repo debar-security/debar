@@ -76,6 +76,36 @@ fn a_gif_whose_codes_run_over_the_ends_of_its_rows_gives_the_fingerprint_of_its_
     assert_eq!(differences, []);
 }
 
+#[test]
+fn a_gif_frame_with_colours_of_its_own_is_drawn_in_them() {
+    const SIZE: (u16, u16) = (40, 30);
+    let other_colours: Vec<u8> = PALETTE.iter().rev().map(|value| value / 2 + 9).collect();
+    let indices: Vec<u8> = (0..usize::from(SIZE.0) * usize::from(SIZE.1))
+        .map(|at| (at / 211 % 4) as u8)
+        .collect();
+    let mut gif = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut gif, SIZE.0, SIZE.1, &other_colours).unwrap();
+    let mut frame = gif::Frame::from_indexed_pixels(SIZE.0, SIZE.1, indices.clone(), None);
+    frame.palette = Some(PALETTE.to_vec());
+    encoder.write_frame(&frame).unwrap();
+    drop(encoder);
+
+    let in_the_frames_colours = fingerprint(PictureFormat::Png, &png_of(SIZE, &indices));
+    let in_the_screens_colours = fingerprint(PictureFormat::Gif, &{
+        let mut plain = Vec::new();
+        let mut encoder = gif::Encoder::new(&mut plain, SIZE.0, SIZE.1, &other_colours).unwrap();
+        encoder
+            .write_frame(&gif::Frame::from_indexed_pixels(
+                SIZE.0, SIZE.1, indices, None,
+            ))
+            .unwrap();
+        drop(encoder);
+        plain
+    });
+    assert_ne!(in_the_frames_colours, in_the_screens_colours);
+    assert_eq!(fingerprint(PictureFormat::Gif, &gif), in_the_frames_colours);
+}
+
 fn pixels_read_as_one_picture(bytes: &[u8]) -> Option<((u16, u16), Vec<u8>)> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
