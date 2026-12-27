@@ -127,7 +127,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
     })
 }
 
-#[inline]
+#[inline(never)]
 fn find_in_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let length = integer(run, arguments, 1)?;
     let needle = checked_needle(
@@ -145,7 +145,7 @@ fn find_in_object(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Ru
     find(run, needle, length, limit)
 }
 
-#[inline]
+#[inline(never)]
 fn report_detection(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     let length = integer(run, arguments, 1)?;
     let name = checked_pointer(
