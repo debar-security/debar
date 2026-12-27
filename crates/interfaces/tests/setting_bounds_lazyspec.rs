@@ -2974,6 +2974,67 @@ fn every_partition_of_a_run_of_a() -> ExpressionTree {
     ])
 }
 
+fn a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(requirement: &str) {
+    let one_or_more = |repeats| repeated(1, byte(repeats));
+    let image = backtracking_image(ExpressionTree::Concat(vec![
+        one_or_more(b'a'),
+        one_or_more(b' '),
+        byte(b'='),
+        one_or_more(b' '),
+        byte(b'"'),
+    ]));
+    let (letters, spaces) = (vec![b'a'; 145_000], vec![b' '; 145_000]);
+    assert_cut_by(
+        &backtracked(
+            &image,
+            &marked(&[&letters, &spaces, b"=", &spaces, b";\""]),
+            &[],
+        ),
+        Limit::RegularExpressionSteps,
+        requirement,
+        "145,000 letters and twice as many spaces, looked through again from every letter",
+    );
+}
+
+fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
+    let spaces_then_a_doubled_letter = ExpressionTree::Concat(vec![
+        byte(b':'),
+        repeated(0, byte(b' ')),
+        captured(byte(b'a')),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    let image = backtracking_image(spaces_then_a_doubled_letter);
+    let spaces = vec![b' '; 200_000];
+    assert_detected_and_complete(
+        &backtracked(
+            &image,
+            &marked(&[b":", &spaces, b"b :", &spaces, b"aa"]),
+            &[],
+        ),
+        requirement,
+        "a match behind a long run",
+    );
+}
+
+fn a_search_without_the_byte_every_match_needs_names_no_bound(image: &[u8], requirement: &str) {
+    let without_the_needed_byte = marked(&[&[b'a'; 18], b"c aa"]);
+    for tightened in [
+        Vec::new(),
+        vec![("limits.regular-expression-choices", "4".to_owned())],
+        vec![("limits.regular-expression-stack", "4".to_owned())],
+    ] {
+        let nothing_to_find = backtracked(image, &without_the_needed_byte, &tightened);
+        assert!(
+            !nothing_to_find.found && nothing_to_find.limits.is_empty() && nothing_to_find.complete,
+            "{requirement}: {tightened:?}: without the byte every match needs, no limit is named: {:?}",
+            nothing_to_find.limits
+        );
+    }
+}
+
 #[test]
 fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expression_takes_from_one_position()
  {
@@ -3017,6 +3078,9 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     trials_that_take_no_step_stop_at_the_instructions_the_steps_allow(REQUIREMENT);
     the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
+    a_run_that_what_follows_cannot_begin_with_takes_no_steps(REQUIREMENT);
+    a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(REQUIREMENT);
+    a_search_without_the_byte_every_match_needs_names_no_bound(&image, REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
     let (found, limits, completion) =
@@ -3626,7 +3690,7 @@ fn a_bound_reached_before_the_scan_time_is_named_with_it(requirement: &str) {
     let after_the_mark = backreference_across_pages_contents();
     let path = file_holding(
         "regular-expression-steps-and-scan-time",
-        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..]]),
+        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..], b" b"]),
     );
     let paged = whole_object_bytes(Some("0B"));
     let whole = scanned_whole(&image, &path, &paged);

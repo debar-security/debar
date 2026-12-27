@@ -4,14 +4,18 @@ use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::expression_survey::ExpressionSurvey;
-use crate::expression_tree::{Assertion, ExpressionTree, Greed, LookDirection, TreeRepetition};
+use crate::expression_tree::{
+    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, TreeRepetition,
+};
 use crate::model::ByteSet;
+use crate::what_may_follow::WhatFollows;
 
 pub const LARGEST_BACKTRACKING_PROGRAM: usize = 65_536;
 pub const DEEPEST_NESTED_ASSERTION: u32 = 32;
 pub const MOST_CAPTURE_GROUPS: u32 = 1_000;
 const NO_MAXIMUM: u32 = u32::MAX;
 const FILTERS_START_BYTES: u8 = 1;
+const NAMES_A_NEEDED_BYTE: u8 = 2;
 
 const OP_MATCH: u8 = 1;
 const OP_BYTE: u8 = 2;
@@ -34,6 +38,8 @@ const CASELESS: u8 = 1;
 const GREED_GREEDY: u8 = 1;
 const GREED_LAZY: u8 = 2;
 const GREED_POSSESSIVE: u8 = 3;
+const GREED_GREEDY_KEPT_WHOLE: u8 = 4;
+const GREED_LAZY_KEPT_WHOLE: u8 = 5;
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
@@ -45,6 +51,9 @@ struct Header {
     register_count: U32,
     nesting: U32,
     start_bytes: [u8; 32],
+    needed_set: U32,
+    least_before_the_needed: U32,
+    shortest_match: U32,
     flags: u8,
     reserved: [u8; 7],
 }
@@ -83,6 +92,7 @@ pub struct RepeatedByte {
     pub min: u32,
     pub max: Option<u32>,
     pub greed: Greed,
+    pub written: Greed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,14 +135,27 @@ pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, Backtracki
         deepest: 0,
         survey,
     };
-    compiler.tree(tree, 0)?;
+    compiler.tree(tree, 0, WhatFollows::SureToMatch)?;
     compiler.emit(OP_MATCH, 0, 0, 0)?;
-    let filters = tree.shortest_match() > 0;
+    let shortest_match = tree.shortest_match();
+    let filters = shortest_match > 0;
     let start_bytes = if filters {
         ByteSet::of((0..=u8::MAX).filter(|byte| tree.can_start_with(*byte)))
     } else {
         ByteSet::of(0..=u8::MAX)
     };
+    let needed = tree.byte_every_match_needs();
+    let needed_set = match needed {
+        Some(NeededByte { set, .. }) => compiler.set(&set)?,
+        None => 0,
+    };
+    let mut flags = 0;
+    if filters {
+        flags |= FILTERS_START_BYTES;
+    }
+    if needed.is_some() {
+        flags |= NAMES_A_NEEDED_BYTE;
+    }
     let header = Header {
         instruction_count: U32::new(count(compiler.instructions.len())?),
         set_count: U32::new(count(compiler.sets.len())?),
@@ -141,7 +164,10 @@ pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, Backtracki
         register_count: U32::new(compiler.registers),
         nesting: U32::new(compiler.deepest),
         start_bytes: start_bytes.0,
-        flags: if filters { FILTERS_START_BYTES } else { 0 },
+        needed_set: U32::new(needed_set),
+        least_before_the_needed: U32::new(needed.map_or(0, |needed| needed.least_before)),
+        shortest_match: U32::new(shortest_match),
+        flags,
         reserved: [0; 7],
     };
     let mut bytes = header.as_bytes().to_vec();
@@ -230,6 +256,7 @@ impl<'t> Compiler<'t> {
         &mut self,
         tree: &'t ExpressionTree,
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         match tree {
             ExpressionTree::Empty => Ok(()),
@@ -238,25 +265,35 @@ impl<'t> Compiler<'t> {
                 self.emit(OP_BYTE, 0, set, 0).map(drop)
             }
             ExpressionTree::Concat(items) => {
-                for item in items {
-                    self.tree(item, nesting)?;
+                let mut behind_each: Vec<WhatFollows> = items
+                    .iter()
+                    .rev()
+                    .scan(follows, |behind, item| {
+                        let this = *behind;
+                        *behind = behind.behind(item);
+                        Some(this)
+                    })
+                    .collect();
+                behind_each.reverse();
+                for (item, follows) in items.iter().zip(behind_each) {
+                    self.tree(item, nesting, follows)?;
                 }
                 Ok(())
             }
-            ExpressionTree::Alternation(branches) => self.alternation(branches, nesting),
-            ExpressionTree::Repetition(repetition) => self.repetition(repetition, nesting),
+            ExpressionTree::Alternation(branches) => self.alternation(branches, nesting, follows),
+            ExpressionTree::Repetition(repetition) => self.repetition(repetition, nesting, follows),
             ExpressionTree::Capture { group, item }
                 if self.survey.is_referred_to_from_within(*group) =>
             {
                 let register = self.register();
                 self.emit(OP_MARK, 0, register, 0)?;
-                self.tree(item, nesting)?;
+                self.tree(item, nesting, follows)?;
                 self.emit(OP_CAPTURE_FROM, 0, *group, register).map(drop)
             }
             ExpressionTree::Capture { group, item } => {
                 let start = group.saturating_mul(2);
                 self.emit(OP_SAVE, 0, start, 0)?;
-                self.tree(item, nesting)?;
+                self.tree(item, nesting, follows)?;
                 self.emit(OP_SAVE, 0, start.saturating_add(1), 0).map(drop)
             }
             ExpressionTree::Backreference { group, caseless } => {
@@ -314,7 +351,7 @@ impl<'t> Compiler<'t> {
         nesting: u32,
     ) -> Result<(), BacktrackingNotCompiled> {
         let nesting = self.deeper(nesting)?;
-        self.tree(item, nesting)?;
+        self.tree(item, nesting, WhatFollows::SureToMatch)?;
         self.emit(OP_MATCH, 0, 0, 0).map(drop)
     }
 
@@ -348,7 +385,7 @@ impl<'t> Compiler<'t> {
             let range = self.range(lengths.shortest, Some(longest))?;
             self.emit(OP_STEP_BACK, 0, 0, range)?;
         }
-        self.tree(branch, nesting)
+        self.tree(branch, nesting, WhatFollows::anything())
     }
 
     fn atomic(
@@ -367,8 +404,11 @@ impl<'t> Compiler<'t> {
         &mut self,
         branches: &'t [ExpressionTree],
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
-        self.alternatives(branches, |compiler, branch| compiler.tree(branch, nesting))
+        self.alternatives(branches, |compiler, branch| {
+            compiler.tree(branch, nesting, follows)
+        })
     }
 
     fn alternatives(
@@ -396,14 +436,22 @@ impl<'t> Compiler<'t> {
         &mut self,
         repetition: &'t TreeRepetition,
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
-        if let ExpressionTree::Byte(set) = &repetition.item {
-            let set = self.set(set)?;
+        if let ExpressionTree::Byte(repeated) = &repetition.item {
+            let set = self.set(repeated)?;
             let range = self.range(repetition.min, repetition.max)?;
             let greed = match repetition.greed {
-                Greed::Greedy => GREED_GREEDY,
-                Greed::Lazy => GREED_LAZY,
                 Greed::Possessive => GREED_POSSESSIVE,
+                greed @ (Greed::Greedy | Greed::Lazy) => {
+                    let whole = follows.matches_only_behind_the_longest_run(repeated, greed);
+                    match (greed, whole) {
+                        (Greed::Lazy, true) => GREED_LAZY_KEPT_WHOLE,
+                        (Greed::Lazy, false) => GREED_LAZY,
+                        (_, true) => GREED_GREEDY_KEPT_WHOLE,
+                        (_, false) => GREED_GREEDY,
+                    }
+                }
             };
             return self.emit(OP_REPEAT_BYTE, greed, set, range).map(drop);
         }
@@ -413,11 +461,16 @@ impl<'t> Compiler<'t> {
         if repetition.greed == Greed::Possessive {
             let atomic = self.emit(OP_ATOMIC, 0, 0, 0)?;
             let nesting = self.deeper(nesting)?;
-            self.copies(repetition, true, nesting)?;
+            self.copies(repetition, true, nesting, WhatFollows::SureToMatch)?;
             self.emit(OP_MATCH, 0, 0, 0)?;
             return self.end_at_here(&[atomic]);
         }
-        self.copies(repetition, repetition.greed == Greed::Greedy, nesting)
+        self.copies(
+            repetition,
+            repetition.greed == Greed::Greedy,
+            nesting,
+            follows,
+        )
     }
 
     fn copies(
@@ -425,27 +478,37 @@ impl<'t> Compiler<'t> {
         repetition: &'t TreeRepetition,
         greedy: bool,
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         let TreeRepetition { min, max, item, .. } = repetition;
-        let Some(max) = *max else {
-            let ends_in_a_loop = *min > 0 && item.shortest_match() == 0;
-            for _ in 0..min.saturating_sub(u32::from(ends_in_a_loop)) {
-                self.tree(item, nesting)?;
-            }
-            return if ends_in_a_loop {
-                self.at_least_once(item, greedy, nesting)
+        let around = follows.around_copies(item, *max != Some(*min));
+        let ends_in_a_loop = max.is_none() && *min > 0 && item.shortest_match() == 0;
+        for still_to_match in (u32::from(ends_in_a_loop)..*min).rev() {
+            let follows = if still_to_match == 0 {
+                around.the_last_copy_that_must_match
             } else {
-                self.star(item, greedy, nesting)
+                around.an_earlier_copy_that_must_match
+            };
+            self.tree(item, nesting, follows)?;
+        }
+        let Some(max) = *max else {
+            let follows = around.a_copy_with_another_behind_it;
+            return if ends_in_a_loop {
+                self.at_least_once(item, greedy, nesting, follows)
+            } else {
+                self.star(item, greedy, nesting, follows)
             };
         };
-        for _ in 0..*min {
-            self.tree(item, nesting)?;
-        }
         let mut splits = Vec::new();
-        for _ in *min..max {
+        for still_allowed in (0..max.saturating_sub(*min)).rev() {
             let split = self.emit(OP_SPLIT, 0, 0, 0)?;
             splits.push((split, self.here()?));
-            self.tree(item, nesting)?;
+            let follows = if still_allowed == 0 {
+                follows
+            } else {
+                around.a_copy_with_another_behind_it
+            };
+            self.tree(item, nesting, follows)?;
         }
         let end = self.here()?;
         for (split, body) in splits {
@@ -467,10 +530,11 @@ impl<'t> Compiler<'t> {
         item: &'t ExpressionTree,
         greedy: bool,
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         let register = self.register();
         let body = self.emit(OP_MARK, 0, register, 0)?;
-        self.tree(item, nesting)?;
+        self.tree(item, nesting, follows)?;
         let check = self.emit(OP_CHECK_PROGRESS, 0, register, 0)?;
         let past = self.emit(OP_JUMP, 0, 0, 0)?;
         let split = self.emit(OP_SPLIT, 0, 0, 0)?;
@@ -486,6 +550,7 @@ impl<'t> Compiler<'t> {
         item: &'t ExpressionTree,
         greedy: bool,
         nesting: u32,
+        follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         let head = self.emit(OP_SPLIT, 0, 0, 0)?;
         let body = self.here()?;
@@ -493,7 +558,7 @@ impl<'t> Compiler<'t> {
         if let Some(register) = progress {
             self.emit(OP_MARK, 0, register, 0)?;
         }
-        self.tree(item, nesting)?;
+        self.tree(item, nesting, follows)?;
         match progress {
             Some(register) => self.emit(OP_CHECK_PROGRESS, 0, register, head)?,
             None => self.emit(OP_JUMP, 0, head, 0)?,
@@ -607,6 +672,26 @@ impl<'m> BacktrackingProgram<'m> {
         (self.header.flags & FILTERS_START_BYTES != 0).then_some(ByteSet(self.header.start_bytes))
     }
 
+    #[must_use]
+    pub const fn shortest_match(&self) -> u32 {
+        self.header.shortest_match.get()
+    }
+
+    pub fn needed_byte(&self) -> Result<Option<NeededByte>, BacktrackingProgramMalformed> {
+        if self.header.flags & NAMES_A_NEEDED_BYTE == 0 {
+            return Ok(None);
+        }
+        Ok(Some(NeededByte {
+            set: self.set(self.header.needed_set.get())?,
+            least_before: self.header.least_before_the_needed.get(),
+        }))
+    }
+
+    #[must_use]
+    pub const fn set_count(&self) -> usize {
+        self.sets.len()
+    }
+
     pub fn set(&self, set: u32) -> Result<ByteSet, BacktrackingProgramMalformed> {
         usize::try_from(set)
             .ok()
@@ -663,16 +748,20 @@ impl<'m> BacktrackingProgram<'m> {
             },
             OP_REPEAT_BYTE => {
                 let (min, max) = range(b)?;
+                let (greed, written) = match entry.flag {
+                    GREED_GREEDY => (Greed::Greedy, Greed::Greedy),
+                    GREED_LAZY => (Greed::Lazy, Greed::Lazy),
+                    GREED_POSSESSIVE => (Greed::Possessive, Greed::Possessive),
+                    GREED_GREEDY_KEPT_WHOLE => (Greed::Possessive, Greed::Greedy),
+                    GREED_LAZY_KEPT_WHOLE => (Greed::Possessive, Greed::Lazy),
+                    _ => return Err(BacktrackingProgramMalformed),
+                };
                 Instruction::RepeatByte(RepeatedByte {
                     set: a,
                     min,
                     max,
-                    greed: match entry.flag {
-                        GREED_GREEDY => Greed::Greedy,
-                        GREED_LAZY => Greed::Lazy,
-                        GREED_POSSESSIVE => Greed::Possessive,
-                        _ => return Err(BacktrackingProgramMalformed),
-                    },
+                    greed,
+                    written,
                 })
             }
             OP_LOOK => Instruction::Look(LookInstruction {

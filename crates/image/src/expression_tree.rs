@@ -5,6 +5,12 @@ use crate::model::{ByteSet, ExpressionMatches};
 const NEWLINE: u8 = b'\n';
 const LENGTH_THAT_NEVER_FITS_THE_FINAL_NEWLINE: u32 = 2;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeededByte {
+    pub set: ByteSet,
+    pub least_before: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpressionTree {
     Empty,
@@ -271,6 +277,50 @@ impl ExpressionTree {
                 .shortest_match()
                 .saturating_mul(repetition.min),
             Self::Capture { item, .. } | Self::Atomic(item) => item.shortest_match(),
+        }
+    }
+
+    #[must_use]
+    pub fn byte_every_match_needs(&self) -> Option<NeededByte> {
+        match self {
+            Self::Empty
+            | Self::Assertion(_)
+            | Self::Lookaround { .. }
+            | Self::Backreference { .. } => None,
+            Self::Byte(set) => set.is_one_letter_or_byte().then_some(NeededByte {
+                set: *set,
+                least_before: 0,
+            }),
+            Self::Concat(items) => {
+                let mut last = None;
+                let mut before = 0u32;
+                for item in items {
+                    if let Some(needed) = item.byte_every_match_needs() {
+                        last = Some(NeededByte {
+                            set: needed.set,
+                            least_before: before.saturating_add(needed.least_before),
+                        });
+                    }
+                    before = before.saturating_add(item.shortest_match());
+                }
+                last
+            }
+            Self::Alternation(branches) => {
+                let mut needed = branches.iter().map(Self::byte_every_match_needs);
+                let first = needed.next()??;
+                needed.try_fold(first, |all, branch| {
+                    branch
+                        .filter(|branch| branch.set == all.set)
+                        .map(|branch| NeededByte {
+                            set: all.set,
+                            least_before: all.least_before.min(branch.least_before),
+                        })
+                })
+            }
+            Self::Repetition(repetition) => (repetition.min > 0)
+                .then(|| repetition.item.byte_every_match_needs())
+                .flatten(),
+            Self::Capture { item, .. } | Self::Atomic(item) => item.byte_every_match_needs(),
         }
     }
 

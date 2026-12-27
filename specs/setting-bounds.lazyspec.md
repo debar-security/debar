@@ -127,19 +127,22 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
 - A search that runs many instructions and takes few steps, such as one trying lookbehinds, stops too: from one start position it runs at most one more than the steps allowed, times one more than its program's instructions, and `regular-expression-steps` is named.
+- A repeated byte that what follows it can never begin with takes no step for the shorter lengths of its run: at the default, a match behind 200,000 of them is found, no limit is named and the scan is complete.
+- A search that with those steps, and the choices such repeats spare, is past this bound or `limits.regular-expression-choices` goes on for at most 32 units of scan work for each byte of the object and 16,384 more, then ends as one that reaches the bound does.
+- A search that reaches this bound, `limits.regular-expression-choices` or `limits.regular-expression-stack` where a byte every match needs no longer comes ends with no match: no limit is named and the scan is complete.
 - Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - `unbounded`, the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan work limit with `scan-work` named.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
 
-- A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete.
+- A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete, unless a byte every match needs no longer comes.
 - Allowed more choices, the same object is detected, no limit is named and the scan is complete when the choices allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
 
-- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete.
+- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete, unless a byte every match needs no longer comes.
 - At the default the same object is detected, no limit is named and the scan is complete.
 - It takes a whole number of at least 1; `0` and `unbounded` are refused.
 
