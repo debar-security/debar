@@ -606,7 +606,7 @@ fn a_document_in_iso_2022_is_read_through_its_character_sets() {
         ("ISO-2022-JP", b"<x>\x80</x>".as_slice()),
         ("ISO-2022-JP", b"<x>\x1b$B0\n</x>"),
         ("ISO-2022-JP-2", b"<x>\x1b(I`</x>"),
-        ("ISO-2022-JP-2", b"<x>\x1b.A\x1bN\x80</x>"),
+        ("ISO-2022-JP-2", b"<x>\x1b.F\x1bN\x80</x>"),
         ("ISO-2022-KR", b"<x>\x1b$)C\x0e<<\n</x>"),
         ("ISO-2022-CN", b"<x>\x1b$*H\x1bN< </x>"),
     ] {
@@ -1991,6 +1991,10 @@ fn names_that_differ_only_beyond_ascii_stay_apart_in_every_encoding() {
         ("ISO-8859-1", b"\xe9".as_slice(), b"\xe8".as_slice()),
         ("Shift_JIS", b"\x89\xef", b"\x8e\xed"),
         ("Shift_JIS", b"\x89\x5c", b"\x8e\x5c"),
+        ("Shift_JIS", b"\x89\x5c", b"\x89\x5d"),
+        ("GB18030", b"\x81\x30\x81\x30", b"\x82\x30\x81\x30"),
+        ("GB18030", b"\x81\x30\x81\x30", b"\x81\x31\x81\x30"),
+        ("GB18030", b"\x81\x30\x81\x30", b"\x81\x30\x82\x30"),
         ("GB18030", b"\x81\x30\x81\x30", b"\x81\x30\x81\x31"),
         ("ISO-2022-JP", b"\x1b$B2q\x1b(B", b"\x1b$B<o\x1b(B"),
         ("ISO-2022-KR", b"\x1b$)C\x0e0!\x0f", b"\x0e0\"\x0f"),
@@ -2015,5 +2019,28 @@ fn a_document_in_ebcdic_that_names_no_code_page_is_in_that_of_the_united_states(
         ];
         let document = with_bytes_before_the_hash(&document, &comment.concat());
         assert_damaged_before_the_hash(encoding, &document);
+    }
+}
+
+#[test]
+fn a_name_is_the_same_in_whichever_character_set_it_is_written() {
+    let comment = b"<!-- \x1b$)G\x0eDc\x0f -->";
+    let prefixed = |encoding: &str, declared: &[u8], used: &[u8]| {
+        [
+            format!("<?xml version='1.0' encoding='{encoding}'?><ioc xmlns:").as_bytes(),
+            declared,
+            b"='u'>",
+            comment,
+            b"<Indicator><IndicatorItem><",
+            used,
+            format!(":Content type='md5'>{MD5}</").as_bytes(),
+            used,
+            b":Content></IndicatorItem></Indicator></ioc>",
+        ]
+        .concat()
+    };
+    for encoding in ["ISO-2022-CN", "ISO-2022-CN-EXT"] {
+        let document = prefixed(encoding, b"\x1b$)A\x0eVP\x0f", b"\x0eDc\x0f");
+        assert_read_to_its_end(encoding, &document);
     }
 }

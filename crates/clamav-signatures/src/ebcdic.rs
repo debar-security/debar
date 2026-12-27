@@ -151,9 +151,9 @@ mod tests {
     fn a_pair_is_a_character_apart_from_every_other() {
         let read: Vec<Option<char>> = CodePage::named("CP1399")
             .into_iter()
-            .flat_map(|page| page.characters_of(b"\x0e\x42\xc1\x42\xc2\x0f\x42"))
+            .flat_map(|page| page.characters_of(b"\x0e\x42\xc1\x42\xc2\x43\xc1\x0f\x42"))
             .collect();
-        assert_eq!(read.len(), 3);
-        assert_eq!(read.iter().flatten().collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(read.len(), 4);
+        assert_eq!(read.iter().flatten().collect::<BTreeSet<_>>().len(), 4);
     }
 }
