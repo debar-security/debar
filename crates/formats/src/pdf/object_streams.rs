@@ -181,7 +181,7 @@ impl<'o> ObjectStreams<'o> {
     }
 
     pub fn one_was_left_at_the_count(&self) -> bool {
-        self.left_at_the_count.len() > 0 || self.one_left_at_the_count_had_no_room
+        !self.left_at_the_count.is_empty() || self.one_left_at_the_count_had_no_room
     }
 
     pub const fn one_left_at_the_count_had_no_room(&self) -> bool {

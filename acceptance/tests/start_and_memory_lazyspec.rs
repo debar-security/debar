@@ -1934,7 +1934,7 @@ fn mail_looked_up_in_many_address_expressions() -> MeasuredFile {
         writeln!(
             allowed,
             "X:.*:.*b[a-y]{{{}}}z{index}[.]org",
-            200 + index % 50
+            200usize.saturating_add(index % 50)
         )
         .unwrap();
     }
@@ -1949,7 +1949,7 @@ fn mail_looked_up_in_many_address_expressions() -> MeasuredFile {
         (0..50)
             .map(|_| {
                 state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                char::from(b'a' + u8::try_from(state >> 16 & 7).unwrap())
+                char::from(b'a'.wrapping_add(u8::try_from(state >> 16 & 7).unwrap()))
             })
             .collect::<String>()
     };
