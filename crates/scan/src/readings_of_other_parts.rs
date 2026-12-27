@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow, ReadBy};
 use debar_image::ObjectKind;
@@ -61,6 +62,13 @@ enum ReadingOf {
     PlacesNotAllScanned(usize),
     AnObjectReadPastItsPart(ObjectBegun),
     APartTheReferenceAloneReads(WhereAPartBegins),
+    AMarkInAPart { a_part_was_scanned_around_it: bool },
+}
+
+struct MarkToSettle {
+    container: LayerId,
+    lies: Range<u64>,
+    reading: ReadingId,
 }
 
 pub(crate) struct ReadingsOfOtherParts {
@@ -69,6 +77,7 @@ pub(crate) struct ReadingsOfOtherParts {
     begun_and_scanned: BTreeSet<ObjectBegun>,
     scanned_as_the_reference_alone_reads: BTreeSet<ObjectBegun>,
     read_alike: BTreeSet<ObjectBegun>,
+    marks_to_settle: Vec<MarkToSettle>,
     room: GrowingRoom,
     room_for_those_begun: GrowingRoom,
 }
@@ -81,6 +90,7 @@ impl ReadingsOfOtherParts {
             begun_and_scanned: BTreeSet::new(),
             scanned_as_the_reference_alone_reads: BTreeSet::new(),
             read_alike: BTreeSet::new(),
+            marks_to_settle: Vec::new(),
             room: accounts.memory().growing_room(),
             room_for_those_begun: containers.growing_room(),
         }
@@ -152,6 +162,59 @@ impl ReadingsOfOtherParts {
         )
     }
 
+    pub(crate) fn one_of_a_mark_that_may_lie_in_a_part(
+        &mut self,
+        container: LayerId,
+        lies: Range<u64>,
+        inside: Option<ReadingId>,
+        accounts: &Accounts,
+    ) -> Option<ReadingId> {
+        if !self.room.grown_by(ROOM_FOR_A_PLACE) {
+            return None;
+        }
+        let unsettled = ReadingOf::AMarkInAPart {
+            a_part_was_scanned_around_it: false,
+        };
+        let reading = self.one_more(unsettled, inside, accounts)?;
+        self.marks_to_settle.push(MarkToSettle {
+            container,
+            lies,
+            reading,
+        });
+        Some(reading)
+    }
+
+    pub(crate) fn marks_settled_in(
+        &mut self,
+        container: LayerId,
+        a_part_was_scanned_around: impl Fn(&Range<u64>) -> bool,
+    ) {
+        let readings = &mut self.readings;
+        self.marks_to_settle.retain(|mark| {
+            if mark.container != container {
+                return true;
+            }
+            let ReadingId(at) = mark.reading;
+            if let Some(reading) = readings.get_mut(at) {
+                reading.of = ReadingOf::AMarkInAPart {
+                    a_part_was_scanned_around_it: a_part_was_scanned_around(&mark.lies),
+                };
+            }
+            false
+        });
+    }
+
+    pub(crate) fn is_of_an_object_read_past_its_part(&self, reading: ReadingId) -> bool {
+        let mut around = Some(reading);
+        while let Some(reading) = around.and_then(|ReadingId(at)| self.readings.get(at)) {
+            if matches!(reading.of, ReadingOf::AnObjectReadPastItsPart(_)) {
+                return true;
+            }
+            around = reading.inside;
+        }
+        false
+    }
+
     fn one_more(
         &mut self,
         of: ReadingOf,
@@ -218,6 +281,9 @@ impl ReadingsOfOtherParts {
                     .range(ObjectBegun::first_of(*begins)..)
                     .next()
                     .is_some_and(|object| object.begins == *begins),
+                ReadingOf::AMarkInAPart {
+                    a_part_was_scanned_around_it,
+                } => *a_part_was_scanned_around_it,
             };
             if is_answered {
                 return true;

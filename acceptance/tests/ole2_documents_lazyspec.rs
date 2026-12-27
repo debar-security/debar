@@ -6487,6 +6487,7 @@ const CABINET_TYPES: &str = "\
 0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 ";
+const MINI_STREAM_CUTOFF_BYTES: usize = 4096;
 const BYTES_OF_A_FILE_PAST_THE_EXTRA_MEMORY: usize = 6 << 20;
 
 fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
@@ -6538,18 +6539,19 @@ fn scanned_at_the_defaults(
         .output()
         .unwrap();
     let record: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let texts = |field: &str, key: &str| -> Vec<String> {
+    let texts = |field: &str, keys: &[&str]| -> Vec<String> {
         record[field]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .filter_map(|entry| keys.iter().find_map(|key| entry[*key].as_str()))
+            .map(str::to_owned)
             .collect()
     };
     (
         record["verdict"].as_str().unwrap().to_owned(),
-        texts("detections", "name"),
-        texts("findings", "limit"),
+        texts("detections", &["name"]),
+        texts("findings", &["limit", "what"]),
     )
 }
 
@@ -6604,10 +6606,10 @@ fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
     assert_eq!(verdict, "detected", "{REQUIREMENT}");
     assert_eq!(detected, ["Test.Member.UNOFFICIAL"], "{REQUIREMENT}");
 
-    let mut damaged = ordinary.clone();
-    let middle = damaged.len() / 2;
-    damaged[middle..middle + 64].fill(0xff);
-    let (damaged, cabinet_starts) = installer_of(&damaged);
+    let mut damaged_cabinet = ordinary.clone();
+    let middle = damaged_cabinet.len() / 2;
+    damaged_cabinet[middle..middle + 64].fill(0xff);
+    let (damaged, cabinet_starts) = installer_of(&damaged_cabinet);
     for damaged in [
         with_two_sectors_exchanged(damaged.clone(), cabinet_starts + 1),
         damaged,
@@ -6617,12 +6619,53 @@ fn a_cabinet_in_an_installer_is_scanned_whole_wherever_its_sectors_lie() {
         assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}");
     }
 
-    let behind_other_bytes = [&[b'x'; 100][..], &ordinary].concat();
-    let (begins_inside, starts) = installer_of(&behind_other_bytes);
-    let (verdict, _, named) = scanned(&with_two_sectors_exchanged(begins_inside, starts + 1));
+    let behind_other_bytes = |packed: &[u8]| {
+        let (document, starts) = installer_of(&[&[b'x'; 100][..], packed].concat());
+        scanned(&with_two_sectors_exchanged(document, starts + 1))
+    };
+    let (verdict, _, named) = behind_other_bytes(&ordinary);
+    assert_eq!(
+        (verdict.as_str(), named),
+        ("clean", vec![]),
+        "{REQUIREMENT}"
+    );
+    let (_, detected, _) = behind_other_bytes(&installed(MEMBER_BODY));
+    assert_eq!(detected, ["Test.Member.UNOFFICIAL"], "{REQUIREMENT}");
+    let (verdict, _, named) = behind_other_bytes(&damaged_cabinet);
     assert_eq!(verdict, "incomplete", "{REQUIREMENT}");
     assert!(
         named.contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT}"
+    );
+
+    let marks = |count: usize| {
+        let mark = [&[1, 2, 3, 0xfe, 0xff, 0, 0x10, 0x11][..], b"MSCF\0\0\0\0"].concat();
+        let mut stream = [b"\0\x01binary", &mark.repeat(count)[..]].concat();
+        stream.resize(MINI_STREAM_CUTOFF_BYTES, 1);
+        stream
+    };
+    let past_the_count_is_named = |first: usize, second: usize, in_no_stream: usize| {
+        let (mut document, _) = ole2_document_in_sectors_of(
+            LARGE_SECTOR_BYTES,
+            &[
+                Node::stream("first", &marks(first)),
+                Node::stream("second", &marks(second)),
+            ],
+        );
+        if in_no_stream > 0 {
+            document.extend_from_slice(&marks(in_no_stream));
+        }
+        scanned(&document)
+            .2
+            .contains(&"object-found-past-the-recorded-count".to_owned())
+    };
+    assert_eq!(
+        [
+            past_the_count_is_named(6, 6, 0),
+            past_the_count_is_named(11, 0, 0),
+            past_the_count_is_named(6, 0, 6),
+        ],
+        [false, true, true],
         "{REQUIREMENT}"
     );
 }

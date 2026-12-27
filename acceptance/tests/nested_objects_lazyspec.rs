@@ -13,6 +13,7 @@ use std::process::Command;
 #[path = "builders/embedded_executables.rs"]
 mod embedded_executables;
 
+use acceptance::ole2_document::{Node, ole2_document_in_sectors_of};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -657,6 +658,32 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
     assert!(
         at_one_kibibyte.contains("embedded-executable-size"),
         "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
+    );
+    let installer_naming_the_limit = |before: &[u8]| {
+        let mut stream = [before, &case.sample[1024..2048]].concat();
+        stream.resize(8 << 10, 0);
+        let (document, _) = ole2_document_in_sectors_of(
+            512,
+            &[
+                Node::stream("first.exe", &stream),
+                Node::stream("second.exe", &stream),
+            ],
+        );
+        write_file(&input, &document).unwrap();
+        native_scan(
+            &compiled.image,
+            &["--limits.embedded-executable-size=10KiB"],
+            &input,
+        )
+        .contains("embedded-executable-size")
+    };
+    assert!(
+        !installer_naming_the_limit(b""),
+        "{REQUIREMENT}: each stream was scanned as the executable it is"
+    );
+    assert!(
+        installer_naming_the_limit(b"other bytes"),
+        "{REQUIREMENT}: no stream begins where the executable does"
     );
     let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");
     assert!(

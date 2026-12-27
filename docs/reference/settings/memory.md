@@ -279,7 +279,7 @@ The most history the decoders of one scan hold together, at every depth: the MSZ
 
 ## `memory.extra-content`
 
-The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object or decompressed content that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.
+The most bytes of extra content one scan holds in memory while it waits to be scanned. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference/` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream's place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from. What modules produce from extra content once it is scanned, such as what a CAB file inside it decompresses to, is kept as the content of the file's other objects was, within `memory.produced-bytes` and in the scan's spill beyond it, and not here. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object that does not fit is not scanned, `extra-content` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.
 
 | | |
 | --- | --- |
@@ -294,13 +294,13 @@ The most bytes of extra content one scan holds in memory at once. Extra content 
 | Applies | live |
 | Changes results | yes |
 
-**When to change it.** Raise it when results name `extra-content` on files whose extra content, what Debar scans beyond what the format's own scanner does (listed in `docs/beyond-the-reference/`), does not fit; lower it to save memory. It cannot be set per request.
+**When to change it.** Raise it when results name `extra-content` on files whose extra content, what Debar scans beyond what the format's own scanner does (listed in `docs/beyond-the-reference/`), does not fit while it waits to be scanned; lower it to save memory. It cannot be set per request.
 
-**How to size it.** It is memory only: one scan's peak grows by up to this amount, beside `memory.produced-bytes`, and extra content never spills to disk. Its processor time is bounded by `limits.extra-content-work`; it takes no `unbounded`.
+**How to size it.** It is memory only: one scan's peak grows by up to this amount, beside `memory.produced-bytes`, and what waits never spills to disk. Its processor time is bounded by `limits.extra-content-work`; it takes no `unbounded`.
 
-**What it bounds.** the memory one scan holds for extra content
+**What it bounds.** the memory one scan holds for extra content that waits
 
-**What it costs.** peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.extra-content-work` bounds
+**What it costs.** peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as what waits never spills; processor: none beyond the work `limits.extra-content-work` bounds
 
 <a id="memory-program-state"></a>
 

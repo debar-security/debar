@@ -155,5 +155,52 @@ fn what_is_read_inside_an_object_answered_for_is_answered_for() {
         )
         .unwrap();
     cabinet.scanned(CABINET, ReadBy::TheFormat);
-    assert!(cabinet.readings.all_of_it_was_scanned_by_other_parts(inside));
+    assert!(
+        cabinet
+            .readings
+            .all_of_it_was_scanned_by_other_parts(inside)
+    );
+}
+
+#[test]
+fn a_mark_is_answered_for_only_by_a_part_of_its_own_container_scanned_around_it() {
+    let accounts = Accounts::kept_apart(BoundedMemory::default(), WorkMeter::unlimited());
+    let mut readings = ReadingsOfOtherParts::kept_in(&accounts, &BoundedMemory::default());
+    let mut mark = |container, at| {
+        readings
+            .one_of_a_mark_that_may_lie_in_a_part(container, at..at + 4, None, &accounts)
+            .unwrap()
+    };
+    let (inside, beside) = (mark(LayerId(0), 600), mark(LayerId(0), 1_022));
+    let of_another = mark(LayerId(1), 600);
+    readings.marks_settled_in(LayerId(0), |lies| 512 <= lies.start && lies.end <= 1_024);
+    let answered = |reading| readings.all_of_it_was_scanned_by_other_parts(reading);
+    assert_eq!(
+        [inside, beside, of_another].map(answered),
+        [true, false, false]
+    );
+}
+
+#[test]
+fn only_what_is_met_in_an_object_read_past_its_part_is_told_to_be() {
+    let mut cabinet = FoundAndReadCutShort::cabinet();
+    let inside = |cabinet: &mut FoundAndReadCutShort, around| {
+        cabinet
+            .readings
+            .one_of_a_part_the_reference_alone_reads(BEGINS, Some(around), &cabinet.accounts)
+            .unwrap()
+    };
+    let (found, by_the_reference) = (
+        cabinet.found_in_the_raw_bytes,
+        cabinet.read_by_the_reference_alone,
+    );
+    let (in_the_one_found, in_the_other) = (
+        inside(&mut cabinet, found),
+        inside(&mut cabinet, by_the_reference),
+    );
+    let is_told = |reading| cabinet.readings.is_of_an_object_read_past_its_part(reading);
+    assert_eq!(
+        [found, in_the_one_found, by_the_reference, in_the_other].map(is_told),
+        [true, true, false, false]
+    );
 }

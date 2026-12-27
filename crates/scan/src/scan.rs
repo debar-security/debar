@@ -3671,9 +3671,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.name_what_the_account_shows(left)
     }
 
-    fn note_the_parts_read_as_the_format_states(&mut self) {
+    fn settle_the_readings_of_its_parts(&mut self) {
         let container = self.current().id;
-        let Some(account) = &self.current().account else {
+        let Some(account) = self.current_mut().account.take() else {
             return;
         };
         let alike = account.accounts.take_parts_read_as_the_format_states();
@@ -3685,10 +3685,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     offset: *offset,
                 });
         }
+        self.names_held_back
+            .readings
+            .marks_settled_in(container, |lies| {
+                account.what_its_parts_scanned_around(lies).is_some()
+            });
+        self.current_mut().account = Some(account);
     }
 
     fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
-        self.note_the_parts_read_as_the_format_states();
+        self.settle_the_readings_of_its_parts();
         if self.the_account_is_not_asked() {
             return Ok(());
         }
@@ -5612,18 +5618,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         if found.offset > last_taken
                             && self.would_act_on_a_find(action, &description, found.kind, passed_as)
                         {
-                            match self.reading_of_a_find(found.offset, action) {
-                                Some(reading) => self.record_left_unscanned_in(
-                                    reading,
-                                    OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
-                                ),
-                                None => {
-                                    self.record_left_unscanned(
-                                        OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
-                                    );
-                                    opened.everything_is_named_from(found.offset);
-                                }
-                            }
+                            self.name_a_find_past_the_count(found.offset, action, opened);
                         }
                         continue;
                     }
@@ -5690,12 +5685,51 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
-    fn reading_of_a_find(&mut self, offset: u64, action: OffsetAction) -> Option<ReadingId> {
-        let OffsetAction::Embedded(embedded) = action else {
-            return None;
+    fn name_a_find_past_the_count(
+        &mut self,
+        offset: u64,
+        action: OffsetAction,
+        opened: &mut OpenedStretches,
+    ) {
+        let reading = match action {
+            OffsetAction::Embedded(embedded)
+                if self.its_parts_lie_in_sectors()
+                    && offset >= u64::from(embedded.starts_before_the_match) =>
+            {
+                let starts_at = offset.saturating_sub(u64::from(embedded.starts_before_the_match));
+                let lies = starts_at..offset.saturating_add(SHORTEST_MARK);
+                if self.its_parts_scanned_around(&lies) {
+                    return;
+                }
+                let current = self.current();
+                let (container, inside) = (current.id, current.reading_of_other_parts);
+                self.names_held_back
+                    .readings
+                    .one_of_a_mark_that_may_lie_in_a_part(container, lies, inside, &self.accounts)
+            }
+            OffsetAction::Embedded(_) | OffsetAction::Recorded | OffsetAction::RetypesTheObject => {
+                None
+            }
         };
-        let starts_at = offset.checked_sub(u64::from(embedded.starts_before_the_match))?;
-        self.reading_of_what_begins_at(starts_at, embedded.scanned_as)
+        match reading {
+            Some(reading) => {
+                self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+            }
+            None => {
+                self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+                opened.everything_is_named_from(offset);
+            }
+        }
+    }
+
+    fn its_parts_lie_in_sectors(&self) -> bool {
+        let account = self.current().account.as_ref();
+        account.is_some_and(|account| account.its_parts_lie_in_sectors)
+    }
+
+    fn its_parts_scanned_around(&self, sought: &Range<u64>) -> bool {
+        let account = self.current().account.as_ref();
+        account.is_some_and(|account| account.what_its_parts_scanned_around(sought).is_some())
     }
 
     fn name_a_find_cut_by_the_one_before(
@@ -5795,7 +5829,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .largest_embedded_executable
                 .is_some_and(|largest| bytes.length() > largest)
         {
-            return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
+            let reading = self.reading_of_what_begins_at(starts_at, find.scanned_as);
+            return Ok(self.as_met_in_a_reading(reading, |scan| {
+                scan.limit_reached_silently(Limit::LargestEmbeddedExecutable)
+            }));
         }
         let find = EmbeddedFind { starts_at, ..find };
         Ok(
@@ -5950,7 +5987,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn reading_of_what_begins_at(&mut self, offset: u64, kind: ObjectKind) -> Option<ReadingId> {
         let current = self.current();
-        if !current.account.as_ref()?.its_parts_lie_in_sectors {
+        if !self.its_parts_lie_in_sectors() {
             return None;
         }
         let begins = WhereAPartBegins {
@@ -7186,6 +7223,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let current = self.current();
         let met_in = match (reached.limit, current.reading_of_other_parts) {
             (Limit::DamagedStructure, Some(reading)) => Some(MetIn::AReadingOfOtherParts(reading)),
+            (Limit::LargestEmbeddedExecutable | Limit::RegeneratedReadingMemory, Some(reading))
+                if self
+                    .names_held_back
+                    .readings
+                    .is_of_an_object_read_past_its_part(reading) =>
+            {
+                Some(MetIn::AReadingOfOtherParts(reading))
+            }
             (Limit::DamagedStructure | Limit::ExtraSize, _) => {
                 let at = self.damage_in_the_lines_at;
                 let nearest = current.within.nearest();
