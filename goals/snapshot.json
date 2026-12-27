@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T06:36:40Z",
+ "generatedAt": "2026-12-27T06:46:07Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -168,7 +168,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2400,7 +2400,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass-merges",
+      "review": "stale",
       "harness": "pending"
      }
     },
@@ -3085,9 +3085,9 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 6,
+    "open": 7,
     "closed14d": 6,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -3131,6 +3131,27 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1164,
+     "title": "The fuzz target scan_core refuses a stop that the charge for reading the spill causes just before the scan time",
+     "url": "https://github.com/debar-security/debar/issues/1164",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1165,
+      "title": "Compare the work itself where a fuzzed scan stops sooner for reading the spill",
+      "url": "https://github.com/debar-security/debar/pull/1165",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 871,
