@@ -720,6 +720,13 @@ impl<'b> Memory<'b> {
             self.held_regions.copy_within(source, target.start);
             return Ok(());
         }
+        let onwards_in_one_buffer = match (target, source) {
+            (Place::Buffer(target), Place::Buffer(source)) => {
+                target.block.buffer == source.block.buffer
+                    && target.at(target_offset) > source.at(source_offset)
+            }
+            _ => false,
+        };
         let pieces = Pieces::of(length);
         let mut moved = std::mem::take(&mut self.moved);
         let mut move_one = |(at, piece): (i32, usize)| {
@@ -727,7 +734,7 @@ impl<'b> Memory<'b> {
             self.read(from.moved_within_region(at), held)?;
             self.write(to.moved_within_region(at), held)
         };
-        let done = if to.region() == from.region() && target_offset > source_offset {
+        let done = if onwards_in_one_buffer {
             pieces.backwards().try_for_each(&mut move_one)
         } else {
             pieces.forwards().try_for_each(&mut move_one)
