@@ -8,9 +8,9 @@ use std::ops::{ControlFlow, Range};
 
 use debar_image::{
     AnchorBytes, AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
-    ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
-    LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MacroBodyId, MacroSubsignatures, MatchingCounts, MatchingPass, ObjectKind, ObjectKinds,
+    GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed, LONG_ANCHOR_LENGTH,
+    LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable, MacroBodyId,
+    MacroSubsignatures, MatchingCounts, MatchingPass, NameId, ObjectKind, ObjectKinds,
     OffsetAction, PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement,
     PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows,
     SHORT_ANCHOR_LENGTH, STARTS_PER_BLOCK, SelectionFilter, SelectionShape, ShortAnchorEntries,
@@ -26,22 +26,25 @@ use crate::backtracking_search::BacktrackingBound;
 use crate::chained_parts::{BeforeASuccessor, ChainedParts};
 use crate::ends_in_reach::{PartGap, StartsAfter};
 use crate::executable_layout::{
-    ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
+    ExecutableLayout, LayoutState, VersionInformationNeed, placed_range, version_information_of,
 };
 use crate::far_reaching::{FarReaching, Waits};
+use crate::held_lists::{ROOM_A_GROWN_LIST_TAKES, list_bytes, widened};
 use crate::kept_in_order::{KeptInOrder, Ordered};
 use crate::logical_state::{
-    CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
+    CountedMatches, LogicalFindings, LogicalState, MatchedObject, ObjectContext, StartsLeftToCount,
     UnwantedCategories,
 };
 use crate::macro_turns::{MacroTurns, TurnsSeen};
 use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::PartEnds;
+use crate::places_marked::PlacesMarked;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::report_windows::{combined_report_windows, report_window, window_end};
+use crate::room_for_finds::{DetectionsLeftUnlisted, RoomForFinds};
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::settled_bytes::{BytesBeside, FedBytes, ObjectStart, SettledPositions, oldest_beside};
 use crate::types_found::{
@@ -59,6 +62,11 @@ const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const HITS_HELD_PER_PASS: usize = 65_536;
 pub(crate) const TABLE_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS / 2;
 const ARMED_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS - TABLE_HITS_HELD_PER_PASS;
+pub(crate) const HELD_PER_SIGNATURE_FOUND: u64 = widened(
+    ROOM_A_GROWN_LIST_TAKES * size_of::<Found>()
+        + size_of::<Found>()
+        + size_of::<PatternDetection>(),
+);
 const CANDIDATES_HELD_PER_HIT: usize = 6;
 const HITS_HELD_PER_HIT: usize = 2;
 pub(crate) const HELD_PER_PROGRAM_HIT_IN_A_PASS: usize = HITS_HELD_PER_HIT
@@ -93,6 +101,7 @@ pub struct PatternSettings<'s> {
     pub largest_object_for_regular_expressions: Option<u64>,
     pub most_files: Option<u64>,
     pub most_extra_files: Option<u64>,
+    pub most_held_for_finds: Option<u64>,
     pub bounds: &'s MatchingBounds,
 }
 
@@ -105,6 +114,7 @@ impl Default for PatternSettings<'_> {
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
             bounds: &MatchingBounds::DEFAULT,
         }
     }
@@ -113,6 +123,7 @@ impl Default for PatternSettings<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupSelection {
     ForKind(ObjectKind),
+    ForKindPlacedFromTheStartAlone(ObjectKind),
     ForKindRecognisingTypes(ObjectKind),
     ForKindRecognisingKindsBeyondTheReference(ObjectKind),
     TypeRecognitionOnly(ObjectKind),
@@ -122,7 +133,7 @@ pub enum GroupSelection {
 impl GroupSelection {
     const fn shape(self) -> SelectionShape {
         match self {
-            Self::ForKind(_) => SelectionShape::OwnGroups,
+            Self::ForKind(_) | Self::ForKindPlacedFromTheStartAlone(_) => SelectionShape::OwnGroups,
             Self::ForKindRecognisingTypes(_) => SelectionShape::WithTypeRecognition,
             Self::TypeRecognitionOnly(_) | Self::TypeRecognitionAtEveryOffset(_) => {
                 SelectionShape::TypeRecognitionOnly
@@ -145,7 +156,9 @@ impl GroupSelection {
             Self::ForKindRecognisingTypes(_)
             | Self::ForKindRecognisingKindsBeyondTheReference(_)
             | Self::TypeRecognitionAtEveryOffset(_) => true,
-            Self::ForKind(_) | Self::TypeRecognitionOnly(_) => false,
+            Self::ForKind(_)
+            | Self::ForKindPlacedFromTheStartAlone(_)
+            | Self::TypeRecognitionOnly(_) => false,
         }
     }
 
@@ -153,6 +166,7 @@ impl GroupSelection {
     pub const fn kind(self) -> ObjectKind {
         match self {
             Self::ForKind(kind)
+            | Self::ForKindPlacedFromTheStartAlone(kind)
             | Self::ForKindRecognisingTypes(kind)
             | Self::ForKindRecognisingKindsBeyondTheReference(kind)
             | Self::TypeRecognitionOnly(kind)
@@ -170,9 +184,9 @@ pub struct PatternRequest<'r> {
     pub image_fuzzy_hash: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternDetection {
-    pub name: String,
+    pub name: NameId,
     pub indicator: Indicator,
 }
 
@@ -194,6 +208,7 @@ pub enum Recording {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PatternOutcomes {
     pub detections: Vec<PatternDetection>,
+    pub unlisted: DetectionsLeftUnlisted,
     pub types_found: Vec<TypeFound>,
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
@@ -202,6 +217,32 @@ pub struct PatternOutcomes {
     pub type_finds: TypeFindsHeld,
     pub backtracking_bounds_reached: Vec<BacktrackingBound>,
     pub second_pass: Option<SecondPassRoute>,
+}
+
+impl PatternOutcomes {
+    #[must_use]
+    pub fn hold_nothing(&self) -> bool {
+        let Self {
+            detections,
+            unlisted,
+            types_found,
+            logical,
+            matched_groups: _,
+            regular_expressions_skipped,
+            waiting_candidates_given_up,
+            type_finds,
+            backtracking_bounds_reached,
+            second_pass: _,
+        } = self;
+        detections.is_empty()
+            && types_found.is_empty()
+            && !unlisted.any()
+            && logical.hold_nothing()
+            && !*regular_expressions_skipped
+            && !*waiting_candidates_given_up
+            && *type_finds == TypeFindsHeld::default()
+            && backtracking_bounds_reached.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +266,27 @@ struct MatchedGroup {
     logical: LogicalFindings,
 }
 
+impl MatchedGroup {
+    fn found_again_at(
+        &self,
+        position: usize,
+        report_windows: Option<ReportWindows>,
+    ) -> impl Iterator<Item = Found> {
+        self.found.iter().map(move |earlier| {
+            let mut moved = *earlier;
+            moved.order.window = report_window(report_windows, moved.match_end);
+            moved.order.group = position;
+            moved
+        })
+    }
+
+    fn held_while_matched_again_bytes(&self) -> u64 {
+        widened(self.found.len())
+            .saturating_mul(HELD_PER_SIGNATURE_FOUND)
+            .saturating_add(self.logical.held_while_matched_bytes())
+    }
+}
+
 impl MatchedGroups {
     fn reusable_for(&self, request: &PatternRequest<'_>, layout: LayoutNeed) -> bool {
         layout == LayoutNeed::NotExecutable
@@ -235,6 +297,15 @@ impl MatchedGroups {
 
     fn group(&self, id: SignatureGroup) -> Option<&MatchedGroup> {
         self.groups.iter().find(|group| group.id == id)
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let of_groups = list_bytes(&self.groups);
+        self.groups.iter().fold(of_groups, |held, group| {
+            held.saturating_add(list_bytes(&group.found))
+                .saturating_add(group.logical.held_bytes())
+        })
     }
 }
 
@@ -538,6 +609,30 @@ impl Ordered for Candidate {
             .cmp(&other.anchor)
             .then_with(|| self.order().cmp(&other.order()))
     }
+}
+
+struct PlacedCandidates {
+    once: Vec<Candidate>,
+    at_each_key: Vec<PlacedAtEachKey>,
+    at_the_keys: u64,
+}
+
+const _: () = assert!(size_of::<PlacedAtEachKey>() <= size_of::<Candidate>());
+
+struct PlacedAtEachKey {
+    group: usize,
+    program: ProgramId,
+    turn: Turn,
+    shortest: u32,
+    reach: u64,
+}
+
+#[derive(Default)]
+struct AtEachKey {
+    placed: Vec<PlacedAtEachKey>,
+    next: usize,
+    key: Option<u64>,
+    waiting: Option<(u64, FoundAs)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1804,6 +1899,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional_placed: bool,
     placed: usize,
     positional: VecDeque<Candidate>,
+    at_each_key: AtEachKey,
     beyond_probed: KeptInOrder<Candidate>,
     queue: KeptInOrder<Candidate>,
     arriving_far: KeptInOrder<Candidate>,
@@ -1816,6 +1912,8 @@ pub struct PatternScan<'i, 'm, 'r> {
     second_pass: Option<SecondPassRoute>,
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
+    room_for_finds: RoomForFinds,
+    unlisted: LeftUnlisted,
     matched_before: Vec<(usize, LogicalFindings)>,
     types_found: TypesFound,
     types_found_at_every_offset: bool,
@@ -1839,6 +1937,7 @@ impl TypeWeighing {
                 winning_priority: None,
             },
             GroupSelection::ForKind(_)
+            | GroupSelection::ForKindPlacedFromTheStartAlone(_)
             | GroupSelection::ForKindRecognisingTypes(_)
             | GroupSelection::ForKindRecognisingKindsBeyondTheReference(_)
             | GroupSelection::TypeRecognitionOnly(_) => Self::NotWeighed,
@@ -1855,7 +1954,31 @@ struct ReportOrder {
     signature: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
+struct LeftUnlisted {
+    kinds: DetectionsLeftUnlisted,
+    first_strong: Option<ReportOrder>,
+}
+
+impl LeftUnlisted {
+    fn note(&mut self, indicator: Indicator, order: ReportOrder) {
+        self.kinds.note(indicator);
+        if indicator == Indicator::Strong {
+            let first = self
+                .first_strong
+                .map_or(order, |earlier| earlier.min(order));
+            self.first_strong = Some(first);
+        }
+    }
+
+    fn only_before_the_first_match(&mut self, first_match: ReportOrder) {
+        self.kinds.strong = self
+            .first_strong
+            .is_some_and(|unlisted| unlisted < first_match);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Found {
     order: ReportOrder,
     match_end: u64,
@@ -1917,16 +2040,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let reusable = matched_before.reusable_for(&request, selected.layout);
         let mut groups = Vec::with_capacity(selected.groups.len());
         let mut found = Vec::new();
+        let mut room_for_finds = RoomForFinds::of(request.settings.most_held_for_finds);
         let mut logical_before = Vec::new();
         for (position, selected_views) in selected.groups.into_iter().enumerate() {
             let group = selected_views.group;
-            if let Some(earlier) = matched_before.group(group).filter(|_| reusable) {
-                found.extend(earlier.found.iter().map(|earlier_found| {
-                    let mut moved = earlier_found.clone();
-                    moved.order.window = report_window(report_windows, moved.match_end);
-                    moved.order.group = position;
-                    moved
-                }));
+            if let Some(earlier) = matched_before.group(group).filter(|earlier| {
+                reusable && room_for_finds.takes(earlier.held_while_matched_again_bytes())
+            }) {
+                found.extend(earlier.found_again_at(position, report_windows));
                 logical_before.push((position, earlier.logical.clone()));
                 continue;
             }
@@ -1938,13 +2059,19 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             ));
         }
         let parts_beside = PartsBeside::of(&groups);
+        if parts_beside == PartsBeside::SeenByMacros && !logical_before.is_empty() {
+            return Self::reusing_with_layout_for(
+                image,
+                request,
+                object,
+                executable_layout,
+                &MatchedGroups::default(),
+                work,
+            );
+        }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
         let selection_filter = image.selection_filter(&matched_ids)?;
-        let lookback = groups
-            .iter()
-            .map(|group| group.view.lookback())
-            .max()
-            .unwrap_or(0);
+        let lookback = farthest_lookback(&groups);
         let executable_layout =
             LayoutRead::of(selected.layout, || executable_layout(version_information))?;
         Ok(Self {
@@ -1973,6 +2100,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional_placed: false,
             placed: 0,
             positional: VecDeque::new(),
+            at_each_key: AtEachKey::default(),
             beyond_probed: KeptInOrder::default(),
             arriving_far: KeptInOrder::default(),
             far_reaching: FarReaching::default(),
@@ -1985,6 +2113,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             second_pass: None,
             selection_filter,
             found,
+            room_for_finds,
+            unlisted: LeftUnlisted::default(),
             matched_before: logical_before,
             types_found: TypesFound::for_settings(request.selection.kind(), &request.settings),
             types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
@@ -2265,6 +2395,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.fed = 0;
         self.probed_to = 0;
         self.positional.clear();
+        self.at_each_key = AtEachKey::default();
         self.beyond_probed.clear();
         self.queue.clear();
         self.arriving_far.clear();
@@ -2276,10 +2407,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn outcomes(mut self) -> Result<PatternOutcomes, PatternScanError> {
         self.found.sort_by_key(|found| found.order);
+        let mut room = self.room_for_finds;
         let mut detections = Vec::with_capacity(self.found.len());
         for found in &self.found {
-            detections.push(found.detection.clone());
+            detections.push(found.detection);
             if found.detection.indicator == Indicator::Strong && !self.settings.every_match {
+                self.unlisted.only_before_the_first_match(found.order);
                 break;
             }
         }
@@ -2291,6 +2424,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if self.stopped || self.stop_once_past.is_some() {
             return Ok(PatternOutcomes {
                 detections,
+                unlisted: self.unlisted.kinds,
                 types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
@@ -2306,11 +2440,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 macros.test_every_macro_once_more();
             }
         }
-        let each_group_logical = self.each_group_logical_findings()?;
+        let each_group_logical = self.each_group_logical_findings(&mut room)?;
         let logical = self.logical_findings(&each_group_logical);
         let matched_groups = self.matched_groups(each_group_logical);
         Ok(PatternOutcomes {
             detections,
+            unlisted: self.unlisted.kinds,
             types_found,
             logical,
             matched_groups,
@@ -2323,7 +2458,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     #[inline(never)]
-    fn each_group_logical_findings(&self) -> Result<Vec<LogicalFindings>, PatternScanError> {
+    fn each_group_logical_findings(
+        &self,
+        room: &mut RoomForFinds,
+    ) -> Result<Vec<LogicalFindings>, PatternScanError> {
         let layout = self.layout_state();
         let mut each_group = Vec::with_capacity(self.groups.len());
         for group in &self.groups {
@@ -2331,9 +2469,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 Some(logical) => logical.evaluate(
                     self.image,
                     &self.settings,
-                    &self.context,
-                    self.object_length,
-                    layout,
+                    MatchedObject {
+                        context: &self.context,
+                        length: self.object_length,
+                        layout,
+                    },
+                    room,
                     &self.work,
                 )?,
                 None => LogicalFindings::default(),
@@ -2358,10 +2499,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         in_selection_order.sort_by_key(|(position, _)| *position);
         let mut findings = LogicalFindings::default();
         for (_, group_findings) in in_selection_order {
-            findings
-                .events
-                .extend(group_findings.events.iter().cloned());
-            findings.do_not_cache |= group_findings.do_not_cache;
+            findings.followed_by(group_findings);
             if findings.ends_the_scan(self.settings.every_match) {
                 break;
             }
@@ -2370,7 +2508,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn matched_groups(&self, each_group_logical: Vec<LogicalFindings>) -> MatchedGroups {
-        if self.layout_need != LayoutNeed::NotExecutable {
+        let whole =
+            !self.unlisted.kinds.any() && each_group_logical.iter().all(LogicalFindings::is_whole);
+        if self.layout_need != LayoutNeed::NotExecutable
+            || !whole
+            || self.parts_beside == PartsBeside::SeenByMacros
+        {
             return MatchedGroups::default();
         }
         let groups = self
@@ -2384,7 +2527,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .found
                     .iter()
                     .filter(|found| found.order.group == group.position)
-                    .cloned()
+                    .copied()
                     .collect(),
                 logical,
             })
@@ -2408,7 +2551,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn placed_candidates(
         &self,
         start: &ObjectStart<'_>,
-    ) -> Result<Vec<Candidate>, PatternScanError> {
+    ) -> Result<PlacedCandidates, PatternScanError> {
         let layout = match self.layout_need {
             LayoutNeed::NotExecutable => LayoutState::NotExecutable,
             LayoutNeed::NeverResolved => LayoutState::Missing,
@@ -2420,8 +2563,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
             },
         };
-        let mut placed = Vec::with_capacity(CANDIDATES_PLACED_IN_A_SMALL_OBJECT);
-        let mut starts = Vec::new();
+        let mut placed = PlacedCandidates {
+            once: Vec::with_capacity(CANDIDATES_PLACED_IN_A_SMALL_OBJECT),
+            at_each_key: Vec::new(),
+            at_the_keys: 0,
+        };
+        let mut turns = 0usize;
         let mut anchored = Vec::new();
         for (group_index, group) in self.groups.iter().enumerate() {
             anchored.clear();
@@ -2442,46 +2589,69 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 if !self.category_is_live(record.category) {
                     continue;
                 }
-                placed_starts(record.placement, self.object_length, layout, &mut starts);
-                if starts.is_empty() {
+                let turn = Turn::after(turns);
+                if let Some(keys) = version_information_of(record.placement, layout) {
+                    let program = group.view.program_header(record.first_program)?;
+                    let candidates = self.candidates_at_each_key(program, keys)?;
+                    if candidates > 0 {
+                        turns = turns.saturating_add(1);
+                        placed.at_the_keys = placed.at_the_keys.saturating_add(candidates);
+                        placed.at_each_key.push(PlacedAtEachKey {
+                            group: group_index,
+                            program: record.first_program,
+                            turn,
+                            shortest: program.shortest.get(),
+                            reach: ready_at(program, 0),
+                        });
+                    }
                     continue;
                 }
-                if let (
-                    Some(work),
-                    Placement::InExecutable {
-                        anchor: ExecutableAnchor::VersionInformation,
-                        ..
-                    },
-                ) = (self.version_information_work.as_deref(), record.placement)
-                {
-                    work.charge_bytes_within_the_budget(
-                        ByteWork::Decoded,
-                        u64::try_from(starts.len())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(PLACED_CANDIDATE_BYTES),
-                    )
-                    .map_err(PatternScanError::Input)?;
-                }
+                let Some((first_start, last_start)) =
+                    placed_range(record.placement, self.object_length, layout)
+                else {
+                    continue;
+                };
                 let program = group.view.program_header(record.first_program)?;
+                if ends_past(program, first_start, self.object_length) {
+                    continue;
+                }
                 let blocks = BlocksOfStarts::of(record.outcome)
                     .unwrap_or(BlocksOfStarts::AfterTheWholeRange);
-                for (first_start, last_start) in starts.iter().copied() {
-                    if ends_past(program, first_start, self.object_length) {
-                        continue;
-                    }
-                    placed.push(Candidate {
-                        group: group_index,
-                        anchor: first_start,
-                        program: record.first_program,
-                        first_start,
-                        last_start,
-                        ready_at: blocks.ready_at(program, (first_start, last_start)),
-                        found_as: FoundAs::OnItsOwn { turn: Turn::FIRST },
-                    });
-                }
+                turns = turns.saturating_add(1);
+                placed.once.push(Candidate {
+                    group: group_index,
+                    anchor: first_start,
+                    program: record.first_program,
+                    first_start,
+                    last_start,
+                    ready_at: blocks.ready_at(program, (first_start, last_start)),
+                    found_as: FoundAs::OnItsOwn { turn },
+                });
             }
         }
         Ok(placed)
+    }
+
+    fn candidates_at_each_key(
+        &self,
+        program: &ProgramHeader,
+        keys: &PlacesMarked,
+    ) -> Result<u64, PatternScanError> {
+        if let Some(work) = self.version_information_work.as_deref() {
+            work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                keys.count().saturating_mul(PLACED_CANDIDATE_BYTES),
+            )
+            .map_err(PatternScanError::Input)?;
+        }
+        let Some(last) = self
+            .object_length
+            .checked_sub(u64::from(program.shortest.get()))
+        else {
+            return Ok(0);
+        };
+        let too_late = keys.count_from(last.saturating_add(1));
+        Ok(keys.count().saturating_sub(too_late))
     }
 
     fn placed_anchors_end(&self) -> u64 {
@@ -2492,28 +2662,100 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .unwrap_or(0)
     }
 
-    fn place_positional(&mut self, mut placed: Vec<Candidate>) -> Result<(), PatternScanError> {
+    fn place_positional(&mut self, placed: PlacedCandidates) -> Result<(), PatternScanError> {
+        let PlacedCandidates {
+            mut once,
+            at_each_key,
+            at_the_keys,
+        } = placed;
         self.work
             .charge_candidates_within_the_budget(CandidateWork::Found {
-                candidates: as_count(placed.len()),
+                candidates: as_count(once.len()).saturating_add(at_the_keys),
             })
             .map_err(PatternScanError::Input)?;
-        for candidate in &placed {
-            if let Some(group) = self.groups.get_mut(candidate.group) {
-                let program = group.view.program_header(candidate.program)?;
-                group.note_candidate(program, candidate.program);
+        let each_program = once
+            .iter()
+            .map(|candidate| (candidate.group, candidate.program))
+            .chain(
+                at_each_key
+                    .iter()
+                    .map(|placed| (placed.group, placed.program)),
+            );
+        for (group, program) in each_program {
+            if let Some(group) = self.groups.get_mut(group) {
+                let header = group.view.program_header(program)?;
+                group.note_candidate(header, program);
             }
         }
-        placed.sort_by_key(|candidate| candidate.first_start);
-        for (earlier, candidate) in placed.iter_mut().enumerate() {
-            candidate.found_as = FoundAs::OnItsOwn {
-                turn: Turn::after(earlier),
-            };
-        }
-        self.placed = placed.len();
-        self.queue.make_room_to_append(placed.len());
-        self.positional = placed.into();
+        self.placed = once.len().saturating_add(at_each_key.len());
+        once.sort_by_key(|candidate| candidate.first_start);
+        self.queue.make_room_to_append(once.len());
+        self.positional = once.into();
+        self.at_each_key = AtEachKey {
+            key: (!at_each_key.is_empty())
+                .then(|| self.key_from(0))
+                .flatten(),
+            placed: at_each_key,
+            ..AtEachKey::default()
+        };
         Ok(())
+    }
+
+    fn key_from(&self, position: u64) -> Option<u64> {
+        self.executable_layout
+            .known()?
+            .version_information
+            .first_from(position)
+    }
+
+    fn admit_one_placed_at_a_key(&mut self) {
+        while self.at_each_key.waiting.is_none()
+            && let Some(key) = self.at_each_key.key.filter(|key| *key < self.probed_to)
+        {
+            let Some(placed) = self.at_each_key.placed.get(self.at_each_key.next) else {
+                self.at_each_key.next = 0;
+                self.at_each_key.key = self.key_from(key.saturating_add(1));
+                continue;
+            };
+            self.at_each_key.next = self.at_each_key.next.saturating_add(1);
+            if key.saturating_add(u64::from(placed.shortest)) > self.object_length {
+                continue;
+            }
+            let candidate = Candidate {
+                group: placed.group,
+                anchor: key,
+                program: placed.program,
+                found_as: FoundAs::OnItsOwn { turn: placed.turn },
+                first_start: key,
+                last_start: key,
+                ready_at: key.saturating_add(placed.reach),
+            };
+            self.at_each_key.waiting = Some((key, candidate.found_as));
+            self.insert_in_order(candidate);
+        }
+    }
+
+    #[inline]
+    fn admit_what_follows(&mut self, taken: &Candidate) {
+        if let Some(waiting) = self.at_each_key.waiting
+            && waiting == (taken.anchor, taken.found_as)
+        {
+            self.at_each_key.waiting = None;
+            self.admit_one_placed_at_a_key();
+        }
+    }
+
+    #[inline]
+    fn take_queued(&mut self) -> Option<Candidate> {
+        let taken = self.queue.pop_front()?;
+        self.admit_what_follows(&taken);
+        Some(taken)
+    }
+
+    fn take_far_arrival(&mut self) -> Option<Candidate> {
+        let taken = self.arriving_far.pop_front()?;
+        self.admit_what_follows(&taken);
+        Some(taken)
     }
 
     fn category_is_live(&self, category: Category) -> bool {
@@ -2663,6 +2905,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         self.admit_positional_up_to(pass_end.saturating_sub(1));
         self.admit_probed_parts();
+        self.admit_one_placed_at_a_key();
         let most = self.declared_by_the_groups(PatternGroup::armed_programs);
         self.armed.expire_before(self.probed_to, most)?;
         Ok(positions_before_filling)
@@ -3104,7 +3347,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if !complete && candidate.ready_at > self.fed {
                 return Ok(QueuedRun::Paused);
             }
-            if let Some(candidate) = self.queue.pop_front() {
+            if let Some(candidate) = self.take_queued() {
                 self.verify(&candidate)?;
             }
         }
@@ -3134,7 +3377,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .filter(|window_end| candidate.anchor >= *window_end)
         {
             if self.waits_before_the_stop(window_end) {
-                self.queue.pop_front();
+                self.take_queued();
             } else {
                 self.stopped = true;
             }
@@ -3143,7 +3386,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if !complete && candidate.ready_at > self.fed {
             return Ok(false);
         }
-        let Some(candidate) = self.queue.pop_front() else {
+        let Some(candidate) = self.take_queued() else {
             return Ok(false);
         };
         if self.rests(&candidate) {
@@ -3194,7 +3437,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     #[inline(never)]
     fn wait_arrivals_coming_next(&mut self) -> Result<(), PatternScanError> {
         while self.arrival_comes_next() && !self.far_reaching_comes_next() {
-            let Some(candidate) = self.arriving_far.pop_front() else {
+            let Some(candidate) = self.take_far_arrival() else {
                 break;
             };
             if self.rests(&candidate) || self.past_the_stop(&candidate) {
@@ -4504,20 +4747,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 {
                     return Ok(());
                 }
-                let name = self.image.signature_name(name)?;
-                if name.indicator == Indicator::Strong
+                let indicator = self.image.signature_indicator(name)?;
+                if indicator == Indicator::Strong
                     && !self.settings.every_match
                     && self.stop_once_past.is_none()
                 {
                     self.stop_once_past = Some(window_end(self.report_windows, order.window));
                 }
+                if !self
+                    .room_for_finds
+                    .takes_a_detection(HELD_PER_SIGNATURE_FOUND)
+                {
+                    self.unlisted.note(indicator, order);
+                    return Ok(());
+                }
                 self.found.push(Found {
                     order,
                     match_end: matched.end,
-                    detection: PatternDetection {
-                        name: name.text,
-                        indicator: name.indicator,
-                    },
+                    detection: PatternDetection { name, indicator },
                 });
             }
             RecordedOutcome::TypeFound(finding) => {
@@ -4727,7 +4974,7 @@ fn selected_groups<'m>(
         GroupSelection::ForKindRecognisingKindsBeyondTheReference(_) => {
             kinds.and_then(|kinds| kinds.typing_rules().recognition_beyond_the_reference)
         }
-        GroupSelection::ForKind(_) => None,
+        GroupSelection::ForKind(_) | GroupSelection::ForKindPlacedFromTheStartAlone(_) => None,
     };
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let mut unchecked = None;
@@ -4741,6 +4988,7 @@ fn selected_groups<'m>(
             LayoutNeed::NeverResolved
         }
         GroupSelection::ForKind(kind)
+        | GroupSelection::ForKindPlacedFromTheStartAlone(kind)
         | GroupSelection::ForKindRecognisingTypes(kind)
         | GroupSelection::ForKindRecognisingKindsBeyondTheReference(kind) => {
             let description = kinds
@@ -4753,7 +5001,9 @@ fn selected_groups<'m>(
             if let Some(group) = types_found_in.filter(|group| !wanted.contains(group)) {
                 wanted.push(group);
             }
-            let layout = if description.executable {
+            let layout = if matches!(selection, GroupSelection::ForKindPlacedFromTheStartAlone(_)) {
+                LayoutNeed::NeverResolved
+            } else if description.executable {
                 LayoutNeed::Executable
             } else {
                 LayoutNeed::NotExecutable
@@ -4801,6 +5051,9 @@ fn check_matching_counts(
         .transpose()
         .map_err(PatternScanError::Kinds)?
         .flatten();
+    if let Some(description) = &description {
+        description.format_name().map_err(PatternScanError::Kinds)?;
+    }
     let held = groups
         .iter()
         .map(|group| {
@@ -5175,6 +5428,14 @@ fn match_start(
         return Err(unverified(program_id, reason));
     }
     Ok(found)
+}
+
+fn farthest_lookback(groups: &[SelectedGroup<'_>]) -> u32 {
+    groups
+        .iter()
+        .map(|group| group.view.lookback())
+        .max()
+        .unwrap_or(0)
 }
 
 fn as_count(count: usize) -> u64 {

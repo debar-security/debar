@@ -15,7 +15,7 @@ use debar_image::{
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
-    PatternScan, PatternSettings, UnwantedCategories,
+    PatternScan, PatternSettings, PlacesMarked, UnwantedCategories,
 };
 use debar_platform::input::ObjectBytes;
 
@@ -341,6 +341,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: Some(ObjectKind::Html),
         }),
     });
     builder.add_type_magic(MagicTable::Files, 0, b"head", ObjectKind::WindowsExecutable);
@@ -405,6 +406,7 @@ fn fuzzed(data: &[u8]) {
         largest_object_for_regular_expressions: None,
         most_files: None,
         most_extra_files: None,
+        most_held_for_finds: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
@@ -420,7 +422,7 @@ fn fuzzed(data: &[u8]) {
                 start: 4,
                 length: 9,
             }],
-            version_information: Vec::new(),
+            version_information: PlacesMarked::default(),
         }))
     };
     if let Ok(mut scan) = PatternScan::new(&image, request, OBJECT, layout) {

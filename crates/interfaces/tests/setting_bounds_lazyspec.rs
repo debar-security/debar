@@ -42,6 +42,9 @@ mod rar_archive;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
+#[path = "../../../acceptance/src/windows_executable.rs"]
+#[allow(dead_code)]
+mod windows_executable;
 #[path = "../../../acceptance/src/xar_archive.rs"]
 #[allow(dead_code)]
 mod xar_archive;
@@ -62,11 +65,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use debar::for_the_crates_own_tests::{ComparisonReportError, write_comparison_report};
-use debar::{EffectiveSettings, GivenSettings};
+use debar::confinement::ConfinementInForce;
+use debar::for_the_crates_own_tests::{
+    ComparisonReportError, file_result, write_comparison_report,
+};
+use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_formats::{
-    AccountsForItself, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError, ModuleOutput,
-    Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage, executable_icons,
+    AccountsForItself, BoundedMemory, Fact, FormatModule, HTML_PAGES, ModuleContext, ModuleError,
+    ModuleOutput, Object, PLAIN_TEXT, Part, PartBytes, PartRole, PartSource, Stage,
+    executable_icons,
 };
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
@@ -94,11 +101,12 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit, NotScannedRecords,
-    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError, Unobserved, UnprovedExtraContent,
-    Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId,
+    Limit, NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError,
+    Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -296,7 +304,7 @@ fn complete(report: ScanReport) -> Vec<String> {
     let mut names: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -341,7 +349,7 @@ fn views_matched(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Views
     let mut detections: Vec<String> = report
         .reported
         .into_iter()
-        .map(|reported| reported.name)
+        .map(|reported| reported.name.to_string())
         .collect();
     detections.sort();
     detections.dedup();
@@ -490,6 +498,11 @@ fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
             "{REQUIREMENT}: {value}"
         );
     }
+    assert_eq!(
+        DEFAULT_LARGEST_PICTURE,
+        576 * 1024 * 1024,
+        "{REQUIREMENT}: the default"
+    );
 }
 
 #[test]
@@ -1073,7 +1086,7 @@ fn seen_with_a_spill_space(
     let mut detections: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     detections.sort();
     detections.dedup();
@@ -2423,7 +2436,7 @@ fn hashes_at_most_its_bound_whatever_the_scan_time(
             let found: Vec<String> = report
                 .reported
                 .into_iter()
-                .map(|found| found.name)
+                .map(|found| found.name.to_string())
                 .collect();
             let hashed: usize = (1..=OVERLAPPING.sections)
                 .filter(|index| found.contains(&section_name(*index)))
@@ -2526,7 +2539,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
         let found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         (found, limits, report.work_spent)
     };
@@ -2953,7 +2966,7 @@ fn found_and_limits(
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -3384,7 +3397,7 @@ fn scanned_whole(
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -4017,6 +4030,7 @@ fn second_pass_route(
             largest_object_for_regular_expressions: None,
             most_files: None,
             most_extra_files: None,
+            most_held_for_finds: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,
@@ -4066,7 +4080,7 @@ fn detected(report: &ScanReport) -> Vec<String> {
     let mut names: Vec<String> = report
         .reported
         .iter()
-        .map(|reported| reported.name.clone())
+        .map(|reported| reported.name.to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -5289,9 +5303,44 @@ fn icon_entries_scanned(
     let found = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     (found, limits)
+}
+
+fn icons_past_the_room_to_remember_them_are_not_compared(requirement: &str) {
+    let first = icon_bitmap([0, 0, 0xff]);
+    let second = icon_bitmap([0xff, 0xff, 0xff]);
+    let alone = program_with_one_icon_group(&[Some(second.clone())]);
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
+    let image = icon_image(icon_signature_of(&measured.icons[0]));
+    let image = Image::open(&image).unwrap();
+    let both = program_with_one_icon_group(&[Some(first), Some(second)]);
+
+    for (program, room, found, verdict) in [
+        (&both, "1KiB", 0, Verdict::NotWhollyScanned),
+        (&alone, "1KiB", 1, Verdict::StrongIndicator),
+        (&both, "8KiB", 1, Verdict::StrongIndicator),
+    ] {
+        let report = scanned_reading_within(&image, program, &[("memory.container-reading", room)]);
+        assert_eq!(
+            (report.reported.len(), report.verdict),
+            (found, verdict),
+            "{requirement}: icons within {room}: {:?}",
+            report.limits
+        );
+        assert_eq!(
+            regenerated_reading_named(&report),
+            room == "1KiB",
+            "{requirement}: icons within {room}"
+        );
+    }
 }
 
 #[test]
@@ -5300,7 +5349,13 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
         "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
     let last_icon = icon_bitmap([0, 0, 0xff]);
     let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
-    let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    let measured = executable_icons(
+        &alone.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap();
     let image = icon_image(icon_signature_of(&measured.icons[0]));
     let image = Image::open(&image).unwrap();
     let program = program_with_one_icon_group(&[
@@ -5468,7 +5523,7 @@ fn limits_executable_imports_bounds_the_functions_read_from_a_windows_programs_i
         let found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         (found, limits)
     };
@@ -5517,7 +5572,7 @@ fn limits_executable_imports_bounds_the_functions_read_from_a_windows_programs_i
 }
 
 const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
-const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
+const ONE_COLOURS_MEASURING_UNITS: u64 = 1_772;
 
 fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &str) {
     let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)
@@ -5622,7 +5677,7 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
         let found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
         assert_eq!(found, [UNCONDITIONAL], "{requirement}: {rescanned_as:?}");
@@ -5739,7 +5794,7 @@ fn a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
     let found: Vec<String> = dropped
         .reported
         .iter()
-        .map(|found| found.name.clone())
+        .map(|found| found.name.to_string())
         .collect();
     assert_eq!(found, [UNCONDITIONAL], "{requirement}");
     assert_eq!(dropped.limits, [], "{requirement}");
@@ -5824,9 +5879,14 @@ fn image_of_two_signatures_like_one_icon(
 fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) {
     let icon_bytes = icon_bitmap([0, 0, 0xff]);
     let mut program = program_with_one_icon_group(&[Some(icon_bytes)]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons[0];
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
     program.resize(
         program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
         0,
@@ -5860,7 +5920,7 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
         let mut found: Vec<String> = report
             .reported
             .into_iter()
-            .map(|found| found.name)
+            .map(|found| found.name.to_string())
             .collect();
         found.sort();
         let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
@@ -5900,7 +5960,7 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     let mut found: Vec<String> = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     found.sort();
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
@@ -6071,7 +6131,7 @@ fn rtf_scanned(image: &Image<'_>, rtf: &[u8], depth: &str) -> (Vec<String>, Vec<
     let found = report
         .reported
         .into_iter()
-        .map(|found| found.name)
+        .map(|found| found.name.to_string())
         .collect();
     (found, limits)
 }
@@ -6451,7 +6511,25 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
     marks_recorded_at_offsets_builder(OffsetsRecorded::UpToTheTypingRulesCount)
 }
 
+fn marks_ending_a_gzip_file_of(length: u16) -> Vec<u8> {
+    let mut builder = marks_opening(
+        ObjectKind::Gzip,
+        length,
+        OffsetsRecorded::UpToTheTypingRulesCount,
+    );
+    builder.describe_object_kind(ObjectKind::Gzip, matched_kind(ObjectKind::Gzip));
+    builder.finish().unwrap()
+}
+
 fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder {
+    marks_opening(ObjectKind::MicrosoftCabinet, 0, recorded)
+}
+
+fn marks_opening(
+    scanned_as: ObjectKind,
+    starts_before_the_match: u16,
+    recorded: OffsetsRecorded,
+) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 32,
@@ -6484,8 +6562,8 @@ fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder 
             own_bytes: OwnBytes::NotMatched,
             found_at_an_offset: Some(FoundAtAnOffset::Embedded {
                 object: EmbeddedObject {
-                    scanned_as: ObjectKind::MicrosoftCabinet,
-                    starts_before_the_match: 0,
+                    scanned_as,
+                    starts_before_the_match,
                     recorded,
                     held_starts: HeldStarts::CompletingStartFirst,
                 },
@@ -6510,6 +6588,223 @@ fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder 
     add_body(&mut builder, RAW, BEFORE_THE_MARKS, b"BEFORETHEMARKS");
     add_body(&mut builder, RAW, AFTER_THE_MARKS, b"AFTERTHEMARKS");
     builder
+}
+
+fn detected_in(report: &ScanReport) -> Vec<String> {
+    report
+        .reported
+        .iter()
+        .map(|reported| reported.name.to_string())
+        .collect()
+}
+
+fn result_line_of(report: ScanReport) -> serde_json::Value {
+    let provenance = Provenance {
+        image: String::new(),
+        image_from_a_shared_folder: false,
+        settings: String::new(),
+        confinement: ConfinementInForce::Confined,
+        newer_image_refused: None,
+        signatures_left_out: None,
+    };
+    let result = file_result(PathBuf::from("archive"), report);
+    serde_json::from_str(&json_line(&result, &provenance)).unwrap()
+}
+
+fn names_the_results_bound(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .any(|reached| reached.limit == Limit::ResultsMemory)
+}
+
+const ICONS_OF_THE_PROGRAM: usize = 60;
+const ROOM_FOR_THE_DETECTIONS_AND_NOT_THE_ICONS: &str = "8KiB";
+
+#[test]
+fn memory_results_bounds_what_one_scan_lists_and_never_turns_a_detection_into_clean() {
+    const REQUIREMENT: &str =
+        "memory.results Bounds What One Scan Lists And Never Turns A Detection Into Clean";
+    const SIGNATURES: usize = 30;
+    const MEMBERS: usize = 8;
+    const ROOM_FOR_EVERY_NAME: &str = "40KiB";
+    let bodies: Vec<(String, String)> = (0..SIGNATURES)
+        .map(|number| {
+            (
+                format!("Test.Listed-{number:02}"),
+                format!("BODY{number:02}LISTED"),
+            )
+        })
+        .collect();
+    let signatures: Vec<(&str, &[u8])> = bodies
+        .iter()
+        .map(|(name, body)| (name.as_str(), body.as_bytes()))
+        .collect();
+    let image = logical_image_and_bodies(&[], &signatures);
+    let image = Image::open(&image).unwrap();
+    let every_body: String = bodies
+        .iter()
+        .flat_map(|(_, body)| [body.as_str(), " "])
+        .collect();
+    let member = [MARK, every_body.as_bytes()].concat();
+    let archive = zip_archive::zip_archive(
+        &(0..MEMBERS)
+            .map(|_| zip_archive::Member::stored("member", &member))
+            .collect::<Vec<_>>(),
+    );
+    let scanned = |room: &str| {
+        scan(
+            &image,
+            &Held(&archive),
+            &settings(&[
+                ("matching.every-match", "true".to_owned()),
+                ("memory.results", room.to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+
+    let unbounded = scanned("unbounded");
+    let at_the_default = scanned("16MiB");
+    assert!(
+        unbounded.reported.len() >= SIGNATURES * MEMBERS,
+        "{REQUIREMENT}: {}",
+        unbounded.reported.len()
+    );
+    assert_eq!(
+        at_the_default.reported, unbounded.reported,
+        "{REQUIREMENT}: what fits is listed the same, in the same order"
+    );
+    assert!(!names_the_results_bound(&at_the_default), "{REQUIREMENT}");
+    for room in ["0B", "1B", "1KiB", "16KiB", ROOM_FOR_EVERY_NAME] {
+        let bounded = scanned(room);
+        assert_eq!(
+            bounded.verdict, unbounded.verdict,
+            "{REQUIREMENT}: the verdict within {room}"
+        );
+        assert!(
+            names_the_results_bound(&bounded),
+            "{REQUIREMENT}: within {room}, what is not listed is named"
+        );
+        let result = result_line_of(bounded);
+        assert_eq!(
+            result["verdict"], "detected",
+            "{REQUIREMENT}: within {room}: {result}"
+        );
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({
+                    "kind": "not-listed",
+                    "limit": "results",
+                    "setting": "memory.results",
+                })),
+            "{REQUIREMENT}: within {room}: {result}"
+        );
+    }
+    let mut names = detected_in(&scanned(ROOM_FOR_EVERY_NAME));
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        SIGNATURES,
+        "{REQUIREMENT}: names listed already leave room for others"
+    );
+    what_signatures_ask_for_past_the_room_is_named(REQUIREMENT);
+    icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(REQUIREMENT);
+}
+
+fn icons_no_room_keeps_while_a_program_is_scanned_again_are_measured_again(requirement: &str) {
+    let program =
+        program_with_one_icon_group(&vec![Some(icon_bitmap([0, 0, 0xff])); ICONS_OF_THE_PROGRAM]);
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons[0];
+    let image = image_of_two_signatures_like_one_icon(&icon, None, true);
+    let image = Image::open(&image).unwrap();
+    let within = |room: &str| {
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[
+                ("matching.every-match", "true".to_owned()),
+                ("memory.results", room.to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+    let kept = within("16MiB");
+    let measured_again = within(ROOM_FOR_THE_DETECTIONS_AND_NOT_THE_ICONS);
+
+    assert_eq!(
+        detected_in(&measured_again),
+        detected_in(&kept),
+        "{requirement}"
+    );
+    assert!(
+        measured_again.work_spent > kept.work_spent,
+        "{requirement}: {} and {}",
+        measured_again.work_spent,
+        kept.work_spent
+    );
+}
+
+fn what_signatures_ask_for_past_the_room_is_named(requirement: &str) {
+    let program = program_with_one_icon_group(&[Some(icon_bitmap([200, 30, 30]))]);
+    let icon = executable_icons(
+        &program.as_slice(),
+        &WorkMeter::unlimited(),
+        1,
+        &BoundedMemory::default(),
+    )
+    .unwrap()
+    .icons
+    .swap_remove(0);
+    for (outcome, verdict_with_room) in [
+        (LogicalOutcome::Detection, Verdict::StrongIndicator),
+        (
+            LogicalOutcome::RunProgram(SignatureProgramId(0)),
+            Verdict::NotWhollyScanned,
+        ),
+    ] {
+        let image = icon_image_with(icon_signature_of(&icon), b"G1", outcome, None, &[]);
+        let image = Image::open(&image).unwrap();
+        let within = |room: &str| {
+            scan(
+                &image,
+                &Held(&program),
+                &settings(&[("memory.results", room.to_owned())]),
+                &mut Unobserved,
+            )
+        };
+        let named = |report: &ScanReport| {
+            report.not_scanned.iter().any(|record| {
+                record.what == WhatWasNotScanned::Content("what-signatures-asked-for")
+            })
+        };
+        let without_room = within("0B");
+        let with_room = within("16MiB");
+
+        assert!(named(&without_room), "{requirement}: {without_room:?}");
+        assert!(
+            names_the_results_bound(&without_room),
+            "{requirement}: {without_room:?}"
+        );
+        assert_eq!(
+            without_room.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}"
+        );
+        assert_eq!(with_room.verdict, verdict_with_room, "{requirement}");
+        assert!(!named(&with_room), "{requirement}: {with_room:?}");
+        assert!(!names_the_results_bound(&with_room), "{requirement}");
+    }
 }
 
 #[test]
@@ -6555,6 +6850,53 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
     the_bound_reached_while_typing_is_named(REQUIREMENT);
     the_recognised_type_is_the_same_whatever_the_bound_holds(REQUIREMENT);
+    the_objects_open_together_keep_no_more_than_the_bound(REQUIREMENT);
+}
+
+fn the_objects_open_together_keep_no_more_than_the_bound(requirement: &str) {
+    const PAST_THE_COUNT_IN_EACH: usize = 12;
+    let marks = |ending: &[u8]| {
+        let mut object = Vec::new();
+        for _ in 0..=PAST_THE_COUNT_IN_EACH {
+            object.extend_from_slice(ACTED_ON_MARK);
+            object.extend_from_slice(b"\x00\x01");
+        }
+        object.extend_from_slice(ending);
+        object
+    };
+    let compressed = gzip_file(
+        &[
+            b"BIN!\x00\x01binary BEFORETHEMARKS ".as_slice(),
+            &marks(b""),
+        ]
+        .concat(),
+    );
+    let object = [
+        b"BIN!\x00\x01binary ".as_slice(),
+        &compressed,
+        &marks(b"AFTERTHEMARKS"),
+    ]
+    .concat();
+    let image = marks_ending_a_gzip_file_of(u16::try_from(compressed.len()).unwrap());
+    let named_at = |bound: usize| {
+        let (found, limits, _) =
+            found_and_limits(&image, &object, &[("memory.type-finds", bound.to_string())]);
+        assert_eq!(
+            found,
+            [AFTER_THE_MARKS, BEFORE_THE_MARKS],
+            "{requirement}: at {bound}, a detection was lost"
+        );
+        limits.contains(&Limit::HeldTypeFinds)
+    };
+
+    assert!(
+        named_at(PAST_THE_COUNT_IN_EACH),
+        "{requirement}: an object keeping as many finds as the bound leaves no room to one in it"
+    );
+    assert!(
+        !named_at(2 * PAST_THE_COUNT_IN_EACH),
+        "{requirement}: with room for the finds of both, no limit is named"
+    );
 }
 
 fn finds_within_the_count_count_only_while_the_files_are_unbounded(
@@ -6904,7 +7246,7 @@ fn a_7z_folder_whose_history_reaches_past_its_last_file_is_still_checked_against
         let names: Vec<String> = report
             .reported
             .into_iter()
-            .map(|reported| reported.name)
+            .map(|reported| reported.name.to_string())
             .collect();
         (report.verdict, names, limits)
     };
@@ -9536,6 +9878,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
     an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
     containers_in_little_room::what_volumes_documents_and_archives_keep_is_held(REQUIREMENT);
+    icons_past_the_room_to_remember_them_are_not_compared(REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
@@ -9995,7 +10338,10 @@ fn with_the_group_declaring(compiled: &[u8], in_the_header: usize, field: usize)
 }
 
 fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requirement: &str) {
-    let unbounded_state = [("memory.matching-state", "unbounded".to_owned())];
+    let unbounded_state = [
+        ("memory.matching-state", "unbounded".to_owned()),
+        ("memory.results", "unbounded".to_owned()),
+    ];
     let shared = image_whose_positions_pass_one_pass(false);
     let armed = image_whose_positions_pass_one_pass(true);
     let shared_object = marked(&[b"..", SHARED_LONG_ANCHOR, b".."]);

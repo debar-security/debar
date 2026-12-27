@@ -515,7 +515,7 @@ impl Scanned {
             .report
             .reported
             .iter()
-            .map(|reported| reported.name.clone())
+            .map(|reported| reported.name.to_string())
             .collect();
         names.sort();
         names.dedup();

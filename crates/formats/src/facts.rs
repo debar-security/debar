@@ -143,7 +143,6 @@ debar_image::listed_enum! {
         RtfContentOutsideObjectData,
         WebPageCutShortAtAStyleEnd,
         WebPageStyleAfterUndecodableData,
-        WebPageViewsAfterATrustedView,
         Zip64MemberSizes,
         VbaProjectWithoutUnicodeModuleNames,
         SmimeMessage,

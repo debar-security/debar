@@ -5,9 +5,11 @@
     clippy::arithmetic_side_effects
 )]
 
-use debar_formats::executable_layout;
+use debar_formats::{BoundedMemory, RoomForVersionInformation, executable_layout};
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, PlacesMarked, VersionInformationNeed, WorkMeter,
+};
 
 const SEGMENT_32: u32 = 0x1;
 const SEGMENT_64: u32 = 0x19;
@@ -240,6 +242,7 @@ fn layout_of(file: &[u8]) -> Option<ExecutableLayout> {
         &file,
         &WorkMeter::unlimited(),
         VersionInformationNeed::NotWanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
     )
     .unwrap()
 }
@@ -255,7 +258,7 @@ fn parsed(entry_point: u32, starts_and_lengths: &[(u32, u32)]) -> ExecutableLayo
     ExecutableLayout {
         entry_point,
         sections: sections(starts_and_lengths),
-        version_information: Vec::new(),
+        version_information: PlacesMarked::default(),
     }
 }
 
@@ -290,6 +293,7 @@ fn a_universal_binary_never_has_a_layout() {
             &file.as_slice(),
             &WorkMeter::unlimited(),
             VersionInformationNeed::NotWanted,
+            &mut RoomForVersionInformation::within(&BoundedMemory::default())
         )
         .unwrap(),
         None

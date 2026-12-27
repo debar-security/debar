@@ -3,11 +3,13 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
+use crate::executable_layout::walk_room::left_some_out;
 use crate::executable_layout::windows_executable::{
     DebugDirectory, ProgramResources, ProgramWithResources, certificate_table_entry,
     program_with_resources,
 };
 use crate::facts::Unsupported;
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -68,27 +70,41 @@ impl Place {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallerLookedFor {
+    pub found: Option<Unsupported>,
+    pub some_resources_left_out: bool,
+}
+
 pub fn installer_carrying_its_files(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
-) -> Result<Option<Unsupported>, InputError> {
-    let Some(program) = program_with_resources(object)? else {
-        return Ok(None);
+    memory: &BoundedMemory,
+) -> Result<InstallerLookedFor, InputError> {
+    let mut looked_for = InstallerLookedFor {
+        found: None,
+        some_resources_left_out: false,
     };
-    let carries_an_inno_setup = inno_setup_table_pointed_at_by_the_header(object)?
-        || match &program.resources {
-            Some(resources) => inno_setup_table_among(object, resources, work)?,
-            None => false,
-        };
-    if carries_an_inno_setup {
-        return Ok(Some(Unsupported::InnoSetupInstaller));
+    let Some(program) = program_with_resources(object)? else {
+        return Ok(looked_for);
+    };
+    if inno_setup_table_pointed_at_by_the_header(object)? {
+        looked_for.found = Some(Unsupported::InnoSetupInstaller);
+        return Ok(looked_for);
+    }
+    if let Some(resources) = &program.resources {
+        looked_for = inno_setup_table_among(object, resources, work, memory)?;
+    }
+    if looked_for.found.is_some() {
+        return Ok(looked_for);
     }
     for at in places_an_installer_keeps_its_setup(object, &program)? {
         if install_shield_setup_starts_at(object, at)? {
-            return Ok(Some(Unsupported::InstallShieldInstaller));
+            looked_for.found = Some(Unsupported::InstallShieldInstaller);
+            break;
         }
     }
-    Ok(None)
+    Ok(looked_for)
 }
 
 pub fn where_certificates_at_the_end_start(object: &Object<'_>) -> Result<Option<u64>, InputError> {
@@ -285,25 +301,33 @@ fn inno_setup_table_among(
     object: &dyn ObjectBytes,
     program: &ProgramResources,
     work: &WorkMeter,
-) -> Result<bool, InputError> {
-    let mut found = false;
-    let mut pages = ResourcePages::new(object, work);
-    let mut resources = Resources::new(&mut pages, &program.addresses, program.root);
-    resources.each_data_entry(
+    memory: &BoundedMemory,
+) -> Result<InstallerLookedFor, InputError> {
+    let mut found = None;
+    let walked = Resources::new(
+        ResourcePages::new(object, work),
+        &program.addresses,
+        program.root,
+        memory,
+    )
+    .each_data_entry(
         ResourceType::RawData,
         NameWanted::Id(INNO_SETUP_TABLE_RESOURCE),
-        &mut |resources, _, data_entry| {
+        &mut |resources, data_entry| {
             let Some(table_at) = resources.contents_of(data_entry)? else {
-                return Ok(Visited::Unchanged);
+                return Ok(Visited::Settled);
             };
             if inno_setup_table_leads_to_files(object, table_at)? {
-                found = true;
+                found = Some(Unsupported::InnoSetupInstaller);
                 return Ok(Visited::StopTheWalk);
             }
-            Ok(Visited::Unchanged)
+            Ok(Visited::Settled)
         },
-    )?;
-    Ok(found)
+    );
+    Ok(InstallerLookedFor {
+        some_resources_left_out: left_some_out(walked)?,
+        found,
+    })
 }
 
 fn inno_setup_table_leads_to_files(object: &dyn ObjectBytes, at: u64) -> Result<bool, InputError> {

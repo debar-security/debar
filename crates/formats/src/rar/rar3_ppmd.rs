@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::decoder_history::{DecoderHistory, DecoderMemory};
+use crate::decoder_history::{DecoderMemory, ModelMemory};
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -15,8 +15,7 @@ const CODER_START_BYTES: usize = 4;
 const RESET_FLAG: u8 = 0x20;
 const ESCAPE_FLAG: u8 = 0x40;
 const ORDER_BITS: u8 = 0x1f;
-const DIRECT_ORDERS: u32 = 16;
-const ORDER_STEP_ABOVE_THE_DIRECT: u32 = 3;
+const LAST_ORDER_FIELD_BY_ONES: u32 = 15;
 const ORDER_THAT_FAILS: u32 = 1;
 const MEGABYTE_SHIFT: u32 = 20;
 const ORDER_AFTER_AN_ERROR: u32 = 2;
@@ -31,7 +30,7 @@ pub enum PpmdModelHeld {
 
 pub struct HeldModel {
     model: PpmdModel,
-    memory: DecoderHistory,
+    memory: ModelMemory,
     size: u32,
 }
 
@@ -167,8 +166,7 @@ impl PpmdModelHeld {
         let Self::Held(held) = self else {
             return None;
         };
-        let size = usize::try_from(held.size).ok()?;
-        Some((&mut held.model, held.memory.bytes_mut(0..size)?))
+        Some((&mut held.model, held.memory.bytes_mut()))
     }
 
     fn restarted(
@@ -181,7 +179,7 @@ impl PpmdModelHeld {
         if !matches!(self, Self::Held(held) if held.size == size) {
             *self = Self::Missing;
             let length = usize::try_from(size).unwrap_or(usize::MAX);
-            let history = match memory.history(length) {
+            let history = match memory.model(length) {
                 Ok(history) => history,
                 Err(limit) => {
                     *self = Self::Lost(limit);
@@ -198,10 +196,7 @@ impl PpmdModelHeld {
         let Self::Held(held) = self else {
             return Ok(BlockStart::Failed);
         };
-        let length = usize::try_from(held.size).unwrap_or(usize::MAX);
-        let Some(heap) = held.memory.bytes_mut(0..length) else {
-            return Ok(BlockStart::Failed);
-        };
+        let heap = held.memory.bytes_mut();
         let mut charging = Charging::new(packed);
         let started = held.model.started(heap, order, &mut charging);
         charging.finished(0)?;
@@ -291,14 +286,12 @@ impl RangeCoding for CoderOverBits<'_, '_> {
 }
 
 fn order_of(flags: u8) -> u32 {
-    let field = u32::from(flags & ORDER_BITS).wrapping_add(1);
-    if field > DIRECT_ORDERS {
-        DIRECT_ORDERS.wrapping_add(
-            ORDER_STEP_ABOVE_THE_DIRECT.wrapping_mul(field.wrapping_sub(DIRECT_ORDERS)),
-        )
-    } else {
-        field
-    }
+    let field = u32::from(flags & ORDER_BITS);
+    let steps_of_three = field.saturating_sub(LAST_ORDER_FIELD_BY_ONES);
+    let steps_of_one = field.saturating_sub(steps_of_three);
+    steps_of_one
+        .saturating_add(steps_of_three.saturating_mul(3))
+        .saturating_add(1)
 }
 
 #[inline]
@@ -318,11 +311,13 @@ mod tests {
     fn decoded_by_debar(encoded: &[u8], order: u32, size: u32, count: usize) -> Vec<u8> {
         let packed = Object::held(encoded.to_vec(), WorkMeter::unlimited());
         let mut bits = PackedBits::new(packed.clone());
-        let Ok(mut memory) = DecoderHistory::held_alone(usize::try_from(size).unwrap()) else {
+        let Ok(mut memory) =
+            DecoderMemory::of_its_own(u64::from(size)).model(usize::try_from(size).unwrap())
+        else {
             panic!("the model's memory is held");
         };
         let mut model = PpmdModel::new(size);
-        let heap = memory.bytes_mut(0..usize::try_from(size).unwrap()).unwrap();
+        let heap = memory.bytes_mut();
         let Ok(()) = model.started(heap, order, &mut Charging::new(&packed)) else {
             panic!("the model starts");
         };

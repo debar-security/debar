@@ -5,6 +5,7 @@ mod installer_marks;
 mod mach_o;
 mod program_resources;
 mod version_information;
+mod walk_room;
 mod windows_executable;
 mod windows_executable_icons;
 mod windows_executable_imports;
@@ -13,6 +14,7 @@ pub(crate) use installer_marks::{
     installer_carrying_its_files, places_an_install_shield_setup_is_looked_for,
     where_certificates_at_the_end_start, where_whole_certificates_end,
 };
+pub use version_information::RoomForVersionInformation;
 pub(crate) use windows_executable::{
     CertificateTableEntry, HeadersHeld, PackingLayout, PackingSection, WidePackingLayout,
     aligned_down, aligned_up_without_wrapping, certificate_table_entry, hashed_sections,
@@ -68,10 +70,11 @@ pub fn executable_layout(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
     version_information: VersionInformationNeed,
+    room: &mut RoomForVersionInformation,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     match kind {
         ObjectKind::WindowsExecutable => {
-            windows_executable::layout(object, work, version_information)
+            windows_executable::layout(object, work, version_information, room)
         }
         ObjectKind::Elf => elf::layout(object),
         ObjectKind::MachO => mach_o::layout(object),
