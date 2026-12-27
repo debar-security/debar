@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T23:34:27Z",
+ "generatedAt": "2026-12-27T23:55:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -955,7 +955,7 @@
      "title": "Accept signature programs that never run, and say so",
      "url": "https://github.com/debar-security/debar/pull/1231",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -1417,7 +1417,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 43,
     "active": 1,
     "waiting": 0
@@ -1444,6 +1444,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1251,
+     "title": "Name extra-content in every result memory.extra-content leaves content out of",
+     "url": "https://github.com/debar-security/debar/issues/1251",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 92,
@@ -1896,7 +1906,7 @@
    "counts": {
     "open": 6,
     "closed14d": 25,
-    "active": 4,
+    "active": 6,
     "waiting": 0
    },
    "measurement": null,
@@ -1907,9 +1917,20 @@
      "url": "https://github.com/debar-security/debar/issues/846",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1250,
+      "title": "Charge mail in OLE2 files, RTF, one tag of a page and PPMd what they cost",
+      "url": "https://github.com/debar-security/debar/pull/1250",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1121,
@@ -1959,9 +1980,20 @@
      "url": "https://github.com/debar-security/debar/issues/1133",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1250,
+      "title": "Charge mail in OLE2 files, RTF, one tag of a page and PPMd what they cost",
+      "url": "https://github.com/debar-security/debar/pull/1250",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1197,
@@ -2533,9 +2565,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "b6228e392a972ee7833a408d4ecacc4b56d8289e",
-     "committedAt": "2026-12-27T22:25:32Z",
-     "commitsBehindMain": 0,
+     "sha": "1b0cf90768b8a23e828aa02bd46a64825f990aea",
+     "committedAt": "2026-12-27T21:55:45Z",
+     "commitsBehindMain": 1,
      "mainHead": "b6228e392a972ee7833a408d4ecacc4b56d8289e"
     },
     "checks": {
