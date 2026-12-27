@@ -9,6 +9,10 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::excel_workbook::{
+    BEGINNING_OF_FILE, BYTES_BEFORE_A_PNG_PICTURE, CONTINUED, DRAWING_GROUP, END_OF_FILE, SHEET,
+    beginning_of_file, biff_record, office_art, picture_record, sheet, workbook_with_pictures,
+};
 use acceptance::ole2_document::{
     LARGE_SECTOR_BYTES, Layout, Node, directory_entry_offset, ole2_document,
     ole2_document_in_sectors_of, ole2_document_with_layout, sector_offset,
@@ -499,6 +503,87 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
         "{REQUIREMENT}"
     );
     assert_eq!(streams.len(), 6, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_condition_on_what_holds_a_match_finds_the_ole2_document_around_its_macro_text() {
+    const REQUIREMENT: &str =
+        "A Condition On What Holds A Match Finds The OLE2 Document Around Its Macro Text";
+    const CONDITIONS: [(&str, &str); 5] = [
+        ("HeldByTheDocument", "Container:CL_TYPE_MSOLE2"),
+        ("HeldByNothing", "Container:CL_TYPE_ANY"),
+        ("HeldByAZip", "Container:CL_TYPE_ZIP"),
+        (
+            "HeldByADocumentInAZip",
+            "Intermediates:CL_TYPE_ZIP>CL_TYPE_MSOLE2",
+        ),
+        ("HeldByAZipAlone", "Intermediates:CL_TYPE_ZIP"),
+    ];
+    let (workbook, _) = workbook_and_listing(&macro_sheet_records(&[b"XLMSTRINGMARK\0".to_vec()]));
+    let project_text = b"msgbox \"Hello World\"".as_slice();
+    for (directory, document, text) in [
+        (
+            "ole2-vba-conditions",
+            ole2_document(&[project_storage(MODULE_SOURCE)]),
+            project_text,
+        ),
+        (
+            "ole2-xlm-conditions",
+            ole2_document(&[Node::stream("Workbook", &workbook)]),
+            LISTING_HEADER,
+        ),
+    ] {
+        let signatures = CONDITIONS
+            .map(|(name, condition)| {
+                format!(
+                    "Test.{name};Engine:81-255,{condition},Target:0;0;{}\n",
+                    lowercase_hex(text)
+                )
+            })
+            .concat();
+        let (directory, compiled) = databases_with(
+            directory,
+            &[
+                ("zip.ftm", "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+                ("conditions.ldb", signatures.as_str()),
+            ],
+        );
+        let in_a_zip = zip_of_one_member(&document);
+        for (file, expected) in [
+            (document, &["Test.HeldByTheDocument.UNOFFICIAL"][..]),
+            (
+                in_a_zip,
+                &[
+                    "Test.HeldByADocumentInAZip.UNOFFICIAL",
+                    "Test.HeldByTheDocument.UNOFFICIAL",
+                ],
+            ),
+        ] {
+            let found = objects(&directory, &compiled.image, &file, &[]);
+            let matched = run(Command::new(&release_binaries().unwrap().debar)
+                .arg("matched-content")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(directory.join("input")))
+            .unwrap();
+            let reported_on: std::collections::BTreeSet<String> = std::str::from_utf8(&matched)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["sight"] == "alert")
+                .map(|line| line["within"].to_string())
+                .collect();
+            assert_eq!(
+                reported_on,
+                ["\"Ole2\"".to_owned()].into(),
+                "{REQUIREMENT}: detections are reported on the document"
+            );
+            let mut names: Vec<String> = found.iter().flat_map(detections).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names, expected, "{REQUIREMENT}");
+        }
+    }
 }
 
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
@@ -1747,43 +1832,11 @@ fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_tex
 
 const LISTING_HEADER: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
 const LISTING_BLOCK: usize = 4096;
-const BEGINNING_OF_FILE: u16 = 0x0809;
-const END_OF_FILE: u16 = 0x000a;
-const SHEET: u16 = 0x0085;
+
 const STRING_VALUE: u16 = 0x0207;
 const LISTING_MARKERS: &str = "\
 Test.ListingHeader:0:*:62656361757365206120584c4d206d6163726f2077617320666f756e64
 ";
-
-fn biff_record(opcode: u16, data: &[u8]) -> Vec<u8> {
-    let mut record = opcode.to_le_bytes().to_vec();
-    record.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
-    record.extend_from_slice(data);
-    record
-}
-
-fn beginning_of_file() -> Vec<u8> {
-    [0x0600u16, 0x0005, 0x1f2a, 0x07cd]
-        .iter()
-        .flat_map(|field| field.to_le_bytes())
-        .chain([0u8; 8])
-        .collect()
-}
-
-fn sheet(name: &[u8], state: u8, kind: u8) -> Vec<u8> {
-    let mut data = vec![
-        0,
-        0,
-        0,
-        0,
-        state,
-        kind,
-        u8::try_from(name.len()).unwrap(),
-        0,
-    ];
-    data.extend_from_slice(name);
-    data
-}
 
 fn narrow_string(text: &[u8]) -> Vec<u8> {
     let mut data = u16::try_from(text.len()).unwrap().to_le_bytes().to_vec();
@@ -2153,40 +2206,11 @@ fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
     document
 }
 
-const DRAWING_GROUP: u16 = 0x00eb;
-const CONTINUED: u16 = 0x003c;
-const LARGEST_RECORD_PIECE: usize = 8224;
-const BYTES_BEFORE_A_PNG_PICTURE: usize = 17;
 const PNG_PICTURE: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
 
-fn office_art(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
-    let mut record = (version | instance << 4).to_le_bytes().to_vec();
-    record.extend_from_slice(&kind.to_le_bytes());
-    record.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
-    record.extend_from_slice(body);
-    record
-}
-
 fn png_record() -> Vec<u8> {
     picture_record(PNG_PICTURE)
-}
-
-fn picture_record(picture: &[u8]) -> Vec<u8> {
-    let body = [&[0x11; 16][..], &[0xff], picture].concat();
-    office_art(0, 0x6e0, 0xf01e, &body)
-}
-
-fn workbook_with_pictures(store: &[u8]) -> Vec<u8> {
-    let container = office_art(0xf, 0, 0xf000, &office_art(0xf, 1, 0xf001, store));
-    let mut workbook = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
-    for (index, piece) in container.chunks(LARGEST_RECORD_PIECE).enumerate() {
-        let opcode = if index == 0 { DRAWING_GROUP } else { CONTINUED };
-        workbook.extend(biff_record(opcode, piece));
-    }
-    workbook.extend(biff_record(SHEET, &sheet(b"Sheet1", 0, 0)));
-    workbook.extend(biff_record(END_OF_FILE, &[]));
-    workbook
 }
 
 #[test]
@@ -2227,6 +2251,66 @@ fn the_pictures_in_an_excel_workbooks_drawing_group_are_scanned_as_objects_of_th
     assert_eq!(
         sorted_hashes(&children_of(&direct_found, &direct_found[0]["id"])),
         sorted(&[&png_and_trail]),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn the_pictures_of_a_drawing_group_are_scanned_in_its_order_until_the_file_count_ends_them() {
+    const REQUIREMENT: &str =
+        "The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own";
+    const PICTURES: usize = 300;
+    let pictures: Vec<Vec<u8>> = (0..PICTURES)
+        .map(|index| text_holding(PNG_PICTURE, &format!("picture {index}"), 200))
+        .collect();
+    let store = pictures
+        .iter()
+        .map(|picture| picture_record(picture))
+        .chain([office_art(0, 0, 0xf00b, &[0; BYTES_BEFORE_A_PNG_PICTURE])])
+        .collect::<Vec<_>>()
+        .concat();
+    let (directory, compiled) = databases("ole2-xlm-pictures-in-order");
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook_with_pictures(&store)),
+        Node::stream("Zlast", b"a stream after the workbook"),
+    ]);
+    let handed_on: Vec<String> = pictures
+        .iter()
+        .enumerate()
+        .map(|(index, picture)| {
+            let following: Vec<u8> = pictures.get(index + 1).map_or_else(
+                || office_art(0, 0, 0xf00b, &[0; BYTES_BEFORE_A_PNG_PICTURE]),
+                |next| picture_record(next),
+            );
+            sha256(&[picture, &following[..BYTES_BEFORE_A_PNG_PICTURE]].concat())
+        })
+        .collect();
+
+    let all = objects(&directory, &compiled.image, &document, &[]);
+    let cut = objects(
+        &directory,
+        &compiled.image,
+        &document,
+        &["--max-files", "100"],
+    );
+
+    let pictures_of = |found: &[Value]| -> Vec<String> {
+        children_of(found, &found[0]["id"])
+            .iter()
+            .map(|object| object["sha256"].as_str().unwrap().to_owned())
+            .filter(|hash| handed_on.contains(hash))
+            .collect()
+    };
+    assert_eq!(pictures_of(&all), handed_on, "{REQUIREMENT}");
+    let before_the_limit = pictures_of(&cut);
+    assert!(
+        !before_the_limit.is_empty() && before_the_limit.len() < 100,
+        "{REQUIREMENT}: {}",
+        before_the_limit.len()
+    );
+    assert_eq!(
+        before_the_limit,
+        handed_on[..before_the_limit.len()],
         "{REQUIREMENT}"
     );
 }

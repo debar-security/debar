@@ -23,6 +23,7 @@ mod script_tokens;
 mod script_writer;
 mod style_images;
 mod style_text;
+mod tag_arguments;
 mod view_work;
 
 use std::rc::Rc;
@@ -44,14 +45,15 @@ use crate::html::page_made_again::{Form, PageMadeAgain};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
+use crate::html::tag_arguments::ScriptTagMemory;
 use crate::html::view_work::{MostToWrite, UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, ViewOf,
 };
 use crate::object::Object;
 
-pub use crate::html::links::links_in;
+pub use crate::html::links::{LinksInAText, links_in};
 use crate::where_it_ends::WhereItEnds;
 
 pub struct HtmlPages;
@@ -161,8 +163,14 @@ fn style_images_of<'o>(
                     references: context.content_switches().character_references,
                     content: context.content_being_scanned(),
                     scripts: later.scripts.read_with_the_other_views(context),
+                    script_tags: ScriptTagMemory::the_same_each_time_within(
+                        context.regenerated_reading(),
+                    ),
                 };
-                let made_again = page_made_again(page, reading, context, refused, |_| {})?;
+                let mut facts = PageFacts::default();
+                let made_again =
+                    page_made_again(page, reading, context, refused, |chunks| facts.note(chunks))?;
+                facts.name_a_script_tag_cut_for_its_memory(context);
                 let later = later.made_again_from(&made_again);
                 (made_again, later)
             }
@@ -300,7 +308,10 @@ impl<'o> ViewBytes<'o> {
                     PartBytes::Regenerable(Box::new(page.form(Form::Normalised(view))))
                 }
             },
-            role: PartRole::View { matched_as },
+            role: PartRole::View {
+                matched_as,
+                of: ViewOf::TheObject,
+            },
         })
     }
 }
@@ -428,8 +439,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 {
                     return Ok(ended.record());
                 }
-                let reading = passing_over_scripts(context);
-                *self = data_uris_next(page, data_uris, reading);
+                *self = data_uris_next(page, data_uris, context);
                 Ok(Some(kept.matched_as(ObjectKind::Text)))
             }
             PageViews::DataUrisNext(page, data_uris, None) => {
@@ -491,16 +501,15 @@ impl<'o> PageViews<'o> {
         if let Some(ended) = ended_by_the_last_view(context, content_left) {
             return Ok(ended.record());
         }
-        let reading = passing_over_scripts(context);
         if scripts.length() > 0 && context.content_switches().page_scripts == PageScripts::LeftOut {
-            *self = data_uris_next(page, data_uris, reading);
+            *self = data_uris_next(page, data_uris, context);
             return Ok(Some(ModuleOutput::SwitchedOff(
                 LeftByASwitch::WebPageScripts,
             )));
         }
         let scripts = match scripts {
             Scripts::Whole(scripts) if scripts.length == 0 => {
-                *self = data_uris_next(page, data_uris, reading);
+                *self = data_uris_next(page, data_uris, context);
                 return self.next(context);
             }
             Scripts::Whole(scripts) => scripts,
@@ -513,7 +522,7 @@ impl<'o> PageViews<'o> {
                 *self = match data_uris {
                     DataUrisFound::Some => {
                         left.keep_while_the_data_files_are_scanned(context)?;
-                        let files = Box::new(DataUrisOfAPage::new(page.clone(), reading));
+                        let files = Box::new(data_uris_of(&page, context));
                         PageViews::DataUrisNext(page, files, Some(left))
                     }
                     DataUrisFound::None => PageViews::ScriptsLeftNext(page, left),
@@ -603,18 +612,26 @@ fn passing_over_scripts(context: &ModuleContext) -> PageReading {
     )
 }
 
-fn data_uris_next(
-    page: Object<'_>,
+fn data_uris_next<'o>(
+    page: Object<'o>,
     data_uris: DataUrisFound,
-    reading: PageReading,
-) -> PageViews<'_> {
+    context: &ModuleContext,
+) -> PageViews<'o> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
         DataUrisFound::Some => {
-            let files = Box::new(DataUrisOfAPage::new(page.clone(), reading));
+            let files = Box::new(data_uris_of(&page, context));
             PageViews::DataUrisNext(page, files, None)
         }
     }
+}
+
+fn data_uris_of<'o>(page: &Object<'o>, context: &ModuleContext) -> DataUrisOfAPage<'o> {
+    DataUrisOfAPage::new(
+        page.clone(),
+        &passing_over_scripts(context),
+        context.regenerated_reading(),
+    )
 }
 
 struct FirstView<'o> {
@@ -645,6 +662,7 @@ fn kept_first_view<'o>(
             bounds: context.script_bounds(),
             unpacking,
         },
+        script_tags: ScriptTagMemory::within(context.regenerated_reading()),
     };
     let produced = produce_a_view(
         page,
@@ -652,7 +670,7 @@ fn kept_first_view<'o>(
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        reading,
+        &reading,
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
@@ -676,6 +694,12 @@ fn kept_first_view<'o>(
             released_unfinished(production);
             units_spent_before = page.work().spent();
             let mut facts = PageFacts::default();
+            let reading = PageReading {
+                script_tags: ScriptTagMemory::the_same_each_time_within(
+                    context.regenerated_reading(),
+                ),
+                ..reading
+            };
             let made_again =
                 page_made_again(page, reading, context, refused, |chunks| facts.note(chunks))?;
             let [without_tags, scripts] =
@@ -687,6 +711,7 @@ fn kept_first_view<'o>(
     let instructions_but_for_unpacking =
         instructions(page.work().spent().saturating_sub(units_spent_before))
             .saturating_sub(facts.spent_on_unpacking);
+    facts.name_a_script_tag_cut_for_its_memory(context);
     let scripts = if facts.unpacking_was_stopped {
         Scripts::UnpackedInPart(ScriptsUnpackedInPart {
             scripts,
@@ -728,6 +753,7 @@ fn page_made_again<'o>(
 #[derive(Default)]
 struct PageFacts {
     left_out: ScriptsLeftOut,
+    a_script_tag_was_cut_for_its_memory: bool,
     unpacking_was_stopped: bool,
     spent_on_unpacking: u64,
     most_to_write_the_scripts_own_tokens: MostToWrite,
@@ -743,11 +769,18 @@ impl PageFacts {
             by_the_decoding_allowance: chunks.a_script_was_cut_by_the_decoding_allowance(),
             for_their_memory: chunks.a_script_was_left_out_for_its_memory(),
         };
+        self.a_script_tag_was_cut_for_its_memory = chunks.a_script_tag_was_cut_for_its_memory();
         self.unpacking_was_stopped = chunks.unpacking_was_stopped();
         self.spent_on_unpacking = chunks.spent_on_unpacking();
         self.most_to_write_the_scripts_own_tokens = chunks.most_to_write_the_scripts_own_tokens();
         self.data_uris = chunks.data_uris_opened();
         self.stopped_at_a_style_end = chunks.stopped_at_a_style_end();
+    }
+
+    fn name_a_script_tag_cut_for_its_memory(&self, context: &mut ModuleContext) {
+        if self.a_script_tag_was_cut_for_its_memory {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+        }
     }
 
     fn style_data_uris(&self) -> StyleDataUris {
@@ -951,12 +984,13 @@ fn scripts_unpacked_again_within<'o>(
             bounds: context.script_bounds(),
             unpacking,
         },
+        script_tags: ScriptTagMemory::NONE,
     };
     let produced = produce_a_view(
         page,
         View::Scripts,
         Normalising::Again,
-        reading,
+        &reading,
         production.as_mut(),
         most_written,
         &|_| None,
@@ -1002,6 +1036,7 @@ fn kept_later_view<'o>(
             },
             View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
         },
+        script_tags: ScriptTagMemory::NONE,
     };
     let written = match later.residence {
         LaterViewResidence::Held(held) => held
@@ -1012,7 +1047,7 @@ fn kept_later_view<'o>(
             page,
             view,
             later.length,
-            reading,
+            &reading,
             production.as_mut(),
             most_written,
         ),
@@ -1029,7 +1064,7 @@ fn produced_again_at_its_length(
     page: &Object<'_>,
     view: View,
     measured: u64,
-    reading: PageReading,
+    reading: &PageReading,
     production: &mut dyn Production,
     most_written: u64,
 ) -> Result<(), ModuleError> {
@@ -1139,7 +1174,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    reading: PageReading,
+    reading: &PageReading,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -1219,7 +1254,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
-    use crate::held_bytes::ProducedBytesHeld;
+    use crate::held_bytes::{BoundedMemory, ProducedBytesHeld};
 
     fn page() -> Vec<u8> {
         let mut page = b"<html>".to_vec();
@@ -1235,6 +1270,7 @@ mod tests {
     fn reading(scripts: ScriptsOfThePage) -> PageReading {
         PageReading {
             references: CharacterReferences::NamedAndNumeric,
+            script_tags: ScriptTagMemory::within(&BoundedMemory::default()),
             content: ContentBeingScanned::Required,
             scripts,
         }
@@ -1255,7 +1291,7 @@ mod tests {
     }
 
     fn in_chunks(page: Object<'_>) -> PageInChunks<'_> {
-        PageInChunks::new(page, every_script())
+        PageInChunks::new(page, &every_script())
     }
 
     fn every_view_in_one_pass(page: &Object<'_>) -> [Vec<u8>; 3] {
@@ -1286,7 +1322,7 @@ mod tests {
             page,
             view,
             normalising,
-            scripts,
+            &scripts,
             &mut production,
             most_written,
             charge,
@@ -1382,6 +1418,308 @@ mod tests {
         assert!(without_comments.ends_with(b"</style>"));
     }
 
+    type PageWithItsViews<'a> = (&'a [u8], &'a [u8], &'a [u8], &'a [u8]);
+
+    fn assert_views(pages: &[PageWithItsViews<'_>]) {
+        for (page, without_comments, without_tags, scripts) in pages {
+            let views =
+                every_view_in_one_pass(&Object::held(page.to_vec(), WorkMeter::unlimited()));
+            assert_eq!(
+                views.each_ref().map(|view| view.escape_ascii().to_string()),
+                [without_comments, without_tags, scripts]
+                    .map(|view| view.escape_ascii().to_string()),
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn the_byte_after_a_tag_opening_in_a_script_or_a_style_is_written_as_it_stands() {
+        assert_views(&[
+            (
+                b"<html><style>B<&quot;-->",
+                b"<html><style>b<&quot;-->",
+                b" ",
+                b"",
+            ),
+            (b"<html><style>B<'-->", b"<html><style>b<'-->", b" ", b""),
+            (
+                b"<html><style><\xc3\xa9b",
+                b"<html><style><\xc3\xa9b",
+                b" \x00",
+                b"",
+            ),
+            (
+                b"<html><script>a<</script>b",
+                b"<html><script>a<</script>b",
+                b" ",
+                b"<script>a<</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_is_hexadecimal_when_an_x_follows_nothing_but_zeros() {
+        assert_views(&[
+            (b"<html>a&#0x41;b", b"<html>aab", b" a b", b""),
+            (b"<html>&#00X42;b", b"<html>bb", b" b", b""),
+            (b"<html>&#xx43;b", b"<html>cb", b" b", b""),
+            (b"<html>a&#1x41;b", b"<html>a\x01x41;b", b" a x41;b", b""),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_too_large_for_its_radix_goes_on_as_the_supported_format_goes_on() {
+        assert_views(&[
+            (b"<html>&#x800000000000000;b", b"<html>b", b" b", b""),
+            (
+                b"<html>&#x7ffffffffffffff;b",
+                b"<html>&#xffff;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#x7ffffffffffffff1;b",
+                b"<html>&#xfff7;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#xbbbbbbbbbbbbbbb1;b",
+                b"<html>&#x554f;b",
+                b" b",
+                b"",
+            ),
+            (b"<html>&#x800000000000000f;b", b"<html>\x0fb", b" b", b""),
+            (
+                b"<html>&#922337203685477580;b",
+                b"<html>&#xcccc;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#9223372036854775807;b",
+                b"<html>\xcc;b",
+                b" ;b",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_a_link_names_by_number_keeps_its_case_in_the_page_without_tags() {
+        assert_views(&[(
+            b"<html><a href=\"&#65;BC&#x44;\">x",
+            b"<html><a href=\"abcd\">x",
+            b" ABCD x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn two_bytes_make_a_full_stop_in_a_link_as_they_do_in_text() {
+        assert_views(&[
+            (
+                b"<html><a href=\"a\xa1Cb\">x",
+                b"<html><a href=\"a.b\">x",
+                b" a.b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xa1D\xa1Ob>x",
+                b"<html><a href=..b>x",
+                b" ..b x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn the_quotes_of_a_link_are_read_as_the_supported_format_reads_them() {
+        assert_views(&[
+            (
+                b"<html><a href=\"one<b>\"\"two'>x",
+                b"<html><a href=\"one<b>\"\"two\">x",
+                b" one<b>\"\"two x",
+                b"",
+            ),
+            (
+                b"<html><a href=\"a'b\">x",
+                b"<html><a href=\"a\"b\">x",
+                b" a\"b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xe9\"b c\">x",
+                b"<html><a href=\"\xe9b c\">x",
+                b" \xe9b c x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_data_uri_starts_at_the_byte_after_its_scheme_however_the_scheme_is_written() {
+        assert_views(&[
+            (
+                b"<html><a href=\"data:",
+                b"<html><a href=\"data:",
+                b" ",
+                b"",
+            ),
+            (
+                b"<html><a href=\"data&#58;text/plain,hi\">x",
+                b"<html><a href=\"data\">x",
+                b" x",
+                b"",
+            ),
+        ]);
+        for page in [
+            b"<html><a href=\"data&#58;text/plain,hi\">x".as_slice(),
+            b"<html><a href=&quot;data:text/plain,hi>x",
+            b"<html><a href=d&#97;ta:text/plain,hi>x",
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [b"From html-normalise\nContent-type: text/plain\n\nhi".to_vec()]
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_after_a_data_uri_that_ends_in_its_media_type_has_a_name_of_its_own() {
+        assert_views(&[
+            (
+                b"<html><img a=data:text src=b>x",
+                b"<html><img a=data src=b>x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a='data:' src='b'>x",
+                b"<html><img a=\"data\" src=\"b\">x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a=data:,b src=b>x",
+                b"<html><img a=datasrc=b>x",
+                b" x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_script_is_read_up_to_the_first_byte_after_its_end_tag_that_is_not_whitespace() {
+        assert_views(&[
+            (
+                b"<html><script>'</script>  \t\r\n x",
+                b"<html><script>\"</script>x",
+                b" x",
+                b"<script>\"</script>      \"</script>",
+            ),
+            (
+                b"<html><script>'</script> \n",
+                b"<html><script>\"</script>",
+                b" ",
+                b"<script>\"</script>  \"</script>",
+            ),
+            (
+                b"<html><script>'</script  >x",
+                b"<html><script>\"</script>x",
+                b" >x",
+                b"<script>\"</script  \"</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_full_stop_of_two_bytes_in_text_takes_its_lead_with_it() {
+        assert_views(&[
+            (
+                b"<html>a\xa1Cb c\xa1Dd",
+                b"<html>a.\x00b c.\x00d",
+                b" a.\x00b c.\x00d",
+                b"",
+            ),
+            (
+                b"<html>a\xa1CCb\xa1D d",
+                b"<html>a.\x00cb.\x00 d",
+                b" a.\x00cb.\x00 d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_after_a_tag_opening_in_a_script_or_a_style_is_lowercased() {
+        assert_views(&[
+            (
+                b"<html><script>a<Bc</script>d",
+                b"<html><script>a<bc</script>d",
+                b" d",
+                b"<script>a<bc</script>",
+            ),
+            (
+                b"<html><style>a<Bc</style>d",
+                b"<html><style>a<bc</style>d",
+                b" d",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_argument_named_apart_from_its_data_uri_joins_its_name_to_the_next() {
+        assert_views(&[(
+            b"<html><img a =data:,b src=b>x",
+            b"<html><img a=datasrc=b>x",
+            b" x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn a_line_end_beside_an_escape_or_in_a_reference_of_a_data_uri_is_data() {
+        for (page, data) in [
+            (
+                b"<html><a href=\"data:,A%41\rB\">x".as_slice(),
+                b"AA\rB".as_slice(),
+            ),
+            (b"<html><a href=\"data:,A%41\r\nB\">x", b"AA\r\nB"),
+            (b"<html><a href=\"data:,A&#6\r5;B\">x", b"A\r5;B"),
+            (b"<html><a href=\"data:,A&#65\rB\">x", b"A\rB"),
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [[b"From html-normalise\nContent-type: \n\n", data].concat()],
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_behind_a_broken_escape_is_data_wherever_the_escape_lies_in_a_long_page() {
+        let opening = b"<html><a href=\"data:,";
+        for escape_at in 8184..8196 {
+            let letters = vec![b'a'; escape_at - opening.len()];
+            let page = [opening.as_slice(), &letters, b"%\\\"b\">x"].concat();
+            assert_eq!(
+                data_uri_files_of(&page),
+                [[
+                    b"From html-normalise\nContent-type: \n\n".as_slice(),
+                    &letters,
+                    b"%0\"b"
+                ]
+                .concat()],
+                "an escape at byte {escape_at}"
+            );
+        }
+    }
+
     #[test]
     fn data_uris_are_written_as_the_supported_format_writes_them() {
         let page = b"<html><img src=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
@@ -1409,6 +1747,29 @@ Content-transfer-encoding: base64\n\nQUJD"
         assert_eq!(
             data_uri_files_of(b"<html><a x=\"data:,%z%\\\"y\" b>"),
             [b"From html-normalise\nContent-type: \n\n%0%0\"y".to_vec()]
+        );
+    }
+
+    #[test]
+    fn line_ends_right_after_the_comma_of_a_data_uri_are_read_as_text() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,\r\n\r\nb\" y=data:,\rc>"),
+            [
+                b"From html-normalise\nContent-type: \n\n \r\nb".to_vec(),
+                b"From html-normalise\nContent-type: \n\nc".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_data_uri_that_ends_the_page_at_its_comma_or_in_an_escape_holds_no_more() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,"),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,b%41"),
+            [b"From html-normalise\nContent-type: \n\nb".to_vec()]
         );
     }
 
@@ -1535,7 +1896,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             let page = format!("<html>{}", script.repeat(scripts)).into_bytes();
             let mut chunks = PageInChunks::new(
                 Object::held(page, WorkMeter::unlimited()),
-                reading(ScriptsOfThePage::Normalised {
+                &reading(ScriptsOfThePage::Normalised {
                     bounds: ScriptBounds {
                         decoding_allowance: None,
                         most_held: Some(MOST_HELD),
@@ -1572,7 +1933,7 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     fn views_unpacked_within(page: &Object<'_>, instructions: u64) -> ([Vec<u8>; 3], bool, u64) {
-        let mut chunks = PageInChunks::new(page.clone(), unpacked_within(instructions));
+        let mut chunks = PageInChunks::new(page.clone(), &unpacked_within(instructions));
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         let views = View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec());
         (
@@ -1662,7 +2023,7 @@ Content-transfer-encoding: base64\n\nQUJD"
                     &page,
                     View::Scripts,
                     Normalising::Again,
-                    reading(ScriptsOfThePage::Normalised {
+                    &reading(ScriptsOfThePage::Normalised {
                         bounds: ScriptBounds::default(),
                         unpacking: UnpackingBound {
                             instructions: instructions_allowed,
@@ -1757,7 +2118,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &Object::held(page, work.clone()),
             View::Scripts,
             Normalising::Again,
-            reading(ScriptsOfThePage::Normalised {
+            &reading(ScriptsOfThePage::Normalised {
                 bounds: ScriptBounds::default(),
                 unpacking: UnpackingBound {
                     instructions: instructions_allowed,
@@ -1912,7 +2273,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &Object::held(page, WorkMeter::unlimited()),
             View::Scripts,
             Normalising::Again,
-            reading(ScriptsOfThePage::Normalised {
+            &reading(ScriptsOfThePage::Normalised {
                 bounds: ScriptBounds {
                     most_held: Some(MOST_HELD),
                     ..ScriptBounds::default()
@@ -2130,7 +2491,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            PageReading::passing_over_scripts(
+            &PageReading::passing_over_scripts(
                 CharacterReferences::NamedAndNumeric,
                 ContentBeingScanned::Required,
             ),

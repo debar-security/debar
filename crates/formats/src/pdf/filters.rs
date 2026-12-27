@@ -26,7 +26,7 @@ use crate::pulled::{Pull, Reading};
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 pub const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
 const STEPS_HELD_PER_STAGE: usize = 4;
-const INFLATER_HELD_BYTES: usize = 48 * 1024;
+pub const INFLATER_HELD_BYTES: usize = 48 * 1024;
 const HELD_BY_EACH_STAGE: usize = STEPS_HELD_PER_STAGE * MOST_OUTPUT_PER_STEP + INFLATER_HELD_BYTES;
 
 pub const fn held_by_a_chain_of(filters: usize) -> usize {
@@ -606,7 +606,7 @@ fn decoder(
             return Box::new(flate::flate(limit, work, kept_inflater).taking_empty_data());
         }
         Decoding::AsTheFormatDefines(Filter::Lzw) => {
-            return Box::new(lzw::lzw_of_the_format(limit));
+            return Box::new(lzw::lzw_of_the_format(limit, work));
         }
         Decoding::Prediction(prediction) => {
             return Box::new(predictor::Predictor::undoing(prediction, work));
@@ -617,7 +617,7 @@ fn decoder(
         Filter::AsciiHex => Box::new(ascii_hex::AsciiHex::new()),
         Filter::Ascii85 => Box::new(ascii85::Ascii85::passing_over(is_c_space)),
         Filter::Flate => Box::new(flate::flate(limit, work, kept_inflater)),
-        Filter::Lzw => Box::new(lzw::lzw(limit)),
+        Filter::Lzw => Box::new(lzw::lzw(limit, work)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit, work)),
         Filter::LzwLeftEncoded | Filter::Fax | Filter::Dct | Filter::Jpx => {
             Box::new(Settled(StageOutcome::Untouched))

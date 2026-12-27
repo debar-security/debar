@@ -17,7 +17,7 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
+    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict, compile_text_read_backwards,
 };
 
 struct Compiled {
@@ -431,57 +431,53 @@ fn url_rules_load_by_kind_into_the_monitored_and_allowed_lists() {
     };
     assert_eq!(text, b".+\\.example\\.com([/?].*)?:www\\.paypal\\.com/");
     assert!(!rules[6].never_matches);
-    assert!(rules[7].never_matches);
+    assert!(matches!(
+        rules[7].pattern,
+        RecordedUrlPattern::Expression {
+            ending: Some(_),
+            ..
+        }
+    ));
 }
 
 const CLASSES_IN_A_TAIL: usize = 60;
 
-fn allowed_expression_rule_never_matches(pattern: &str) -> bool {
+fn text_an_allowed_address_must_also_hold(pattern: &str) -> Option<String> {
     let line = format!("X:{pattern}\n");
     let compiled = compile_files(&[("local.wdb", line.as_bytes())]).unwrap();
     assert_eq!(outcomes(&compiled, "local.wdb"), [LineOutcome::Compiled]);
     let image = Image::open(&compiled.image).unwrap();
-    let rules: Vec<_> = image
+    let rule = image
         .url_rules()
         .unwrap()
         .unwrap()
         .rules()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(rules.len(), 1);
-    rules[0].never_matches
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(!rule.never_matches, "{pattern}");
+    let RecordedUrlPattern::Expression { ending, .. } = rule.pattern else {
+        panic!("an expression");
+    };
+    ending.map(|ending| ending.text.to_owned())
 }
 
 #[test]
 fn a_url_pattern_ending_in_many_small_classes_is_judged_without_listing_every_tail() {
     let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
-}
-
-#[test]
-fn a_url_pattern_whose_every_tail_holds_a_brace_never_matches_however_many_classes_end_it() {
-    let classes = "[{}]".repeat(CLASSES_IN_A_TAIL);
-    assert!(allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
-}
-
-#[test]
-fn a_url_pattern_with_one_tail_free_of_braces_can_match_however_many_classes_end_it() {
-    let classes = "[{a]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x{classes}"
-    )));
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(&format!("x{classes}")),
+        None
+    );
 }
 
 #[test]
 fn a_url_pattern_ending_in_a_group_of_many_small_classes_is_judged_without_listing_every_tail() {
     let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
-    assert!(!allowed_expression_rule_never_matches(&format!(
-        "x({classes}|c)"
-    )));
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(&format!("x({classes}|c)")),
+        None
+    );
 }
 
 #[test]
@@ -495,6 +491,103 @@ fn a_url_pattern_with_one_short_branch_after_many_classes_is_refused_as_too_shor
             ..
         })
     ));
+}
+
+#[test]
+fn a_url_pattern_of_many_groups_that_start_its_ending_anew_is_looked_up_by_a_text_a_scan_can_read()
+{
+    for groups in [
+        "(ab|c.)",
+        "((ab|c.)d|e)",
+        "(ab|c.)d+",
+        "(b|.)",
+        "(ab|c+)(d|e)",
+    ] {
+        let pattern = format!("^shop{}[.]org", groups.repeat(8_000 / groups.len()));
+        let ending = text_an_allowed_address_must_also_hold(&pattern).unwrap();
+        assert!(compile_text_read_backwards(&ending).is_ok(), "{groups}");
+    }
+}
+
+#[test]
+fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_end() {
+    for pattern in [
+        r"\<shop.+org",
+        r"[[:<:]]shop.+org",
+        r"[[:alpha:]]hop.+org",
+        r"shop\.org",
+        r"shop\.o[rg]g",
+        r"[a-g]hop.+org",
+        r".+\.org",
+        r"(shop|sale)\.org",
+        r"[a-[.c.]]hop.+org",
+    ] {
+        assert!(
+            text_an_allowed_address_must_also_hold(pattern).is_none_or(|text| !text.contains('h')),
+            "{pattern}"
+        );
+    }
+    for pattern in [
+        r"shop\.or[a-g]",
+        r"shop\.org\>",
+        r"^shop\.org",
+        r"(?i)shop\.org",
+        r"sho{1}p\.org",
+        r"sho+p\.org",
+        r"shop\.[[:alpha:]]rg",
+        r"shop\.org[[:>:]]",
+        r"shop\.org$",
+        "shop)",
+        r"^(shop)\.org",
+        r"(shop\.org$)",
+        r"(shop$|sale)\.org",
+        r"[a-c.]hop\.org",
+        r"[X-[]hop\.org",
+    ] {
+        assert!(
+            text_an_allowed_address_must_also_hold(pattern).is_some(),
+            "{pattern}"
+        );
+    }
+    assert_eq!(
+        text_an_allowed_address_must_also_hold(r"[a-[.c.]]hop\.org"),
+        None
+    );
+}
+
+#[test]
+fn a_url_pattern_that_gives_no_text_to_look_up_is_refused() {
+    for (pattern, expected) in [
+        ("()shop", MalformedUrlLine::NoTextToLookUp),
+        ("shop(())", MalformedUrlLine::NoTextToLookUp),
+        ("$shop", MalformedUrlLine::NoTextToLookUp),
+        ("a)shop", MalformedUrlLine::PatternTooShort),
+        ("a$shop", MalformedUrlLine::PatternTooShort),
+        ("shop[a-r]", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)", MalformedUrlLine::PatternTooShort),
+        ("g([/?].*)?", MalformedUrlLine::PatternTooShort),
+    ] {
+        let line = format!("R:{pattern}\n");
+        match compile_files(&[("local.pdb", line.as_bytes())]) {
+            Err(DatabaseError::MalformedUrlLine { reason, .. }) => {
+                assert_eq!(reason, expected, "{pattern}");
+            }
+            other => panic!("{pattern}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn a_url_pattern_with_a_path_tail_after_two_bytes_loads() {
+    for pattern in ["rg([/?].*)", "rg([/?].*)?"] {
+        let line = format!("R:{pattern}\n");
+        let compiled = compile_files(&[("local.pdb", line.as_bytes())]).unwrap();
+        assert_eq!(
+            outcomes(&compiled, "local.pdb"),
+            [LineOutcome::Compiled],
+            "{pattern}"
+        );
+    }
 }
 
 #[test]

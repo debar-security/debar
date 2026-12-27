@@ -7,6 +7,7 @@ use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::authenticode::TrustMemory;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -87,6 +88,7 @@ pub struct ContentSwitches {
     pub page_scripts: PageScripts,
     pub lzw_streams: LzwStreams,
     pub normalised_text: NormalisedText,
+    pub texts_found_to_be_pages: TextsFoundToBePages,
     pub partition_tables: PartitionTablesOpened,
 }
 
@@ -103,6 +105,7 @@ impl ContentSwitches {
         page_scripts: PageScripts::Normalised,
         lzw_streams: LzwStreams::Decoded,
         normalised_text: NormalisedText::Matched,
+        texts_found_to_be_pages: TextsFoundToBePages::MatchedAsPagesAlone,
         partition_tables: PartitionTablesOpened {
             boot_records: true,
             guid_tables: true,
@@ -121,6 +124,12 @@ pub enum PageScripts {
 pub enum NormalisedText {
     Matched,
     LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextsFoundToBePages {
+    MatchedAsPagesAlone,
+    MatchedAsNormalisedTextToo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +281,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
-    pub memory: BoundedMemory,
+    pub memory: TrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -29,6 +29,7 @@ pub enum UpdateError {
     Lock(FolderLockError),
     Filesystem(FilesystemError),
     SourceRead(TimedReadError),
+    DetachedSignatureUnreadable(BoundedReadError),
     FileNameNotText(PathBuf),
     NotWholeAndSigned {
         file: String,
@@ -44,6 +45,13 @@ pub enum UpdateError {
         floor_from: FloorSource,
     },
     NoDatabases,
+    HeldSignatureRefused {
+        database: String,
+        signature: PathBuf,
+    },
+    NoOwnDatabases {
+        folder: PathBuf,
+    },
     MissingDatabases {
         missing: Vec<&'static str>,
     },
@@ -111,6 +119,7 @@ impl UpdateError {
             | Self::NotAListedDatabase { .. }
             | Self::BelowItsFloor { .. }
             | Self::NoDatabases
+            | Self::HeldSignatureRefused { .. }
             | Self::MissingDatabases { .. }
             | Self::NoSignedTime
             | Self::NoSignedTimeFor { .. }
@@ -122,7 +131,9 @@ impl UpdateError {
             | Self::Lock(_)
             | Self::Filesystem(_)
             | Self::SourceRead(_)
+            | Self::DetachedSignatureUnreadable(_)
             | Self::FileNameNotText(_)
+            | Self::NoOwnDatabases { .. }
             | Self::Clock(_)
             | Self::NoRoom { .. }
             | Self::Randomness(_)
@@ -183,6 +194,19 @@ impl fmt::Display for UpdateError {
             Self::NoDatabases => write!(
                 formatter,
                 "the source holds no whole signed database and there is no current generation"
+            ),
+            Self::HeldSignatureRefused {
+                database,
+                signature,
+            } => write!(
+                formatter,
+                "{}, the signature file of the {database} in use, is now refused, and the source does not offer that database to replace it; take the update from a source that holds {database}, such as a folder given with --from",
+                signature.display()
+            ),
+            Self::NoOwnDatabases { folder } => write!(
+                formatter,
+                "the folder of update.own-databases, {}, holds no signature database, so files only your own signatures detect would scan clean; put them back, or the volume that holds them, or leave the setting out when there are none",
+                folder.display()
             ),
             Self::MissingDatabases { missing } => write!(
                 formatter,
@@ -260,7 +284,9 @@ impl fmt::Display for UpdateError {
                 formatter,
                 "the proxy's credentials, read only from proxy-credentials in update.directory, are refused: {refusal}"
             ),
-            Self::RetryLaterUnreadable(error) => write!(formatter, "{error}"),
+            Self::DetachedSignatureUnreadable(error) | Self::RetryLaterUnreadable(error) => {
+                write!(formatter, "{error}")
+            }
             Self::RetryLaterRecordMalformed { path } => write!(
                 formatter,
                 "{} is malformed; remove it to forget every mirror's retry-later time",

@@ -4,6 +4,7 @@ use md5::Md5;
 use sha2::Digest as _;
 
 use crate::certificate_dates::{CertificateDatesRule, ExpiredCertificates, OutOfDateCertificate};
+use crate::detached_signature_file::DetachedSignatureFile;
 use crate::signatures::{
     DetachedSignatureInvalid, DetachedVerification, detached_signature_holds,
     header_signature_holds,
@@ -97,9 +98,13 @@ pub fn read_header(contents: &[u8]) -> Result<ContainerHeader, HeaderError> {
     header_and_signature_fields(header_bytes).map(|(header, _)| header)
 }
 
+pub(crate) fn level_of_signatures() -> u32 {
+    u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX)
+}
+
 pub fn verify_signature(
     contents: &[u8],
-    detached_signature: Option<&[u8]>,
+    detached_signature: Option<DetachedSignatureFile<'_>>,
     dates: CertificateDatesRule,
 ) -> Result<VerifiedSignature, SignatureRefused> {
     let (header_bytes, payload) = contents
@@ -107,9 +112,8 @@ pub fn verify_signature(
         .ok_or(SignatureRefused::Header(HeaderError::TooShort))?;
     let (header, fields) =
         header_and_signature_fields(header_bytes).map_err(SignatureRefused::Header)?;
-    let level = u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX);
     let detached = detached_signature.map_or(DetachedVerification::CannotVerify, |detached| {
-        detached_signature_holds(contents, detached, level, dates.moment)
+        detached_signature_holds(contents, detached, level_of_signatures(), dates.moment)
     });
     let (form, allowed_out_of_date) = match detached {
         DetachedVerification::Verified => (SignatureForm::Detached, None),

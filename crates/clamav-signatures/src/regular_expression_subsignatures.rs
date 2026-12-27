@@ -139,9 +139,14 @@ pub fn read_regular_expression(
             ExpressionAnchoring::AtAnUnshiftedPlacement
         }
     };
+    let matches = if flags.every_match {
+        ExpressionMatches::EveryOneNotOverlapping
+    } else {
+        ExpressionMatches::First
+    };
     let has_options = flags.anchored || flags.expression != ExpressionFlags::default();
     let with_its_options_switched_off = if has_options {
-        match translate(pattern, ExpressionFlags::default()) {
+        match translate(pattern, ExpressionFlags::default(), matches) {
             Ok(Translation::Compiled(expression)) => WithItsOptionsSwitchedOff::Otherwise {
                 expression,
                 anchoring: anchoring_of(false),
@@ -151,7 +156,7 @@ pub fn read_regular_expression(
     } else {
         WithItsOptionsSwitchedOff::TheSame
     };
-    let expression = match translate(pattern, flags.expression)
+    let expression = match translate(pattern, flags.expression, matches)
         .map_err(MalformedRegularExpressionSubsignature::Expression)?
     {
         Translation::Compiled(expression) => expression,
@@ -165,11 +170,7 @@ pub fn read_regular_expression(
             placement,
             expression,
             anchoring: anchoring_of(flags.anchored),
-            matches: if flags.every_match {
-                ExpressionMatches::EveryOneNotOverlapping
-            } else {
-                ExpressionMatches::First
-            },
+            matches,
             bounded_by_shift: flags.encompassed,
             with_its_options_switched_off,
         },

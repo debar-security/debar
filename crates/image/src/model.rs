@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use regex_syntax::hir::Hir;
 
 use crate::expression_tree::ExpressionTree;
@@ -209,6 +211,21 @@ pub enum PatternElement {
     },
     PrecededBy(ContextTest),
     FollowedBy(ContextTest),
+    ByteBeside(ByteBeside),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteBeside {
+    pub side: Side,
+    pub byte: MaskedByte,
+    pub nearest: u32,
+    pub farthest: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -595,6 +612,7 @@ pub struct ContainerSignature<'a> {
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+    pub stated_check: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -8,8 +8,9 @@ use debar_image::{
     SignatureGroup,
 };
 
+use crate::ends_in_reach::PartGap;
 use crate::first_part_starts::FirstPartStarts;
-use crate::part_ends::{PartGap, RememberedEnds};
+use crate::part_ends::RememberedEnds;
 use crate::pattern_scan::STARTS_SEEN_BY_MACROS_PER_BLOCK;
 use crate::report_windows::{next_window_exists, report_window, window_start};
 
@@ -396,7 +397,7 @@ impl<'m> MacroTurns<'m> {
             .ends_of_parts
             .get_mut(before)
             .ok_or(MacrosMalformed::Layout)?;
-        if !ends_before.holds_an_end() {
+        if ends_before.count() == 0 {
             return Ok(None);
         }
         let gap = PartGap {

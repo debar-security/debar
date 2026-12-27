@@ -49,6 +49,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
 
+## A Condition On What Holds A Match Finds The OLE2 Document Around Its Macro Text
+
+- A logical signature that matches in a VBA project's text or in a workbook's record listing is tested as in an object the document holds: `Container:CL_TYPE_MSOLE2` holds there, and a `Container` naming what holds the document does not.
+- `Intermediates` counts the document as the nearest kind, and what holds the document before it.
+
 ## A VBA Project's Text Is Converted From The Code Page It Names
 
 - The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, those that switch between character sets as the text goes on (ISO 2022) included, UTF-7, UTF-8, UTF-16 and UTF-32.
@@ -105,6 +110,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - Each EMF, WMF, PICT, JPEG, PNG, DIB or TIFF picture in the drawing group of a listed `Workbook` stream is an object one level below the document, typed from its bytes.
 - A picture's bytes start after its record's header and fixed fields and run for the record's stated length counted from there, as far as the drawing group's bytes go.
+- They are scanned in the order they stand in, until a limit ends the scan of the document's parts.
 
 ## Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds
 

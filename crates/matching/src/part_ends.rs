@@ -1,5 +1,68 @@
 use debar_image::PartMemory;
 
+use crate::ends_in_reach::{EndsInReach, PartGap, StartsAfter};
+use crate::verification::PositionSet;
+
+pub enum PartEnds {
+    Earliest(u64),
+    InReach(EndsInReach),
+    FirstAndLatest(RememberedEnds),
+}
+
+impl PartEnds {
+    pub fn earliest_weighed_before(&self) -> Option<u64> {
+        match self {
+            Self::Earliest(earliest) => Some(*earliest),
+            Self::InReach(_) => None,
+            Self::FirstAndLatest(ends) => ends.first_when_earliest(),
+        }
+    }
+
+    pub fn earliest_held(&self) -> Option<u64> {
+        match self {
+            Self::Earliest(earliest) => Some(*earliest),
+            Self::InReach(ends) => ends.earliest_held(),
+            Self::FirstAndLatest(ends) => ends.iter().min(),
+        }
+    }
+
+    pub fn starts_after(&self, gap: PartGap, first: u64, last: u64) -> StartsAfter {
+        let after_one_end = |end: u64| {
+            (
+                gap.first_start_after(end).max(first),
+                gap.last_start_after(end)
+                    .map_or(last, |last_after| last_after.min(last)),
+            )
+        };
+        match self {
+            Self::Earliest(earliest) => StartsAfter {
+                starts: PositionSet::of_ranges([after_one_end(*earliest)]),
+                weighed: 1,
+            },
+            Self::InReach(ends) => ends.starts_after(gap, first, last),
+            Self::FirstAndLatest(ends) => StartsAfter {
+                starts: PositionSet::of_ranges(ends.iter().map(after_one_end)),
+                weighed: ends.count(),
+            },
+        }
+    }
+
+    pub fn one_admitting(&self, gap: PartGap, start: u64) -> Option<u64> {
+        match self {
+            Self::Earliest(earliest) => gap.admits(*earliest, start).then_some(*earliest),
+            Self::InReach(ends) => ends.latest_admitting(gap, start),
+            Self::FirstAndLatest(ends) => ends.iter().find(|end| gap.admits(*end, start)),
+        }
+    }
+
+    pub fn held_in_reach(&self) -> u64 {
+        match self {
+            Self::InReach(ends) => ends.held(),
+            Self::Earliest(_) | Self::FirstAndLatest(_) => 0,
+        }
+    }
+}
+
 pub struct RememberedEnds {
     memory: PartMemory,
     first: Option<u64>,
@@ -60,10 +123,6 @@ impl RememberedEnds {
         }
     }
 
-    pub const fn holds_an_end(&self) -> bool {
-        self.first.is_some()
-    }
-
     pub fn first_when_earliest(&self) -> Option<u64> {
         self.first
             .filter(|first| self.latest.iter().all(|latest| latest >= first))
@@ -75,20 +134,5 @@ impl RememberedEnds {
 
     pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
         self.first.into_iter().chain(self.latest.iter().copied())
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct PartGap {
-    pub least: u64,
-    pub most: Option<u64>,
-}
-
-impl PartGap {
-    pub fn admits(self, previous_end: u64, start: u64) -> bool {
-        start >= previous_end.saturating_add(self.least)
-            && self
-                .most
-                .is_none_or(|most| start <= previous_end.saturating_add(most))
     }
 }

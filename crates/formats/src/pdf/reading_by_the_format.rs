@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 
 use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::context::ModuleContext;
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::ciphers::{Deciphering, Decryption};
@@ -67,6 +68,15 @@ impl ReadByTheReference {
         }
     }
 
+    pub fn is_what_was_decoded_before(&self, before: &Self) -> bool {
+        let end = self.start.saturating_add(self.length);
+        self.decoded_whole
+            && before.decoded_whole
+            && self.first_tried_at == before.first_tried_at
+            && self.start == before.start
+            && end <= before.start.saturating_add(before.length)
+    }
+
     const fn how_it_was_decoded(&self) -> Decoded {
         Decoded {
             filters: if self.refused_by_a_filter || self.damaged {
@@ -89,6 +99,14 @@ struct StreamByTheFormat<'o> {
     opened_as_the_reference_reads_it: bool,
     read: StreamRead,
     window: StreamWindow<'o>,
+}
+
+impl StreamByTheFormat<'_> {
+    fn bytes_held(&self) -> u64 {
+        u64::try_from(size_of::<Self>())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.read.dictionary.bytes_held_beside_it())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +138,7 @@ enum ObjectsFound<'o> {
 #[derive(Default)]
 struct Alternatives<'o> {
     waiting: Vec<StreamByTheFormat<'o>>,
+    room_for_those_waiting: Option<ChargedRoom>,
     one_was_inflated_whole: bool,
     one_was_refused_outright: bool,
     the_reference_met_damage: bool,
@@ -142,6 +161,36 @@ impl Default for ReadingByTheFormat<'_> {
 }
 
 impl ReadingByTheFormat<'_> {
+    pub fn remembered(&self, index: usize) -> Option<ReadByTheReference> {
+        self.remembered.as_ref()?.of(index)
+    }
+
+    pub fn remember_later(
+        &mut self,
+        index: usize,
+        read: ReadByTheReference,
+        context: &ModuleContext,
+    ) {
+        if self.remembered.is_none() {
+            self.remembered = context
+                .reading_beyond_the_reference()
+                .map(RememberedReadings::within);
+        }
+        let _read_afresh_by_the_format_where_not = self.remembered.as_mut().is_some_and(|all| {
+            all.remembered_later(index, Some(read), context.regenerated_reading())
+        });
+    }
+
+    pub fn forget(&mut self, index: usize, context: &mut ModuleContext) {
+        let was_forgotten = self
+            .remembered
+            .as_mut()
+            .is_none_or(|all| all.remembered_later(index, None, context.regenerated_reading()));
+        if !was_forgotten {
+            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+        }
+    }
+
     pub fn remember(
         &mut self,
         index: usize,
@@ -257,7 +306,7 @@ impl<'o> Extraction<'_, 'o> {
         }
     }
 
-    fn objects_are_found_by_the_format(
+    pub fn objects_are_found_by_the_format(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
@@ -293,9 +342,17 @@ impl<'o> Extraction<'_, 'o> {
         let text = self
             .document
             .read_beside(document.read_again_and_metered_by(work));
-        let heads = ObjectHeads::found_in(&text, memory);
+        let its_own = Some(memory);
+        let beside_a_table_at_its_count = self
+            .table
+            .is_at_the_count()
+            .then(|| context.regenerated_reading());
+        let heads = [beside_a_table_at_its_count, its_own]
+            .into_iter()
+            .flatten()
+            .find_map(|memory| ObjectHeads::found_in(&text, memory).ok());
         text.take_failure()?;
-        Ok(heads.ok().map(|heads| {
+        Ok(heads.map(|heads| {
             ObjectsByTheFormat::new(
                 text,
                 self.header,
@@ -315,6 +372,7 @@ impl<'o> Extraction<'_, 'o> {
         let read = self.streams_read_otherwise(candidate, attached, context);
         let read = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?;
         if let ObjectsFound::Found(objects) = &mut self.by_the_format.found {
+            objects.let_go_of_the_pages_of_members_read();
             let members_read = objects.failure_to_read_members();
             contained_beyond_the_reference(FoundBy::DebarAlone, members_read, context)?;
         }
@@ -325,7 +383,7 @@ impl<'o> Extraction<'_, 'o> {
         }
         let mut alternatives = Alternatives {
             one_was_inflated_whole: by_the_reference.is_some_and(|read| read.decoded_whole)
-                && candidate.object.filters.contains(&Filter::Flate),
+                && candidate.object.filters.contains(Filter::Flate),
             the_reference_met_damage: damage_by_the_reference,
             ..Alternatives::default()
         };
@@ -348,7 +406,19 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
         }
-        if let Some(limit) = context.no_place_beyond_the_reference()
+        let held = alternatives
+            .waiting
+            .iter()
+            .map(StreamByTheFormat::bytes_held)
+            .fold(0, u64::saturating_add);
+        alternatives.room_for_those_waiting = context
+            .reading_beyond_the_reference()
+            .and_then(|memory| memory.room_for(held));
+        let no_room = alternatives
+            .room_for_those_waiting
+            .is_none()
+            .then_some(Limit::RegeneratedReadingMemory);
+        if let Some(limit) = context.no_place_beyond_the_reference().or(no_room)
             && !alternatives.waiting.is_empty()
         {
             context.reached_beyond_the_reference(limit);
@@ -639,7 +709,7 @@ fn gives_the_same_bytes(
         && filters
             .iter()
             .map(|read| read.filter)
-            .eq(object.filters_without_repeated_keys().iter().copied());
+            .eq(object.filters_without_repeated_keys());
     let reference_ends = end_of(reference.start, reference.length);
     let ends = end_of(read.start, read.length);
     let the_same_end = match reference.ends {
@@ -741,11 +811,13 @@ mod tests {
     use crate::context::{
         ContextOfTheObject, ModuleContext, ScannedFor, UnprovedExtraContent, WorkBeyondTheReference,
     };
+    use crate::facts::{DocumentAction, Fact, ScriptLanguage};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
     use crate::module::{ModuleOutput, Part, PartRole, PartSource as _};
     use crate::object::Object;
     use crate::pdf::document_parts::DocumentParts;
+    use crate::pdf::objects::MOST_OBJECTS;
 
     const NATIVE: ScannedFor = ScannedFor::NativeMode;
     const COMPARED: ScannedFor = ScannedFor::AComparisonReport(UnprovedExtraContent::LeftOut);
@@ -777,6 +849,7 @@ mod tests {
         extra_objects: usize,
         work: u64,
         extra_work: u64,
+        facts: Vec<Fact>,
     }
 
     fn read(document: &[u8], scanned_for: ScannedFor) -> Read {
@@ -805,7 +878,7 @@ mod tests {
                 deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
                 largest_decoder_history: 0,
                 found_inside_another: true,
-                facts_wanted: false,
+                facts_wanted: true,
                 records_wanted: false,
                 current_kind: ObjectKind::Pdf,
                 text_normalised_in_pieces_of: None,
@@ -824,18 +897,20 @@ mod tests {
         let mut parts = DocumentParts::Unopened(Object::held(document.to_vec(), work.clone()));
         let mut extra_objects = 0;
         let mut objects = 0;
+        let mut facts = Vec::new();
         while let Some(output) = parts.next(&mut context).unwrap() {
             objects += 1;
-            if let ModuleOutput::Part(Part {
-                role:
-                    PartRole::Child {
-                        found_by: FoundBy::DebarAlone,
-                        ..
-                    },
-                ..
-            }) = output
-            {
-                extra_objects += 1;
+            match output {
+                ModuleOutput::Part(Part {
+                    role:
+                        PartRole::Child {
+                            found_by: FoundBy::DebarAlone,
+                            ..
+                        },
+                    ..
+                }) => extra_objects += 1,
+                ModuleOutput::Fact(fact) => facts.push(fact),
+                _ => {}
             }
         }
         Read {
@@ -843,6 +918,7 @@ mod tests {
             extra_objects,
             work: work.spent(),
             extra_work: extra_work.0.spent(),
+            facts,
         }
     }
 
@@ -918,5 +994,42 @@ mod tests {
             few.extra_work,
             many.extra_work
         );
+    }
+
+    #[test]
+    fn what_an_object_past_the_count_says_the_document_does_is_told_beyond_the_reference_alone() {
+        let mut objects = vec![b"<<>>".to_vec(); MOST_OBJECTS];
+        objects.push(b"<</Type/EmbeddedFile>>".to_vec());
+        objects.push(b"<</OpenAction<</S/Launch>>>>".to_vec());
+        objects.push(b"<</S/JavaScript/JS(a script)>>".to_vec());
+        let document = document(&objects);
+
+        assert_eq!(
+            read(&document, NATIVE).facts,
+            [
+                Fact::Script(ScriptLanguage::JavaScript),
+                Fact::DocumentAction(DocumentAction::ActsOnOpening),
+                Fact::DocumentAction(DocumentAction::LaunchesProgram),
+                Fact::DocumentAction(DocumentAction::AttachesFile),
+            ]
+        );
+        assert_eq!(read(&document, COMPARED).facts, []);
+    }
+
+    #[test]
+    fn extra_work_spent_among_the_objects_past_the_count_leaves_what_the_reference_reads() {
+        let mut objects = vec![b"<<>>".to_vec(); MOST_OBJECTS];
+        objects[0] = b"<</S/JavaScript/JS(a script)>>".to_vec();
+        objects.resize(MOST_OBJECTS * 2, b"<</S/JavaScript/JS(a script)>>".to_vec());
+        let document = document(&objects);
+        let compared = read(&document, COMPARED);
+        assert_eq!(compared.facts, [Fact::Script(ScriptLanguage::JavaScript)]);
+        let whole = read(&document, NATIVE).extra_work;
+        for share in [0, 8, 4, 2] {
+            let units = whole.checked_div(share).unwrap_or(0);
+            let native = read_within(&document, NATIVE, WorkMeter::allowing(units));
+            assert_eq!(native.facts, compared.facts, "{units}");
+            assert_eq!(native.work, compared.work, "{units}");
+        }
     }
 }

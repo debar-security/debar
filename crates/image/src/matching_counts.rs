@@ -19,9 +19,10 @@ pub struct MatchingCounts {
     pub macro_matches_at_one_start: u64,
     pub macro_match_reach: u64,
     pub window_overlap: u64,
+    pub part_ends_in_reach: u64,
 }
 
-pub(crate) const COUNTED_FIELDS: usize = 15;
+pub(crate) const COUNTED_FIELDS: usize = 16;
 
 impl MatchingCounts {
     #[must_use]
@@ -54,6 +55,7 @@ impl MatchingCounts {
             window_overlap: pattern
                 .and_then(PatternGroup::report_windows)
                 .map_or(0, |windows| u64::from(windows.overlap)),
+            part_ends_in_reach: pattern.map_or(0, PatternGroup::part_ends_in_reach),
         }
     }
 
@@ -93,6 +95,7 @@ impl MatchingCounts {
             self.macro_matches_at_one_start,
             self.macro_match_reach,
             self.window_overlap,
+            self.part_ends_in_reach,
         ]
         .into_iter()
     }
@@ -115,6 +118,7 @@ impl MatchingCounts {
             macro_matches_at_one_start: next(),
             macro_match_reach: next(),
             window_overlap: next(),
+            part_ends_in_reach: next(),
         }
     }
 }

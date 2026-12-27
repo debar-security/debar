@@ -135,8 +135,9 @@ impl Releases {
             .any(|filter| filter.leaves_bytes_out() && filter.aimed_at < decoded)
     }
 
-    pub fn start_an_entry(&mut self) {
+    pub fn entry_ended(&mut self) {
         self.drop_the_waiting_filters();
+        self.waiting = Vec::new();
     }
 
     fn drop_the_waiting_filters(&mut self) {

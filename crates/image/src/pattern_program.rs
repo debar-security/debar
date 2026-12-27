@@ -2,7 +2,7 @@ use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::byte_rarity::{MatchedContent, rarity_of, rarity_of_any_byte, spread_penalty};
-use crate::model::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
+use crate::model::{ByteBeside, ByteSet, ContextTest, MaskedByte, Pattern, PatternElement, Side};
 
 pub const LONG_ANCHOR_LENGTH: usize = 4;
 pub const SHORT_ANCHOR_LENGTH: usize = 2;
@@ -33,6 +33,7 @@ enum Step {
     },
     PrecededBy(ContextTest),
     FollowedBy(ContextTest),
+    ByteBeside(ByteBeside),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +238,20 @@ impl Segment {
             }
             shortest_so_far = shortest_so_far.saturating_add(shortest_span(step));
         }
-        reach
+        reach.max(self.bytes_beside_reach(Side::Before))
+    }
+
+    fn bytes_beside_reach(&self, side: Side) -> u32 {
+        self.steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::ByteBeside(beside) if beside.side == side => {
+                    Some(beside.farthest.saturating_add(1))
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     #[must_use]
@@ -274,7 +288,7 @@ impl Segment {
                 Step::Gap { .. } | Step::Choice(_) | Step::NoneOf { .. } => {
                     place(SegmentElement::Other, step_span(step).unwrap_or((0, 0)));
                 }
-                Step::PrecededBy(_) | Step::FollowedBy(_) => {}
+                Step::PrecededBy(_) | Step::FollowedBy(_) | Step::ByteBeside(_) => {}
             }
         }
         placed
@@ -290,7 +304,7 @@ impl Segment {
             }
             shortest_so_far = shortest_so_far.saturating_add(shortest_span(step));
         }
-        reach
+        reach.max(self.bytes_beside_reach(Side::After))
     }
 }
 
@@ -423,6 +437,7 @@ fn push_step(steps: &mut Vec<Step>, element: &PatternElement) {
         }),
         PatternElement::PrecededBy(test) => steps.push(Step::PrecededBy(test.clone())),
         PatternElement::FollowedBy(test) => steps.push(Step::FollowedBy(test.clone())),
+        PatternElement::ByteBeside(beside) => steps.push(Step::ByteBeside(*beside)),
     }
 }
 
@@ -462,7 +477,7 @@ fn step_span(step: &Step) -> Result<(u32, u32), PatternNotCompiled> {
             )
         }
         Step::NoneOf { width, .. } => (*width, *width),
-        Step::PrecededBy(_) | Step::FollowedBy(_) => (0, 0),
+        Step::PrecededBy(_) | Step::FollowedBy(_) | Step::ByteBeside(_) => (0, 0),
     })
 }
 
@@ -635,6 +650,11 @@ impl ProgramHeader {
     }
 
     #[must_use]
+    pub fn gap_most_before(&self) -> Option<u32> {
+        (self.context_flags.get() & HAS_GAP_MOST != 0).then(|| self.gap_most.get())
+    }
+
+    #[must_use]
     pub fn successor_gap_unbounded(&self) -> bool {
         self.context_flags.get() & SUCCESSOR_GAP_UNBOUNDED != 0
     }
@@ -708,6 +728,8 @@ const TAG_CHOICE: u8 = 4;
 const TAG_NONE_OF: u8 = 5;
 const TAG_PRECEDED_BY: u8 = 6;
 const TAG_FOLLOWED_BY: u8 = 7;
+const TAG_BYTE_BEHIND: u8 = 8;
+const TAG_BYTE_AHEAD: u8 = 9;
 
 pub struct ProgramPlace {
     pub signature: u32,
@@ -896,6 +918,20 @@ fn encode_step(bytes: &mut Vec<u8>, step: &Step) -> Result<(), PatternNotCompile
             bytes.push(TAG_FOLLOWED_BY);
             encode_context(bytes, test)?;
         }
+        Step::ByteBeside(ByteBeside {
+            side,
+            byte,
+            nearest,
+            farthest,
+        }) => {
+            let tag = match side {
+                Side::Before => TAG_BYTE_BEHIND,
+                Side::After => TAG_BYTE_AHEAD,
+            };
+            bytes.extend_from_slice(&[tag, byte.value & byte.mask, byte.mask]);
+            bytes.extend_from_slice(U32::new(*nearest).as_bytes());
+            bytes.extend_from_slice(U32::new(*farthest).as_bytes());
+        }
     }
     Ok(())
 }
@@ -1006,6 +1042,7 @@ pub enum StepView<'m> {
     NoneOf { width: u32, excluded: Runs<'m> },
     PrecededBy(ContextView<'m>),
     FollowedBy(ContextView<'m>),
+    ByteBeside(ByteBeside),
 }
 
 #[derive(Clone, Copy)]
@@ -1069,7 +1106,7 @@ impl<'m> ProgramView<'m> {
 
     #[must_use]
     pub fn gap_most(&self) -> Option<u32> {
-        (self.header.context_flags.get() & HAS_GAP_MOST != 0).then(|| self.header.gap_most.get())
+        self.header.gap_most_before()
     }
 
     #[must_use]
@@ -1185,6 +1222,27 @@ fn read_step(bytes: &[u8]) -> Result<(StepView<'_>, &[u8]), ProgramMalformed> {
         TAG_FOLLOWED_BY => {
             let (test, rest) = read_context(rest)?;
             Ok((StepView::FollowedBy(test), rest))
+        }
+        TAG_BYTE_BEHIND | TAG_BYTE_AHEAD => {
+            let ([value, mask], rest) = rest.split_first_chunk::<2>().ok_or(ProgramMalformed)?;
+            let (nearest, rest) = read_u32(rest)?;
+            let (farthest, rest) = read_u32(rest)?;
+            Ok((
+                StepView::ByteBeside(ByteBeside {
+                    side: if *tag == TAG_BYTE_BEHIND {
+                        Side::Before
+                    } else {
+                        Side::After
+                    },
+                    byte: MaskedByte {
+                        value: *value,
+                        mask: *mask,
+                    },
+                    nearest,
+                    farthest,
+                }),
+                rest,
+            ))
         }
         _ => Err(ProgramMalformed),
     }

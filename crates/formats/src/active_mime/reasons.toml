@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/active_mime.rs"
+never-of-its-format = "bytes that only look like the start of packed data"

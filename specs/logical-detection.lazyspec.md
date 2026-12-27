@@ -68,4 +68,24 @@ What a scan reports for a file whose content a logical signature describes.
 - A group is given where the part of its bodies found last starts. The first part of a body counts wherever it is found. A later part counts once another body, one with a name, one before a macro or one that marks a file type, has been found as far as the part before it, whether or not the first part of its own body is there.
 - The first match of the subsignature is the one tested until it fails. It is tested each time a later match is found, and once more at the end of the file: it holds when the place the group was given last lies between the minimum and the maximum of bytes after its start. A test that holds adds one to the macro's count; one that does not takes one from the count of the subsignature, and the later match is tested from then on.
 - A match of a body in several parts starts where its first part does. Of several places of the first part, that is the one the second part, where it was found last, is in reach of.
+- A body before a macro is not matched where more than eight occurrences of one of its parts, too close to the next part, follow the one in reach; the same body without a macro is.
 - Of one match alone a macro counts nothing, and a macro written first in its signature never counts.
+
+## A Regular Expression Is Read As The Signature Format Reads It
+
+- Text between `\Q` and `\E` is literal, in a class too, and a quantifier after it repeats its last byte; spaces and comments the `x` flag allows, and `(?#...)`, may stand before a quantifier.
+- `{,n}` and counts with spaces between the braces are quantifiers; braces that hold no count are text. Spaces may stand in the braces of `\x{...}`, `\k{...}` and `\g{...}`.
+- The `i` flag folds the single bytes and ranges of a class, and reads `[:lower:]` and `[:upper:]` as letters; it leaves other named sets as they are. `(?[...])` joins, shares and subtracts classes, and `(?xx)` skips spaces in a class.
+- A backreference in its own group matches what the group captured the time before. Groups in the branches of `(?|...)` share their numbers.
+- A lookbehind may vary in length, up to 255 bytes, and hold a backreference. It tries the longest reach of a branch first, and keeps what its groups captured.
+- With the `m` flag, `^` matches after a newline unless the text ends there.
+- `[[:<:]]` and `[[:>:]]` match at the start and at the end of a word.
+
+## A Call Of A Group Is Not Read As A Backreference
+
+- A logical signature whose regular expression holds `\g<1>`, `\g'1'`, `\g<-1>` or `\g<name>` is reported as not supported, as one with `(?1)` is.
+
+## A Regular Expression Is Matched Where The Reference Scanner Passes A Match Over
+
+- An expression matches although it starts with a possessive group that holds `.*`, or holds a `{0}` group with a branch after its first that starts with `^`, or holds an extended class and a lookbehind.
+- An expression matches although it holds a group that refers to itself, such as `(]|\1*)}` on `}`, or repeats `\v` or `\h` before a class that takes the same byte, such as `\v?\Sa` on the byte 0x85 and an `a`.

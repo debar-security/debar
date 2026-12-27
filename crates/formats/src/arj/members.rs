@@ -203,6 +203,7 @@ impl<'o> Members<'o> {
                 real_size: member.size,
                 encrypted: member.garbled(),
                 position: self.position,
+                stated_check: None,
             }));
             self.tested = Some(Tested {
                 member,

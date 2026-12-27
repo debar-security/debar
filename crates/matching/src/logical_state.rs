@@ -12,20 +12,39 @@ use debar_image::{
 use crate::executable_layout::LayoutState;
 use crate::macro_turns::{MacroTurns, PartsMatched, TurnsSeen, TurnsTaken};
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::work_meter::{CandidateWork, WorkMeter};
 
 const BITS_PER_WORD: u32 = u64::BITS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectContext<'r> {
     pub ancestors: &'r [ObjectKind],
+    pub depth: u32,
     pub retyped: bool,
 }
 
 impl ObjectContext<'static> {
     pub const TOP_LEVEL: Self = Self {
         ancestors: &[],
+        depth: 0,
         retyped: false,
     };
+}
+
+impl ObjectContext<'_> {
+    fn lies_within(&self, intermediates: &[KindCondition]) -> bool {
+        let deep_enough =
+            u32::try_from(intermediates.len()).is_ok_and(|levels| levels <= self.depth);
+        let mut from_the_parent_up = self.ancestors.iter();
+        deep_enough
+            && intermediates
+                .iter()
+                .rev()
+                .all(|intermediate| match intermediate {
+                    KindCondition::AnyKind => true,
+                    KindCondition::Kind(wanted) => from_the_parent_up.next() == Some(wanted),
+                })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -349,21 +368,27 @@ impl<'m> LogicalState<'m> {
         anchor: u64,
         body: MacroBodyId,
         matches: &[Range<u64>],
+        work: &WorkMeter,
     ) -> Result<TurnsSeen, PatternScanError> {
-        let mut seen = self.take_turns_of_macros(|macros| macros.take_turns_before(anchor))?;
+        let mut seen =
+            self.take_turns_of_macros(|macros| macros.take_turns_before(anchor), work)?;
         for matched in matches {
-            seen = seen.and(self.take_turns_of_macros(|macros| macros.meet(body, matched))?);
+            seen = seen.and(self.take_turns_of_macros(|macros| macros.meet(body, matched), work)?);
         }
         Ok(seen)
     }
 
-    pub(crate) fn end_the_walk_of_macros(&mut self) -> Result<TurnsSeen, PatternScanError> {
-        self.take_turns_of_macros(MacroTurns::take_every_turn)
+    pub(crate) fn end_the_walk_of_macros(
+        &mut self,
+        work: &WorkMeter,
+    ) -> Result<TurnsSeen, PatternScanError> {
+        self.take_turns_of_macros(MacroTurns::take_every_turn, work)
     }
 
     fn take_turns_of_macros(
         &mut self,
         take: impl FnOnce(&mut MacroTurns<'m>) -> Result<TurnsTaken, MacrosMalformed>,
+        work: &WorkMeter,
     ) -> Result<TurnsSeen, PatternScanError> {
         let Some(macros) = self.macros.as_deref_mut() else {
             return Ok(TurnsSeen::default());
@@ -376,7 +401,13 @@ impl<'m> LogicalState<'m> {
                     first_part_start: Some(body.start),
                 },
             };
-            self.count(body.signature, body.index, &matches, MatchingPass::Main)?;
+            self.count(
+                body.signature,
+                body.index,
+                &matches,
+                MatchingPass::Main,
+                work,
+            )?;
         }
         Ok(taken.seen)
     }
@@ -484,6 +515,7 @@ impl<'m> LogicalState<'m> {
         id: LogicalSignatureId,
         index: u16,
         matches: &CountedMatches,
+        work: &WorkMeter,
     ) -> Result<Counted, PatternScanError> {
         if let Some(macros) = self.macros() {
             match matches {
@@ -497,7 +529,7 @@ impl<'m> LogicalState<'m> {
                 }
             }
         }
-        self.count(id, index, matches, MatchingPass::Main)
+        self.count(id, index, matches, MatchingPass::Main, work)
     }
 
     pub(crate) fn count(
@@ -506,7 +538,10 @@ impl<'m> LogicalState<'m> {
         index: u16,
         matches: &CountedMatches,
         pass: MatchingPass,
+        work: &WorkMeter,
     ) -> Result<Counted, PatternScanError> {
+        work.charge_candidates_within_the_budget(CandidateWork::Counted)
+            .map_err(PatternScanError::Input)?;
         let record = self
             .view
             .signature(id)
@@ -534,6 +569,11 @@ impl<'m> LogicalState<'m> {
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
         if newly_armed {
             self.armed_in_order.push(id.0);
+            work.charge_candidates_within_the_budget(CandidateWork::Armed {
+                subsignatures: record.subsignature_count,
+                steps: LogicalGroup::expression_steps(&record),
+            })
+            .map_err(PatternScanError::Input)?;
             if !self.second_pass_wanted {
                 for other in 0..record.subsignature_count {
                     let other = u16::try_from(other).unwrap_or(u16::MAX);
@@ -735,8 +775,9 @@ impl<'m> LogicalState<'m> {
         context: &ObjectContext<'_>,
         object_length: u64,
         layout: LayoutState<'_>,
-        findings: &mut LogicalFindings,
-    ) -> Result<(), PatternScanError> {
+        work: &WorkMeter,
+    ) -> Result<LogicalFindings, PatternScanError> {
+        let mut findings = LogicalFindings::default();
         let mut candidates: Vec<u32> = self.armed_in_order.clone();
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
@@ -750,6 +791,11 @@ impl<'m> LogicalState<'m> {
                 .view
                 .signature(id)
                 .map_err(|reason| self.malformed(reason))?;
+            if !self.is_armed(id) {
+                work.charge_candidates(CandidateWork::JudgedUnmatched {
+                    steps: LogicalGroup::expression_steps(&record),
+                });
+            }
             if !reported_under_the_settings(image, settings, &record)? {
                 continue;
             }
@@ -810,10 +856,10 @@ impl<'m> LogicalState<'m> {
             let strong = outcome.is_strong_detection();
             findings.events.push(outcome.into_event());
             if strong && !settings.every_match {
-                return Ok(());
+                return Ok(findings);
             }
         }
-        Ok(())
+        Ok(findings)
     }
 
     fn facts_of(
@@ -859,13 +905,6 @@ enum ConditionsOutcome {
     Fail,
 }
 
-fn kind_matches(condition: KindCondition, kind: ObjectKind) -> bool {
-    match condition {
-        KindCondition::AnyKind => true,
-        KindCondition::Kind(wanted) => wanted == kind,
-    }
-}
-
 fn conditions_before_the_outcome(
     conditions: &ConditionsRecord<'_>,
     context: &ObjectContext<'_>,
@@ -886,17 +925,8 @@ fn conditions_before_the_outcome(
             return ConditionsOutcome::FailOnAncestors;
         }
     }
-    if !conditions.intermediates.is_empty() {
-        let holds = conditions.intermediates.len() <= context.ancestors.len()
-            && conditions
-                .intermediates
-                .iter()
-                .rev()
-                .zip(context.ancestors)
-                .all(|(condition, kind)| kind_matches(*condition, *kind));
-        if !holds {
-            return ConditionsOutcome::FailOnAncestors;
-        }
+    if !context.lies_within(&conditions.intermediates) {
+        return ConditionsOutcome::FailOnAncestors;
     }
     if conditions
         .file_size

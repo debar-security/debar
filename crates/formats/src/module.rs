@@ -14,6 +14,7 @@ use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::object_windows::ObjectWindows;
 use crate::signature_program::ExecutableFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,10 +78,9 @@ pub trait FormatModule: Sync {
         &self,
         object: &Object<'_>,
         read: &MembersReadInside<'_>,
-        told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
-        let _ = (object, read, told_in_several_ways, not_read);
+        let _ = (object, read, not_read);
         Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
@@ -118,6 +118,10 @@ pub trait FormatModule: Sync {
 
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+
+    fn its_first_bytes_are_its_mark(&self) -> bool {
+        false
+    }
 }
 
 pub trait PartSource<'o> {
@@ -147,22 +151,15 @@ pub enum HeaderCheck {
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
     BytesAreListedTwice { at: u64 },
-    ContradictedFromCarriedData { at: u64 },
+    SomeReadingIsLeftOut { at: u64 },
     ItsFirstHeaderMayBePassedOver { at: u64 },
     Contradicted { at: u64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToldInSeveralWays {
-    HandedOn,
-    LeftOut,
 }
 
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
-    pub part_waiting_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
     pub bytes_in_no_member: JudgedBytesInNoMember<'a>,
 }
 
@@ -183,7 +180,10 @@ pub struct ListedMember {
 impl ListedMember {
     #[must_use]
     pub const fn holds_nothing(&self) -> bool {
-        self.told.real_size == 0
+        match self.told.read_as {
+            ReadAs::AMemberBehindItsHeader => self.told.real_size == 0,
+            ReadAs::DataAlone { .. } => self.told.compressed_size == 0,
+        }
     }
 }
 
@@ -192,6 +192,19 @@ pub struct ToldByItsListing {
     pub compressed_size: u64,
     pub real_size: u64,
     pub method: u16,
+    pub read_as: ReadAs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAs {
+    AMemberBehindItsHeader,
+    DataAlone { flags: u16, if_it_fails: IfItFails },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfItFails {
+    TheFileIsNamed,
+    NothingIsNamed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +312,7 @@ pub enum PartBytes<'o> {
     },
     KeptCopy {
         kept: Rc<dyn ObjectBytes>,
-        of: Vec<ObjectWindow>,
+        of: ObjectWindows,
     },
 }
 
@@ -358,10 +371,20 @@ impl ObjectWindow {
     }
 
     #[must_use]
-    pub fn up_to(&self, end: u64) -> Self {
+    pub fn behind(&self, bytes: u64) -> Self {
+        let passed_over = bytes.min(self.length);
         Self {
-            offset: self.offset,
-            length: end.min(self.end()).saturating_sub(self.offset),
+            offset: self.offset.saturating_add(passed_over),
+            length: self.length.saturating_sub(passed_over),
+        }
+    }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        let offset = self.offset.min(end);
+        Self {
+            offset,
+            length: end.min(self.end()).saturating_sub(offset),
         }
     }
 }
@@ -382,7 +405,14 @@ pub enum PartRole {
     NormalisedChild,
     View {
         matched_as: ObjectKind,
+        of: ViewOf,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewOf {
+    TheObject,
+    ContentTheObjectHolds,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,6 +422,7 @@ pub struct ContainerEntry {
     pub real_size: u64,
     pub encrypted: bool,
     pub position: u64,
+    pub stated_check: Option<u32>,
 }
 
 #[derive(Debug)]

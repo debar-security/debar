@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::numbers::{scanned_number, scanned_range, scanned_wide_number, whole_number};
-use debar_image::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
+use debar_image::{ByteBeside, ByteSet, ContextTest, MaskedByte, Pattern, PatternElement, Side};
 
 const BEFORE_A_WORD: &[u8] = b" -./_<@";
 const AFTER_A_WORD: &[u8] = b"\n\r \"'-/=>_";
@@ -379,75 +379,50 @@ fn validate_part(inner: &[Token]) -> Result<(), MalformedBody> {
     Ok(())
 }
 
-struct LoneByte {
-    byte: MaskedByte,
-    minimum: u32,
-    maximum: u32,
-}
-
-impl LoneByte {
-    fn test(&self, edge: Edge) -> Option<ContextTest> {
-        let is_tested = self.byte.mask & LOW_NIBBLE != 0;
-        is_tested.then(|| ContextTest {
-            sequences: (self.minimum..=self.maximum)
-                .map(|distance| {
-                    let between = (0..distance).map(|_| any_byte());
-                    let lone = std::iter::once(bytes_held_by(self.byte));
-                    match edge {
-                        Edge::Before => lone.chain(between).collect(),
-                        Edge::After => between.chain(lone).collect(),
-                    }
-                })
-                .collect(),
-            negated: false,
-            satisfied_at_object_edge: false,
-            seen_where_the_object_ends_inside_it: false,
-        })
-    }
-}
-
 struct PartWithItsEdges {
-    lone_byte_before: Option<LoneByte>,
+    byte_before: Option<ByteBeside>,
     preceded_by: Option<ContextTest>,
     inner: Vec<Token>,
     followed_by: Option<ContextTest>,
-    lone_byte_after: Option<LoneByte>,
+    byte_after: Option<ByteBeside>,
 }
 
 impl PartWithItsEdges {
     fn of(mut inner: Vec<Token>, width: ByteWidth) -> Self {
-        let lone_byte_before = match inner.as_slice() {
+        let byte_before = match inner.as_slice() {
             [
                 Token::Byte(byte),
                 Token::LoneByteDistance {
                     minimum, maximum, ..
                 },
                 ..,
-            ] => Some(LoneByte {
+            ] => Some(ByteBeside {
+                side: Side::Before,
                 byte: *byte,
-                minimum: *minimum,
-                maximum: *maximum,
+                nearest: *minimum,
+                farthest: *maximum,
             }),
             _ => None,
         };
-        if lone_byte_before.is_some() {
+        if byte_before.is_some() {
             inner.drain(..2);
         }
-        let lone_byte_after = match inner.as_slice() {
+        let byte_after = match inner.as_slice() {
             [
                 ..,
                 Token::LoneByteDistance {
                     minimum, maximum, ..
                 },
                 Token::Byte(byte),
-            ] => Some(LoneByte {
+            ] => Some(ByteBeside {
+                side: Side::After,
                 byte: *byte,
-                minimum: *minimum,
-                maximum: *maximum,
+                nearest: *minimum,
+                farthest: *maximum,
             }),
             _ => None,
         };
-        if lone_byte_after.is_some() {
+        if byte_after.is_some() {
             inner.truncate(inner.len().saturating_sub(2));
         }
         let followed_by = match inner.last() {
@@ -470,21 +445,17 @@ impl PartWithItsEdges {
             inner.remove(0);
         }
         Self {
-            lone_byte_before,
+            byte_before,
             preceded_by,
             inner,
             followed_by,
-            lone_byte_after,
+            byte_after,
         }
     }
 
     fn into_elements(self) -> Result<Vec<PatternElement>, MalformedBody> {
         let mut elements = Vec::with_capacity(self.inner.len().saturating_add(6));
-        elements.extend(
-            self.lone_byte_before
-                .and_then(|lone| lone.test(Edge::Before))
-                .map(PatternElement::PrecededBy),
-        );
+        elements.extend(tested(self.byte_before));
         elements.extend(self.preceded_by.map(PatternElement::PrecededBy));
         for token in self.inner {
             elements.push(match token {
@@ -504,13 +475,15 @@ impl PartWithItsEdges {
             });
         }
         elements.extend(self.followed_by.map(PatternElement::FollowedBy));
-        elements.extend(
-            self.lone_byte_after
-                .and_then(|lone| lone.test(Edge::After))
-                .map(PatternElement::FollowedBy),
-        );
+        elements.extend(tested(self.byte_after));
         Ok(elements)
     }
+}
+
+fn tested(beside: Option<ByteBeside>) -> Option<PatternElement> {
+    beside
+        .filter(|beside| beside.byte.mask & LOW_NIBBLE != 0)
+        .map(PatternElement::ByteBeside)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -550,10 +523,6 @@ fn edge_test(name: ClassName, negated: bool, edge: Edge, width: ByteWidth) -> Co
 
 fn any_byte() -> ByteSet {
     ByteSet::of(0..=u8::MAX)
-}
-
-fn bytes_held_by(masked: MaskedByte) -> ByteSet {
-    ByteSet::of((0..=u8::MAX).filter(|byte| byte & masked.mask == masked.value))
 }
 
 fn alphanumeric() -> ByteSet {

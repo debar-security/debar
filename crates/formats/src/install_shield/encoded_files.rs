@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
-use crate::install_shield::inflated_bytes::charge_inflated;
+use crate::inflated_bytes::charge_inflated;
 use crate::install_shield::scrambled_names::{NAME_BYTES, Unscrambler};
 use crate::little_endian::{Fields, read_within};
 use crate::module::{ModuleError, ObjectWindow};

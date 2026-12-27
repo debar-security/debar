@@ -2,6 +2,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2};
 
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::object::Object;
 
 const MOST_BYTES_A_LINE_READ_TAKES: usize = 999;
@@ -57,6 +58,7 @@ pub struct LineReader<'o> {
     chunk: Vec<u8>,
     chunk_start: u64,
     likely_done_at: u64,
+    room_ahead: Option<GrowingRoom>,
 }
 
 impl<'o> LineReader<'o> {
@@ -69,6 +71,14 @@ impl<'o> LineReader<'o> {
             chunk: Vec::new(),
             chunk_start: from,
             likely_done_at: u64::MAX,
+            room_ahead: None,
+        }
+    }
+
+    pub fn reading_ahead_within(self, memory: &BoundedMemory) -> Self {
+        Self {
+            room_ahead: Some(memory.growing_room()),
+            ..self
         }
     }
 
@@ -207,6 +217,18 @@ impl<'o> LineReader<'o> {
         Ok(held.get(..most).unwrap_or(held))
     }
 
+    fn as_much_as_has_room(&mut self, wanted: usize) -> usize {
+        let Some(room) = &mut self.room_ahead else {
+            return wanted;
+        };
+        let more = length_of(wanted).saturating_sub(room.charged());
+        if room.grown_by(more) {
+            return wanted;
+        }
+        let charged = usize::try_from(room.charged()).unwrap_or(usize::MAX);
+        wanted.min(charged.max(BYTES_OF_A_CHUNK_AT_FIRST))
+    }
+
     fn fill_from(&mut self, offset: u64) -> Result<(), InputError> {
         let reads_on = !self.chunk.is_empty()
             && offset == self.chunk_start.saturating_add(length_of(self.chunk.len()));
@@ -226,7 +248,10 @@ impl<'o> LineReader<'o> {
             self.end
         };
         let left = usize::try_from(up_to.saturating_sub(offset)).unwrap_or(usize::MAX);
-        self.chunk.resize(chunk.min(left), 0);
+        let chunk = self.as_much_as_has_room(chunk.min(left));
+        self.chunk
+            .reserve_exact(chunk.saturating_sub(self.chunk.len()));
+        self.chunk.resize(chunk, 0);
         match self.reading {
             Reading::First => self.object.read_at(offset, &mut self.chunk)?,
             Reading::Again => self.object.read_again_at(offset, &mut self.chunk)?,

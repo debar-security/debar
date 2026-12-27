@@ -2,8 +2,8 @@
 #![no_main]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
-    compile_backtracking,
+    Assertion, BacktrackingProgram, ByteSet, ExpressionMatches, ExpressionTree, Greed,
+    LookDirection, TreeRepetition, compile_backtracking,
 };
 use debar_matching::{BacktrackingBounds, DEFAULT_STACK_ENTRIES, backtracking_search};
 use std::num::NonZeroU32;
@@ -46,7 +46,7 @@ impl Bytes<'_> {
         let choice = if depth >= DEEPEST {
             self.next() % 3
         } else {
-            self.next() % 12
+            self.next() % 14
         };
         let deeper = depth.saturating_add(1);
         let child = |bytes: &mut Self| Box::new(bytes.tree(deeper));
@@ -138,6 +138,12 @@ fn fuzzed(data: &[u8]) {
         groups: 0,
     };
     let tree = bytes.tree(0);
+    for matches in [
+        ExpressionMatches::First,
+        ExpressionMatches::EveryOneNotOverlapping,
+    ] {
+        let _ = tree.linear_form(matches);
+    }
     let Ok(program) = compile_backtracking(&tree) else {
         return;
     };

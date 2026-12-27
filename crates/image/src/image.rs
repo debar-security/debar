@@ -240,6 +240,7 @@ pub struct Image<'m> {
     type_reaches: Vec<TypeReach>,
     type_anchor_reach: u64,
     type_magic: Option<TypeMagic<'m>>,
+    object_kinds: Option<ObjectKinds<'m>>,
     kinds_within_their_matching_counts:
         [AtomicBool; ObjectKind::ALL.len() * SelectionShape::ALL.len()],
 }
@@ -327,10 +328,12 @@ impl<'m> Image<'m> {
             type_reaches: Vec::new(),
             type_anchor_reach: 0,
             type_magic: None,
+            object_kinds: None,
             kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
         image.hash_partitions = image.each_hash_partition_read()?;
         image.programs = image.indexed_programs()?;
+        image.object_kinds = image.checked_object_kinds()?;
         (image.type_reaches, image.type_anchor_reach) = image.checked_type_recognition()?;
         image.type_magic = image.checked_type_magic()?;
         Ok(image)
@@ -810,7 +813,11 @@ impl<'m> Image<'m> {
         Ok(ControlFlow::Continue(()))
     }
 
-    pub fn object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {
+    pub const fn object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {
+        Ok(self.object_kinds)
+    }
+
+    fn checked_object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {
         self.optional_section_bytes(SectionKind::ObjectKinds, 0)
             .map(ObjectKinds::read)
             .transpose()
