@@ -549,6 +549,22 @@ fn a_file_in_a_little_endian_page_is_reported_two_levels_below_the_page() {
 }
 
 #[test]
+fn a_little_endian_page_whose_one_byte_form_a_limit_refuses_names_the_limit() {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-wide-refused",
+        FOUND_WHILE_MATCHED,
+        &[signature("Test.View", 3, "*", b"alpha in a page")],
+    );
+    let page = "<html><body>Alpha in a page</body></html>";
+    let wide: Vec<u8> = page.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let no_level_below = ["--limits.depth=0"];
+    let refused = native_result(&directory, &compiled.image, &no_level_below, &wide);
+    assert_eq!(refused.detections, Vec::<String>::new());
+    assert_eq!(refused.verdict, "incomplete");
+    assert_eq!(not_scanned_limits(&refused), ["depth"]);
+}
+
+#[test]
 fn a_little_endian_page_is_trusted_and_never_detected_by_the_hash_of_its_one_byte_form() {
     const PAGE: &str = "<html><body>Alpha in a page</body></html>";
     let listing = format!(
