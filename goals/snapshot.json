@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T08:39:39Z",
+ "generatedAt": "2026-12-27T09:06:24Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -189,7 +189,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -210,7 +210,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -857,7 +857,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1043,7 +1043,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -1491,7 +1491,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -2103,7 +2103,7 @@
    "counts": {
     "open": 13,
     "closed14d": 21,
-    "active": 4,
+    "active": 5,
     "waiting": 1
    },
    "measurement": null,
@@ -2179,7 +2179,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -2221,9 +2221,20 @@
      "url": "https://github.com/debar-security/debar/issues/1171",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1178,
+      "title": "Keep a walk out of a mount that no longer answers when it stays on one filesystem",
+      "url": "https://github.com/debar-security/debar/pull/1178",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1175,
@@ -2947,7 +2958,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "stale",
        "harness": "pending"
       }
@@ -3640,7 +3651,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 157,
+    "open": 158,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
@@ -5228,6 +5239,16 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1180,
+     "title": "Reading many macros of a Word 6 or 95 document takes more time than its size explains",
+     "url": "https://github.com/debar-security/debar/issues/1180",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -5258,7 +5279,20 @@
    "pr": null
   }
  ],
- "pullRequestsWithoutGoal": [],
+ "pullRequestsWithoutGoal": [
+  {
+   "number": 1179,
+   "title": "Say in the RAR decoders what a stream means, and decode it faster",
+   "url": "https://github.com/debar-security/debar/pull/1179",
+   "draft": true,
+   "conflicts": false,
+   "gates": {
+    "ci": "pending",
+    "review": "none",
+    "harness": "none"
+   }
+  }
+ ],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
