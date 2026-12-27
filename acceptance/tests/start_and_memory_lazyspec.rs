@@ -1548,7 +1548,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
     };
     let arming = bytes_arming_every_part();
     let armed_alone = measured(
-        "a file arming 100,000 parts",
+        "a file arming 200,000 parts",
         &[b"\x00\x01", &arming[..]].concat(),
     );
     let picture_alone = measured("a picture decoded whole", &picture_decoded_whole(b""));
@@ -1558,7 +1558,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
     for (larger, name, contents) in [
         (
             picture_alone,
-            "that picture, itself arming the 100,000 parts",
+            "that picture, itself arming the 200,000 parts",
             armed_picture.clone(),
         ),
         (
@@ -1573,7 +1573,7 @@ fn matching_and_a_picture_or_a_script_never_hold_memory_together(requirement: &s
         ),
         (
             script_alone,
-            "that page, itself arming the 100,000 parts",
+            "that page, itself arming the 200,000 parts",
             armed_page.clone(),
         ),
         (
