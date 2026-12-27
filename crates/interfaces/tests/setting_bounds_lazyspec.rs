@@ -2936,6 +2936,28 @@ fn every_partition_of_a_run_of_a() -> ExpressionTree {
     ])
 }
 
+fn a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(requirement: &str) {
+    let one_or_more = |repeats| repeated(1, byte(repeats));
+    let image = backtracking_image(ExpressionTree::Concat(vec![
+        one_or_more(b'a'),
+        one_or_more(b' '),
+        byte(b'='),
+        one_or_more(b' '),
+        byte(b'"'),
+    ]));
+    let (letters, spaces) = (vec![b'a'; 145_000], vec![b' '; 145_000]);
+    assert_cut_by(
+        &backtracked(
+            &image,
+            &marked(&[&letters, &spaces, b"=", &spaces, b";\""]),
+            &[],
+        ),
+        Limit::RegularExpressionSteps,
+        requirement,
+        "145,000 letters and twice as many spaces, looked through again from every letter",
+    );
+}
+
 fn a_run_that_what_follows_cannot_begin_with_takes_no_steps(requirement: &str) {
     let spaces_then_a_doubled_letter = ExpressionTree::Concat(vec![
         byte(b':'),
@@ -3019,6 +3041,7 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
     a_run_that_what_follows_cannot_begin_with_takes_no_steps(REQUIREMENT);
+    a_search_past_its_bounds_with_the_steps_it_spares_ends_soon(REQUIREMENT);
     a_search_without_the_byte_every_match_needs_names_no_bound(&image, REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);

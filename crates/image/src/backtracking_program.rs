@@ -33,6 +33,8 @@ const CASELESS: u8 = 1;
 const GREED_GREEDY: u8 = 1;
 const GREED_LAZY: u8 = 2;
 const GREED_POSSESSIVE: u8 = 3;
+const GREED_GREEDY_KEPT_WHOLE: u8 = 4;
+const GREED_LAZY_KEPT_WHOLE: u8 = 5;
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
@@ -86,6 +88,7 @@ pub struct RepeatedByte {
     pub min: u32,
     pub max: Option<u32>,
     pub greed: Greed,
+    pub written: Greed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,12 +411,16 @@ impl Compiler {
             let set = self.set(repeated)?;
             let range = self.range(repetition.min, repetition.max)?;
             let greed = match repetition.greed {
-                greed if follows.matches_only_behind_the_longest_run(repeated, greed) => {
-                    GREED_POSSESSIVE
-                }
-                Greed::Greedy => GREED_GREEDY,
-                Greed::Lazy => GREED_LAZY,
                 Greed::Possessive => GREED_POSSESSIVE,
+                greed @ (Greed::Greedy | Greed::Lazy) => {
+                    let whole = follows.matches_only_behind_the_longest_run(repeated, greed);
+                    match (greed, whole) {
+                        (Greed::Lazy, true) => GREED_LAZY_KEPT_WHOLE,
+                        (Greed::Lazy, false) => GREED_LAZY,
+                        (_, true) => GREED_GREEDY_KEPT_WHOLE,
+                        (_, false) => GREED_GREEDY,
+                    }
+                }
             };
             return self.emit(OP_REPEAT_BYTE, greed, set, range).map(drop);
         }
@@ -668,16 +675,20 @@ impl<'m> BacktrackingProgram<'m> {
             },
             OP_REPEAT_BYTE => {
                 let (min, max) = range(b)?;
+                let (greed, written) = match entry.flag {
+                    GREED_GREEDY => (Greed::Greedy, Greed::Greedy),
+                    GREED_LAZY => (Greed::Lazy, Greed::Lazy),
+                    GREED_POSSESSIVE => (Greed::Possessive, Greed::Possessive),
+                    GREED_GREEDY_KEPT_WHOLE => (Greed::Possessive, Greed::Greedy),
+                    GREED_LAZY_KEPT_WHOLE => (Greed::Possessive, Greed::Lazy),
+                    _ => return Err(BacktrackingProgramMalformed),
+                };
                 Instruction::RepeatByte(RepeatedByte {
                     set: a,
                     min,
                     max,
-                    greed: match entry.flag {
-                        GREED_GREEDY => Greed::Greedy,
-                        GREED_LAZY => Greed::Lazy,
-                        GREED_POSSESSIVE => Greed::Possessive,
-                        _ => return Err(BacktrackingProgramMalformed),
-                    },
+                    greed,
+                    written,
                 })
             }
             OP_LOOK => {
