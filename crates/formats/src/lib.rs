@@ -133,7 +133,6 @@ mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
-mod utf_16_pages;
 mod uuencoded_files;
 mod want_of_work;
 mod where_it_ends;
@@ -237,7 +236,9 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
-pub use html::{HTML_PAGES, HtmlPages, LinksInAText, links_in};
+pub use html::{
+    HTML_PAGES, HtmlPages, LinksInAText, WIDE_HTML_PAGES, WidePages, links_in, narrowed_unit,
+};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
 };

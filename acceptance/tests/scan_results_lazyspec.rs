@@ -1854,7 +1854,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
-    ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
     ("CL_TYPE_CRYPTFF", "cryptff-file"),
@@ -3169,8 +3168,6 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
     only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
-    a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
-    scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
     Ok(())
 }
@@ -4111,9 +4108,6 @@ fn xml_documents_holding(marks: &[(usize, &[u8])]) -> Vec<(&'static str, Vec<u8>
     .collect()
 }
 
-const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
-const PAGE_WITHOUT_COMMENTS: &[u8] = b"<html><body>alpha <b>beta</b>gamma</body></html>";
-
 const PAGE_AND_ZIP_TYPES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
 const OLE2_AND_EMBEDDED_ZIP_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n1:*:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n";
 
@@ -4162,96 +4156,6 @@ fn naming_zip64_sizes_costs_no_detection(requirement: &str) -> Checked<()> {
     let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
     let record = record_for(&records, &path)?;
     assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
-    Ok(())
-}
-
-const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
-
-fn scripts_trusted_as_a_page_leave_only_data_files_to_name(requirement: &str) -> Checked<()> {
-    let (directory, compiled) = image_listing(
-        "scan-results-trusted-scripts",
-        SCRIPT_AS_NORMALISED,
-        PAGE_AND_ZIP_TYPES,
-        "Test.ScriptsAsAPage:3:*:6e3030303d226162223b\nTest.ScriptsAsText:7:*:6e3030303d226162223b\n",
-    )?;
-    let script = "<script>var Payload = unescape('%41%42');</script>";
-    for (name, after_the_script, named) in [
-        ("scripts-alone", "", None),
-        (
-            "scripts-and-a-data-file",
-            "<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZSBhdCBhbGw=\">",
-            Some("web-page-views-after-a-trusted-view"),
-        ),
-    ] {
-        let page = directory.join(name);
-        write_file(
-            &page,
-            format!("<html>{script}{after_the_script}</html>").as_bytes(),
-        )?;
-        let (_, records) = scanned(
-            debar_scan(&compiled.image)?
-                .arg("--matching.every-match=true")
-                .arg(&page),
-        )?;
-        let record = record_for(&records, &page)?;
-        let expected: Vec<(String, String)> = named
-            .iter()
-            .map(|what| ((*what).to_owned(), "not-built".to_owned()))
-            .collect();
-        assert_eq!(
-            content_findings(record)?,
-            expected,
-            "{requirement}: {name}: {record}"
-        );
-        assert_eq!(
-            record["verdict"],
-            if named.is_some() {
-                "incomplete"
-            } else {
-                "clean"
-            },
-            "{requirement}: {name}: {record}"
-        );
-    }
-    Ok(())
-}
-
-fn a_page_whose_view_alone_is_trusted_names_the_views_after_it(requirement: &str) -> Checked<()> {
-    let signature = "Test.WithoutComments:3:*:616c706861203c623e62657461\n";
-    let trusting = |directory: &str, trusted: &[u8]| {
-        image_listing(directory, trusted, PAGE_AND_ZIP_TYPES, signature)
-    };
-
-    let (directory, compiled) = trusting("scan-results-trusted-view", PAGE_WITHOUT_COMMENTS)?;
-    let page = directory.join("page");
-    write_file(&page, PAGE)?;
-    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&page))?;
-    let record = record_for(&records, &page)?;
-    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
-    assert_eq!(
-        content_findings(record)?,
-        [(
-            "web-page-views-after-a-trusted-view".to_owned(),
-            "not-built".to_owned()
-        )],
-        "{requirement}: {record}"
-    );
-    let reference = acceptance::comparison_report(&compiled.image, &page, &directory)?;
-    assert_eq!(
-        reference.get("verdict").and_then(Value::as_str),
-        Some("nothing_found"),
-        "{requirement}: {reference}"
-    );
-
-    let (directory, compiled) = trusting("scan-results-trusted-page", PAGE)?;
-    let archive = directory.join("archive");
-    write_file(&archive, &zip_archive(&[Member::stored("page", PAGE)]))?;
-    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&archive))?;
-    let record = record_for(&records, &archive)?;
-    assert_eq!(
-        record["verdict"], "clean",
-        "{requirement}: a page trusted with its view: {record}"
-    );
     Ok(())
 }
 

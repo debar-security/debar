@@ -5,6 +5,7 @@ mod growing;
 mod kept_text;
 mod links;
 mod name_table;
+mod narrowed_page;
 mod output;
 mod page_chunks;
 mod page_made_again;
@@ -39,6 +40,7 @@ use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::formats::Format;
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
+pub use crate::html::narrowed_page::{WIDE_HTML_PAGES, WidePages, narrowed_unit};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, PageReading, Reread, ScriptsOfThePage};
 use crate::html::page_made_again::{Form, PageMadeAgain};
@@ -62,9 +64,9 @@ pub static HTML_PAGES: HtmlPages = HtmlPages;
 
 pub const FORMAT: Format = Format {
     name: "html",
-    kinds: &PAGE_KINDS,
+    kinds: &[ObjectKind::Html, ObjectKind::HtmlUtf16],
     found_inside: &[],
-    opened_by: &[&HTML_PAGES],
+    opened_by: &[&HTML_PAGES, &WIDE_HTML_PAGES],
     ends: WhereItEnds::NotTold {
         because: "a text is read to the end of the object",
     },
@@ -398,8 +400,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             }
             PageViews::WithoutTagsNext(page, later, matching) => {
                 let rate = Some(matching.rate(&page));
-                if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
-                    return Ok(ended.record());
+                if the_last_view_ended_the_page(context) {
+                    return Ok(None);
                 }
                 let LaterViews {
                     without_tags,
@@ -433,11 +435,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
-                let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
-                if let Some(ended) =
-                    ended_by_the_last_view(context, left_beside_the_same_bytes_as_text)
-                {
-                    return Ok(ended.record());
+                if the_last_view_ended_the_page(context) {
+                    return Ok(None);
                 }
                 *self = data_uris_next(page, data_uris, context);
                 Ok(Some(kept.matched_as(ObjectKind::Text)))
@@ -497,9 +496,8 @@ impl<'o> PageViews<'o> {
         rate: Option<MatchingRate>,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let content_left = scripts.length() > 0 || data_uris == DataUrisFound::Some;
-        if let Some(ended) = ended_by_the_last_view(context, content_left) {
-            return Ok(ended.record());
+        if the_last_view_ended_the_page(context) {
+            return Ok(None);
         }
         if scripts.length() > 0 && context.content_switches().page_scripts == PageScripts::LeftOut {
             *self = data_uris_next(page, data_uris, context);
@@ -561,48 +559,10 @@ impl<'o> LaterViews<'o> {
             data_uris: self.data_uris,
         }
     }
-
-    fn hold_content(&self) -> bool {
-        self.without_tags
-            .as_ref()
-            .is_some_and(|without_tags| without_tags.length > 0)
-            || self.scripts.length() > 0
-            || self.data_uris == DataUrisFound::Some
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndedByAView {
-    LeavingViewsOut,
-    WithNothingToName,
-}
-
-impl EndedByAView {
-    const fn record<'o>(self) -> Option<ModuleOutput<'o>> {
-        match self {
-            Self::LeavingViewsOut => Some(ModuleOutput::Fact(Fact::Unsupported(
-                Unsupported::WebPageViewsAfterATrustedView,
-            ))),
-            Self::WithNothingToName => None,
-        }
-    }
-}
-
-fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option<EndedByAView> {
-    match context.last_part() {
-        Some(PartOutcome::Scanned) => None,
-        Some(PartOutcome::TrustedAlone) if content_left => Some(EndedByAView::LeavingViewsOut),
-        Some(
-            PartOutcome::TrustedAlone
-            | PartOutcome::TrustedWithItsObject
-            | PartOutcome::Refused(_)
-            | PartOutcome::Queued
-            | PartOutcome::FailedOnItsOwn
-            | PartOutcome::StoppedByWhatIsSetAside
-            | PartOutcome::StoppedByAProgram,
-        )
-        | None => Some(EndedByAView::WithNothingToName),
-    }
+fn the_last_view_ended_the_page(context: &ModuleContext) -> bool {
+    context.last_part() != Some(PartOutcome::Scanned)
 }
 
 fn passing_over_scripts(context: &ModuleContext) -> PageReading {
@@ -1718,6 +1678,36 @@ mod tests {
                 "an escape at byte {escape_at}"
             );
         }
+    }
+
+    #[test]
+    fn a_quote_in_an_arguments_value_is_read_as_the_supported_format_reads_it() {
+        for (argument, link) in [
+            ("href=\"one'two\"", "one\"two"),
+            ("href='one\"two'", "one\"two"),
+            ("href=\"one<b>\"\"two'", "one<b>\"\"two"),
+            ("href=\"one two\"three'", "one two\"three"),
+            ("href=one\"two", "one\"two"),
+        ] {
+            let page = format!("<html><a {argument}>end</a>");
+            let page = Object::held(page.into_bytes(), WorkMeter::unlimited());
+            let [_, without_tags, _] = every_view_in_one_pass(&page);
+            assert_eq!(
+                String::from_utf8_lossy(&without_tags).trim(),
+                format!("{link} end"),
+                "{argument}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_after_a_high_byte_that_starts_a_value_opens_the_quoted_value() {
+        let page = Object::held(
+            b"<html><a href=\xe9\"one two\">end".to_vec(),
+            WorkMeter::unlimited(),
+        );
+        let [without_comments, _, _] = every_view_in_one_pass(&page);
+        assert_eq!(without_comments, b"<html><a href=\"\xe9one two\">end");
     }
 
     #[test]

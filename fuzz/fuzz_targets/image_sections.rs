@@ -282,6 +282,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: Some(ObjectKind::Html),
         }),
     });
     builder.add_type_magic(MagicTable::Files, 0, b"head", ObjectKind::WindowsExecutable);

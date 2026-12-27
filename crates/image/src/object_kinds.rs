@@ -144,6 +144,7 @@ pub enum OwnBytes {
 pub struct WideTextRetry {
     pub found: ObjectKind,
     pub becomes: ObjectKind,
+    pub in_a_marked_encoding_becomes: Option<ObjectKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +190,7 @@ struct KindsHeader {
     text_bytes: [u8; 32],
     wide_text_found: U16,
     wide_text_becomes: U16,
+    wide_text_in_a_marked_encoding_becomes: U16,
     most_found_at_offsets: U32,
     text_normalised_in_pieces_of: U32,
     texts_found_to_be_pages_normalised: U32,
@@ -222,6 +224,14 @@ struct KindEntry {
     first_host: U32,
     host_count: U32,
     matching_counts: [U64; COUNTED_FIELDS],
+}
+
+fn kind_matching(own_bytes: OwnBytes) -> u16 {
+    match own_bytes {
+        OwnBytes::Matched { as_kind, .. } => code_or_none(as_kind),
+        OwnBytes::MatchedByDebarAlone { as_kind } => as_kind.code(),
+        OwnBytes::NotMatched => NO_KIND,
+    }
 }
 
 fn code_or_none(kind: Option<ObjectKind>) -> u16 {
@@ -314,14 +324,9 @@ pub fn build(
     no_kind_found_by_debar_alone_retypes_its_host(kinds)?;
     for (kind, description) in kinds {
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
-        let matched_as = match description.own_bytes {
-            OwnBytes::Matched { as_kind, .. } => code_or_none(as_kind),
-            OwnBytes::MatchedByDebarAlone { as_kind } => as_kind.code(),
-            OwnBytes::NotMatched => NO_KIND,
-        };
         entries.push(KindEntry {
             kind: U16::new(kind.code()),
-            matched_as: U16::new(matched_as),
+            matched_as: U16::new(kind_matching(description.own_bytes)),
             matched_again_as: U16::new(code_or_none(description.matched_again_as)),
             flags: flags_of(description),
             held_starts: match offset.embedded.map(|object| object.held_starts) {
@@ -383,6 +388,9 @@ pub fn build(
         text_bytes: typing.map_or([0; 32], |rules| rules.text_bytes.0),
         wide_text_found: U16::new(code_or_none(retry.map(|retry| retry.found))),
         wide_text_becomes: U16::new(code_or_none(retry.map(|retry| retry.becomes))),
+        wide_text_in_a_marked_encoding_becomes: U16::new(code_or_none(
+            retry.and_then(|retry| retry.in_a_marked_encoding_becomes),
+        )),
         most_found_at_offsets: U32::new(typing.map_or(0, |rules| rules.most_found_at_offsets)),
         text_normalised_in_pieces_of: U32::new(
             text.map_or(NOT_NORMALISED, |text| text.normalised_in_pieces_of),
@@ -526,8 +534,13 @@ impl<'m> ObjectKinds<'m> {
         let wide_text_retry = match (
             kind_or_none(header.wide_text_found.get())?,
             kind_or_none(header.wide_text_becomes.get())?,
+            kind_or_none(header.wide_text_in_a_marked_encoding_becomes.get())?,
         ) {
-            (Some(found), Some(becomes)) => Some(WideTextRetry { found, becomes }),
+            (Some(found), Some(becomes), in_a_marked_encoding_becomes) => Some(WideTextRetry {
+                found,
+                becomes,
+                in_a_marked_encoding_becomes,
+            }),
             _ => None,
         };
         Ok(Self {

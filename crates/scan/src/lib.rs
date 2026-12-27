@@ -10,6 +10,7 @@ mod extra_work;
 mod format_modules;
 mod layers;
 mod ledger;
+mod marked_encoding;
 mod matched_content;
 mod names_held_back;
 mod not_scanned;

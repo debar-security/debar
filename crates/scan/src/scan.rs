@@ -239,7 +239,8 @@ fn arrival_beyond_the_reference(role: PartRole) -> Option<(Arrival, Option<Objec
         | PartRole::ChildAnotherPartOpensAs { .. }
         | PartRole::ReadingOfOtherParts { .. }
         | PartRole::NormalisedChild
-        | PartRole::View { .. } => None,
+        | PartRole::View { .. }
+        | PartRole::AnotherForm { .. } => None,
     }
 }
 
@@ -604,9 +605,8 @@ impl Child {
 
     const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
-            Self::Scanned => Some(PartOutcome::Scanned),
             Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
-            Self::Trusted => Some(PartOutcome::TrustedAlone),
+            Self::Scanned | Self::Trusted => Some(PartOutcome::Scanned),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued | Self::LeftOutOfTheQueue => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
@@ -1299,6 +1299,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.popped_after(flow)
+    }
+
+    fn scan_in_another_form(
+        &mut self,
+        read_as: ObjectKind,
+        bytes: Object<'o>,
+    ) -> Result<Child, ScanFailure> {
+        if bytes.length() == 0 {
+            return Ok(Child::Scanned);
+        }
+        let of = self.current().id;
+        let hooks_the_owner_reaches = self.current().hooks_reached_as;
+        self.layers
+            .push(Arrival::View(ViewOf::TheObject), bytes, self.ledger.work());
+        self.current_mut().kind = Some(read_as);
+        self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
+        self.observer.view_pushed(self.current().id, of);
+        let flow = self.run_those_for(
+            read_as,
+            self.modules.for_kind(read_as, Stage::BeforeOwnBytes),
+        );
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.popped_after(flow)
     }
@@ -3194,7 +3217,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
             PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::NormalisedChild
-            | PartRole::View { .. } => &[],
+            | PartRole::View { .. }
+            | PartRole::AnotherForm { .. } => &[],
         };
         let mut places = self.places_of(&part, its_own_windows.as_slice());
         places.begins.text = self.text_read_in(&part);
@@ -3272,7 +3296,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::NormalisedChild
-            | PartRole::View { .. } => {}
+            | PartRole::View { .. }
+            | PartRole::AnotherForm { .. } => {}
         }
         places
     }
@@ -3536,6 +3561,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     },
                 },
             ),
+            PartRole::AnotherForm { read_as } => {
+                let child = self.scan_in_another_form(read_as, bytes);
+                drop(held);
+                child
+            }
             PartRole::View { matched_as, of } => {
                 let child = self.scan_view(matched_as, of, bytes, room);
                 drop(held);
@@ -3564,8 +3594,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.refused_at_the_push(length)
             }
-            PartRole::View { .. } if length == 0 => Ok(None),
-            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
+            PartRole::View { .. } | PartRole::AnotherForm { .. } if length == 0 => Ok(None),
+            PartRole::View { .. } | PartRole::AnotherForm { .. } => {
+                self.view_refused_at_the_push(length, room)
+            }
         }
     }
 
