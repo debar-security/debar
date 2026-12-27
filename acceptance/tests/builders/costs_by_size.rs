@@ -17,7 +17,7 @@ use acceptance::xz_files::{Check, lzma2_block_with_filter_properties, xz_stream}
 use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
 use std::io::Write as _;
 
-use super::costliest_inputs::costly_decoding;
+use super::costliest_inputs::{costly_archives, costly_decoding};
 use super::egg_archive::{self, Block, egg_archive, solid_egg_archive};
 use super::lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, LzmaSymbols};
 use super::mew_packed::{self, Mew, Variant};
@@ -40,6 +40,8 @@ const SMALLEST_PPMD_MEMORY: u32 = 1 << 11;
 const PPMD_MEMORY: u32 = 16 << 20;
 const HIGHEST_PPMD_ORDER: u8 = 64;
 const USUAL_PPMD_ORDER: u8 = 6;
+const LOWEST_PPMD_ORDER: u8 = 2;
+const LETTERS_BEFORE_THE_LIST_MOVES_ON: usize = 64;
 const SMALL_FILES: usize = 100;
 const EGG_LZMA: u8 = 4;
 
@@ -294,6 +296,23 @@ fn seven_zip_by(method: Method, contents: &[u8]) -> Vec<u8> {
 
 fn ppmd(order: u8, memory: u32, contents: &[u8]) -> Vec<u8> {
     seven_zip_by(Method::PpmdOfOrder { order, memory }, contents)
+}
+
+fn rar_ppmd(order: u8, contents: &[u8]) -> Vec<u8> {
+    costly_archives::rar3_ppmd_of_order(u32::from(order), contents)
+}
+
+fn letters_last_in_a_long_list(length: usize) -> Vec<u8> {
+    noise(length)
+        .into_iter()
+        .enumerate()
+        .map(|(at, drawn)| {
+            let moved_on = at / LETTERS_BEFORE_THE_LIST_MOVES_ON;
+            u8::MAX
+                .wrapping_sub(drawn % 8)
+                .wrapping_sub(u8::try_from(moved_on % 256).unwrap())
+        })
+        .collect()
 }
 
 fn ppmd_folders(length: usize) -> Vec<u8> {
@@ -792,9 +811,31 @@ pub const PPMD: &[Shape] = &[
         ppmd(HIGHEST_PPMD_ORDER, 200_000, &letters(n, 5))
     }),
     hostile("7z PPMd of sixty letters at the lowest order", |n| {
-        ppmd(2, PPMD_MEMORY, &letters(n, 60))
+        ppmd(LOWEST_PPMD_ORDER, PPMD_MEMORY, &letters(n, 60))
+    }),
+    hostile("7z PPMd of letters last in a long list", |n| {
+        ppmd(
+            LOWEST_PPMD_ORDER,
+            PPMD_MEMORY,
+            &letters_last_in_a_long_list(n / 2),
+        )
     }),
     hostile("7z PPMd folders of one byte", ppmd_folders),
+    hostile("RAR 3.x PPMd of noise", |n| {
+        rar_ppmd(USUAL_PPMD_ORDER, &noise(n / 2))
+    }),
+    hostile("RAR 3.x PPMd of noise at the highest order", |n| {
+        rar_ppmd(HIGHEST_PPMD_ORDER, &noise(n / 2))
+    }),
+    hostile("RAR 3.x PPMd of a context at every order", |n| {
+        rar_ppmd(HIGHEST_PPMD_ORDER, &letters(n / 2, 4))
+    }),
+    hostile("RAR 3.x PPMd of sixty letters at the lowest order", |n| {
+        rar_ppmd(LOWEST_PPMD_ORDER, &letters(n, 60))
+    }),
+    hostile("RAR 3.x PPMd of letters last in a long list", |n| {
+        rar_ppmd(LOWEST_PPMD_ORDER, &letters_last_in_a_long_list(n / 2))
+    }),
 ];
 
 pub const MSZIP: &[Shape] = &[

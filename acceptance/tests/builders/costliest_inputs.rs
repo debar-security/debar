@@ -5,7 +5,7 @@
 )]
 
 #[path = "costly_archives.rs"]
-mod costly_archives;
+pub mod costly_archives;
 #[path = "costly_decoding.rs"]
 pub mod costly_decoding;
 #[path = "rar15_compression.rs"]
