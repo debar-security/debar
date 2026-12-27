@@ -7,9 +7,9 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ContentCollected, ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory,
-    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge,
-    StoreError, TriggerFacts, run_program, run_program_charged,
+    ContentCollected, ExecutableFacts, ProgramBounds, ProgramBuffer, ProgramBuffers,
+    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
+    RunFailure, ScanTimeCharge, StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
@@ -125,6 +125,25 @@ impl Program {
         charge: ScanTimeCharge<'_>,
         buffers: &dyn ProgramBuffers,
     ) -> Result<ProgramRun, RunFailure> {
+        self.run_hosted_by(
+            object,
+            work,
+            charge,
+            ProgramHost {
+                executable: None,
+                buffers,
+                content: &mut ContentCollected::default(),
+            },
+        )
+    }
+
+    fn run_hosted_by(
+        &self,
+        object: &dyn ObjectBytes,
+        work: u64,
+        charge: ScanTimeCharge<'_>,
+        host: ProgramHost<'_>,
+    ) -> Result<ProgramRun, RunFailure> {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -172,11 +191,7 @@ impl Program {
                 state_bytes: 1 << 20,
             },
             charge,
-            ProgramHost {
-                executable: None,
-                buffers,
-                content: &mut ContentCollected::default(),
-            },
+            host,
         )
     }
 }
@@ -1867,6 +1882,88 @@ fn a_search_of_memory_answers_the_first_match_from_its_start_or_failure() {
     assert_eq!(searching_memory(haystack, 11, 0, 4), 0);
     assert_eq!(searching_memory(haystack, 7, 8, 3), u32::MAX);
     assert_eq!(searching_memory(b"needle", 6, 4, 2), 4);
+}
+
+const ICON_NAMES_HELD: u32 = 128;
+
+fn asking_whether_icons_are_alike(
+    executable: Option<&ExecutableFacts>,
+    lengths: [u64; 2],
+) -> ProgramRun {
+    let program = Program {
+        globals: starting_with(vec![b'n'; usize::try_from(ICON_NAMES_HELD).unwrap()]),
+        frame_bytes: 0,
+        constants: vec![pointer_to_global(0), lengths[0], lengths[1]],
+        ..host_then_return(
+            HostCall::CheckIconGroupNames,
+            vec![
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(1), Width::Word),
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(2), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    program
+        .run_hosted_by(
+            &b"".as_slice(),
+            SEARCH_ALLOWANCE,
+            ScanTimeCharge {
+                meter: &WorkMeter::unlimited(),
+                units_for_program_work: 1,
+            },
+            ProgramHost {
+                executable,
+                buffers: &ProgramBuffersInMemory::bounded_by(None),
+                content: &mut ContentCollected::default(),
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_program_asking_whether_icons_are_alike_is_told_no_or_that_it_asked_wrongly() {
+    let entered = ExecutableFacts {
+        entry_point: 0x200,
+        ..ExecutableFacts::default()
+    };
+    let without_an_entry_point = ExecutableFacts::default();
+    let answer =
+        |executable, lengths| returning(asking_whether_icons_are_alike(executable, lengths).end);
+    for lengths in [[0, 0], [2, 0], [2, 2], [127, 127]] {
+        assert_eq!(answer(Some(&entered), lengths), 0, "{lengths:?}");
+        assert_eq!(
+            answer(Some(&without_an_entry_point), lengths),
+            u32::MAX,
+            "{lengths:?} of an object with no entry point"
+        );
+        assert_eq!(
+            answer(None, lengths),
+            u32::MAX,
+            "{lengths:?} of an object that is no executable"
+        );
+    }
+    for lengths in [[128, 0], [0, 128]] {
+        assert_eq!(answer(Some(&entered), lengths), u32::MAX, "{lengths:?}");
+    }
+    for lengths in [[129, 0], [0, 129], [u64::from(u32::MAX), 0]] {
+        assert_eq!(
+            asking_whether_icons_are_alike(Some(&entered), lengths).end,
+            RunEnd::Fault(ProgramFault::OutsideRegion),
+            "{lengths:?}"
+        );
+    }
+}
+
+#[test]
+fn asking_whether_icons_are_alike_costs_the_same_whatever_the_names() {
+    let entered = ExecutableFacts {
+        entry_point: 0x200,
+        ..ExecutableFacts::default()
+    };
+    let work = |lengths| asking_whether_icons_are_alike(Some(&entered), lengths).work;
+    assert_eq!(work([0, 0]), work([127, 127]));
 }
 
 struct LargestAccessRecorded {

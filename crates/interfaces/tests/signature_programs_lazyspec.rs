@@ -1996,9 +1996,9 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::CheckTextNotEmpty
         | HostCall::AllocateBuffer
         | HostCall::FindInMemory => Reach::ItsOwnMemory,
-        HostCall::ExecutableSection | HostCall::ExecutableOffsetOfAnAddress => {
-            Reach::TheObjectsFacts
-        }
+        HostCall::ExecutableSection
+        | HostCall::ExecutableOffsetOfAnAddress
+        | HostCall::CheckIconGroupNames => Reach::TheObjectsFacts,
         HostCall::ReportDetection => Reach::TheNameItReports,
         HostCall::WriteContent | HostCall::HandBackContent => Reach::TheContentItWrites,
         HostCall::DescribeHost => Reach::AFixedAnswer,
@@ -2027,6 +2027,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::HandBackContent,
         HostCall::ExecutableOffsetOfAnAddress,
         HostCall::DescribeHost,
+        HostCall::CheckIconGroupNames,
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2106,7 +2107,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
         HostCall::AllocateBuffer => (7, 1),
-        HostCall::FindInMemory => (6, 4),
+        HostCall::FindInMemory | HostCall::CheckIconGroupNames => (6, 4),
         HostCall::ExecutableSection | HostCall::DecodeInstruction => (10, 2),
         HostCall::ReadObject
         | HostCall::FindInObject

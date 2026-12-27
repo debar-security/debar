@@ -1786,8 +1786,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 79, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 80, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 0, "{REQUIREMENT}");
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -1812,29 +1812,9 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
             program["identifier"]
         );
-        if program["state"] != "not yet runnable" {
-            continue;
-        }
-        assert!(
-            !program["awaits"].as_array().unwrap().is_empty(),
-            "{REQUIREMENT}: {}",
-            program["identifier"]
-        );
     }
-    let awaits = |identifier: &str| -> Vec<String> {
-        state_of(identifier)["awaits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|need| need.as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(
-        awaits("3986188.cbc"),
-        ["host call: matchicon"],
-        "{REQUIREMENT}"
-    );
     for runnable in [
+        "3986188.cbc",
         "3986249.cbc",
         "3986321.cbc",
         "4306157.cbc",
@@ -1856,6 +1836,18 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             "{REQUIREMENT}: {runnable}"
         );
     }
+    let directory = scratch_directory("a-program-that-waits").unwrap();
+    let waiting = CompiledWithAHookProgram::of(&directory, "waiting", 400, &[]).unwrap();
+    let report = &waiting.account["signature_programs"];
+    assert_eq!(report["not_yet_runnable"], 1, "{REQUIREMENT}");
+    let program = &report["programs"][0];
+    assert_eq!(program["state"], "not yet runnable", "{REQUIREMENT}");
+    assert_eq!(program["code_in_image"], false, "{REQUIREMENT}");
+    assert_eq!(
+        program["awaits"],
+        serde_json::json!(["hook point: Pdf"]),
+        "{REQUIREMENT}"
+    );
 }
 
 fn program_number(value: u64) -> String {
@@ -1956,11 +1948,57 @@ fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> S
     lines.join("\n") + "\n"
 }
 
+struct CompiledWithAHookProgram {
+    image: std::path::PathBuf,
+    account: Value,
+}
+
+impl CompiledWithAHookProgram {
+    const PROGRAM: &str = "local.cbc";
+
+    fn of(
+        directory: &std::path::Path,
+        case: &str,
+        blocks: u64,
+        options: &[&str],
+    ) -> std::io::Result<Self> {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases)?;
+        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes())?;
+        write_file(
+            &databases.join("local.ftm"),
+            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
+        )?;
+        write_file(
+            &databases.join(Self::PROGRAM),
+            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+        )?;
+        let image = directory.join(format!("{case}.image"));
+        let account = directory.join(format!("{case}.account.json"));
+        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .args(options)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let account = serde_json::from_slice(&std::fs::read(&account)?)?;
+        Ok(Self { image, account })
+    }
+}
+
 #[test]
 fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert() {
     const REQUIREMENT: &str =
         "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert";
-    const HOOK: &str = "local.cbc";
+    const HOOK: &str = CompiledWithAHookProgram::PROGRAM;
     let settings = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .arg("settings")
@@ -1984,37 +2022,8 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
             false,
         ),
     ] {
-        let databases = directory.join(case);
-        std::fs::create_dir(&databases).unwrap();
-        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes()).unwrap();
-        write_file(
-            &databases.join("local.ftm"),
-            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
-        )
-        .unwrap();
-        write_file(
-            &databases.join(HOOK),
-            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
-        )
-        .unwrap();
-        let image = directory.join(format!("{case}.image"));
-        let account = directory.join(format!("{case}.account.json"));
-        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
-            .arg("--databases")
-            .arg(&databases)
-            .arg("--image")
-            .arg(&image)
-            .arg("--account")
-            .arg(&account)
-            .args(options)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{REQUIREMENT}: {case}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let account: Value = serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        let compiled = CompiledWithAHookProgram::of(&directory, case, blocks, options).unwrap();
+        let (image, account) = (compiled.image, compiled.account);
         let programs = account["signature_programs"]["programs"]
             .as_array()
             .unwrap();

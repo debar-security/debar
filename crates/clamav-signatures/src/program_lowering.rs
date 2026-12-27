@@ -270,7 +270,7 @@ enum CallMapping {
     AnswerWithDebugOutputOff(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 22] = [
+const HOST_CALLS: [(&str, CallMapping); 23] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -317,6 +317,10 @@ const HOST_CALLS: [(&str, CallMapping); 22] = [
         CallMapping::Host(HostCall::ExecutableOffsetOfAnAddress),
     ),
     ("get_environment", CallMapping::Host(HostCall::DescribeHost)),
+    (
+        "matchicon",
+        CallMapping::Host(HostCall::CheckIconGroupNames),
+    ),
 ];
 
 pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
@@ -1426,7 +1430,9 @@ mod tests {
         ProgramOperation, ProgramType, ProgramValue,
     };
     use crate::program_text::ParsedProgram;
-    use debar_image::{Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, Width};
+    use debar_image::{
+        HostCall, Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, Width,
+    };
 
     const I8: u16 = 8;
     const I32: u16 = 32;
@@ -1650,6 +1656,47 @@ mod tests {
                 "pointer type {pointer}"
             );
         }
+    }
+
+    #[test]
+    fn a_program_asking_whether_icons_are_alike_is_runnable() {
+        const MATCHICON: u16 = 89;
+        let null_pointer = ProgramOperand::Constant(0);
+        let asking = ProgramInstruction {
+            callee: Some(u32::from(MATCHICON - 1)),
+            ..operation(
+                ProgramOperation::CallApi,
+                I32,
+                0,
+                vec![null_pointer, null_pointer, null_pointer, null_pointer],
+            )
+        };
+        let asking = ParsedProgram {
+            apis: vec![MATCHICON],
+            ..program(
+                Vec::new(),
+                Vec::new(),
+                vec![returning(vec![value(I32, false)], vec![asking])],
+            )
+        };
+        let entry = &runnable(&asking).functions[0];
+        assert!(matches!(
+            entry.instructions[0],
+            Lowered::Host {
+                call: HostCall::CheckIconGroupNames,
+                width: Width::Word,
+                ..
+            }
+        ));
+        let widths: Vec<Width> = entry
+            .arguments
+            .iter()
+            .map(|argument| argument.width)
+            .collect();
+        assert_eq!(
+            widths,
+            [Width::Double, Width::Word, Width::Double, Width::Word]
+        );
     }
 
     #[test]

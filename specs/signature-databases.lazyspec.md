@@ -168,10 +168,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
-- 79 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
+- 80 of the 82 compiled programs are runnable, the eight attached to Windows executables and `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names the other, `3986188.cbc`, with what it waits for: a host call that compares icons.
+- None of them waits for anything.
+- A program of any other database that waits is named with what it waits for, and the image does not carry its code.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 
