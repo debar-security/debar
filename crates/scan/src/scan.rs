@@ -3211,11 +3211,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 size_of_each(objects_found.len())
                     .saturating_mul(size_of_each(size_of::<EmbeddedObjectFound>())),
             );
-        if bytes > self.room_made_for(bytes) {
+        let room = if bytes <= self.room_made_for(bytes) {
+            ChargedRoom::charged_to(self.held(), bytes)
+        } else if let Some(room) = self.accounts.memory().room_for(bytes) {
+            room
+        } else {
             return Ok(());
-        }
+        };
         self.ledger.shared_work().charge(count);
-        let room = ChargedRoom::charged_to(self.held(), bytes);
         self.current_mut()
             .bytes_its_parts_carry
             .add(stretches, objects_found, room);
