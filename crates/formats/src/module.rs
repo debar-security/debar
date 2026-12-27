@@ -116,6 +116,15 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByItsBeginning: FormatModule {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool;
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError>;
+}
+
 pub trait OpenedByAMarkAlone: FormatModule {
     fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
 
@@ -211,6 +220,12 @@ pub enum IfItFails {
 pub enum LeftOutOfAFind {
     ForItsDamage,
     NamedBy(Fact),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAgainAs {
+    pub kind: ObjectKind,
+    pub starts_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

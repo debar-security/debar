@@ -917,6 +917,25 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
+    let by_its_header = |body: &str| format!("X-Id: 1\nFROM: a\nTO: b\n\n{body}");
+    let mail_off = databases.image("mail-off", &[("own.cfg", "MAIL:0x2")]);
+    let encoded = by_its_header("begin 644 a\n#86)C\n`\nend\n");
+    assert_eq!(
+        databases.native(&every_one, encoded.as_bytes())["findings"],
+        json!([]),
+        "{REQUIREMENT}: a message only its header shows"
+    );
+    assert_eq!(
+        databases.native(&mail_off, encoded.as_bytes())["findings"],
+        json!([finding("mail-message", "mail-mbox")]),
+        "{REQUIREMENT}: a message only its header shows"
+    );
+    assert_eq!(
+        databases.native(&mail_off, by_its_header("words\n").as_bytes())["findings"],
+        json!([]),
+        "{REQUIREMENT}: a text no part would be taken from"
+    );
+
     let never_opened = databases.image("cryptff-off", &[("own.cfg", "OTHER:0x7faf")]);
     let cryptff = [&b"\xb6\xb9\xac\xae\xfe\xff\xff\xff"[..], &[0; 40]].concat();
     assert_eq!(

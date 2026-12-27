@@ -163,9 +163,9 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    ViewSizeBound, WorkBeyondTheReference,
+    NormalisedText, OpenedAs, PageScripts, PartOutcome, PartitionTablesOpened, Residence,
+    ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -199,8 +199,9 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     IfItFails, JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
-    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAs,
-    Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, OpenedByItsBeginning, Part, PartBytes,
+    PartRole, PartSource, ReadAgainAs, ReadAs, Settled, Stage, ToldByItsListing, TrustJudged,
+    TrustJudgement, ViewOf, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use object_windows::ObjectWindows;
@@ -291,3 +292,5 @@ pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
 pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] =
     &[&DISKS_OF_ANY_KIND, &ACTIVE_MIME_FILES];
+
+pub const BUILT_IN_MODULES_KNOWN_BY_A_BEGINNING: &[&dyn OpenedByItsBeginning] = &[&MAIL_MESSAGES];

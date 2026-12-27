@@ -59,6 +59,7 @@ pub struct LineReader<'o> {
     chunk_start: u64,
     likely_done_at: u64,
     room_ahead: Option<GrowingRoom>,
+    returns_alone_up_to: u64,
 }
 
 impl<'o> LineReader<'o> {
@@ -70,6 +71,7 @@ impl<'o> LineReader<'o> {
             end: to.min(object.length()),
             chunk: Vec::new(),
             chunk_start: from,
+            returns_alone_up_to: from,
             likely_done_at: u64::MAX,
             room_ahead: None,
         }
@@ -167,6 +169,34 @@ impl<'o> LineReader<'o> {
             ended_by,
             text,
         }))
+    }
+
+    pub fn goes_past_returns_and_a_line_feed(&mut self) -> Result<bool, InputError> {
+        if self.at < self.returns_alone_up_to {
+            return Ok(false);
+        }
+        let mut position = self.at;
+        loop {
+            let ahead = self.bytes_from(position, usize::MAX)?;
+            let returns = ahead.iter().take_while(|byte| **byte == b'\r').count();
+            let next = ahead.get(returns).copied();
+            let nothing_left = ahead.is_empty();
+            position = position.saturating_add(length_of(returns));
+            if next.is_none() && !nothing_left {
+                continue;
+            }
+            let looked_at = position.saturating_sub(self.at);
+            charge_work_on(
+                &self.object,
+                usize::try_from(looked_at).unwrap_or(usize::MAX),
+            )?;
+            if next == Some(b'\n') {
+                self.at = position.saturating_add(1);
+                return Ok(true);
+            }
+            self.returns_alone_up_to = position;
+            return Ok(false);
+        }
     }
 
     pub fn next_line_up_to_a_line_feed(&mut self) -> Result<Option<RawLine>, InputError> {
