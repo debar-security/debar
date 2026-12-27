@@ -51,15 +51,15 @@ impl RetryLaterTimes {
     }
 
     pub(crate) fn waiting_for(&self, mirror: &str, now: Duration) -> Option<MirrorWait> {
-        let latest = now.saturating_add(LONGEST_WAIT).as_secs();
         self.waits
             .iter()
             .find(|wait| wait.mirror == mirror)
-            .map(|wait| MirrorWait {
-                mirror: wait.mirror.clone(),
-                until_seconds_since_the_epoch: wait.until_seconds_since_the_epoch.min(latest),
+            .filter(|wait| {
+                Duration::from_secs(wait.until_seconds_since_the_epoch)
+                    .checked_sub(now)
+                    .is_some_and(|left| !left.is_zero() && left <= LONGEST_WAIT)
             })
-            .filter(|wait| Duration::from_secs(wait.until_seconds_since_the_epoch) > now)
+            .cloned()
     }
 
     pub(crate) fn wait(
@@ -105,27 +105,38 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_kept_wait_is_never_longer_than_a_day_from_now_when_it_is_read() {
-        let times = RetryLaterTimes {
+    fn times_waiting_until(until_seconds_since_the_epoch: u64) -> RetryLaterTimes {
+        RetryLaterTimes {
             path: PathBuf::from("/nowhere/retry-later"),
             waits: vec![MirrorWait {
                 mirror: "http://mirror/".to_owned(),
-                until_seconds_since_the_epoch: 9_000_000,
+                until_seconds_since_the_epoch,
             }],
-        };
+        }
+    }
+
+    #[test]
+    fn a_kept_wait_holds_for_its_mirror_until_its_time() {
+        let times = times_waiting_until(1_086_400);
         assert_eq!(
-            times
-                .waiting_for("http://mirror/", NOW)
-                .unwrap()
-                .until_seconds_since_the_epoch,
-            1_086_400
+            times.waiting_for("http://mirror/", NOW),
+            Some(times.waits[0].clone())
         );
         assert_eq!(times.waiting_for("http://other/", NOW), None);
         assert_eq!(
-            times.waiting_for("http://mirror/", Duration::from_secs(9_000_001)),
+            times.waiting_for("http://mirror/", Duration::from_secs(1_086_400)),
             None
         );
+    }
+
+    #[test]
+    fn a_kept_time_more_than_a_day_ahead_is_no_wait() {
+        for until in [1_086_401, 9_000_000, u64::MAX] {
+            assert_eq!(
+                times_waiting_until(until).waiting_for("http://mirror/", NOW),
+                None
+            );
+        }
     }
 
     const NOW: Duration = Duration::from_secs(1_000_000);
