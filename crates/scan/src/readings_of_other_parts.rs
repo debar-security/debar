@@ -56,9 +56,9 @@ struct WhereItWasRead {
 
 #[derive(Debug, Clone, Copy)]
 enum HowItWasRead {
-    AsOnePlace,
-    AsAPart(ReadBy),
-    AsAPartInOnePlace(ReadBy),
+    OnePlace,
+    Part(ReadBy),
+    PartInOnePlace(ReadBy),
 }
 
 impl ReadFromAContainer {
@@ -74,15 +74,15 @@ impl ReadFromAContainer {
                     offset,
                     length: 0,
                 },
-                how: HowItWasRead::AsAPart(read_by),
+                how: HowItWasRead::Part(read_by),
             },
             (Some(first), Some((begins, read_by))) if first.begins() == begins => WhereItWasRead {
                 first,
-                how: HowItWasRead::AsAPartInOnePlace(read_by),
+                how: HowItWasRead::PartInOnePlace(read_by),
             },
             (Some(first), _) => WhereItWasRead {
                 first,
-                how: HowItWasRead::AsOnePlace,
+                how: HowItWasRead::OnePlace,
             },
         };
         Self(Some(read))
@@ -90,17 +90,17 @@ impl ReadFromAContainer {
 
     pub(crate) fn place(self) -> Option<PlaceInAContainer> {
         self.0.and_then(|read| match read.how {
-            HowItWasRead::AsOnePlace | HowItWasRead::AsAPartInOnePlace(_) => Some(read.first),
-            HowItWasRead::AsAPart(_) => None,
+            HowItWasRead::OnePlace | HowItWasRead::PartInOnePlace(_) => Some(read.first),
+            HowItWasRead::Part(_) => None,
         })
     }
 
     pub(crate) fn begins(self) -> Option<(WhereAPartBegins, ReadBy)> {
         self.0.and_then(|read| match read.how {
-            HowItWasRead::AsAPart(read_by) | HowItWasRead::AsAPartInOnePlace(read_by) => {
+            HowItWasRead::Part(read_by) | HowItWasRead::PartInOnePlace(read_by) => {
                 Some((read.first.begins(), read_by))
             }
-            HowItWasRead::AsOnePlace => None,
+            HowItWasRead::OnePlace => None,
         })
     }
 }
