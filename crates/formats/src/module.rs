@@ -10,6 +10,7 @@ use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
+use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
@@ -247,6 +248,7 @@ pub enum ModuleOutput<'o> {
     },
     SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
+    ExecutableImports(ImportsDigested),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,

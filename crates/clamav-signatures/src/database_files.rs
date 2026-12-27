@@ -291,6 +291,8 @@ const SECTION_HASHES: [&str; 2] = [
     "executable section hashes, potentially unwanted",
 ];
 
+const IMPORT_HASHES: &str = "import table hashes";
+
 const fn hashes(purpose: HashPurpose, category: Category, field_order: FieldOrder) -> FileKind {
     FileKind::Hashes(HashFile {
         purpose,
@@ -318,6 +320,11 @@ const SECTION_UNWANTED: FileKind = hashes(
     HashPurpose::ExecutableSectionDetection,
     Category::PotentiallyUnwanted,
     FieldOrder::SizeHashName,
+);
+const IMPORTS: FileKind = hashes(
+    HashPurpose::ExecutableImportDetection,
+    Category::Malware,
+    FieldOrder::HashSizeName,
 );
 const TRUST: FileKind = hashes(
     HashPurpose::WholeObjectTrust,
@@ -350,7 +357,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("ftm", FileKind::FileTypes),
     ("gdb", FileKind::UrlRules(UrlFile::Monitored)),
     ("idb", FileKind::Icons),
-    ("imp", FileKind::NotYetCompiled("import table hashes")),
+    ("imp", IMPORTS),
     ("ioc", FileKind::NotYetCompiled("indicators of compromise")),
     ("ldb", FileKind::Logical(Category::Malware)),
     ("ldu", FileKind::Logical(Category::PotentiallyUnwanted)),
@@ -404,6 +411,7 @@ fn kind_description(kind: FileKind) -> &'static str {
             (HashPurpose::ExecutableSectionDetection, Category::PotentiallyUnwanted) => {
                 SECTION_HASHES[1]
             }
+            (HashPurpose::ExecutableImportDetection, _) => IMPORT_HASHES,
             (HashPurpose::WholeObjectTrust, _) => "false-positive hashes",
         },
         FileKind::Basic => "basic signatures",
@@ -1318,9 +1326,15 @@ impl Loader<'_> {
                 })
             })
             .collect();
-        if !enabled.contains(&EngineFeature::ExecutableSectionHashes) {
+        for (feature, kinds) in [
+            (EngineFeature::ExecutableSectionHashes, &SECTION_HASHES[..]),
+            (EngineFeature::ExecutableImportHashes, &[IMPORT_HASHES][..]),
+        ] {
+            if enabled.contains(&feature) {
+                continue;
+            }
             for file in &mut self.account.files {
-                if SECTION_HASHES.contains(&file.kind) {
+                if kinds.contains(&file.kind) {
                     for line in &mut file.lines {
                         if *line == LineOutcome::Compiled {
                             *line = LineOutcome::SwitchedOff;

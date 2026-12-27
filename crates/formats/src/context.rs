@@ -12,6 +12,7 @@ use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
+use crate::executable_layout::ImportsWanted;
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
@@ -80,6 +81,7 @@ pub struct ModuleContext<'s> {
     tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
+    imports_wanted: ImportsWanted,
     content_switches: ContentSwitches,
 }
 
@@ -410,6 +412,7 @@ impl<'s> ModuleContext<'s> {
             tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
+            imports_wanted: ImportsWanted::NONE,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
@@ -485,6 +488,17 @@ impl<'s> ModuleContext<'s> {
     pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
         self.hook_points = hook_points;
         self
+    }
+
+    #[must_use]
+    pub const fn digesting_imports(mut self, wanted: ImportsWanted) -> Self {
+        self.imports_wanted = wanted;
+        self
+    }
+
+    #[must_use]
+    pub const fn imports_wanted(&self) -> ImportsWanted {
+        self.imports_wanted
     }
 
     #[must_use]

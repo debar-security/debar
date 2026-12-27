@@ -148,6 +148,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - An empty file of these kinds fails the compile, naming the file.
 - No image is written.
 
+## A Line Of An Import Table Hash File Holds A Hash, A Length And A Name
+
+- A line of a `.imp` file is a hash, a length and a name, then the lowest and the highest functionality level where they are given. `*` stands for any length, at every level.
+- A line with fewer than 3 or more than 5 fields, a hash that is not 32, 40 or 64 hexadecimal digits, a length that is not a number from 1 to 4294967294, or no name fails the compile, naming the file and line, and so does an empty file. No image is written.
+
 ## Every Certificate Rule, Icon Signature And URL Rule In The Pinned Databases Is Compiled Into The Image
 
 - All 30 certificate rules compile, 8 trusting and 22 blocking a certificate.

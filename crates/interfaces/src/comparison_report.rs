@@ -337,6 +337,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::IconGroupEntries => "icon-group-entries",
+        Limit::ExecutableImports => "executable-imports",
         Limit::RtfObjectDataDepth => "rtf-object-data-depth",
         Limit::EmailLineFolds => "email-line-folds",
         Limit::EmailHeaderBytes => "email-header-bytes",

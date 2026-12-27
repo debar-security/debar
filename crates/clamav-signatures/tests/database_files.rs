@@ -144,6 +144,67 @@ fn section_hashes_put_the_size_first() {
 }
 
 #[test]
+fn import_table_hashes_compile_by_size_or_for_any_size_at_every_level() {
+    let text = format!(
+        "{}:10:By.Size\n{}:*:Any.Size\n{}:11:Too.New:255\n",
+        md5_hex(b"a.f"),
+        sha256_hex(b"b.g"),
+        md5_hex(b"c.h"),
+    );
+    let compiled = compile_files(&[("local.imp", text.as_bytes())]).unwrap();
+    let imports = |algorithm| key(HashPurpose::ExecutableImportDetection, algorithm);
+
+    assert_eq!(compiled.account.files[0].kind, "import table hashes");
+    assert_eq!(
+        compiled.account.files[0].lines,
+        [
+            LineOutcome::Compiled,
+            LineOutcome::Compiled,
+            LineOutcome::OutsideFunctionalityLevel
+        ]
+    );
+    assert_eq!(
+        found(
+            &compiled.image,
+            imports(DigestAlgorithm::Md5),
+            10,
+            &md5_hex(b"a.f")
+        ),
+        Some("By.Size.UNOFFICIAL".to_owned())
+    );
+    assert_eq!(
+        found(
+            &compiled.image,
+            imports(DigestAlgorithm::Sha256),
+            7,
+            &sha256_hex(b"b.g")
+        ),
+        Some("Any.Size.UNOFFICIAL".to_owned())
+    );
+}
+
+#[test]
+fn import_table_hashes_switched_off_by_a_line_are_accounted_as_such() {
+    let hashes = format!("{}:*:Own.Imports\n", md5_hex(b"a.f"));
+    let compiled = compile_files(&[
+        (
+            "own.hdb",
+            format!("{}:19:Own.File\n", md5_hex(SAMPLE)).as_bytes(),
+        ),
+        ("own.imp", hashes.as_bytes()),
+        ("own.cfg", b"PE:0x7ff7f:0:255\n"),
+    ])
+    .unwrap();
+    let outcomes = |name: &str| {
+        let file = compiled.account.files.iter().find(|file| file.file == name);
+        file.unwrap().lines.clone()
+    };
+
+    assert_eq!(outcomes("own.imp"), [LineOutcome::SwitchedOff]);
+    assert_eq!(outcomes("own.hdb"), [LineOutcome::Compiled]);
+}
+
+#[test]
 fn false_positive_hashes_go_to_the_trust_table() {
     let text = format!("{}:19:Trusted.Sample\n", md5_hex(SAMPLE));
     let compiled = compile_files(&[("local.fp", text.as_bytes())]).unwrap();
@@ -783,7 +844,7 @@ fn hashes_a_false_positive_cancels_are_no_signature_and_any_other_is() {
 #[test]
 fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
     for extension in [
-        "hdb", "mdb", "fp", "db", "ndb", "ndu", "sdb", "ldb", "ldu", "cdb", "zmd", "rmd",
+        "hdb", "mdb", "imp", "fp", "db", "ndb", "ndu", "sdb", "ldb", "ldu", "cdb", "zmd", "rmd",
     ] {
         let file = format!("own.{extension}");
         assert!(

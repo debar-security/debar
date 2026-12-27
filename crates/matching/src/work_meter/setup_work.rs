@@ -1,4 +1,5 @@
 use super::certificate_work::CertificateWork;
+use super::import_work::ImportWork;
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
 use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
@@ -145,6 +146,7 @@ pub enum SetupWork {
     TextNormalised {
         bytes: u64,
     },
+    ExecutableImports(ImportWork),
     PageSteps {
         instructions: u64,
     },
@@ -259,6 +261,7 @@ impl SetupWork {
             Self::TextNormalised { bytes } => {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
             }
+            Self::ExecutableImports(imports) => imports.instructions(),
             Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
