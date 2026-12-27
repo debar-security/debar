@@ -5,9 +5,9 @@ use std::collections::btree_map::Entry;
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
+use crate::encoded_lines::lines::{LineReader, Reading, charge_work_on};
 use crate::lines_read::OpenedMessage;
 use crate::mail::generous_headers::{is_a_content_header, is_a_header};
-use crate::mail::lines::{LineReader, Reading, charge_work_on};
 use crate::mail::mailbox_separator::MAILBOX_SEPARATOR;
 use crate::object::Object;
 

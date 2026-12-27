@@ -5,6 +5,7 @@ pub mod autoit;
 pub mod binhex;
 pub mod cabinet;
 pub mod cpio;
+pub mod cryptff;
 pub mod egg;
 pub mod hangul;
 pub mod hangul3_documents;
@@ -21,6 +22,7 @@ pub mod szdd;
 pub mod tar;
 pub mod tnef;
 pub mod udf;
+pub mod uuencoded_files;
 pub mod xar_archive;
 pub mod xml_documents;
 pub mod zip;
@@ -40,6 +42,7 @@ pub const FORMATS: &[&Format] = &[
     &binhex::FORMAT,
     &cabinet::FORMAT,
     &cpio::FORMAT,
+    &cryptff::FORMAT,
     &egg::FORMAT,
     &hangul::FORMAT,
     &hangul3_documents::FORMAT,
@@ -57,6 +60,7 @@ pub const FORMATS: &[&Format] = &[
     &tar::FORMAT,
     &tnef::FORMAT,
     &udf::FORMAT,
+    &uuencoded_files::FORMAT,
     &xar_archive::FORMAT,
     &xml_documents::FORMAT,
     &xml_documents::XDP,

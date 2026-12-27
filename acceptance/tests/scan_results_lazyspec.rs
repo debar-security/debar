@@ -68,7 +68,7 @@ const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
 const BODY: &[u8] = b"BCDE";
-const CRYPTFF_FILE: &[u8] = b"\xb6\xb9\xac\xae\xfe\xff\xff\xffbytes of an encrypted file";
+const UTF_16_PAGE: &[u8] = b"\xff\xfe<\0h\0t\0m\0l\0>\0w\0o\0r\0d\0s\0<\0/\0h\0t\0m\0l\0>\0\n\0";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
 const EXPRESSION: &str = "Test.Expression;Target:0;0&1;4d41524b;0/abc/\n";
@@ -1856,9 +1856,7 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
-    ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
-    ("CL_TYPE_CRYPTFF", "cryptff-file"),
 ];
 
 const CONTAINER_TYPES: &str = "\
@@ -2292,8 +2290,6 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
-        } else if *type_name == "CL_TYPE_UUENCODED" {
-            [tagged(index), format!("\n{UUENCODED_LINES}").into_bytes()].concat()
         } else {
             tagged(index)
         };
@@ -2302,12 +2298,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_CRYPTFF")?),
+        Member::stored("inner", &tagged_as("CL_TYPE_NULSFT")?),
     ]);
     files.push(left(
-        "cryptff-file-inside-a-zip",
+        "nsis-installer-inside-a-zip",
         inside,
-        "cryptff-file",
+        "nsis-installer",
         "not-built",
     ));
     files.push(left(
@@ -2709,7 +2705,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Checked<Vec<u8>> {
-    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
+    let mut contents = tagged_as("CL_TYPE_NULSFT")?;
     contents.extend_from_slice(b" and listed as a false positive");
     Ok(contents)
 }
@@ -2958,7 +2954,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "cryptff-file-listed-as-a-false-positive",
+            "nsis-installer-listed-as-a-false-positive",
             listed_as_a_false_positive()?,
         ),
     ];
@@ -3048,8 +3044,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-cryptff-file");
-    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
+    let detected_with_unopened_content = files.join("detected-nsis-installer");
+    let mut contents = tagged_as("CL_TYPE_NULSFT")?;
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -3065,7 +3061,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("cryptff-file".to_owned(), "not-built".to_owned())],
+            [("nsis-installer".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -3203,7 +3199,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_disc_is_opened_or_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
-    a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
+    a_file_that_starts_uuencoded_in_a_form_not_decoded_is_named(REQUIREMENT)?;
     only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
@@ -3351,7 +3347,6 @@ const UUENCODED_LINES: &str = "begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V
 const LINES_LIKE_UUENCODING: &str =
     "begin 644 x\nbegin-base64 644 x\n(This file must be converted with BinHex\n#@~^\n";
 const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
-const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
 const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
 const ENCODED_SCRIPT: &str = "'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
 const WORKBOOK_ELEMENT: &str =
@@ -3384,12 +3379,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
         b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
     )]);
     for (name, contents, what) in [
-        (
-            "uu-after-text",
-            after_a_line(UUENCODED_LINES),
-            "uuencoded-file",
-        ),
-        ("uu-in-base64", BASE64_LINES.into(), "uuencoded-file"),
         (
             "binhex-after-text",
             after_a_line(BINHEX_LINES),
@@ -3464,16 +3453,6 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
     let directory = scratch_directory("scan-results-encoded-data-in-texts")?;
     for (name, contents, what) in [
         (
-            "uu-far-into-a-text",
-            far_into_a_text(UUENCODED_LINES),
-            "uuencoded-file",
-        ),
-        (
-            "uu-in-base64-far-into-a-text",
-            far_into_a_text(BASE64_LINES),
-            "uuencoded-file",
-        ),
-        (
             "binhex-far-into-a-text",
             far_into_a_text(BINHEX_LINES),
             "binhex-file",
@@ -3482,26 +3461,6 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
             "script-far-into-a-text",
             far_into_a_text(ENCODED_SCRIPT),
             "encoded-script",
-        ),
-        (
-            "uu-after-a-byte-order-mark",
-            [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
-            "uuencoded-file",
-        ),
-        (
-            "uu-in-utf-16",
-            in_utf_16(&format!("caf\u{e9}\n{UUENCODED_LINES}")),
-            "uuencoded-file",
-        ),
-        (
-            "uu-in-a-text-in-utf-8",
-            format!("caf\u{e9} \u{2014} o\u{f9}\n{UUENCODED_LINES}").into_bytes(),
-            "uuencoded-file",
-        ),
-        (
-            "uu-quoted",
-            format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
-            "uuencoded-file",
         ),
         (
             "script-in-a-text-like-utf-16",
@@ -3517,16 +3476,6 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
             in_utf_16(ENCODED_SCRIPT),
             "encoded-script",
         ),
-        (
-            "uu-far-into-an-sql-script",
-            [b"begin work;\n".to_vec(), far_into_a_text(UUENCODED_LINES)].concat(),
-            "uuencoded-file",
-        ),
-        (
-            "uu-after-many-lines-like-it",
-            format!("{}{UUENCODED_LINES}", LINES_LIKE_UUENCODING.repeat(4_000)).into_bytes(),
-            "uuencoded-file",
-        ),
     ] {
         only_what_is_named_is_left(
             requirement,
@@ -3539,35 +3488,12 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
     Ok(())
 }
 
-fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
-    requirement: &str,
-) -> Checked<()> {
+fn a_file_that_starts_uuencoded_in_a_form_not_decoded_is_named(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-uuencoded-files")?;
     for (name, contents) in [
         ("no-mode", UUENCODED_LINES.replace(" 644", "")),
-        ("no-name", UUENCODED_LINES.replace(" words.txt", "")),
-        ("mode-of-one-digit", UUENCODED_LINES.replace("644", "0")),
         ("mode-of-letters", UUENCODED_LINES.replace("644", "rw-")),
-        (
-            "blank-line-first",
-            UUENCODED_LINES.replacen('\n', "\n\n", 1),
-        ),
-        (
-            "words-first",
-            UUENCODED_LINES.replacen('\n', "\nHere it is\n", 1),
-        ),
-        ("ends-of-lines-cut", UUENCODED_LINES.replace("P@\n", "P\n")),
-        (
-            "ends-of-lines-added",
-            UUENCODED_LINES.replace("P@\n", "P@    \n"),
-        ),
-        (
-            "longer-lines",
-            UUENCODED_LINES
-                .replace("\nM", "\nP")
-                .replace("P@\n", "P@96YC\n"),
-        ),
         (
             "xxencoded",
             "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
@@ -3575,6 +3501,10 @@ fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
         (
             "in-base64-with-no-mode",
             format!("begin words.txt\n{}", "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4)),
+        ),
+        (
+            "as-html-writes-it",
+            "begin 644 words.txt\n%=V&lt;9&gt;,`\n`\nend\n".to_owned(),
         ),
         (
             "as-html-writes-it-with-no-mode",
@@ -3820,8 +3750,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-two-marks")?;
     let hidden = iso_9660_image::Node::file_with(
-        "HIDDEN.CFF;1",
-        CRYPTFF_FILE,
+        "HIDDEN.HTM;1",
+        UTF_16_PAGE,
         iso_9660_image::Fields {
             flags: HIDDEN,
             ..iso_9660_image::Fields::default()
@@ -3852,7 +3782,7 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["cryptff-file", "hfs-plus-partition"]
+            ["hfs-plus-partition", "utf-16-web-page"]
                 .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
@@ -3953,16 +3883,16 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disc-behind-any-start")?;
     let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
-        primary: vec![iso_9660_image::Node::file("SETUP.CFF;1", CRYPTFF_FILE)],
+        primary: vec![iso_9660_image::Node::file("SETUP.HTM;1", UTF_16_PAGE)],
         ..iso_9660_image::Contents::default()
     });
     let udf = udf_image::udf_image(
         udf_image::Volume::default(),
-        &[udf_image::UdfNode::file("setup.cff", CRYPTFF_FILE)],
+        &[udf_image::UdfNode::file("setup.htm", UTF_16_PAGE)],
     );
     for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
         let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
-        assert_eq!(alone, ["cryptff-file"], "{requirement}: {what}");
+        assert_eq!(alone, ["utf-16-web-page"], "{requirement}: {what}");
         for (start, first_bytes) in STARTS_OF_FORMATS {
             let file = directory.join(format!("{what}-behind-{start}"));
             let named =
@@ -3970,7 +3900,7 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
             assert!(
                 named
                     .iter()
-                    .any(|named| named == what || named == "cryptff-file"),
+                    .any(|named| named == what || named == "utf-16-web-page"),
                 "{requirement}: {what} behind {start}: {named:?}"
             );
         }

@@ -1,0 +1,325 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::Path;
+
+use acceptance::uuencoded_text::{each_line_after, in_base64, lines_without_an_end, uuencoded};
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::{
+    CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
+    native_scan, scratch_directory, write_file,
+};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
+const MEMBER: &str = "Test.Member.UNOFFICIAL";
+const UNPROVED: &str = "--unproved-extra-content";
+const BLOCKS_PAST_THE_EXTRA_OBJECTS_ALLOWED: usize = 40;
+
+fn databases(test: &str) -> (ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("local.ndb"), BODIES.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn blocks_reported(
+    (directory, compiled): &(ScratchDirectory, CompiledImage),
+    contents: &[u8],
+    options: &[&str],
+) -> Vec<String> {
+    let found = objects(directory, &compiled.image, contents, options);
+    found
+        .iter()
+        .filter(|object| object["parent"] == found[0]["id"])
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<Value> {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let all = [&["--every-match"], options].concat();
+    comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn scanned(
+    (directory, compiled): &(ScratchDirectory, CompiledImage),
+    contents: &[u8],
+    settings: &[&str],
+) -> Value {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    native_scan(&compiled.image, settings, &input).unwrap()
+}
+
+fn named_in(record: &Value) -> Vec<String> {
+    record["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|finding| finding["what"].as_str().or(finding["limit"].as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn words(count: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|line| format!("line {line} of an encoded file\n").into_bytes())
+        .collect()
+}
+
+fn in_utf_16(text: &[u8]) -> Vec<u8> {
+    let units = std::iter::once(0xfeff).chain(text.iter().map(|byte| u16::from(*byte)));
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn the_first_block_of_a_uuencoded_file_is_scanned_as_one_object() {
+    const REQUIREMENT: &str = "The First Block Of A Uuencoded File Is Scanned As One Object";
+    let made = databases("uuencoded-first-block");
+    let text = [words(40), b"MEMBERBODY\n".to_vec()].concat();
+    let archive = zip_archive(&[Member::stored("inner", &text)]);
+
+    let found = objects(&made.0, &made.1.image, &uuencoded("a.zip", &archive), &[]);
+    assert_eq!(found[0]["type"], "CL_TYPE_UUENCODED", "{REQUIREMENT}");
+    assert_eq!(found[1]["type"], "CL_TYPE_ZIP", "{REQUIREMENT}");
+    assert_eq!(found[1]["sha256"], sha256(&archive), "{REQUIREMENT}");
+    assert_eq!(found[2]["sha256"], sha256(&text), "{REQUIREMENT}");
+    assert_eq!(detections(&found[2]), [MEMBER], "{REQUIREMENT}");
+
+    let plain = uuencoded("a", &text);
+    let plain = String::from_utf8(plain).unwrap();
+    for (case, file, decoded) in [
+        ("zeros as spaces", plain.replace('`', " "), text.clone()),
+        (
+            "two bytes at a line's end",
+            plain.replace('\n', "\r\n"),
+            text.clone(),
+        ),
+        (
+            "other words after it",
+            format!("{plain}and other words\n"),
+            text.clone(),
+        ),
+        (
+            "up to a blank line",
+            plain
+                .replacen("\nM", "\n\nM", 3)
+                .replacen("\n\nM", "\nM", 2),
+            text[..90].to_vec(),
+        ),
+    ] {
+        assert_eq!(
+            blocks_reported(&made, file.as_bytes(), &[]),
+            [sha256(&decoded)],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for (case, file) in [
+        ("no name", plain.replacen(" a\n", "\n", 1)),
+        ("a mode of two digits", plain.replacen("644", "64", 1)),
+        ("nothing encoded", "begin 644 a\n`\nend\n".to_owned()),
+    ] {
+        assert_eq!(
+            blocks_reported(&made, file.as_bytes(), &[]),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let whole = scanned(&made, &uuencoded("a", &words(40)), &[]);
+    assert_eq!(whole["verdict"], "clean", "{REQUIREMENT}: {whole}");
+}
+
+fn texts_holding_one_block_of(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let block = uuencoded("b", contents);
+    let after_words =
+        |text: &[u8]| [b"Here it is:\n".as_slice(), text, b"\nand no more\n"].concat();
+    let block_begun_by = |line: &str| [line.as_bytes(), &block["begin 644 b\n".len()..]].concat();
+    vec![
+        ("base64", in_base64("b", contents)),
+        ("within a text", after_words(&block)),
+        (
+            "base64 within a text",
+            after_words(&in_base64("b", contents)),
+        ),
+        ("quoted", after_words(&each_line_after("> ", &block))),
+        (
+            "in a shell archive",
+            after_words(&each_line_after("X", &block)),
+        ),
+        (
+            "far into a text, after lines like it",
+            [
+                b"A long text:\n".to_vec(),
+                b"begin 644 x\nbegin 644 x\na line of a long text\n".repeat(4_000),
+                block.clone(),
+            ]
+            .concat(),
+        ),
+        (
+            "a file whose first line has no name",
+            block_begun_by("begin 644\n"),
+        ),
+        (
+            "a file whose mode has one digit",
+            block_begun_by("begin 0 b\n"),
+        ),
+        (
+            "in a text in UTF-8",
+            ["\u{feff}caf\u{e9} \u{2014} o\u{f9}\n".as_bytes(), &block].concat(),
+        ),
+        ("in UTF-16", in_utf_16(&after_words(&block))),
+        (
+            "a UTF-16 file without a mark",
+            in_utf_16(&block)[2..].to_vec(),
+        ),
+        ("a UTF-16 file", in_utf_16(&block)),
+    ]
+}
+
+#[test]
+fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str = "Every Encoded Block Of A Text Is Scanned In Native Mode";
+    let made = databases("uuencoded-every-block");
+    let first = words(30);
+    let second = [words(50), b"MEMBERBODY\n".to_vec()].concat();
+    let two_blocks = [
+        uuencoded("a", &first),
+        b"between\n".to_vec(),
+        uuencoded("b", &second),
+    ];
+    let holding_one = texts_holding_one_block_of(&second)
+        .into_iter()
+        .map(|(case, text)| (case, text, vec![], vec![sha256(&second)]));
+    let holding_two = (
+        "a second block",
+        two_blocks.concat(),
+        vec![sha256(&first)],
+        vec![sha256(&first), sha256(&second)],
+    );
+    for (case, text, proved, every) in holding_one.chain([holding_two]) {
+        assert_eq!(
+            blocks_reported(&made, &text, &[]),
+            proved,
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(
+            blocks_reported(&made, &text, &[UNPROVED]),
+            every,
+            "{REQUIREMENT}: {case}"
+        );
+        let record = scanned(&made, &text, &[]);
+        assert_eq!(
+            record["detections"][0]["name"], MEMBER,
+            "{REQUIREMENT}: {case}: {record}"
+        );
+        assert_eq!(
+            named_in(&record),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {case}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_uuencoded_block_not_read_to_its_end_is_named() {
+    const REQUIREMENT: &str = "A Uuencoded Block Not Read To Its End Is Named";
+    let made = databases("uuencoded-damaged");
+    let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
+    let no_end = String::from_utf8(lines_without_an_end("a", &words(40))).unwrap();
+    for ahead in ["", "a line of words\n"] {
+        for (case, text, named) in [
+            ("whole", whole.clone(), None),
+            ("no end", no_end.clone(), Some("damaged-structure")),
+            (
+                "a line that does not decode",
+                whole
+                    .replacen("\nM", "\nsome words\nM", 2)
+                    .replacen("\nsome words\nM", "\nM", 1),
+                Some("damaged-structure"),
+            ),
+            (
+                "a line longer than its count",
+                whole.replacen("\n`", "\n%=V]R9', and words\n`", 1),
+                Some("uuencoded-file"),
+            ),
+            (
+                "a block behind a zero byte in the line that ends another",
+                format!("{whole}{whole}").replacen("end\nbegin", "end\0begin", 1),
+                Some("damaged-structure"),
+            ),
+            (
+                "another alphabet",
+                "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
+                ahead.is_empty().then_some("uuencoded-file"),
+            ),
+        ] {
+            let record = scanned(&made, format!("{ahead}{text}").as_bytes(), &[]);
+            assert_eq!(
+                named_in(&record),
+                named.into_iter().collect::<Vec<_>>(),
+                "{REQUIREMENT}: {case} after {ahead:?}: {record}"
+            );
+        }
+    }
+}
+
+#[test]
+fn encoded_blocks_a_limit_leaves_out_are_named() {
+    const REQUIREMENT: &str = "Encoded Blocks A Limit Leaves Out Are Named";
+    let made = databases("uuencoded-limits");
+    let many = (0..BLOCKS_PAST_THE_EXTRA_OBJECTS_ALLOWED)
+        .flat_map(|at| uuencoded("a", &words(at + 5)))
+        .collect::<Vec<u8>>();
+    let nested = (0..5).fold(words(5), |inner, _| uuencoded("a", &inner));
+    for (case, text, setting, limit) in [
+        (
+            "many blocks",
+            &many,
+            "--limits.extra-content-objects=10",
+            "extra-content-objects",
+        ),
+        ("nested", &nested, "--limits.depth=3", "depth"),
+    ] {
+        let record = scanned(&made, text, &[setting]);
+        assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {case}");
+        let mut named = named_in(&record);
+        named.dedup();
+        assert_eq!(named, [limit], "{REQUIREMENT}: {case}: {record}");
+        let unlimited = scanned(&made, text, &[]);
+        assert_eq!(
+            unlimited["verdict"], "clean",
+            "{REQUIREMENT}: {case}: {unlimited}"
+        );
+    }
+}
+
+#[test]
+fn text_that_only_starts_like_uuencoding_names_nothing() {
+    const REQUIREMENT: &str = "Text That Only Starts Like Uuencoding Names Nothing";
+    let made = databases("uuencoded-ordinary-texts");
+    for text in [
+        "begin transaction;\ninsert into a values (1);\ncommit;\n",
+        "BEGIN 100 things\nupdate a set b = 1;\nEND\n",
+        "begin\n  require 'x'\nrescue LoadError\n  puts 'no'\nend\n",
+        "a list of files\nbegin 644 cat.txt\n#0V%T\n`\nend\nas an example\n",
+    ] {
+        let record = scanned(&made, text.as_bytes(), &[]);
+        assert_eq!(
+            record["verdict"], "clean",
+            "{REQUIREMENT}: {text}: {record}"
+        );
+    }
+}

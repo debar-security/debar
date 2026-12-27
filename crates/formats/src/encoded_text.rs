@@ -23,6 +23,7 @@ const UUENCODED_LINE_START: &[u8] = b"begin";
 const SCRIPT_START: &[u8] = b"#@~^";
 const SCRIPT_LENGTH_CHARACTERS: usize = 6;
 const SCRIPT_LENGTH_ENDS: &[u8] = b"==";
+const STARTS_A_LINE_OF_A_SHELL_ARCHIVE: u8 = b'X';
 const DIGITS_OF_A_FILE_MODE: std::ops::RangeInclusive<u64> = 3..=7;
 const ENCODED_NAME: &[u8] = b"-encoded";
 const DATA_IN_BASE64: &[u8] = b"-base64";
@@ -30,7 +31,7 @@ const FULL_LINE: u64 = 45;
 const VALUES_OF_A_CHARACTER: u8 = 64;
 const CHARACTERS_A_DECODER_READS_AS_A_LINE: u64 = 254;
 const BASE64_CHARACTERS_DECODED_TOGETHER: u8 = 4;
-const CHECKSUM_AND_PADDING_CHARACTERS: u64 = 2;
+pub(crate) const CHECKSUM_AND_PADDING_CHARACTERS: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodedText {
@@ -59,6 +60,7 @@ pub struct EncodedDataInAText<'o> {
     text: Object<'o>,
     held: Vec<u8>,
     held_from: u64,
+    quotes: fn(u8) -> bool,
 }
 
 impl<'o> EncodedDataInAText<'o> {
@@ -68,6 +70,15 @@ impl<'o> EncodedDataInAText<'o> {
             text,
             held: Vec::new(),
             held_from: 0,
+            quotes,
+        }
+    }
+
+    #[must_use]
+    pub fn in_a_shell_archive_too(self) -> Self {
+        Self {
+            quotes: quotes_or_is_of_a_shell_archive,
+            ..self
         }
     }
 
@@ -263,6 +274,7 @@ impl Reading<'_, '_> {
     }
 
     fn line_prefix(&mut self) -> Result<Option<LinePrefix>, InputError> {
+        let quotes = self.text.quotes;
         let mut start = self.at;
         loop {
             let Some(before) = start.checked_sub(self.characters.bytes_each()) else {
@@ -537,6 +549,16 @@ const fn is_blank(character: u8) -> bool {
 
 const fn quotes(character: u8) -> bool {
     matches!(character, b' ' | b'\t' | b'>' | b'|')
+}
+
+const fn quotes_or_is_of_a_shell_archive(character: u8) -> bool {
+    quotes(character) || character == STARTS_A_LINE_OF_A_SHELL_ARCHIVE
+}
+
+pub(crate) fn characters_before_a_quoted_line(line: &[u8]) -> usize {
+    line.iter()
+        .take_while(|character| quotes_or_is_of_a_shell_archive(**character))
+        .count()
 }
 
 const fn is_base64(character: u8) -> bool {

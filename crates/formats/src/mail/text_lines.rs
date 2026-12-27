@@ -1,10 +1,10 @@
 use debar_platform::input::InputError;
 
-use crate::mail::headers::TransferEncoding;
-use crate::mail::line_decoding::{
+use crate::encoded_lines::line_decoding::{
     Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
-use crate::mail::lines::{Reading, up_to_the_first_nul};
+use crate::encoded_lines::lines::{Reading, up_to_the_first_nul};
+use crate::mail::headers::TransferEncoding;
 use crate::mail::output::{TextSegment, YencStart};
 use crate::mail::stored::{Mark, Span, StoredLines};
 use crate::object::Object;

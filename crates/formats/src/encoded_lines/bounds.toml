@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/encoded_lines/line_decoding.rs"
+name = "LONGEST_UUENCODED_LINE"
+format = "a uuencoded line holds at most 45 bytes, which is 60 characters and a length character"
+
+[[bound]]
+path = "crates/formats/src/encoded_lines/lines.rs"
+name = "MOST_BYTES_A_LINE_READ_TAKES"
+observed = "knowledge/format-modules-text-and-mail.md"

@@ -54,9 +54,11 @@ use acceptance::tnef_file::{data, title, tnef_file};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
 
+use acceptance::cryptff_file::cryptff_file;
 use acceptance::partition_tables::{
     AppleRange, GuidDisk, apple_disk, boot_record, disk_holding, slot,
 };
+use acceptance::uuencoded_text::uuencoded;
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
     release_binaries, scratch_directory, write_file,
@@ -666,6 +668,23 @@ fn binhex_files_and_symbian_packages() -> Vec<Unopened> {
     ]
 }
 
+fn uuencoded_and_cryptff_files() -> Vec<Unopened> {
+    vec![
+        unopened(
+            cryptff_file(MARK),
+            "OTHER:0x7faf",
+            "cryptff-file",
+            "other-cryptff",
+        ),
+        unopened(
+            uuencoded("a", MARK),
+            "OTHER:0x7fbe",
+            "uuencoded-file",
+            "other-uuencoded",
+        ),
+    ]
+}
+
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
     let mail = [
         b"From: a@b.test\nSubject: s\nMIME-Version: 1.0\nContent-Type: application/x\n".as_slice(),
@@ -751,6 +770,7 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
         }
     }
     files.extend(binhex_files_and_symbian_packages());
+    files.extend(uuencoded_and_cryptff_files());
     files.extend(archives_found_alone());
     files.extend(autoit_script::Version::ALL.map(|version| {
         unopened(
@@ -917,15 +937,15 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("cryptff-off", &[("own.cfg", "OTHER:0x7faf")]);
-    let cryptff = [&b"\xb6\xb9\xac\xae\xfe\xff\xff\xff"[..], &[0; 40]].concat();
+    let never_opened = databases.image("nsis-off", &[("own.cfg", "ARCHIVE:0x3ffff7ff")]);
+    let installer = [&b"\0\0\0\0\xef\xbe\xad\xdeNullsoftInst"[..], &[0; 40]].concat();
     assert_eq!(
-        databases.native(&never_opened, &cryptff)["findings"],
-        databases.native(&every_one, &cryptff)["findings"],
+        databases.native(&never_opened, &installer)["findings"],
+        databases.native(&every_one, &installer)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &cryptff)["findings"][0]["cause"],
+        databases.native(&never_opened, &installer)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );

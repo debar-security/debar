@@ -1,17 +1,18 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::limits::Limit;
-use crate::mail::boundaries::is_boundary_start;
-use crate::mail::header_text::{field, without_comments_or_as_is, without_trailing_unprintables};
-use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
-use crate::mail::lines::{
+use crate::encoded_lines::lines::{
     LineReader, Reading, charge_work_on, up_to_the_first_nul, without_line_ends,
 };
+use crate::encoded_lines::uuencoded_block::{announces_a_uuencoded_block, next_uudecoded_line};
+use crate::limits::Limit;
+use crate::mail::boundaries::is_boundary_start;
+use crate::mail::header_text::{without_comments_or_as_is, without_trailing_unprintables};
+use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
 use crate::mail::stored::{
     LineSource, Mark, Span, StoredLine, StoredLines, Storing, is_c_blank, is_c_space,
-    is_uuencode_begin, next_uudecoded_line,
 };
 use crate::object::Object;
+use crate::text_search::field;
 
 pub const MOST_HEADER_BYTES: usize = 256 * 1024;
 pub const MOST_HEADERS: usize = 1024;
@@ -142,7 +143,7 @@ impl<'o> MailboxSeparators<'o> {
                 }));
             }
             self.after_an_empty_line = line.is_empty();
-            if is_uuencode_begin(line) && field(line, 2, b" ").is_some() {
+            if announces_a_uuencoded_block(line) {
                 let mut decoded = Vec::new();
                 while next_uudecoded_line(&mut self.reader, &mut decoded)? {
                     decoded.clear();

@@ -1,9 +1,9 @@
 use debar_platform::input::InputError;
 
-use crate::mail::header_text::{contains, starts_with_ignoring_case};
-use crate::mail::lines::charge_work_on;
+use crate::encoded_lines::lines::charge_work_on;
 use crate::mail::similarity::{LONGEST_COMPARED, similarity};
 use crate::object::Object;
+use crate::text_search::{contains, starts_with_ignoring_case};
 
 const YENC_BEGIN: &[u8] = b"=ybegin line=";
 const ENCODING_HEADER: &[u8] = b"Content-Transfer-Encoding";

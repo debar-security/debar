@@ -106,9 +106,9 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::encoded_lines::line_decoding::Decoding;
     use crate::held_bytes::BoundedMemory;
     use crate::lines_read::ReadBecause;
-    use crate::mail::line_decoding::Decoding;
     use crate::mail::output::Output;
     use crate::mail::stored::{LinesGiven, Mark, Span, Storing};
 

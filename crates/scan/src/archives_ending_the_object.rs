@@ -204,10 +204,10 @@ pub(crate) struct MarksNamedIn<'o> {
 }
 
 impl<'o> MarksNamedIn<'o> {
-    pub(crate) fn an_object(kind: ObjectKind, text: Option<Object<'o>>) -> Self {
+    pub(crate) fn an_object(kind: ObjectKind, text: Option<EncodedDataInAText<'o>>) -> Self {
         Self {
             may_be_a_volume: matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord),
-            text: text.map(EncodedDataInAText::new),
+            text,
         }
     }
 

@@ -2,13 +2,12 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::LinksInMail;
+use crate::encoded_lines::line_decoding::Decoding;
+use crate::encoded_lines::lines::{Reading, without_line_ends};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
-use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
-use crate::mail::line_decoding::Decoding;
-use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
     MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
@@ -21,6 +20,7 @@ use crate::mail::stored::{
 };
 use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
+use crate::text_search::contains;
 
 const MOST_PARTS_KEPT: usize = 1024;
 

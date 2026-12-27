@@ -1,9 +1,9 @@
 use debar_platform::input::InputError;
 
+use crate::encoded_lines::lines::{RawLine, charge_work_on};
 use crate::held_bytes::BoundedMemory;
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::without_comments;
-use crate::mail::lines::{RawLine, charge_work_on};
 use crate::mail::stated_boundaries::Boundaries;
 use crate::object::Object;
 
@@ -344,8 +344,8 @@ fn after_the_boundary(after: &[u8], boundary_is_empty: bool) -> Option<(bool, De
 #[cfg(test)]
 mod tests {
     use super::{DelimiterKind, delimiter_of, is_exactly_as_stated, trimmed};
+    use crate::encoded_lines::lines::RawLine;
     use crate::held_bytes::BoundedMemory;
-    use crate::mail::lines::RawLine;
     use crate::mail::stated_boundaries::Boundaries;
 
     #[test]

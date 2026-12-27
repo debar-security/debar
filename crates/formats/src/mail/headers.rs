@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 
 use crate::limits::Limit;
 use crate::mail::header_text::{
-    field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
-    with_encoded_words_decoded, without_comments_or_as_is, without_trailing_unprintables,
+    first_token_and_rest, parameter_value, with_encoded_words_decoded, without_comments_or_as_is,
+    without_trailing_unprintables,
 };
 use crate::mail::similarity::{IDENTICAL, similarity};
 use crate::mail::stored::{is_c_blank, is_c_space};
+use crate::text_search::{field, starts_with_ignoring_case};
 
 const MOST_PARAMETERS_READ: usize = 255;
 const CLOSE_ENOUGH: i32 = 50;

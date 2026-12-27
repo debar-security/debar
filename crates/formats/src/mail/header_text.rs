@@ -1,8 +1,9 @@
-use memchr::memmem;
-
-use crate::mail::line_decoding::{Base64Carry, base64, base64_flush, hex_digit, quoted_printable};
-use crate::mail::lines::up_to_the_first_nul;
+use crate::encoded_lines::line_decoding::{
+    Base64Carry, base64, base64_flush, hex_digit, quoted_printable,
+};
+use crate::encoded_lines::lines::up_to_the_first_nul;
 use crate::mail::stored::is_c_space;
+use crate::text_search::{contains, find};
 
 const FAILED_CONTINUATION: &[u8] = b"=rfc2231failure";
 
@@ -15,34 +16,6 @@ pub fn without_trailing_unprintables(text: &[u8]) -> &[u8] {
         kept = kept.saturating_sub(1);
     }
     text.get(..kept).unwrap_or_default()
-}
-
-pub fn field<'t>(text: &'t [u8], wanted: usize, delimiters: &[u8]) -> Option<&'t [u8]> {
-    let mut at = 0usize;
-    let mut counted = 0usize;
-    while counted != wanted {
-        let byte = *text.get(at)?;
-        if delimiters.contains(&byte) {
-            counted = counted.saturating_add(1);
-            while text
-                .get(at.saturating_add(1))
-                .is_some_and(|next| delimiters.contains(next))
-            {
-                at = at.saturating_add(1);
-            }
-        }
-        at = at.saturating_add(1);
-    }
-    text.get(at)?;
-    let rest = text.get(at..).unwrap_or_default();
-    let length = rest
-        .iter()
-        .position(|byte| delimiters.contains(byte))
-        .unwrap_or(rest.len());
-    if length == 0 {
-        return None;
-    }
-    rest.get(..length)
 }
 
 pub fn first_token_and_rest(text: &[u8], separator: u8) -> Option<(&[u8], Option<&[u8]>)> {
@@ -265,17 +238,6 @@ fn decoded_word(encoded: &[u8], quoted_printable_word: bool) -> Vec<u8> {
     out
 }
 
-pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.len() > haystack.len() {
-        return None;
-    }
-    memmem::find(haystack, needle)
-}
-
-pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    find(haystack, needle).is_some()
-}
-
 pub fn contains_ignoring_case(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty()
         || haystack
@@ -283,22 +245,9 @@ pub fn contains_ignoring_case(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-pub fn starts_with_ignoring_case(text: &[u8], prefix: &[u8]) -> bool {
-    text.get(..prefix.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fields_are_split_on_runs_of_delimiters_and_the_first_starts_at_the_first_byte() {
-        assert_eq!(field(b"a;;b; c", 1, b";"), Some(b"b".as_slice()));
-        assert_eq!(field(b"a;;b; c", 2, b";"), Some(b" c".as_slice()));
-        assert_eq!(field(b";a", 0, b";"), None);
-        assert_eq!(field(b"a", 1, b";"), None);
-    }
 
     #[test]
     fn comments_outside_quotes_are_removed() {

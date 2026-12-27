@@ -68,7 +68,7 @@ use acceptance::{
 };
 
 const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 41] = [
     "archive-alz",
     "archive-arj",
     "archive-autoit",
@@ -100,8 +100,10 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
     "executable-section-hashes",
     "mail-mbox",
     "mail-tnef",
+    "other-cryptff",
     "other-lzw",
     "other-pdf-name-objects",
+    "other-uuencoded",
     "phishing-engine",
     "phishing-entity-conversion",
     "program-interpreter",

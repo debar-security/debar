@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/uuencoded_files/every_block.rs"
+never-of-its-format = "every line was read"
+
+[[reason]]
+path = "crates/formats/src/uuencoded_files/first_block.rs"
+never-of-its-format = "a block of no data"

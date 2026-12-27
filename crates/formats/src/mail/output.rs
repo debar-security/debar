@@ -4,16 +4,15 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
+use crate::encoded_lines::line_decoding::{
+    Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
+};
+use crate::encoded_lines::lines::{LineReader, Reading, charge_work_on};
+use crate::encoded_lines::uuencoded_block::next_uudecoded_line;
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::lines_read::{Decoded, LinesRead, ReadBecause};
 use crate::mail::headers::TransferEncoding;
-use crate::mail::line_decoding::{
-    Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
-};
-use crate::mail::lines::{LineReader, Reading, charge_work_on};
-use crate::mail::stored::{
-    LinesGiven, Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line,
-};
+use crate::mail::stored::{LinesGiven, Mark, Span, StoredLines, UuencodedBlocks};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;

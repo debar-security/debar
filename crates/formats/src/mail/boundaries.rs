@@ -1,8 +1,9 @@
 use debar_platform::input::InputError;
 
-use crate::mail::header_text::{contains, starts_with_ignoring_case, without_comments_or_as_is};
-use crate::mail::lines::charge_work_on;
+use crate::encoded_lines::lines::charge_work_on;
+use crate::mail::header_text::without_comments_or_as_is;
 use crate::object::Object;
+use crate::text_search::{contains, starts_with_ignoring_case};
 
 const WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES: usize = 160;
 const TIMES_A_LINE_IS_COMPARED_WITH_A_BOUNDARY: usize = 2;

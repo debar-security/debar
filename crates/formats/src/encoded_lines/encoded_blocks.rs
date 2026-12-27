@@ -1,9 +1,8 @@
-use crate::mail::content_left::{Decoded, Irregular};
-use crate::mail::generous_headers::Encodings;
-use crate::mail::header_text::{contains, starts_with_ignoring_case};
-use crate::mail::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
-use crate::mail::lines::RawLine;
-use crate::mail::marker_lines::names_binhex;
+use crate::encoded_lines::base64_padding::Base64Padding;
+use crate::encoded_lines::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
+use crate::encoded_lines::lines::RawLine;
+use crate::lines_read::Decoded;
+use crate::text_search::{contains, starts_with_ignoring_case};
 
 const LETTERS_THAT_SHOW_UUENCODED_DATA: usize = 16;
 const BINHEX_DATA: &[u8] = b":";
@@ -70,7 +69,7 @@ struct UuencodedBlock {
 struct Base64Block {
     announced_at: u64,
     from: u64,
-    irregular: Irregular,
+    padding: Base64Padding,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -105,7 +104,7 @@ impl BlockSearch {
         &mut self,
         line: &RawLine,
         after: u64,
-        encodings: Encodings,
+        only_once_decoded: bool,
         is_a_binhex_notice: bool,
     ) {
         let text = line.text.as_slice();
@@ -131,7 +130,6 @@ impl BlockSearch {
         let Some(start) = start else {
             return;
         };
-        let is_decoded_first = encodings.quoted_printable && !encodings.as_written;
         if start.marks > 0 {
             self.quoted = Some(start);
         } else if start.kind == Kind::YEnc {
@@ -139,19 +137,23 @@ impl BlockSearch {
                 announced_at: line.start,
                 ..YencBlock::default()
             });
-        } else if start.kind == Kind::Base64 && !is_decoded_first {
+        } else if start.kind == Kind::Base64 && !only_once_decoded {
             self.base64 = Some(Base64Block {
                 announced_at: line.start,
                 from: after,
-                irregular: Irregular::default(),
+                padding: Base64Padding::default(),
             });
-        } else if start.kind == Kind::Uuencoded && !is_decoded_first {
+        } else if start.kind == Kind::Uuencoded && !only_once_decoded {
             self.uuencoded.starts(line.start, after);
         }
     }
 
     pub fn any_block_is_open(&self) -> bool {
         self.last_announced_of_those_open().is_some()
+    }
+
+    pub const fn a_uuencoded_block_is_open(&self) -> bool {
+        self.uuencoded.open.is_some()
     }
 
     pub fn last_announced_of_those_open(&self) -> Option<u64> {
@@ -174,7 +176,7 @@ impl BlockSearch {
             block.has_another_reading = true;
         }
         if let Some(block) = &mut self.base64 {
-            block.irregular.note(line);
+            block.padding.note(&line.text);
         }
         if let Some(block) = &mut self.yenc {
             block.has_another_reading = true;
@@ -204,7 +206,7 @@ impl BlockSearch {
         } else if start.is_some_and(|start| start.marks == 0) || !is_base64(text) {
             self.base64_ended(line.start, true);
         } else {
-            block.irregular.note(line);
+            block.padding.note(&line.text);
         }
     }
 
@@ -217,7 +219,7 @@ impl BlockSearch {
                     to,
                     decoded: Decoded::Base64,
                     has_another_reading: true,
-                    goes_on_after_padding: block.irregular.goes_on_after_padding(),
+                    goes_on_after_padding: block.padding.goes_on_after_it(),
                 },
                 damaged,
             });
@@ -361,15 +363,11 @@ impl UuencodedSearch {
     }
 }
 
-pub fn may_announce_a_block(text: &[u8]) -> bool {
-    start_of_a_block(text).is_some() || starts_encrypted_text(text) || names_binhex(text)
-}
-
 pub fn starts_a_block(text: &[u8]) -> bool {
     start_of_a_block(text).is_some()
 }
 
-fn starts_encrypted_text(text: &[u8]) -> bool {
+pub fn starts_encrypted_text(text: &[u8]) -> bool {
     let end = text
         .iter()
         .rposition(|byte| *byte > b' ')
@@ -470,6 +468,10 @@ fn starts_uuencoded_text(text: &[u8]) -> bool {
     mode.len() < after.len() && digits > 0 && mode.get(digits).is_none_or(u8::is_ascii_whitespace)
 }
 
+pub fn does_not_decode(line: &[u8]) -> bool {
+    uuencoded(line) == UuencodedLine::Damaged
+}
+
 fn uuencoded(line: &[u8]) -> UuencodedLine {
     let ends = line.is_empty()
         || line.eq_ignore_ascii_case(UUENCODE_END)
@@ -488,16 +490,8 @@ fn uuencoded(line: &[u8]) -> UuencodedLine {
 mod tests {
     use super::*;
 
-    const TEXT: Encodings = Encodings {
-        as_written: true,
-        base64: false,
-        quoted_printable: false,
-    };
-    const QUOTED_PRINTABLE: Encodings = Encodings {
-        as_written: false,
-        base64: false,
-        quoted_printable: true,
-    };
+    const TEXT: bool = false;
+    const QUOTED_PRINTABLE: bool = true;
 
     struct Search {
         blocks: BlockSearch,
@@ -505,14 +499,16 @@ mod tests {
     }
 
     impl Search {
-        fn through(encodings: Encodings, lines: &[&str]) -> Self {
+        fn through(only_once_decoded: bool, lines: &[&str]) -> Self {
             let mut search = Self {
                 blocks: BlockSearch::default(),
                 at: 0,
             };
             for text in lines {
                 let line = search.line(text);
-                search.blocks.next(&line, line.after(), encodings, false);
+                search
+                    .blocks
+                    .next(&line, line.after(), only_once_decoded, false);
             }
             search
         }

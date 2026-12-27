@@ -279,6 +279,10 @@ The scan core owes the same for an object it finds by its mark in a file's own b
 
 Windows help files do too: every byte is in use but the header records and what a reader went through in each chunk of the listing, however many chunks the header claims, and each reset interval of the compressed section is a stretch of one decoded run, so a page the module forgets is named by the stretch nobody read.
 
+### Encoded blocks in a text
+
+Mail and `uuencoded_files.rs` read uuencoded, base64 and yEnc blocks with one decoder, `encoded_lines/`, which lies beside the modules since no module calls another. A file typed as uuencoded is opened as any other kind is. Uuencoded data that a mark shows within another text is noted on the object as its own bytes are matched, and the same module is run on it once those bytes and its other modules are done, unless they made it a message or a page. A text of a mail message is left to the message's second reading, below, which reads its lines already: there the module gives only the block the supported format's scanner scans.
+
 ### When a mail message is opened, and when it is read again
 
 This is the one place these rules are written. A change that opens more objects as mail, or reads more of one, changes this section in the same pull request.

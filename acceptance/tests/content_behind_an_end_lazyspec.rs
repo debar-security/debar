@@ -36,7 +36,7 @@ const QUIET: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "daily.ftm";
-const FORMATS_THAT_TELL_THEIR_END: [&str; 10] = [
+const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "zip",
     "rar",
     "seven_zip",
@@ -47,6 +47,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 10] = [
     "autoit",
     "ole2",
     "hangul",
+    "uuencoded_files",
 ];
 const PAGE: &[u8] = b"<HTML><HEAD><TITLE>Read me</TITLE></HEAD><BODY>Notes</BODY></HTML>\n";
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\nstartxref\n0\n%%EOF\n";

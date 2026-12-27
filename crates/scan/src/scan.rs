@@ -66,7 +66,7 @@ use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
     Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming,
-    OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    OwnBytesPass, PlaceInTheTree, ProgramExecutable, UuencodedDataShown,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
@@ -1890,6 +1890,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.run_those_for(kind, modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        if self.uuencoded_data_in_its_text_opened()? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
         match self.content {
             Content::Required => self.run_the_modules_its_marks_alone_ask_for(),
             Content::Extra => Ok(Flow::Continue),
@@ -2743,6 +2746,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
             .noting_messages_opened_in(self.messages_opened)
+            .whose_lines_the_message_around_it_reads(self.is_a_text_of_a_message())
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
@@ -3841,7 +3845,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             }
         }
+        let its_message_reads_its_lines =
+            kind == ObjectKind::Uuencoded && self.is_a_text_of_a_message();
         if self.modules.claim(kind)
+            && !its_message_reads_its_lines
             && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
             && self.switch_leaving_unopened(kind)?.is_none()
         {
@@ -5400,9 +5407,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             GroupSelection::ForKindRecognisingTypes(host_kind) => {
                 let kind = self.current_kind();
                 let text = holds_encoded_data(kind).then(|| {
-                    bytes
+                    let read_apart = bytes
                         .clone()
-                        .read_again_and_metered_by(self.work_beyond_the_reference())
+                        .read_again_and_metered_by(self.work_beyond_the_reference());
+                    let data = EncodedDataInAText::new(read_apart);
+                    if self.is_a_text_of_a_message() {
+                        data
+                    } else {
+                        data.in_a_shell_archive_too()
+                    }
                 });
                 Some(admitting_only_kinds_acting_in(
                     self.image,
@@ -5422,14 +5435,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         search: EndingArchiveSearch,
     ) -> Result<(), ScanFailure> {
         for MarkLeftUnopened { kind, at } in search.marks_left_unopened() {
-            if let Some(unopened) = kind_left_unopened(kind) {
-                let cause = self.why_unopened(kind)?;
-                let left = unopened.left_unscanned(cause);
-                if kind == ObjectKind::UuencodedDataInAText {
-                    self.record_uuencoded_data(left, at);
-                } else {
-                    self.record_left_unscanned(left);
-                }
+            if kind == ObjectKind::UuencodedDataInAText {
+                self.uuencoded_data_shown_at(at)?;
+            } else if let Some(unopened) = kind_left_unopened(kind) {
+                let left = unopened.left_unscanned(self.why_unopened(kind)?);
+                self.record_left_unscanned(left);
             }
         }
         if let Some(limit) = search.left_unproved_by()? {
@@ -5438,6 +5448,47 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         Ok(())
+    }
+
+    fn uuencoded_data_shown_at(&mut self, at: Option<u64>) -> Result<(), ScanFailure> {
+        if self.is_a_text_of_a_message() || !self.uuencoded_data_is_opened()? {
+            return self.name_uuencoded_data(at);
+        }
+        if self.current_kind() != ObjectKind::Uuencoded {
+            self.current_mut()
+                .uuencoded_data_shown
+                .get_or_insert(UuencodedDataShown { first_at: at });
+        }
+        Ok(())
+    }
+
+    fn name_uuencoded_data(&mut self, at: Option<u64>) -> Result<(), ScanFailure> {
+        let kind = ObjectKind::UuencodedDataInAText;
+        if let Some(unopened) = kind_left_unopened(kind) {
+            let left = unopened.left_unscanned(self.why_unopened(ObjectKind::Uuencoded)?);
+            self.record_uuencoded_data(left, at);
+        }
+        Ok(())
+    }
+
+    fn uuencoded_data_is_opened(&self) -> Result<bool, ScanFailure> {
+        let kind = ObjectKind::Uuencoded;
+        Ok(self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none())
+    }
+
+    fn is_a_text_of_a_message(&self) -> bool {
+        self.current().within.the_text().is_some()
+    }
+
+    fn uuencoded_data_in_its_text_opened(&mut self) -> Result<Flow, ScanFailure> {
+        let Some(shown) = self.current_mut().uuencoded_data_shown.take() else {
+            return Ok(Flow::Continue);
+        };
+        if !KINDS_OF_PLAIN_TEXT.contains(&self.current_kind()) {
+            self.name_uuencoded_data(shown.first_at)?;
+            return Ok(Flow::Continue);
+        }
+        self.run_those(self.modules.claiming(ObjectKind::Uuencoded))
     }
 
     fn pass(

@@ -142,6 +142,11 @@ impl OwnBytesPass {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct UuencodedDataShown {
+    pub(crate) first_at: Option<u64>,
+}
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -150,6 +155,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
+    pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
     pub(crate) laid_out_as: Vec<ObjectKind>,
     pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
@@ -251,6 +257,7 @@ impl<'o> Layer<'o> {
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
+            uuencoded_data_shown: None,
             laid_out_as: Vec::new(),
             tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),
