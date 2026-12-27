@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 
 use debar_image::{
     AnchorBytes, AnchorCase, ByteBeside, ContextView, MaskedRun, ProgramHeader, ProgramMalformed,
-    ProgramView, Side, StepView, set_in_sequence_contains,
+    ProgramView, Side, StepView, Steps, set_in_sequence_contains,
 };
 
 use crate::work_meter::{CandidateWork, WorkMeter};
@@ -709,7 +709,7 @@ pub fn match_ends(
         return run_ends(run, bytes, starts);
     }
     let reached = through(
-        program.steps(),
+        &mut program.steps(),
         bytes,
         starts_beside_what_stands_before(program, bytes, starts)?,
     )?;
@@ -718,23 +718,25 @@ pub fn match_ends(
 
 pub fn each_place_matching(
     program: &ProgramView<'_>,
-    placing_step: usize,
+    placing_step: u32,
     bytes: &RetainedBytes<'_>,
     starts: &PositionSet,
     already_counted: impl Fn(u64) -> bool,
     mut matching: impl FnMut(u64) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Unverified> {
+    let mut steps = program.steps().stopping_before(placing_step)?;
     let places = through(
-        program.steps().take(placing_step),
+        &mut steps,
         bytes,
         starts_beside_what_stands_before(program, bytes, starts)?,
     )?;
+    let from_the_place = steps.from_the_stop();
     for place in places.positions().filter(|place| !already_counted(*place)) {
         if !bytes.examined.verified() {
             break;
         }
         let reached = through(
-            program.steps().skip(placing_step),
+            &mut from_the_place.clone(),
             bytes,
             PositionSet::holding(place),
         )?;
@@ -773,9 +775,8 @@ fn ends_beside_what_stands_after(
     }
 }
 
-#[inline]
-fn through<'m>(
-    steps: impl Iterator<Item = Result<StepView<'m>, ProgramMalformed>>,
+fn through(
+    steps: &mut Steps<'_>,
     bytes: &RetainedBytes<'_>,
     mut positions: PositionSet,
 ) -> Result<PositionSet, ProgramMalformed> {

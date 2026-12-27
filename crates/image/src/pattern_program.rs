@@ -1155,6 +1155,45 @@ pub struct ProgramView<'m> {
     steps: &'m [u8],
 }
 
+#[derive(Clone)]
+pub struct Steps<'m> {
+    bytes: &'m [u8],
+    left: u32,
+    behind_the_stop: u32,
+}
+
+impl Steps<'_> {
+    pub fn stopping_before(self, step: u32) -> Result<Self, ProgramMalformed> {
+        Ok(Self {
+            left: step,
+            behind_the_stop: self.left.checked_sub(step).ok_or(ProgramMalformed)?,
+            ..self
+        })
+    }
+
+    #[must_use]
+    pub fn from_the_stop(self) -> Self {
+        Self {
+            left: self.behind_the_stop,
+            behind_the_stop: 0,
+            ..self
+        }
+    }
+}
+
+impl<'m> Iterator for Steps<'m> {
+    type Item = Result<StepView<'m>, ProgramMalformed>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        Some(read_step(self.bytes).map(|(step, bytes)| {
+            self.bytes = bytes;
+            step
+        }))
+    }
+}
+
 impl<'m> ProgramView<'m> {
     pub fn read(bytes: &'m [u8]) -> Result<Self, ProgramMalformed> {
         let (header, mut rest) =
@@ -1180,14 +1219,13 @@ impl<'m> ProgramView<'m> {
         })
     }
 
-    pub fn steps(&self) -> impl Iterator<Item = Result<StepView<'m>, ProgramMalformed>> + 'm {
-        let mut rest = self.steps;
-        let count = self.header.step_count.get();
-        (0..count).map(move |_| {
-            let step;
-            (step, rest) = read_step(rest)?;
-            Ok(step)
-        })
+    #[must_use]
+    pub fn steps(&self) -> Steps<'m> {
+        Steps {
+            bytes: self.steps,
+            left: self.header.step_count.get(),
+            behind_the_stop: 0,
+        }
     }
 
     #[must_use]

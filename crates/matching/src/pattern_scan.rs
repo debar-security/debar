@@ -4267,7 +4267,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let placing_step = program
             .placing_step()
-            .and_then(|step| usize::try_from(step).ok())
             .ok_or(GroupMalformed::Program(candidate.program))?;
         let mut places = BTreeSet::new();
         let mut stopped = None;
