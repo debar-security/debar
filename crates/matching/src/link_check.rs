@@ -12,6 +12,7 @@ use regex_automata::dfa::Automaton;
 use regex_automata::hybrid::dfa::DFA;
 use zerocopy::IntoBytes;
 
+use crate::address_ending::{AddressEnding, charge_compiling, charge_room_for};
 use crate::expression_search::{ExpressionSearchFailure, HeldSubject, matches_lazily_again};
 use crate::link_addresses::{
     AddressIs, Host, NULL_BYTE_MARK, ReadAs, SchemesTaken, ShownAddress, host_of, opened_address,
@@ -21,7 +22,7 @@ use crate::link_digests::CanonicalAddress;
 use crate::measured_cache::MeasuredCache;
 use crate::plug_in_matching::aligned_copy;
 use crate::searched_work::SearchedWork;
-use crate::work_meter::{ExpressionWork, SetupWork, WorkMeter};
+use crate::work_meter::{SetupWork, WorkMeter};
 
 const SECURE_SCHEME: &[u8] = b"https:";
 const SHORTEST_ADDRESSES_LOOKED_UP: usize = 3;
@@ -95,8 +96,10 @@ struct AddressList<'m> {
 
 struct AddressExpression<'m> {
     text: &'m str,
+    states: u32,
     automaton: Option<&'m [u8]>,
     compiled: OnceCell<CompiledText>,
+    ending: Option<AddressEnding<'m>>,
 }
 
 struct CompiledText {
@@ -105,14 +108,10 @@ struct CompiledText {
 }
 
 impl CompiledText {
-    fn of(text: &str, meter: &WorkMeter) -> Result<Self, LinkCheckError> {
-        meter.charge_expression_within_the_budget(ExpressionWork::TextParsed {
-            bytes: text.len(),
-        })?;
+    fn of(text: &str, states: u32, meter: &WorkMeter) -> Result<Self, LinkCheckError> {
+        charge_compiling(text, states, meter)?;
         let expression = compile_text_for_one_search(text)?;
-        meter.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
-            states: u32::try_from(expression.get_nfa().states().len()).unwrap_or(u32::MAX),
-        })?;
+        charge_room_for(states, meter)?;
         let cache = RefCell::new(MeasuredCache::that_goes_on(&expression));
         Ok(Self { expression, cache })
     }
@@ -200,12 +199,16 @@ impl<'i, 'm> LinkRules<'i, 'm> {
                 }
                 RecordedUrlPattern::Expression {
                     engine_text,
+                    states,
                     automaton,
+                    ending,
                     ..
                 } => list.expressions.push(AddressExpression {
                     text: engine_text,
+                    states,
                     automaton,
                     compiled: OnceCell::new(),
+                    ending: ending.map(|ending| AddressEnding::new(ending.text, ending.states)),
                 }),
                 RecordedUrlPattern::Digest { digest, verdict } if digest.len() == DIGEST_BYTES => {
                     let kept = rules.digests.entry(digest).or_insert(verdict);
@@ -458,7 +461,14 @@ impl AddressList<'_> {
         work: &mut WorkOnALink<'_>,
     ) -> Result<bool, LinkCheckError> {
         for expression in &self.expressions {
-            if expression.matches(image, looked_up, work)? {
+            if !expression.matches(image, looked_up, work)? {
+                continue;
+            }
+            let ending_is_there = match &expression.ending {
+                None => true,
+                Some(ending) => ending.is_held_by(looked_up, work.meter)?,
+            };
+            if ending_is_there {
                 return Ok(true);
             }
         }
@@ -478,7 +488,7 @@ impl AddressExpression<'_> {
             let compiled = if let Some(compiled) = self.compiled.get() {
                 compiled
             } else {
-                let compiled = CompiledText::of(self.text, work.meter)?;
+                let compiled = CompiledText::of(self.text, self.states, work.meter)?;
                 self.compiled.get_or_init(|| compiled)
             };
             return compiled.matches(looked_up, work.meter);
@@ -558,11 +568,16 @@ mod tests {
 
     const LEAST_UNITS_FOR_A_STATE: u64 = 30;
 
+    fn states_of(text: &str) -> u32 {
+        let compiled = compile_text_for_one_search(text).unwrap();
+        u32::try_from(compiled.get_nfa().states().len()).unwrap()
+    }
+
     #[test]
     fn every_state_an_address_expression_compiles_to_is_charged() {
         let units_to_compile = |text: &str| {
             let meter = WorkMeter::unlimited();
-            CompiledText::of(text, &meter).unwrap();
+            CompiledText::of(text, states_of(text), &meter).unwrap();
             meter.spent()
         };
         let (fewer, more) = (
@@ -578,7 +593,8 @@ mod tests {
     #[test]
     fn an_address_like_one_looked_up_before_costs_less_to_look_up() {
         let text = format!("[ab]*a[ab]{{12}}bank{}", "[ab]".repeat(8));
-        let expression = CompiledText::of(&text, &WorkMeter::unlimited()).unwrap();
+        let expression =
+            CompiledText::of(&text, states_of(&text), &WorkMeter::unlimited()).unwrap();
         let address = b"abbaabab".repeat(100);
         let looked_up = || {
             let meter = WorkMeter::unlimited();

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod address_ending;
 mod awake_programs;
 mod backtracking_search;
 mod byte_values;

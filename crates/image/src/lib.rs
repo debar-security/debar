@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_survey;
 mod expression_text;
 mod expression_tree;
 mod fuse_filter;
@@ -61,6 +62,7 @@ pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
     automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
+    compile_text_read_backwards,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
@@ -138,8 +140,8 @@ pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalf
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
-    RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
-    UrlVerdict,
+    RecordedEnding, RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules,
+    UrlRulesNotBuilt, UrlVerdict,
 };
 pub use x86_instruction_records::{
     LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
