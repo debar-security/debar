@@ -349,6 +349,34 @@ fn an_address_is_compared_with_the_text_it_must_end_with() {
 }
 
 #[test]
+fn a_line_whose_ending_the_address_lacks_leaves_the_lines_after_it_to_be_tried() {
+    let expression = |list, expression: &str, ending: Option<&str>| UrlRule {
+        list,
+        pattern: UrlPattern::Expression {
+            text: expression.as_bytes().to_vec(),
+            expression: hir(expression),
+            ending: ending.map(hir),
+        },
+        never_matches: false,
+    };
+    let lacking = || expression(UrlList::Allowed, "bank[.]com/", Some("bank[.]net/"));
+    let allowing = || expression(UrlList::Allowed, "www[.]bank[.]com/", None);
+    for (allowed, reported) in [
+        (vec![lacking()], true),
+        (vec![lacking(), allowing()], false),
+        (vec![allowing(), lacking()], false),
+    ] {
+        let monitored = expression(UrlList::Monitored, "[.]com/", None);
+        let image = image_of(std::iter::once(monitored).chain(allowed).collect());
+        let image = Image::open(&image).unwrap();
+        assert_eq!(
+            finding(&image, "http://elsewhere.test/", "www.bank.com").is_some(),
+            reported
+        );
+    }
+}
+
+#[test]
 fn an_address_that_could_still_end_as_asked_is_taken_to_from_its_thirty_second_byte() {
     let image = image_monitoring_expression("[.]com/", Some("q[a-z.]{40}[.]com/"));
     let image = Image::open(&image).unwrap();
