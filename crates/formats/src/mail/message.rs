@@ -413,6 +413,7 @@ pub fn read_inner_message(
     object: &Object<'_>,
     body: Span,
     outer_has_markers: bool,
+    keep: &mut dyn FnMut(&mut PartHeaders),
 ) -> Result<Option<Message>, InputError> {
     let mut lines = StoredLines::new(object, body, Reading::Again);
     let mut storing = Storing::reading_headers();
@@ -496,6 +497,7 @@ pub fn read_inner_message(
             continue;
         }
         pending = None;
+        keep(&mut headers);
     }
     if lines.ended_at_the_line_fold_limit() {
         headers.reached(Limit::EmailLineFolds);

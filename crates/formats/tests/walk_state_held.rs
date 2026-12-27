@@ -1412,7 +1412,7 @@ fn a_parts_long_header_is_held_within_the_regenerated_reading_memory() -> Outcom
         &settings,
     )?;
 
-    assert_eq!((walked.parts, walked.names), (3, 0));
+    assert_eq!((walked.parts, walked.names), (3, 2));
     assert!(
         walked.named(Limit::RegeneratedReadingMemory),
         "{:?}",
@@ -1427,37 +1427,141 @@ fn a_parts_long_header_is_held_within_the_regenerated_reading_memory() -> Outcom
     Ok(())
 }
 
+fn distinct_parameters_of_no_media_type(bytes: usize, starting_at: usize) -> Vec<u8> {
+    let mut header = b"Content-Type: 1/2;".to_vec();
+    for number in starting_at..starting_at + bytes.div_ceil(12) {
+        header.extend_from_slice(if number % 60 == 0 { b"\n " } else { b" " });
+        header.extend_from_slice(format!("id={number:08}").as_bytes());
+    }
+    header.push(b'\n');
+    header
+}
+
+fn a_part_of_headers(headers: usize, first: usize, each: usize, ending: &[u8]) -> Vec<u8> {
+    let mut part = b"--b\n".to_vec();
+    for header in 0..headers {
+        part.extend(distinct_parameters_of_no_media_type(
+            each,
+            (first + header) * each,
+        ));
+    }
+    part.extend_from_slice(ending);
+    part
+}
+
+const A_PART_IN_BASE64: &[u8] = b"Content-Transfer-Encoding: base64\n\nQUJD\n";
+const A_PART_OF_TEXT: &[u8] = b"Content-Type: text/plain\n\nwords\n";
+
+fn message_of_parts(subtype: &str, parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut file =
+        format!("From: a@b.c\nContent-Type: multipart/{subtype}; boundary=b\n\n").into_bytes();
+    file.extend(parts.concat());
+    file.extend_from_slice(b"--b--\n");
+    file
+}
+
 #[test]
-fn names_give_way_to_a_parts_long_header() -> Outcome {
-    const READING_MEMORY: usize = 8 * MEBIBYTE;
-    let mut names = [200 * KIBIBYTE; 39];
-    names[38] = 600 * KIBIBYTE;
-    let file = message_of_parts_named(&names);
-    let within = |names_of_mail_parts| -> Result<Settings, Box<dyn std::error::Error>> {
-        Ok(Settings {
-            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(READING_MEMORY)?)),
-            names_of_mail_parts,
-            ..Settings::unbounded(ObjectKind::Mail)
-        })
+fn what_headers_of_a_mail_state_is_held_within_the_regenerated_reading_memory() -> Outcome {
+    const READING_MEMORY: usize = 4 * MEBIBYTE;
+    const HELD_WHILE_A_HEADER_IS_READ_WITHOUT_ROOM: usize = 3 * MEBIBYTE;
+    const EACH: usize = 200 * KIBIBYTE;
+    const SMALLER: usize = 50 * KIBIBYTE;
+    let kept_apart: Vec<Vec<u8>> = (0..160)
+        .map(|part| a_part_of_headers(1, part, SMALLER, A_PART_IN_BASE64))
+        .collect();
+    let mut inside = b"From: a@b.c\nContent-Type: message/rfc822\n\nFrom: a@b.c\n".to_vec();
+    for header in 0..40 {
+        inside.extend(distinct_parameters_of_no_media_type(EACH, header * EACH));
+    }
+    inside.extend_from_slice(A_PART_IN_BASE64);
+    let messages = [
+        (
+            "many headers of one part",
+            message_of_parts("mixed", &[a_part_of_headers(40, 0, EACH, A_PART_IN_BASE64)]),
+        ),
+        (
+            "headers of parts kept until each is read",
+            message_of_parts("related", &kept_apart),
+        ),
+        (
+            "headers of a part read once more as the root",
+            message_of_parts("related", &[a_part_of_headers(40, 0, EACH, A_PART_OF_TEXT)]),
+        ),
+        ("headers of a message in a message", inside),
+    ];
+
+    for (its_case, file) in messages {
+        let walked = walked(
+            &MAIL_MESSAGES,
+            file,
+            &Settings {
+                regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(
+                    READING_MEMORY,
+                )?)),
+                ..Settings::unbounded(ObjectKind::Mail)
+            },
+        )?;
+
+        assert!(walked.outputs > 0, "{its_case}");
+        assert!(
+            walked.named(Limit::RegeneratedReadingMemory),
+            "{its_case}: {:?}",
+            walked.refusals
+        );
+        assert!(
+            walked.most_held_at_once
+                <= READING_MEMORY + HELD_WHILE_A_HEADER_IS_READ_WITHOUT_ROOM + WORKING_STATE_BYTES,
+            "{its_case}: {} bytes held at once",
+            walked.most_held_at_once
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parts_long_header_cut_short_names_the_limit_where_no_name_is_tested() -> Outcome {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(4 * MEBIBYTE)?)),
+        names_of_mail_parts: NamesOfMailParts::NotTested,
+        ..Settings::unbounded(ObjectKind::Mail)
     };
 
-    let not_tested = walked(
+    let walked = walked(
         &MAIL_MESSAGES,
-        file.clone(),
-        &within(NamesOfMailParts::NotTested)?,
+        message_of_parts_named(&[5, 8 * MEBIBYTE, 5]),
+        &settings,
     )?;
-    let tested = walked(&MAIL_MESSAGES, file, &within(NamesOfMailParts::Tested)?)?;
 
+    assert_eq!(walked.parts, 3);
     assert!(
-        !not_tested.named(Limit::RegeneratedReadingMemory),
+        walked.named(Limit::RegeneratedReadingMemory),
         "{:?}",
-        not_tested.refusals
+        walked.refusals
     );
-    assert_eq!((tested.parts, tested.names), (names.len(), 0));
+    Ok(())
+}
+
+#[test]
+fn names_give_way_to_what_a_parts_header_states_where_that_makes_the_room() -> Outcome {
+    const READING_MEMORY: usize = 8 * MEBIBYTE;
+    let mut names = [100 * KIBIBYTE; 84];
+    names[83] = 250 * KIBIBYTE;
+    let file = message_of_parts_named(&names);
+
+    let walked = walked(
+        &MAIL_MESSAGES,
+        file,
+        &Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(READING_MEMORY)?)),
+            ..Settings::unbounded(ObjectKind::Mail)
+        },
+    )?;
+
+    assert_eq!((walked.parts, walked.names), (names.len(), 0));
     assert!(
-        tested.named(Limit::RegeneratedReadingMemory),
+        walked.named(Limit::RegeneratedReadingMemory),
         "{:?}",
-        tested.refusals
+        walked.refusals
     );
     Ok(())
 }

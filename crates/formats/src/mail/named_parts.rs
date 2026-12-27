@@ -44,6 +44,7 @@ impl PartName {
 pub struct NamesHeld {
     memory: BoundedMemory,
     names: Option<ChargedList<PartName>>,
+    bytes_of_the_names: u64,
     no_place_for_another: bool,
 }
 
@@ -55,6 +56,7 @@ impl NamesHeld {
                 NamesOfMailParts::Tested => Some(ChargedList::within(memory)),
                 NamesOfMailParts::NotTested => None,
             },
+            bytes_of_the_names: 0,
             no_place_for_another: false,
         }
     }
@@ -75,8 +77,18 @@ impl NamesHeld {
             return true;
         };
         let room_for_the_name = !matches!(name, PartName::NotHeld);
+        if let PartName::Stated { name, .. } = &name {
+            self.bytes_of_the_names = self
+                .bytes_of_the_names
+                .saturating_add(u64::try_from(name.len()).unwrap_or(u64::MAX));
+        }
         self.no_place_for_another = self.no_place_for_another || !names.pushed(name);
         room_for_the_name && !self.no_place_for_another
+    }
+
+    #[must_use]
+    pub const fn would_give_back(&self, bytes: u64) -> bool {
+        self.names.is_some() && self.bytes_of_the_names >= bytes
     }
 
     #[must_use]
