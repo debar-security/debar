@@ -4,7 +4,9 @@
 use std::sync::OnceLock;
 
 use debar_clamav_signatures::{DatabaseFile, compile};
-use debar_formats::{BoundedMemory, CharacterReferences, ContentBeingScanned, SoughtInAText, text_read_as_a_page};
+use debar_formats::{
+    BoundedMemory, CharacterReferences, ContentBeingScanned, SoughtInAText, text_read_as_a_page,
+};
 use debar_image::{Image, ImageBuilder};
 use debar_matching::{LinkRules, WorkMeter};
 

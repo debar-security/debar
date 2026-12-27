@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, NormalisedTextTrusted, TextNormalisation, TypingRules,
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte,
+    NormalisedTextTrusted, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
