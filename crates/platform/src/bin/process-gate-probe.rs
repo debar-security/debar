@@ -12,11 +12,11 @@ use debar_platform::mapped_file::{
     SharedFolder,
 };
 use debar_platform::process::{
-    InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
+    InheritedDescriptors, Program, QuestionsRefused, ScannerReach, close_the_inherited_descriptors,
     confine_this_process, confine_this_scanner, confinement_in_force,
     hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
     limit_this_process_memory, refuse_the_system_call_filter_to_this_process,
-    refuse_this_process_to_wait_for_a_filesystem_s_answer, run_to_end,
+    refuse_this_process_questions_to_a_filesystem, run_to_end,
 };
 use debar_platform::spill::Spill;
 use debar_platform::walk::{WalkRules, Walked, walk};
@@ -256,8 +256,15 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
                 cause: failed.to_string(),
             })
         }
-        ["walk-one-filesystem-without-waiting-for-any", named] => {
-            walk_one_filesystem_without_waiting_for_any(Path::new(named))
+        ["walk-one-filesystem", refusing, named] => {
+            let refused = match *refusing {
+                "refusing-nothing" => None,
+                "refusing-to-wait" => Some(QuestionsRefused::ThoseThatMayWait),
+                "refusing-statx-as-not-existing" => Some(QuestionsRefused::StatxAsNotExisting),
+                "refusing-statx-as-not-permitted" => Some(QuestionsRefused::StatxAsNotPermitted),
+                _ => return Err(ProbeError::NotUnderstood),
+            };
+            walk_one_filesystem(Path::new(named), refused)
         }
         ["without-confinement-filters", program, arguments @ ..] => {
             hide_the_confinement_filters_from_this_process()
@@ -272,7 +279,10 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
     }
 }
 
-fn walk_one_filesystem_without_waiting_for_any(named: &Path) -> Result<ExitCode, ProbeError> {
+fn walk_one_filesystem(
+    named: &Path,
+    refused: Option<QuestionsRefused>,
+) -> Result<ExitCode, ProbeError> {
     let rules = WalkRules {
         deepest_level: 1,
         most_entries: None,
@@ -281,8 +291,10 @@ fn walk_one_filesystem_without_waiting_for_any(named: &Path) -> Result<ExitCode,
         follow_directory_links: true,
         excluded: None,
     };
-    refuse_this_process_to_wait_for_a_filesystem_s_answer()
-        .map_err(setup("refuse to wait for a filesystem's answer"))?;
+    if let Some(refused) = refused {
+        refuse_this_process_questions_to_a_filesystem(refused)
+            .map_err(setup("refuse questions to a filesystem"))?;
+    }
     for walked in walk(vec![named.to_owned()], rules, None) {
         report(&match walked {
             Walked::File(file) => format!("file {}", file.path().display()),

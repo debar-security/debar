@@ -1207,10 +1207,17 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
         format!("file {}", tree.join("file").display()),
         format!("file {}", tree.join("link-to-file").display()),
     ];
-    let mut reached = walked_without_waiting_for_any_filesystem(&tree)?;
-    reached.sort();
-    assert_eq!(reached, on_the_tree, "{REQUIREMENT}");
-    let reached = walked_without_waiting_for_any_filesystem(named)?;
+    for refusing in [
+        "refusing-nothing",
+        "refusing-to-wait",
+        "refusing-statx-as-not-permitted",
+        "refusing-statx-as-not-existing",
+    ] {
+        let mut reached = walked_on_one_filesystem(refusing, &tree)?;
+        reached.sort();
+        assert_eq!(reached, on_the_tree, "{REQUIREMENT}: {refusing}");
+    }
+    let reached = walked_on_one_filesystem("refusing-to-wait", named)?;
     for mount in &mounted_inside {
         assert!(
             reached.contains(&format!("OtherFilesystem {}", mount.display())),
@@ -1221,9 +1228,10 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
     Ok(())
 }
 
-fn walked_without_waiting_for_any_filesystem(named: &Path) -> Checked<Vec<String>> {
+fn walked_on_one_filesystem(refusing: &str, named: &Path) -> Checked<Vec<String>> {
     let output = Command::new(&release_binaries()?.process_gate_probe)
-        .arg("walk-one-filesystem-without-waiting-for-any")
+        .arg("walk-one-filesystem")
+        .arg(refusing)
         .arg(named)
         .output()?;
     assert_eq!(output.status.code(), Some(0), "{output:?}");

@@ -6,6 +6,13 @@ use crate::mapped_file::MappingPlace;
 use crate::spill::PrivateSpillDirectory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionsRefused {
+    ThoseThatMayWait,
+    StatxAsNotExisting,
+    StatxAsNotPermitted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingFilter {
     FilesystemRules,
     SystemCallFilter,
@@ -524,6 +531,7 @@ mod on_linux {
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
+    use super::QuestionsRefused;
     use super::{
         Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused,
         a_filter_refusing_to_make_directories_installed, recorded, with_the_descriptors,
@@ -611,17 +619,19 @@ mod on_linux {
             .map_err(failed("hide the confinement filters"))
     }
 
-    pub fn refuse_this_process_to_wait_for_a_filesystem_s_answer() -> Result<(), ProcessError> {
-        let filter = SystemCallFilter::refusing_to_wait_for_a_filesystem_s_answer().ok_or(
+    pub fn refuse_this_process_questions_to_a_filesystem(
+        refused: QuestionsRefused,
+    ) -> Result<(), ProcessError> {
+        let filter = SystemCallFilter::refusing_questions_to_a_filesystem(refused).ok_or(
             ProcessError::Confinement {
-                step: "build the filter refusing to wait for a filesystem's answer",
+                step: "build the filter refusing questions to a filesystem",
                 reason: io::Error::from(io::ErrorKind::Unsupported),
             },
         )?;
         forbid_new_privileges().map_err(failed("forbid new privileges"))?;
         filter
             .install_on_every_thread_of_this_process()
-            .map_err(failed("refuse to wait for a filesystem's answer"))
+            .map_err(failed("refuse questions to a filesystem"))
     }
 
     fn failed(step: &'static str) -> impl Fn(io::Error) -> ProcessError {
@@ -695,8 +705,7 @@ mod on_linux {
 #[cfg(target_os = "linux")]
 pub use on_linux::{
     confine_this_process, confine_this_scanner, hide_the_confinement_filters_from_this_process,
-    refuse_the_system_call_filter_to_this_process,
-    refuse_this_process_to_wait_for_a_filesystem_s_answer,
+    refuse_the_system_call_filter_to_this_process, refuse_this_process_questions_to_a_filesystem,
 };
 
 #[cfg(not(target_os = "linux"))]
@@ -726,7 +735,9 @@ pub fn refuse_the_system_call_filter_to_this_process() -> Result<(), ProcessErro
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn refuse_this_process_to_wait_for_a_filesystem_s_answer() -> Result<(), ProcessError> {
+pub fn refuse_this_process_questions_to_a_filesystem(
+    _refused: QuestionsRefused,
+) -> Result<(), ProcessError> {
     Ok(())
 }
 

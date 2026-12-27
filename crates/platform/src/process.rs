@@ -31,10 +31,9 @@ use crate::threads::{ThreadsError, start_thread};
 pub(crate) use confinement::making_directories_refused;
 pub use confinement::{
     Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
-    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
-    confinement_in_force, hide_the_confinement_filters_from_this_process,
-    refuse_the_system_call_filter_to_this_process,
-    refuse_this_process_to_wait_for_a_filesystem_s_answer,
+    QuestionsRefused, ScannerReach, close_the_inherited_descriptors, confine_this_process,
+    confine_this_scanner, confinement_in_force, hide_the_confinement_filters_from_this_process,
+    refuse_the_system_call_filter_to_this_process, refuse_this_process_questions_to_a_filesystem,
 };
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};

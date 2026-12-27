@@ -130,7 +130,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 ## walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named
 
 - With `walk.one-filesystem` true, an entry on another filesystem than the path named is neither opened nor entered, and gets a `skipped` record with the `reason` `other-filesystem`.
-- With it true, the walk tells which filesystem an entry is on without waiting for that filesystem to answer: a mount that does not answer, met inside a directory or as what a followed link names, is skipped like any other, and the rest is walked. A followed link whose path leads through such a mount still waits for it.
+- With it true, the walk asks which filesystem an entry is on in a way that does not wait for the filesystem's server, where the system and the filesystem honour it, as Linux's NFS, CephFS and FUSE do: such a mount that does not answer, met inside a directory or as what a followed link names, is skipped like any other, and the rest is walked. A followed link whose path leads through such a mount still waits for it.
 - `walk.one-filesystem` is false by default, and a walk then enters every filesystem it reaches.
 
 ## walk.exclude Keeps A Walk Out Of The Paths It Matches

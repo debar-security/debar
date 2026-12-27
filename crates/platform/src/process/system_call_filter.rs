@@ -1,5 +1,7 @@
 use std::io;
 
+use super::confinement::QuestionsRefused;
+
 const LOAD_WORD_AT: u16 = 0x20;
 const JUMP_IF_EQUAL: u16 = 0x15;
 const JUMP_IF_AT_LEAST: u16 = 0x35;
@@ -256,7 +258,22 @@ impl SystemCallFilter {
         Self::on_this_machine(|architecture| refusing(architecture, &hidden, Target::NotExisting))
     }
 
-    pub(super) fn refusing_to_wait_for_a_filesystem_s_answer() -> Option<Self> {
+    pub(super) fn refusing_questions_to_a_filesystem(refused: QuestionsRefused) -> Option<Self> {
+        let statx = u32::try_from(libc::SYS_statx).ok()?;
+        match refused {
+            QuestionsRefused::ThoseThatMayWait => {
+                Self::refusing_to_wait_for_a_filesystem_s_answer()
+            }
+            QuestionsRefused::StatxAsNotExisting => Self::on_this_machine(|architecture| {
+                refusing(architecture, &[statx], Target::NotExisting)
+            }),
+            QuestionsRefused::StatxAsNotPermitted => Self::on_this_machine(|architecture| {
+                refusing(architecture, &[statx], Target::Refuse)
+            }),
+        }
+    }
+
+    fn refusing_to_wait_for_a_filesystem_s_answer() -> Option<Self> {
         let answering = [libc::SYS_fstat, libc::SYS_newfstatat]
             .iter()
             .map(|number| u32::try_from(*number).ok())

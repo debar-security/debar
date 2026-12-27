@@ -112,17 +112,10 @@ impl DirectoryDescriptor {
                 known.as_mut_ptr(),
             )
         };
-        if outcome != 0 {
-            let reason = io::Error::last_os_error();
-            return match reason.raw_os_error() {
-                Some(libc::ENOSYS | libc::EPERM) => self.kind_and_identity_answered(),
-                _ => Err(reason),
-            };
-        }
         // SAFETY: known was zeroed before the call wrote to it, and a statx is only
         // integers, for which every byte pattern, zeroes included, is a value.
         let known = unsafe { known.assume_init() };
-        if known.stx_mask & NEEDED != NEEDED {
+        if outcome != 0 || known.stx_mask & NEEDED != NEEDED {
             return self.kind_and_identity_answered();
         }
         Ok(KindAndIdentity {
