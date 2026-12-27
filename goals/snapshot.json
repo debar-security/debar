@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T12:22:00Z",
+ "generatedAt": "2026-12-27T12:27:07Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -87,7 +87,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass",
+      "review": "pass-merges",
       "harness": "pending"
      }
     }
@@ -969,7 +969,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 14,
     "active": 9,
     "waiting": 3
@@ -992,7 +992,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1120,6 +1120,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1195,
+     "title": "A byte comparison beside a body with a gap of varying length never holds",
+     "url": "https://github.com/debar-security/debar/issues/1195",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
