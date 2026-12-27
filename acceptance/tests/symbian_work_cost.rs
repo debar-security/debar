@@ -12,8 +12,8 @@ use std::thread;
 use acceptance::symbian::{OldRecord, OldSymbianPackage, Packing};
 use acceptance::symbian_hostile::hostile_files;
 use acceptance::{
-    compile, instruction_counter, instructions_to_measure_scan, native_scan, release_binaries, run,
-    scratch_directory, target_directory, workspace_root, write_file,
+    compile, instruction_counter, instructions_to_measure_scan, native_scan, release_binaries,
+    release_example, run, scratch_directory, write_file,
 };
 
 const FEWER: usize = 256;
@@ -38,22 +38,7 @@ struct Measured {
 }
 
 fn cost_example() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "symbian_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("symbian_cost")
+    release_example("symbian_cost").unwrap()
 }
 
 fn counted(example: &Path, content: &str, input: &Path) -> Counted {

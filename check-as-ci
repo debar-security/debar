@@ -155,8 +155,7 @@ step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$fai
 step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"
 grep -q "did not take place" "$logs/checks.log" 2>/dev/null &&
     left_to_ci="$left_to_ci, the workflow audit against GitHub's advisories (it did not take place here)"
-step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
-step tests-2 ./in-toolchain cargo xtask tests --shard 2/2 || failed="$failed tests-2"
+step tests ./in-toolchain cargo xtask tests || failed="$failed tests"
 unset GH_TOKEN
 
 starting=yes
