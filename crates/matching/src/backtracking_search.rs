@@ -52,7 +52,8 @@ const PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH: u64 = 5 * PARTS_OF_A_UNI
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
 const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
 const PARTS_FOR_LOOKING_THROUGH: u64 = PARTS_OF_A_UNIT;
-const RUNS_REMEMBERED: usize = 8;
+const MOST_RUNS_REMEMBERED: usize = 1024;
+const RUNS_MADE_FOR_A_UNIT: usize = 32;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +194,7 @@ impl KnownRun {
 }
 
 pub(crate) struct Machine<'p, 'm, 's, S> {
-    known_runs: [KnownRun; RUNS_REMEMBERED],
+    known_runs: Vec<KnownRun>,
     may_start: Option<(ByteSet, WantedBytes)>,
     last_looked_back_for: Option<(u32, WantedBytes)>,
     program: &'p BacktrackingProgram<'m>,
@@ -235,7 +236,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
         let instructions_per_step = instruction_count.saturating_add(1);
         Ok(Self {
-            known_runs: [KnownRun::NONE; RUNS_REMEMBERED],
+            known_runs: Vec::new(),
             may_start: program
                 .start_bytes()
                 .map(|bytes| (bytes, WantedBytes::in_the_set(&bytes))),
@@ -549,6 +550,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             return Ok(longest);
         }
         Self::charge(work, PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH)?;
+        self.make_room_for_the_runs(work)?;
         let known = *self.known_run(set)?;
         let run = if !known.holds(set, tried) {
             self.look_for_the_end_of_a_run(work, set, tried..tried, longest)?
@@ -562,10 +564,20 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(run.to.min(longest))
     }
 
+    fn make_room_for_the_runs(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+        if self.known_runs.is_empty() {
+            let runs = self.program.set_count().min(MOST_RUNS_REMEMBERED);
+            let units = u64::try_from(runs.div_ceil(RUNS_MADE_FOR_A_UNIT)).unwrap_or(u64::MAX);
+            Self::charge(work, units.saturating_mul(PARTS_OF_A_UNIT))?;
+            self.known_runs = vec![KnownRun::NONE; runs];
+        }
+        Ok(())
+    }
+
     fn known_run(&mut self, set: u32) -> Result<&mut KnownRun, BacktrackingProgramMalformed> {
         usize::try_from(set)
             .ok()
-            .and_then(|set| self.known_runs.get_mut(set % RUNS_REMEMBERED))
+            .and_then(|set| self.known_runs.get_mut(set % MOST_RUNS_REMEMBERED))
             .ok_or(BacktrackingProgramMalformed)
     }
 
@@ -1126,7 +1138,7 @@ mod tests {
 
     use super::{
         BacktrackingBound, BacktrackingBounds, BacktrackingSearch, DEFAULT_STACK_ENTRIES, Entry,
-        Machine, search_subject,
+        MOST_RUNS_REMEMBERED, Machine, search_subject,
     };
     use crate::work_meter::{ByteWork, WorkMeter};
 
@@ -1238,6 +1250,83 @@ mod tests {
                 "{short} units, then {long}"
             );
         }
+    }
+
+    #[test]
+    fn runs_of_two_sets_are_each_looked_through_once_however_many_sets_lie_between() {
+        let run = |set: ByteSet| {
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 1,
+                max: None,
+                greed: Greed::Greedy,
+                item: ExpressionTree::Byte(set),
+            }))
+        };
+        let work_for = |between: &[u8], length: usize| {
+            let tree = ExpressionTree::Concat(vec![
+                run(ByteSet::of(b'a'..=b'z')),
+                ExpressionTree::literal(between),
+                run(ByteSet::of((0..=u8::MAX).filter(|byte| *byte != b')'))),
+                ExpressionTree::literal(b")"),
+            ]);
+            let compiled = compile_backtracking(&tree).unwrap();
+            let program = BacktrackingProgram::read(&compiled).unwrap();
+            let subject = [vec![b'a'; length], between.to_vec(), vec![b';'; length]].concat();
+            let mut work = WorkMeter::unlimited();
+            let searched = search_subject(
+                &program,
+                &mut subject.as_slice(),
+                0,
+                false,
+                BacktrackingBounds::default(),
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(searched, BacktrackingSearch::NotFound);
+            work.spent()
+        };
+        let every_length: Vec<u8> = (b'A'..=b'Z').chain(b'0'..=b'9').collect();
+        for sets_between in 1..=every_length.len() {
+            let between = every_length.get(..sets_between).unwrap();
+            let short = work_for(between, 1 << 12);
+            let long = work_for(between, 1 << 14);
+            assert!(
+                long <= short.saturating_mul(5),
+                "{sets_between} sets between: {short} units, then {long}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_is_never_taken_for_one_of_another_set_that_shares_its_place() {
+        let run = |members: &[u8]| {
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: None,
+                greed: Greed::Greedy,
+                item: ExpressionTree::Byte(ByteSet::of(members.iter().copied())),
+            }))
+        };
+        let others = (0x80..=u8::MAX)
+            .flat_map(|byte| (0x80..byte).map(move |other| ByteSet::of([byte, other])))
+            .take(MOST_RUNS_REMEMBERED - 2)
+            .map(ExpressionTree::Byte);
+        let mut branches = vec![ExpressionTree::Concat(vec![
+            run(b"ax"),
+            ExpressionTree::literal(b"1"),
+        ])];
+        branches.extend(others);
+        branches.push(ExpressionTree::Concat(vec![
+            run(b"ay"),
+            ExpressionTree::literal(b"Z"),
+        ]));
+        let compiled = compile_backtracking(&ExpressionTree::Alternation(branches)).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let mut subject = b"aaaaaaaaaaaaxxxxxZ".as_slice();
+        let mut machine =
+            Machine::new(&program, &mut subject, BacktrackingBounds::default()).unwrap();
+
+        assert_eq!(found_by(&mut machine, 0), Some((17, 18)));
     }
 
     #[test]
