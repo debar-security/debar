@@ -896,6 +896,62 @@ fn a_file_a_header_states_to_be_an_attached_message_is_still_opened_as_the_file_
 }
 
 #[test]
+fn a_file_a_part_states_to_be_an_attached_message_is_an_object_of_its_own_encoded_or_not() {
+    const REQUIREMENT: &str =
+        "Outside Mail Only Encoded Content And Parts That Are Found Are Opened";
+    const FILES: [&str; 4] = [
+        "{\\rtf1 a file that is no message}",
+        "#!/bin/sh\nPATH=/bin:/usr/bin\necho a file whose second line reads as a field",
+        "$c=[Text.Encoding]::ASCII\niex $c",
+        "one:line\ntwo:lines",
+    ];
+    let (directory, compiled) = databases("mail-attached-file-not-encoded");
+    for (begins, holding, stated, encodings) in [
+        (
+            "X-Odd: 1",
+            "mixed",
+            "Content-Type: message/rfc822\n",
+            &["7bit", "quoted-printable", "base64"][..],
+        ),
+        (
+            "X-Odd: 1",
+            "mixed",
+            "Content-Type: message/global\n",
+            &["7bit", "quoted-printable", "base64"][..],
+        ),
+        (
+            "X-Odd: 1",
+            "digest",
+            "",
+            &["7bit", "quoted-printable", "base64"][..],
+        ),
+        (
+            "From: a",
+            "mixed",
+            "Content-Type: message/rfc822\n",
+            &["7bit", "quoted-printable"],
+        ),
+    ] {
+        for (encoding, file) in encodings
+            .iter()
+            .flat_map(|encoding| FILES.map(|file| (encoding, file)))
+        {
+            let message = format!(
+                "{begins}\nContent-Type: multipart/{holding}; boundary=abcd\n\n\
+--abcd\n{stated}Content-Transfer-Encoding: {encoding}\n\n{file}\n--abcd--\n"
+            );
+            let found = objects(&directory, &compiled.image, message.as_bytes());
+            assert!(
+                found
+                    .iter()
+                    .any(|object| object["sha256"] == sha256(file.as_bytes())),
+                "{REQUIREMENT}: {message:?}: {found:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
     let (directory, compiled) = databases("mail-in-extra-content");
     let inner = format!("X-Mailer: words\n{PART_IN_BASE64}");

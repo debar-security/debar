@@ -258,7 +258,7 @@ fn delimiters_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
                 "Content-Type: multipart",
                 "Content-Transfer-Encoding: quoted-printable\nContent-Type: (c) multipart",
             ),
-            Named,
+            DetectedAndNamed,
         ),
         (
             "a report holding an encoded message of its own",
