@@ -1,9 +1,9 @@
 use crate::module::ModuleError;
 
-const X86_ADDRESS_SPACE: u32 = 0x0100_0000;
+const X86_FILE_LENGTH: i32 = 1 << 24;
 const X86_CALL: u8 = 0xe8;
 const X86_JUMP: u8 = 0xe9;
-const X86_ADDRESS_BYTES: u64 = 4;
+const X86_TARGET_BYTES: u64 = 4;
 const ARM_INSTRUCTION_BYTES: u64 = 4;
 const ARM_BRANCH_WITH_LINK: u8 = 0xeb;
 const ARM_OFFSET_MASK: u32 = 0x00ff_ffff;
@@ -31,10 +31,22 @@ pub fn emit_filtered(
     match kind {
         FilterKind::Delta { channels } => delta_decoded(block, length, channels, &mut chunked)?,
         FilterKind::X86Calls => {
-            x86_addresses_made_relative(block, length, offset_in_the_file, false, &mut chunked)?;
+            x86_targets_made_relative(
+                block,
+                length,
+                offset_in_the_file,
+                &[X86_CALL],
+                &mut chunked,
+            )?;
         }
         FilterKind::X86CallsAndJumps => {
-            x86_addresses_made_relative(block, length, offset_in_the_file, true, &mut chunked)?;
+            x86_targets_made_relative(
+                block,
+                length,
+                offset_in_the_file,
+                &[X86_CALL, X86_JUMP],
+                &mut chunked,
+            )?;
         }
         FilterKind::ArmCalls => {
             arm_branches_made_relative(block, length, offset_in_the_file, &mut chunked)?;
@@ -110,50 +122,45 @@ fn delta_decoded(
     Ok(())
 }
 
-fn x86_addresses_made_relative(
+fn x86_targets_made_relative(
     block: &dyn Fn(u64) -> u8,
     length: u64,
     offset_in_the_file: u64,
-    jumps_too: bool,
+    opcodes: &[u8],
     out: &mut Chunked<'_, '_>,
 ) -> Result<(), ModuleError> {
     let mut at = 0u64;
     while at < length {
-        let opcode = block(at);
-        out.push(opcode)?;
+        let byte = block(at);
+        out.push(byte)?;
         at = at.saturating_add(1);
-        let translated = opcode == X86_CALL || (jumps_too && opcode == X86_JUMP);
-        if !translated || at.saturating_add(X86_ADDRESS_BYTES) > length {
-            continue;
+        if opcodes.contains(&byte) && length.saturating_sub(at) >= X86_TARGET_BYTES {
+            let stored = [0u64, 1, 2, 3].map(|byte| block(at.saturating_add(byte)));
+            let place = x86_place_of(offset_in_the_file.wrapping_add(at));
+            let target = x86_target_from(place, i32::from_le_bytes(stored));
+            out.push_all(&target.to_le_bytes())?;
+            at = at.saturating_add(X86_TARGET_BYTES);
         }
-        let address = u32::from_le_bytes([
-            block(at),
-            block(at.saturating_add(1)),
-            block(at.saturating_add(2)),
-            block(at.saturating_add(3)),
-        ]);
-        let position =
-            u32::try_from(offset_in_the_file.wrapping_add(at) & u64::from(X86_ADDRESS_SPACE - 1))
-                .unwrap_or(0);
-        let restored = if negative(address) {
-            if negative(address.wrapping_add(position)) {
-                address
-            } else {
-                address.wrapping_add(X86_ADDRESS_SPACE)
-            }
-        } else if negative(address.wrapping_sub(X86_ADDRESS_SPACE)) {
-            address.wrapping_sub(position)
-        } else {
-            address
-        };
-        out.push_all(&restored.to_le_bytes())?;
-        at = at.saturating_add(X86_ADDRESS_BYTES);
     }
     Ok(())
 }
 
-const fn negative(value: u32) -> bool {
-    value & 0x8000_0000 != 0
+fn x86_place_of(offset_in_the_file: u64) -> i32 {
+    offset_in_the_file
+        .checked_rem(u64::from(X86_FILE_LENGTH.unsigned_abs()))
+        .and_then(|place| i32::try_from(place).ok())
+        .unwrap_or(0)
+}
+
+fn x86_target_from(place: i32, stored: i32) -> i32 {
+    let start_of_the_file = place.saturating_neg();
+    if (0..X86_FILE_LENGTH).contains(&stored) {
+        stored.saturating_sub(place)
+    } else if (start_of_the_file..0).contains(&stored) {
+        stored.saturating_add(X86_FILE_LENGTH)
+    } else {
+        stored
+    }
 }
 
 fn arm_branches_made_relative(

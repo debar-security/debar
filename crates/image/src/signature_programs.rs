@@ -160,6 +160,7 @@ pub enum HostCall {
     HandBackContent,
     ExecutableOffsetOfAnAddress,
     DescribeHost,
+    CheckIconGroupNames,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,7 +557,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 17] = [
+const HOST_CALLS: [HostCall; 18] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -574,6 +575,7 @@ const HOST_CALLS: [HostCall; 17] = [
     HostCall::HandBackContent,
     HostCall::ExecutableOffsetOfAnAddress,
     HostCall::DescribeHost,
+    HostCall::CheckIconGroupNames,
 ];
 const FACTS: [Fact; 22] = [
     Fact::SubsignatureCount,

@@ -18,10 +18,14 @@ use crate::ole2::default_password::{
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::Findings;
-use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
+use crate::ole2::folders::{
+    COMPILED_PROJECT_STREAM, FolderOutput, FolderScan, FolderSteps, Folders,
+};
 use crate::ole2::hangul_document_information::ItemsNeverCompressed;
 use crate::ole2::hangul_documents::{HangulHeader, StreamsBeginning, number_of_a_binary_item};
 use crate::ole2::header::{Header, header_of};
+use crate::ole2::modules_given::ModulesGiven;
+use crate::ole2::office_macros::{MacrosLookedFor, OfficeMacros};
 use crate::ole2::pending_outputs::PendingOutputs;
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
@@ -43,6 +47,7 @@ pub struct DocumentStreams<'o> {
     sectors: Option<Rc<Sectors<'o>>>,
     initial_scan_budget: u64,
     phase: Phase<'o>,
+    macros: Option<Box<OfficeMacros<'o>>>,
     pending: PendingOutputs<'o>,
     encryption_reported: bool,
     keys: KeysOfTheDefaultPassword,
@@ -53,6 +58,7 @@ enum Phase<'o> {
     StreamsAsRead(Pass<'o>),
     Folders(FolderPass<'o>),
     LeftOut(Box<StreamsLeftOut<'o>>),
+    Macros(Box<OfficeMacros<'o>>),
     Finished,
 }
 
@@ -77,6 +83,7 @@ struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
+    modules_given: ModulesGiven,
     storages_handed_over: Option<StoragesHandedOver>,
     workbooks_left: Option<WorkbooksLeft>,
     a_project_leaves_a_stream_out: bool,
@@ -97,6 +104,7 @@ impl<'o> DocumentStreams<'o> {
             sectors: None,
             initial_scan_budget: context.scan_bytes_left().unwrap_or(u64::MAX),
             phase: Phase::Opening,
+            macros: None,
             pending: PendingOutputs::default(),
             encryption_reported: false,
             keys: KeysOfTheDefaultPassword::default(),
@@ -170,6 +178,7 @@ impl<'o> DocumentStreams<'o> {
                         StreamsHandedOver::NotAtAll
                     };
                     self.report_encryption(pass.findings, context);
+                    self.look_for_macros(&pass.sectors, pass.scan, pass.modules_given, context);
                     let read = ReadByTheReference {
                         storages: pass.storages_handed_over,
                         workbooks_left: pass.workbooks_left,
@@ -181,9 +190,57 @@ impl<'o> DocumentStreams<'o> {
                 }
             }
             Phase::LeftOut(left) => self.step_through_what_was_left_out(left, context)?,
-            Phase::Finished => return Ok(Stepped::Finished),
+            Phase::Macros(macros) => self.step_through_the_macros(macros, context)?,
+            Phase::Finished => match self.macros.take() {
+                Some(macros) => self.phase = Phase::Macros(macros),
+                None => return Ok(Stepped::Finished),
+            },
         }
         Ok(Stepped::On)
+    }
+
+    fn look_for_macros(
+        &mut self,
+        sectors: &Sectors<'o>,
+        folders: FolderScan,
+        given: ModulesGiven,
+        context: &mut ModuleContext,
+    ) {
+        let Some(alone) = context.to_match_alone() else {
+            return;
+        };
+        match OfficeMacros::looked_for(sectors, folders, given, &alone) {
+            MacrosLookedFor::Found(macros) => self.macros = Some(macros),
+            MacrosLookedFor::NoneThere => {}
+            MacrosLookedFor::WithoutMemory => {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
+            }
+        }
+    }
+
+    fn step_through_the_macros(
+        &mut self,
+        mut macros: Box<OfficeMacros<'o>>,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let Some(mut alone) = context.to_match_alone() else {
+            return Ok(());
+        };
+        let found = macros.next(&mut alone);
+        let was_stopped = alone.scan_stopped();
+        context.name_what_was_not_matched_alone(alone);
+        match found {
+            Ok(Some(found)) => {
+                self.pending.push_back(found);
+                self.phase = Phase::Macros(macros);
+            }
+            Ok(None) => {}
+            Err(ModuleError::Input(InputError::WorkSpent)) if !was_stopped => {
+                context.cut_short_by(Limit::ScanTime);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     fn step_through_what_was_left_out(
@@ -204,6 +261,9 @@ impl<'o> DocumentStreams<'o> {
                 let (findings, by_the_reference) = left.findings();
                 self.report_encryption(findings, context);
                 self.report_facts(findings, by_the_reference, context);
+                if let Some(macros) = &mut self.macros {
+                    macros.note_what_was_left_out(&left);
+                }
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 context.reached_beyond_the_reference(limit);
@@ -431,6 +491,7 @@ impl<'o> Pass<'o> {
             .beyond_the_reference()
             .map(|beyond| StoragesHandedOver::within(beyond.regenerated_reading()));
         Ok(Phase::Folders(FolderPass {
+            modules_given: ModulesGiven::none_yet(self.sectors.memory()),
             sectors: self.sectors,
             findings: self.findings,
             storages: None,
@@ -646,6 +707,7 @@ impl<'o> Pass<'o> {
 struct ModulesOfAFolder<'s> {
     scan: &'s FolderScan,
     folder: FolderId,
+    given: Option<&'s mut ModulesGiven>,
     a_stream_is_left_out: bool,
 }
 
@@ -653,11 +715,20 @@ impl ModuleStreams for ModulesOfAFolder<'_> {
     fn of(&mut self, source: &ModuleSource) -> Result<StreamsOfAModule, InputError> {
         let streams = self.scan.streams_named(self.folder, &source.stream_name);
         self.a_stream_is_left_out |= streams.len() != 1;
+        if let Some(given) = self.given.as_mut().filter(|_| !streams.is_empty()) {
+            given.note(self.folder, &source.stream_name);
+        }
         Ok(StreamsOfAModule::FirstThatConverts(streams))
     }
 
     fn may_be_read(&mut self, _bytes: u64) -> bool {
         true
+    }
+
+    fn are_named_unread(&mut self) {
+        if let Some(given) = &mut self.given {
+            given.note_named_unread(self.folder);
+        }
     }
 }
 
@@ -709,6 +780,11 @@ impl<'o> FolderPass<'o> {
                     let mut beside_it = ModulesOfAFolder {
                         scan: &self.scan,
                         folder,
+                        given: (!self
+                            .scan
+                            .places_of(folder, COMPILED_PROJECT_STREAM)
+                            .is_empty())
+                        .then_some(&mut self.modules_given),
                         a_stream_is_left_out: false,
                     };
                     let ascii = project_text_of(

@@ -133,7 +133,6 @@ mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
-mod utf_16_pages;
 mod uuencoded_files;
 mod want_of_work;
 mod where_it_ends;
@@ -164,20 +163,23 @@ pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
     NormalisedText, OpenedAs, PageScripts, PartOutcome, PartitionTablesOpened, Residence,
-    ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    RoomToMatchAlone, ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoder_history::{
+    DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT, DecoderHistoryHeld, DecoderMemory, RoomAsked,
+    RoomLent,
+};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
-    ImportsWanted, executable_icons, executable_imports, executable_layout,
-    program_executable_facts,
+    ImportsWanted, RoomForVersionInformation, executable_icons, executable_imports,
+    executable_layout, program_executable_facts,
 };
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
@@ -237,7 +239,9 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
 pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
-pub use html::{HTML_PAGES, HtmlPages, LinksInAText, links_in};
+pub use html::{
+    HTML_PAGES, HtmlPages, LinksInAText, WIDE_HTML_PAGES, WidePages, links_in, narrowed_unit,
+};
 pub use install_shield::{
     INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, InstallShieldPackages, InstallShieldPrograms,
 };

@@ -23,11 +23,23 @@ fn the_image_carries_what_the_account_proved(account: &Account, image: &[u8]) {
         return;
     };
     let Some(index) = opened.program_index() else {
-        assert_eq!(account.programs.len(), 0);
+        assert!(
+            account
+                .programs
+                .iter()
+                .all(|program| program.image_program.is_none())
+        );
         return;
     };
     for program in &account.programs {
-        let indexed = index.program(program.image_program);
+        let Some(in_image) = program.image_program else {
+            assert!(matches!(
+                program.readiness,
+                ProgramReadiness::NotYetRunnable(_)
+            ));
+            continue;
+        };
+        let indexed = index.program(in_image);
         assert!(indexed.is_some_and(|indexed| {
             indexed.proven_inert == (program.readiness == ProgramReadiness::Inert)
         }));

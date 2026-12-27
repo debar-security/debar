@@ -22,6 +22,9 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::scan_time_envelope::most_instructions_for;
+use acceptance::seven_zip_archive::{
+    Archive as SevenZipArchive, Entry, Folder, Method, seven_zip_archive,
+};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
@@ -41,16 +44,16 @@ use jpegs::{
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
-    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
+    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, chunk,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
     gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
     png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
-    study_fixture, study_fixtures, with_bytes_appended,
+    stored_zlib, study_fixture, study_fixtures, with_bytes_appended,
 };
 use serde_json::{Value, json};
 use tiffs::{
     DEFLATE_TABLE_THE_INFLATER_REFUSES, STUDY_TIFF, STUDY_TIFF_FINGERPRINT, TIFF_REFERENCE,
-    tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
+    VALUE_LIST_AT_THE_BOUND, tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
 };
 
 const FILE_TYPES: &str = "\
@@ -61,6 +64,7 @@ const FILE_TYPES: &str = "\
 0:0:4d4d002a:TIFF:CL_TYPE_ANY:CL_TYPE_TIFF
 0:0:424d:BMP:CL_TYPE_ANY:CL_TYPE_GRAPHICS
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z
 ";
 const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
 const BODY: &[u8] = b"nothing here at adl";
@@ -150,6 +154,22 @@ fn detected_in(directory: &Path, image: &Path, file: &[u8]) -> Vec<String> {
         .collect()
 }
 
+fn damaged_interlaced_png_of(width: u32, height: u32) -> Vec<u8> {
+    let header = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 0, 0, 0, 1],
+    ]
+    .concat();
+    [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk(b"IHDR", &header),
+        chunk(b"IDAT", &stored_zlib(&[0; 64])),
+        chunk(b"IEND", &[]),
+    ]
+    .concat()
+}
+
 fn tall_grey_png(interlaced: bool) -> Vec<u8> {
     let rows: Rows = (0..20_000_u32)
         .map(|y| (0..64_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
@@ -234,9 +254,9 @@ fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
 }
 
 #[test]
-fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings() {
-    const REQUIREMENT: &str =
-        "Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings";
+fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings_or_names_memory_picture_or_script()
+ {
+    const REQUIREMENT: &str = "Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings, Or Names memory.picture-or-script";
     let (directory, compiled) = databases("picture-fingerprint-every-reference-case");
     let files = study_fixtures();
     assert_eq!(files.len(), REFERENCE.len(), "{REQUIREMENT}");
@@ -294,7 +314,12 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
                 ),
                 Expected::NoFingerprint(cause) => {
                     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
-                    let record = native(&compiled.image, &directory, file, &[]);
+                    let options: &[&str] = if *name == VALUE_LIST_AT_THE_BOUND {
+                        &["--memory.picture-or-script=1GiB"]
+                    } else {
+                        &[]
+                    };
+                    let record = native(&compiled.image, &directory, file, options);
                     assert_eq!(
                         not_scanned(&record),
                         [picture_finding(cause)],
@@ -303,6 +328,64 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
                 }
             }
         }
+    }
+    a_picture_past_the_default_memory_names_it_until_it_is_raised(
+        REQUIREMENT,
+        &tiffs[VALUE_LIST_AT_THE_BOUND],
+    );
+}
+
+fn a_picture_past_the_default_memory_names_it_until_it_is_raised(
+    requirement: &str,
+    long_list: &[u8],
+) {
+    const A4_AT_1200_DPI: (u16, u16) = (9_921, 14_031);
+    const ONE_GIBIBYTE: &str = "--memory.picture-or-script=1GiB";
+    let (width, height) = A4_AT_1200_DPI;
+    let (directory, compiled) = databases("picture-fingerprint-past-the-default-memory");
+    let page = |luma_sampling: (u8, u8)| {
+        colour(width, height, luma_sampling)
+            .progressive(0)
+            .headers_only()
+    };
+    let separate_scans = colour(8_300, 8_300, (2, 2))
+        .scan_per_component()
+        .headers_only();
+    for (name, picture, options, refused) in [
+        ("an A4 page at 4:2:0", page((2, 2)), &[][..], false),
+        ("an A4 page at 4:4:4", page((1, 1)), &[][..], true),
+        (
+            "an A4 page at 4:4:4 with 1 GiB",
+            page((1, 1)),
+            &[ONE_GIBIBYTE][..],
+            false,
+        ),
+        (
+            "a TIFF of 8,388,608 values in one entry",
+            long_list.to_vec(),
+            &[][..],
+            true,
+        ),
+        ("separate scans", separate_scans.clone(), &[][..], true),
+        (
+            "separate scans with 1 GiB",
+            separate_scans,
+            &[ONE_GIBIBYTE][..],
+            false,
+        ),
+    ] {
+        let record = native(&compiled.image, &directory, &picture, options);
+        let names_the_setting = not_scanned(&record).contains(
+            &json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"}),
+        );
+        assert_eq!(
+            names_the_setting, refused,
+            "{requirement}: {name}: {record}"
+        );
+        assert!(
+            !refused || record["verdict"] == "incomplete",
+            "{requirement}: {name}: {record}"
+        );
     }
 }
 
@@ -493,6 +576,7 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
         .env_clear()
         .arg("scan")
         .arg("--matching.every-match=true")
+        .arg("--spill.space=unbounded")
         .arg("--image")
         .arg(&compiled.image)
         .arg(&input)
@@ -771,6 +855,47 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
+    let small = tall_grey_png(true);
+    let large = damaged_interlaced_png_of(14_491, 14_491);
+    let out_of_memory =
+        json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"});
+    for (picture, model, setting, verdict, findings) in [
+        (&small, 256 << 20, "160MiB", "clean", vec![]),
+        (
+            &large,
+            64 << 20,
+            "300MiB",
+            "incomplete",
+            vec![picture_finding("damage")],
+        ),
+        (
+            &large,
+            256 << 20,
+            "300MiB",
+            "incomplete",
+            vec![out_of_memory],
+        ),
+    ] {
+        let archive = SevenZipArchive::new(
+            &[Folder::of(Method::PpmdOfOrder {
+                order: 32,
+                memory: model,
+            })],
+            vec![Entry::file("picture.png", picture, 0)],
+        );
+        let record = native(
+            &compiled.image,
+            &directory,
+            &seven_zip_archive(&archive).unwrap().bytes,
+            &[&format!("--memory.picture-or-script={setting}")],
+        );
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            not_scanned(&record),
+            findings,
+            "{REQUIREMENT}: {setting} beside a model of {model} bytes: {record}"
+        );
+    }
 }
 
 #[test]

@@ -82,13 +82,27 @@ impl<'o> PackedBits<'o> {
 
     #[inline]
     pub fn byte(&mut self) -> Result<u8, InputError> {
-        if self.held_count == 0 {
-            let byte = self.bytes.next_byte()?.unwrap_or(0);
-            self.consumed = self.consumed.saturating_add(BYTES_BITS_U64);
-            self.tally.bytes_taken(1)?;
-            return Ok(byte);
+        if self.held_count >= BYTE_BITS {
+            return Ok(u8::try_from(self.bits(BYTE_BITS)?).unwrap_or(0));
         }
-        Ok(u8::try_from(self.bits(BYTE_BITS)?).unwrap_or(0))
+        let next = u64::from(self.bytes.next_byte()?.unwrap_or(0));
+        let after_the_held = HELD_BITS
+            .saturating_sub(BYTE_BITS)
+            .saturating_sub(self.held_count);
+        let held = self.held | next.wrapping_shl(after_the_held);
+        let [byte, ..] = held.to_be_bytes();
+        self.held = held.wrapping_shl(BYTE_BITS);
+        self.consumed = self.consumed.saturating_add(BYTES_BITS_U64);
+        self.tally.bytes_taken(1)?;
+        Ok(byte)
+    }
+
+    pub fn number_least_byte_first(&mut self, bytes: usize) -> Result<u32, InputError> {
+        let mut number = [0u8; 4];
+        for byte in number.iter_mut().take(bytes) {
+            *byte = self.byte()?;
+        }
+        Ok(u32::from_le_bytes(number))
     }
 
     pub fn wide_bits(&mut self, count: u32) -> Result<u64, InputError> {
@@ -155,6 +169,15 @@ mod tests {
             bits.bits(read).unwrap();
             assert_eq!(bits.tally().uncharged().bytes_taken, taken);
         }
+    }
+
+    #[test]
+    fn a_number_of_whole_bytes_is_read_least_byte_first_from_any_bit() {
+        let mut bits = bits_of(&[0x1a, 0x2b, 0x3c, 0x4d, 0x5e]);
+        assert_eq!(bits.number_least_byte_first(1).unwrap(), 0x1a);
+        assert_eq!(bits.bits(4).unwrap(), 0x2);
+        assert_eq!(bits.number_least_byte_first(3).unwrap(), 0xd5_c4b3);
+        assert_eq!(bits.number_least_byte_first(4).unwrap(), 0xe0);
     }
 
     #[test]
