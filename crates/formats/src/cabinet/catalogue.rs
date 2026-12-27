@@ -337,6 +337,7 @@ pub fn catalogue(
 
 pub enum HeaderAndTables {
     Whole { declared_length: u32 },
+    WholeWithoutALengthOfItsOwn,
     Damaged,
     NoneOfACabinet,
 }
@@ -345,7 +346,9 @@ pub fn header_and_tables(cabinet: &Object<'_>) -> Result<HeaderAndTables, InputE
     if let Some(mut tables) = Tables::of(cabinet)?
         && every_record_is_whole(&mut tables)?
     {
-        return Ok(if tables.declares_room_for_its_header() {
+        return Ok(if tables.declared_length == 0 {
+            HeaderAndTables::WholeWithoutALengthOfItsOwn
+        } else if tables.declares_room_for_its_header() {
             HeaderAndTables::Whole {
                 declared_length: tables.declared_length,
             }
