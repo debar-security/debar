@@ -606,7 +606,7 @@ fn decoder(
             return Box::new(flate::flate(limit, work, kept_inflater).taking_empty_data());
         }
         Decoding::AsTheFormatDefines(Filter::Lzw) => {
-            return Box::new(lzw::lzw_of_the_format(limit));
+            return Box::new(lzw::lzw_of_the_format(limit, work));
         }
         Decoding::Prediction(prediction) => {
             return Box::new(predictor::Predictor::undoing(prediction, work));
@@ -617,7 +617,7 @@ fn decoder(
         Filter::AsciiHex => Box::new(ascii_hex::AsciiHex::new()),
         Filter::Ascii85 => Box::new(ascii85::Ascii85::passing_over(is_c_space)),
         Filter::Flate => Box::new(flate::flate(limit, work, kept_inflater)),
-        Filter::Lzw => Box::new(lzw::lzw(limit)),
+        Filter::Lzw => Box::new(lzw::lzw(limit, work)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit, work)),
         Filter::LzwLeftEncoded | Filter::Fax | Filter::Dct | Filter::Jpx => {
             Box::new(Settled(StageOutcome::Untouched))

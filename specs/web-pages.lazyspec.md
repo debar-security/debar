@@ -32,6 +32,16 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - A group's first byte is written, then its second byte twice, so `é` (`c3 a9`) is written `c3 c3` and `中` (`e4 b8 ad`) is written `e4 b8 b8`.
 - The page without comments keeps those bytes as they are.
 
+## A Page's Odd Spellings Are Read As The Supported Format Reads Them
+
+- In a script or a style, the byte right after a `<` that opens no end tag is written as it stands, so `<'` stays `<'`.
+- A reference by number is hexadecimal when an `x` follows nothing but zeros, so `&#0x41;` is `A`, as `&#x41;` is.
+- A letter that a link names by number keeps its case in the page without tags.
+- The two bytes `a1 43` are a full stop in a link, as they are in text.
+- A quote in a link that does not end it is written as `"`.
+- A `data:` URI starts after its scheme however the scheme is written, by references too.
+- A page's scripts hold each script up to the first byte after its end tag that is not whitespace.
+
 ## A Hash Of A Page's View Detects The Page
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.

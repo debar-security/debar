@@ -2,7 +2,7 @@ use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND,
     BUILT_IN_MODULES_KNOWN_BY_A_BEGINNING, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
     ListedMember, MembersReadInside, ModuleError, Object, OpenedByAMarkAlone, OpenedByItsBeginning,
-    ReadAgainAs, Settled, Stage, StoreError, ToldInSeveralWays,
+    ReadAgainAs, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
 
@@ -95,12 +95,10 @@ impl<'r> FormatModules<'r> {
         self,
         object: &Object<'_>,
         read: &MembersReadInside<'_>,
-        told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
         for module in self.modules {
-            let settled =
-                module.archives_inside_settled(object, read, told_in_several_ways, not_read)?;
+            let settled = module.archives_inside_settled(object, read, not_read)?;
             if settled != Settled::EveryListedMemberIsAccountedFor {
                 return Ok(settled);
             }
