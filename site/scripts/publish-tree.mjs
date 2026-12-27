@@ -1,13 +1,13 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { siteOrigin, siteRoot } from '../site-address.mjs';
-import { compareSeries } from './series.mjs';
+import { compareReleases, compareSeries, seriesOfTag } from './series.mjs';
 
 const MAIN = 'main';
 
 export function readVersions(pagesDirectory) {
   const file = join(pagesDirectory, 'versions.json');
-  if (!existsSync(file)) return { latest: null, versions: [] };
+  if (!existsSync(file)) return { latest: null, versions: [], releases: {} };
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
@@ -23,24 +23,28 @@ function replaceTree(pagesDirectory, tree, builtDirectory) {
   cpSync(builtDirectory, destination, { recursive: true });
 }
 
-export function publishTree({ pagesDirectory, version, versionedBuild, latestBuild }) {
-  const { latest, versions } = readVersions(pagesDirectory);
-  replaceTree(pagesDirectory, version, versionedBuild);
+export function publishTree({ pagesDirectory, release, versionedBuild, latestBuild }) {
+  const { latest, versions, releases } = readVersions(pagesDirectory);
+  const version = release === MAIN ? MAIN : seriesOfTag(release);
+  const isOlderThan = (held) => release !== MAIN && held !== undefined && compareReleases(release, held) < 0;
 
   let newLatest = latest;
-  if (version !== MAIN && (latest === null || compareSeries(version, latest) >= 0)) {
-    if (!latestBuild) throw new Error(`${version} is the newest release, so it needs a build for /latest/`);
+  if (release !== MAIN && !isOlderThan(releases[latest])) {
+    if (!latestBuild) throw new Error(`${release} is the newest release, so it needs a build for /latest/`);
     replaceTree(pagesDirectory, 'latest', latestBuild);
     newLatest = version;
   }
+  const newReleases = { ...releases };
+  if (!isOlderThan(releases[version])) {
+    replaceTree(pagesDirectory, version, versionedBuild);
+    if (release !== MAIN) newReleases[version] = release;
+  }
 
   const allVersions = orderedVersions([...new Set([...versions, version])]);
-  writeFileSync(
-    join(pagesDirectory, 'versions.json'),
-    `${JSON.stringify({ latest: newLatest, versions: allVersions }, null, 2)}\n`,
-  );
+  const published = { latest: newLatest, versions: allVersions, releases: newReleases };
+  writeFileSync(join(pagesDirectory, 'versions.json'), `${JSON.stringify(published, null, 2)}\n`);
   writeSiteRoot(pagesDirectory, newLatest);
-  return { latest: newLatest, versions: allVersions };
+  return published;
 }
 
 function writeSiteRoot(pagesDirectory, latest) {
@@ -84,12 +88,12 @@ function option(name) {
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   const pagesDirectory = option('pages');
-  const version = option('version');
+  const release = option('release');
   const versionedBuild = option('versioned-build');
-  if (!pagesDirectory || !version || !versionedBuild) {
-    console.error('usage: publish-tree.mjs --pages DIR --version main|vX.Y --versioned-build DIR [--latest-build DIR]');
+  if (!pagesDirectory || !release || !versionedBuild) {
+    console.error('usage: publish-tree.mjs --pages DIR --release main|vX.Y.Z --versioned-build DIR [--latest-build DIR]');
     process.exit(2);
   }
-  const result = publishTree({ pagesDirectory, version, versionedBuild, latestBuild: option('latest-build') });
+  const result = publishTree({ pagesDirectory, release, versionedBuild, latestBuild: option('latest-build') });
   console.log(JSON.stringify(result));
 }

@@ -7,6 +7,14 @@ export function seriesOfTag(tag) {
   return `v${match[1]}.${match[2]}`;
 }
 
+export function compareReleases(left, right) {
+  const [a, b] = [left, right].map((release) => {
+    const series = seriesOfTag(release);
+    return [series, Number(release.slice(series.length + 1))];
+  });
+  return compareSeries(a[0], b[0]) || a[1] - b[1];
+}
+
 export function compareSeries(left, right) {
   const [a, b] = [left, right].map((series) => {
     const match = RELEASE_SERIES.exec(series);

@@ -51,7 +51,7 @@ Pages must be switched on once: Settings → Pages → Source "Deploy from a bra
 
 GitHub Pages serves the `gh-pages` branch, and that branch accumulates one folder per version beside `latest/` and `main/`. `scripts/deploy-to-pages-branch.sh` (run by `.github/workflows/docs-site.yml`) clones the branch, replaces only the folder of the version being published, rewrites the root files (`versions.json`, `index.html`, `robots.txt`, `sitemap.xml`, `404.html`) and pushes a new commit, retrying if the branch moved meanwhile. `scripts/publish-tree.mjs` holds the rules and is tested:
 
-- **A release tag** `vX.Y.Z` builds the pages twice, once at `/vX.Y/` and once at `/latest/` (every link inside a tree names its own tree). It replaces `/vX.Y/`, and replaces `/latest/` only when `X.Y` is not older than the series `latest` already is, so a patch of an older series never moves `latest`.
+- **A release tag** `vX.Y.Z` builds the pages twice, once at `/vX.Y/` and once at `/latest/` (every link inside a tree names its own tree). It replaces `/vX.Y/` and `/latest/` only when `X.Y.Z` is not older than the release each already holds, which `versions.json` records, so neither a patch of an older series nor an earlier tag published again moves a tree back.
 - **A push to `main`** replaces `/main/` and nothing else; when nothing in the pages changed, the publish finds the branch already holds it and commits nothing. The push trigger has no path filter, so a release tag can never be skipped by one.
 - **A pull request** that touches `docs/` or `site/` builds and checks the site and publishes nothing.
 
