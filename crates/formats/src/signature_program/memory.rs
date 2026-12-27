@@ -110,6 +110,7 @@ impl Span {
 pub struct Frame {
     first_issues: IssueRun,
     later_issues: Vec<IssueRun>,
+    last_issue: u64,
     region: i32,
     span: Span,
     pub function: u32,
@@ -122,35 +123,19 @@ impl Frame {
         self.later_issues.len().saturating_add(1)
     }
 
-    fn issue_run(&self, index: usize) -> Option<IssueRun> {
-        match index.checked_sub(1) {
-            None => Some(self.first_issues),
-            Some(later) => self.later_issues.get(later).copied(),
+    fn holds(&self, issue: u64) -> bool {
+        if self.first_issues.last() >= issue {
+            return self.first_issues.holds(issue);
         }
-    }
-
-    fn first_issue(&self) -> u64 {
-        self.first_issues.first
-    }
-
-    fn last_issue(&self) -> u64 {
+        let run = self.later_issues.partition_point(|run| run.last() < issue);
         self.later_issues
-            .last()
-            .unwrap_or(&self.first_issues)
-            .last()
-    }
-
-    fn holds(&self, issue: u64, visited: &mut u32) -> bool {
-        let run = first_not_before(
-            self.issue_runs(),
-            |index| self.issue_run(index).is_some_and(|run| run.last() < issue),
-            visited,
-        );
-        self.issue_run(run).is_some_and(|run| run.holds(issue))
+            .get(run)
+            .is_some_and(|run| run.holds(issue))
     }
 
     fn renumber(&mut self, issue: u64, region: i32) -> bool {
         self.region = region;
+        self.last_issue = issue;
         let last = self
             .later_issues
             .last_mut()
@@ -163,21 +148,12 @@ impl Frame {
     }
 }
 
-fn first_not_before(count: usize, before: impl Fn(usize) -> bool, visited: &mut u32) -> usize {
-    let (mut low, mut high) = (0usize, count);
-    while low < high {
-        let middle = low.saturating_add(high.saturating_sub(low).checked_div(2).unwrap_or(0));
-        *visited = visited.saturating_add(1);
-        if before(middle) {
-            low = middle.saturating_add(1);
-        } else {
-            high = middle;
-        }
-    }
-    low
+fn halvings_to_search(count: usize) -> u32 {
+    usize::BITS.saturating_sub(count.leading_zeros())
 }
 
 const BOUNCE_BYTES: usize = 4096;
+const FRAMES_VISITED_PER_UNIT: u32 = 4;
 
 pub enum TextPiece {
     Ended { read: usize, text: usize },
@@ -209,6 +185,7 @@ pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
     buffers: Vec<HeldBuffer>,
     most_visited_per_lookup: Cell<u32>,
+    lookup_work_owed: Cell<u64>,
     numbering: PointerNumbering,
     held_regions: Vec<u8>,
     globals: Span,
@@ -234,6 +211,7 @@ impl<'b> Memory<'b> {
             store,
             buffers: Vec::new(),
             most_visited_per_lookup: Cell::new(0),
+            lookup_work_owed: Cell::new(0),
             numbering,
             held_regions: Vec::new(),
             globals: Span::default(),
@@ -334,6 +312,10 @@ impl<'b> Memory<'b> {
         self.most_visited_per_lookup.get()
     }
 
+    pub fn take_lookup_work_owed(&self) -> u64 {
+        self.lookup_work_owed.take()
+    }
+
     fn frame_number(&self, issue: u64) -> Option<i32> {
         let issue = i64::try_from(issue).ok()?;
         i64::from(self.numbering.frame_step)
@@ -342,13 +324,15 @@ impl<'b> Memory<'b> {
             .and_then(|number| i32::try_from(number).ok())
     }
 
+    #[inline]
     fn issue_of(&self, region: i32) -> Option<u64> {
         let step = i64::from(self.numbering.frame_step);
         let distance = i64::from(region).checked_sub(i64::from(self.numbering.first_frame))?;
-        let issue = if step == 0 {
-            (distance == 0).then_some(0)?
-        } else {
-            (distance.checked_rem(step)? == 0).then(|| distance.checked_div(step))??
+        let issue = match step {
+            0 => (distance == 0).then_some(0)?,
+            1 => distance,
+            -1 => distance.checked_neg()?,
+            _ => (distance.checked_rem(step)? == 0).then(|| distance.checked_div(step))??,
         };
         u64::try_from(issue)
             .ok()
@@ -380,6 +364,7 @@ impl<'b> Memory<'b> {
         self.frames.push(Frame {
             first_issues: IssueRun::starting_at(issue),
             later_issues: Vec::new(),
+            last_issue: issue,
             region,
             span,
             function,
@@ -433,28 +418,34 @@ impl<'b> Memory<'b> {
         Ok(Pointer::composed(frame.region, offset))
     }
 
+    #[inline]
     fn frame_holding(&self, region: i32) -> Option<Span> {
         let issue = self.issue_of(region)?;
-        let mut visited = 0u32;
-        let frame = first_not_before(
-            self.frames.len(),
-            |index| {
-                self.frames
-                    .get(index)
-                    .is_some_and(|frame| frame.last_issue() < issue)
-            },
-            &mut visited,
-        );
-        let held = self
+        let found = self
             .frames
-            .get(frame)
-            .filter(|found| found.first_issue() <= issue && found.holds(issue, &mut visited))
-            .map(|found| found.span);
-        self.most_visited_per_lookup
-            .set(self.most_visited_per_lookup.get().max(visited));
-        held
+            .partition_point(|frame| frame.last_issue < issue);
+        let frame = self.frames.get(found)?;
+        self.owe_for_a_search(frame.later_issues.len());
+        (frame.first_issues.first <= issue && frame.holds(issue)).then_some(frame.span)
     }
 
+    #[inline]
+    fn owe_for_a_search(&self, later_issues: usize) {
+        let visited =
+            halvings_to_search(self.frames.len()).saturating_add(halvings_to_search(later_issues));
+        if visited > self.most_visited_per_lookup.get() {
+            self.most_visited_per_lookup.set(visited);
+        }
+        if visited >= FRAMES_VISITED_PER_UNIT {
+            self.lookup_work_owed.set(
+                self.lookup_work_owed
+                    .get()
+                    .saturating_add(u64::from(visited / FRAMES_VISITED_PER_UNIT)),
+            );
+        }
+    }
+
+    #[inline]
     fn place(&self, region: i32) -> Option<Place> {
         if region == self.numbering.globals {
             return Some(Place::Held(self.globals));
@@ -494,6 +485,7 @@ impl<'b> Memory<'b> {
         self.buffers.first().map(|held| held.buffer)
     }
 
+    #[inline]
     fn located(&self, pointer: Pointer, length: u32) -> Result<(Place, u32), RunStop> {
         let place = self.place(pointer.region()).ok_or_else(outside)?;
         let size = u32::try_from(place.length()).map_err(|_| outside())?;
@@ -520,6 +512,27 @@ impl<'b> Memory<'b> {
                 .store
                 .read(held.buffer, offset, into)
                 .map_err(stopped_by_the_store),
+        }
+    }
+
+    #[inline]
+    pub fn load(&self, pointer: Pointer, width: Width) -> Result<u64, RunStop> {
+        let bytes = width.bytes();
+        match self.located(pointer, bytes)? {
+            (Place::Held(span), offset) => self
+                .read_width(span, offset, width, Alignment::Any)
+                .ok_or_else(outside),
+            (Place::Buffer(held), offset) => {
+                let mut value = [0u8; WIDEST_VALUE_BYTES];
+                let wanted = usize::try_from(bytes)
+                    .ok()
+                    .and_then(|bytes| value.get_mut(..bytes))
+                    .ok_or_else(outside)?;
+                self.store
+                    .read(held.buffer, offset, wanted)
+                    .map_err(stopped_by_the_store)?;
+                Ok(value_of(wanted, width))
+            }
         }
     }
 

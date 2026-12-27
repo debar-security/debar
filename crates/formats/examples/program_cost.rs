@@ -26,6 +26,7 @@ const NEEDLE_AT: usize = 1_000;
 const SEARCHED_UP_TO: u64 = 1_152;
 const LARGEST_FRAME: u32 = 65_535;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
+const LOADS_BENEATH_FRAMES: u64 = 9_900;
 const SET_UP_STATE_BYTES: u32 = 1_048_000;
 
 fn main() -> ExitCode {
@@ -35,7 +36,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         say_if_anyone_listens(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, loads (through a\n  pointer), loads-beneath-frames (the same with 9,900 frames active), object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image.",
         );
         return ExitCode::from(2);
     };
@@ -58,6 +59,8 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     let program = match kind {
         "instructions" => instruction_loop(),
         "calls" => call_loop(),
+        "loads" => load_loop(1),
+        "loads-beneath-frames" => load_loop(LOADS_BENEATH_FRAMES),
         "object-bytes" => object_byte_loop(),
         "search" => search_loop(),
         "instruction-decoding" => instruction_decoding_loop(),
@@ -288,6 +291,83 @@ fn call_loop() -> SignatureProgram {
         arguments: Vec::new(),
     };
     program(no_globals(), vec![looping, called])
+}
+
+fn load_loop(frames: u64) -> SignatureProgram {
+    let word = Width::Word;
+    let first = ProgramFunction {
+        frame_bytes: 40,
+        constants_at: 24,
+        constants: vec![frames],
+        instructions: vec![
+            Instruction::MemberAddress {
+                destination: 0,
+                base: Operand::FrameAddress(16),
+                offset: 0,
+            },
+            Instruction::Call {
+                function: 1,
+                destination: 8,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            Instruction::ReturnNothing,
+        ],
+        arguments: vec![
+            Argument {
+                value: Operand::Frame(0),
+                width: Width::Double,
+                to: 0,
+            },
+            word_argument(Operand::Frame(24), 8),
+        ],
+    };
+    let descending = ProgramFunction {
+        frame_bytes: 40,
+        constants_at: 32,
+        constants: vec![1],
+        instructions: vec![
+            Instruction::Arithmetic {
+                operation: Arithmetic::Subtract,
+                width: word,
+                destination: 16,
+                left: Operand::Frame(8),
+                right: Operand::Frame(32),
+            },
+            Instruction::Compare {
+                comparison: Comparison::Equal,
+                width: word,
+                destination: 20,
+                left: Operand::Frame(16),
+                right: Operand::Zero,
+            },
+            Instruction::Branch {
+                condition: Operand::Frame(20),
+                if_set: 3,
+                if_clear: 5,
+            },
+            Instruction::Load {
+                width: word,
+                destination: 24,
+                address: Operand::Frame(0),
+            },
+            Instruction::Jump { to: 3 },
+            Instruction::Call {
+                function: 1,
+                destination: 24,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            Instruction::ReturnNothing,
+        ],
+        arguments: vec![
+            Argument {
+                value: Operand::Frame(0),
+                width: Width::Double,
+                to: 0,
+            },
+            word_argument(Operand::Frame(16), 8),
+        ],
+    };
+    program(no_globals(), vec![first, descending])
 }
 
 fn object_byte_loop() -> SignatureProgram {

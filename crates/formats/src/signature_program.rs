@@ -13,7 +13,7 @@ use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
-use memory::{Memory, Pointer, TextPiece, value_of, write_value};
+use memory::{Memory, Pointer, TextPiece, write_value};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
 
@@ -282,6 +282,8 @@ pub fn run_program_charged(
         }),
         Err(stop) => Err(stop),
     };
+    let lookups_settled = run.settle_lookup_work();
+    let ended = ended.and_then(|end| lookups_settled.map(|()| end));
     if let Some(first) = run.memory.first_buffer() {
         buffers.free_from(first);
     }
@@ -543,10 +545,7 @@ impl<'r> Run<'r> {
     fn load(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let pointer = self.pointer(record.first())?;
-        let mut held = [0u8; 8];
-        let wanted = held.get_mut(..width_bytes(width)).ok_or_else(malformed)?;
-        self.memory.read(pointer, wanted)?;
-        let value = value_of(wanted, width);
+        let value = self.memory.load(pointer, width)?;
         self.write(record.destination(), width, value)
     }
 
@@ -678,6 +677,7 @@ impl<'r> Run<'r> {
     #[cold]
     #[inline(never)]
     fn next_segment(&mut self, units: u64) -> Result<(), RunStop> {
+        self.settle_lookup_work()?;
         let left = self.work_left.saturating_add(self.work_beyond_the_segment);
         let Some(left_after) = left.checked_sub(units) else {
             return Err(RunStop::Limit(ProgramLimit::Work));
@@ -686,6 +686,17 @@ impl<'r> Run<'r> {
         let segment = left_after.min(PROGRAM_WORK_BETWEEN_CHARGES);
         self.work_left = segment;
         self.work_beyond_the_segment = left_after.saturating_sub(segment);
+        Ok(())
+    }
+
+    fn settle_lookup_work(&mut self) -> Result<(), RunStop> {
+        let left = self.work_left.saturating_add(self.work_beyond_the_segment);
+        let left_after = left.checked_sub(self.memory.take_lookup_work_owed());
+        self.work_beyond_the_segment = left_after.unwrap_or(0);
+        self.work_left = 0;
+        if left_after.is_none() {
+            return Err(RunStop::Limit(ProgramLimit::Work));
+        }
         Ok(())
     }
 

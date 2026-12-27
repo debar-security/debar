@@ -888,16 +888,16 @@ fn word_below(destination: u32, left: u32, right: u32) -> I {
     }
 }
 
-#[test]
-fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top() {
-    const DEPTH: u64 = 9_000;
-    const LOADS: u64 = 100_000;
+const DEPTH: u64 = 9_000;
+const LOADS: u64 = 100_000;
+
+fn loading_beneath_thousands_of_live_frames_from(address: u64) -> ProgramRun {
     let (counter, condition, loop_index, scratch) = (0, 8, 16, 24);
-    let (to_counter, one, depth, to_fact, loads) = (32, 40, 48, 56, 64);
+    let (to_counter, one, depth, to_loaded, loads) = (32, 40, 48, 56, 64);
     let recursing = ProgramFunction {
         frame_bytes: 72,
         constants_at: 32,
-        constants: vec![pointer_to_global(0), 1, DEPTH, composed(5, 0), LOADS],
+        constants: vec![pointer_to_global(0), 1, DEPTH, address, LOADS],
         instructions: vec![
             I::Load {
                 width: Width::Word,
@@ -928,7 +928,7 @@ fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top()
             I::Load {
                 width: Width::Word,
                 destination: scratch,
-                address: Operand::Frame(to_fact),
+                address: Operand::Frame(to_loaded),
             },
             word_arithmetic(Arithmetic::Add, loop_index, loop_index, one),
             word_below(condition, loop_index, loads),
@@ -944,17 +944,27 @@ fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top()
         ],
         arguments: Vec::new(),
     };
-    let run = run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000);
+    run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000)
+}
+
+#[test]
+fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top() {
+    let run = loading_beneath_thousands_of_live_frames_from(composed(5, 0));
     assert_eq!(returning(run.end), 6);
+    assert!(run.work < LOADS * 5, "{} units", run.work);
+}
+
+#[test]
+fn a_load_from_a_frame_beneath_thousands_of_live_ones_pays_for_the_search_that_finds_it() {
+    let outermost_frame = rules().pointers.first_frame;
+    let run = loading_beneath_thousands_of_live_frames_from(composed(outermost_frame, 0));
+    assert_eq!(returning(run.end), 0);
     let live_frames = DEPTH + 1;
-    let binary_search_over_frames = 64 - live_frames.leading_zeros();
-    let binary_search_over_one_frames_runs = 2;
-    assert!(
-        run.most_frames_visited_per_lookup
-            <= binary_search_over_frames + binary_search_over_one_frames_runs,
-        "{} visited",
-        run.most_frames_visited_per_lookup
+    assert_eq!(
+        run.most_frames_visited_per_lookup,
+        64 - live_frames.leading_zeros()
     );
+    assert!(run.work >= LOADS * 7, "{} units", run.work);
 }
 
 #[test]
