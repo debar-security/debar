@@ -135,7 +135,6 @@ mod upx_packed_executables;
 mod utf_16;
 mod utf_16_pages;
 mod uuencoded_files;
-mod want_of_work;
 mod where_it_ends;
 mod window_digest;
 mod windows_executable_sections;

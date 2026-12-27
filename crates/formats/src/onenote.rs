@@ -241,10 +241,9 @@ impl<'o> Section<'o> {
             None => match self.contents_of(&object, &beyond) {
                 Ok(contents) => Ok(contents),
                 Err(Unread::NoRoom) => Err(Limit::RegeneratedReadingMemory),
-                Err(Unread::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-                    Err(Limit::AddedScanTime)
+                Err(Unread::Input(error)) => {
+                    Err(context.limit_leaving_out_for_want_of_work(error.into())?)
                 }
-                Err(Unread::Input(error)) => return Err(error.into()),
                 Err(
                     Unread::NotAsTheFormatHasIt
                     | Unread::TheSameTooOften

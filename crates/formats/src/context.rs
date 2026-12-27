@@ -721,11 +721,25 @@ impl<'s> ModuleContext<'s> {
         &mut self,
         error: ModuleError,
     ) -> Result<(), ModuleError> {
-        if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || self.scan_stopped() {
-            return Err(error);
-        }
-        self.reached_beyond_the_reference(Limit::AddedScanTime);
+        let limit = self.limit_leaving_out_for_want_of_work(error)?;
+        self.reached_beyond_the_reference(limit);
         Ok(())
+    }
+
+    pub(crate) fn limit_leaving_out_for_want_of_work(
+        &self,
+        error: ModuleError,
+    ) -> Result<Limit, ModuleError> {
+        let extra_content_is_left_out = matches!(error, ModuleError::Input(InputError::WorkSpent))
+            && !self.scan_stopped()
+            && self
+                .work_beyond_the_reference()
+                .is_some_and(|work| work.ran_out());
+        if extra_content_is_left_out {
+            Ok(Limit::AddedScanTime)
+        } else {
+            Err(error)
+        }
     }
 
     #[must_use]

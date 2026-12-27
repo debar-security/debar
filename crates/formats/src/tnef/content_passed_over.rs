@@ -63,10 +63,7 @@ impl<'o> ContentPassedOver<'o> {
                 return Ok(None);
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => limit,
-            Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-                Limit::AddedScanTime
-            }
-            Err(error) => return Err(error),
+            Err(error) => context.limit_leaving_out_for_want_of_work(error)?,
         };
         let owed = beyond.content_owed();
         beyond.left_out_under(limit).settles(owed);

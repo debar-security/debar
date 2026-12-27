@@ -38,7 +38,6 @@ use crate::module::{
     nothing_left_unopened,
 };
 use crate::object::Object;
-use crate::want_of_work::left_out_for_want_of_work;
 use crate::where_it_ends::WhereItEnds;
 
 pub struct HfsPlusVolumes;
@@ -195,7 +194,7 @@ impl<'o> PartSource<'o> for VolumeOpened<'o> {
             }
             Err(error) => {
                 self.phase = Phase::Finished;
-                left_out_for_want_of_work(error, context)?;
+                context.left_out_for_want_of_work(error)?;
                 Ok(None)
             }
         }

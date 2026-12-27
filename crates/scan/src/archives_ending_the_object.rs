@@ -5,7 +5,7 @@ use debar_formats::{
     StoreError,
 };
 use debar_image::{Image, ObjectKind, OffsetAction};
-use debar_matching::AdmitsBeyondTheReference;
+use debar_matching::{AdmitsBeyondTheReference, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::format_modules::FormatModules;
@@ -25,8 +25,8 @@ struct PlacesFound {
     room: GrowingRoom,
 }
 
-#[derive(Default)]
 pub(crate) struct EndingArchiveSearch {
+    work: WorkMeter,
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
     kinds_left_unopened: RefCell<Vec<ObjectKind>>,
@@ -34,13 +34,23 @@ pub(crate) struct EndingArchiveSearch {
 }
 
 impl EndingArchiveSearch {
-    pub(crate) fn keeping_each_place_of_uuencoded_data(room: Option<GrowingRoom>) -> Self {
+    pub(crate) fn charged_to(work: WorkMeter) -> Self {
+        Self {
+            work,
+            proved: Cell::default(),
+            cut_short: RefCell::default(),
+            kinds_left_unopened: RefCell::default(),
+            places_of_uuencoded_data: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn keeping_each_place_of_uuencoded_data(self, room: Option<GrowingRoom>) -> Self {
         Self {
             places_of_uuencoded_data: RefCell::new(room.map(|room| PlacesFound {
                 at: Vec::new(),
                 room,
             })),
-            ..Self::default()
+            ..self
         }
     }
 
@@ -71,7 +81,10 @@ impl EndingArchiveSearch {
         match shown {
             Ok(true) => self.mark_left_unopened(kind, at),
             Ok(false) => {}
-            Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
+            Err(error) => self.cut_short_by(extra_content_left_out_by(
+                ScanFailure::Input(error),
+                &self.work,
+            )),
         }
     }
 
@@ -114,7 +127,10 @@ impl EndingArchiveSearch {
             )
             | Err(ModuleError::Damaged { .. }) => false,
             Err(ModuleError::Input(error)) => {
-                self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error)));
+                self.cut_short_by(extra_content_left_out_by(
+                    ScanFailure::Input(error),
+                    &self.work,
+                ));
                 false
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {

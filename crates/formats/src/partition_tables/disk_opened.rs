@@ -18,7 +18,6 @@ use crate::partition_tables::bytes_left_over::BytesLeftOver;
 use crate::partition_tables::everything_listed::{EverythingListed, TablesToRead};
 use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
 use crate::tables_read::TablesRead;
-use crate::want_of_work::left_out_for_want_of_work;
 
 const UNITS_FOR_A_WINDOW: u64 = 8;
 
@@ -348,7 +347,7 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
             }
             Err(error) => {
                 self.then = Then::Finish;
-                left_out_for_want_of_work(error, context)?;
+                context.left_out_for_want_of_work(error)?;
                 Ok(None)
             }
         }

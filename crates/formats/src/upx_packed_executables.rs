@@ -110,7 +110,7 @@ fn handed_on<'o>(
             if beyond.is_none() {
                 return Err(ModuleError::Input(spent));
             }
-            work_beyond_the_reference_ran_out(context)?;
+            context.left_out_for_want_of_work(ModuleError::Input(spent))?;
             return Ok(UpxAttempt::NotUnpacked);
         }
         None => return Ok(UpxAttempt::NotUnpacked),
@@ -228,14 +228,6 @@ pub fn upx_packed_image_left_unopened(
     Ok(would_be_unpacked.then_some(LeftByASwitch::UpxPackedImage))
 }
 
-fn work_beyond_the_reference_ran_out(context: &mut ModuleContext) -> Result<(), ModuleError> {
-    if context.scan_stopped() {
-        return Err(ModuleError::Input(InputError::WorkSpent));
-    }
-    context.reached_beyond_the_reference(Limit::AddedScanTime);
-    Ok(())
-}
-
 fn entry_code_of(
     object: &Object<'_>,
     layout: &PackingLayout,
@@ -316,7 +308,8 @@ fn unpacked_image(
     );
     drop(packed_and_what_follows);
     if matches!(outcome, Outcome::WorkBeyondTheReferenceRanOut) {
-        return work_beyond_the_reference_ran_out(context).map(|()| Unpacking::NotUnpacked);
+        context.left_out_for_want_of_work(ModuleError::Input(InputError::WorkSpent))?;
+        return Ok(Unpacking::NotUnpacked);
     }
     let image = image.settled()?;
     match outcome {

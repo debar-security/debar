@@ -52,7 +52,6 @@ use crate::module::{
 use crate::object::Object;
 use crate::partition_kind::partition_kind;
 use crate::resource_fork::{NextResource, ResourceFork};
-use crate::want_of_work::left_out_for_want_of_work;
 use crate::where_it_ends::WhereItEnds;
 
 pub struct AppleDiskImages;
@@ -269,7 +268,7 @@ impl<'o> DiskImage<'o> {
                 }
                 Ok(NextResource::NoMore) => Phase::EveryTableRead,
                 Err(error) => {
-                    left_out_for_want_of_work(error.into(), context)?;
+                    context.left_out_for_want_of_work(error.into())?;
                     Phase::Finished
                 }
             },
@@ -325,7 +324,7 @@ impl<'o> DiskImage<'o> {
                 context.reached_beyond_the_reference(Limit::ExtraSize);
                 Ok(())
             }
-            Err(error) => left_out_for_want_of_work(error.into(), context),
+            Err(error) => context.left_out_for_want_of_work(error.into()),
         }
     }
 
@@ -338,7 +337,7 @@ impl<'o> DiskImage<'o> {
         match self.runs_of_the_tables.bytes_in_none(&image, &memory) {
             Ok(left_over) => Ok(left_over.map_or(Phase::Finished, Phase::BytesInNoRun)),
             Err(error) => {
-                left_out_for_want_of_work(error.into(), context)?;
+                context.left_out_for_want_of_work(error.into())?;
                 Ok(Phase::Finished)
             }
         }
@@ -404,7 +403,7 @@ impl<'o> DiskImage<'o> {
                 resources,
             }),
             Err(error) => {
-                left_out_for_want_of_work(error.into(), context)?;
+                context.left_out_for_want_of_work(error.into())?;
                 Ok(Phase::Finished)
             }
         }
@@ -535,7 +534,7 @@ impl<'o> DiskImage<'o> {
                 context.reached_beyond_the_reference(limit.of_extra_content());
                 Ok(())
             }
-            Err(error) => left_out_for_want_of_work(error, context),
+            Err(error) => context.left_out_for_want_of_work(error),
             Ok(()) => Ok(()),
         }
     }

@@ -8,7 +8,7 @@ use debar_formats::{
 };
 use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
-use debar_platform::input::ObjectBytes as _;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::format_modules::FormatModules;
 use crate::not_scanned::kind_left_unopened;
@@ -302,6 +302,9 @@ impl Recognised<'_, '_, '_, '_> {
             &|first_bytes| self.modules.kind_in_binary_data(first_bytes),
         )?
         .kind;
+        if self.work.ran_out() {
+            return Err(ScanFailure::Input(InputError::WorkSpent));
+        }
         let is_opened_by_the_one_before_it =
             kind == ObjectKind::AutoIt && !starts_a_compiled_autoit_script(&first_bytes);
         let kind = if is_opened_by_the_one_before_it {

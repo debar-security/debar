@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 
 use debar_image::FoundBy;
-use debar_platform::input::InputError;
 
 use crate::accounts::ContentOwed;
 use crate::byte_store::StoreError;
@@ -43,13 +42,10 @@ pub fn hand_on_beyond_the_reference<'o>(
             return Ok(());
         }
         Err(ModuleError::Store(StoreError::Refused(limit))) => limit,
-        Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-            Limit::AddedScanTime
-        }
         Err(ModuleError::Input(failure)) if failure.ends_only_the_object_read() => {
             Limit::ExtraContentFailed
         }
-        Err(error) => return Err(error),
+        Err(error) => context.limit_leaving_out_for_want_of_work(error)?,
     };
     beyond.left_out_under(limit).settles(owed);
     context.name_what_was_left_out_of(beyond);
@@ -70,14 +66,11 @@ pub fn contained_beyond_the_reference<T>(
     }
     let limit = match read {
         Ok(read) => return Ok(Some(read)),
-        Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-            Limit::AddedScanTime
-        }
         Err(ModuleError::Store(StoreError::Refused(limit))) => limit.of_extra_content(),
         Err(ModuleError::Input(failure)) if failure.ends_only_the_object_read() => {
             Limit::ExtraContentFailed
         }
-        Err(failure) => return Err(failure),
+        Err(failure) => context.limit_leaving_out_for_want_of_work(failure)?,
     };
     context.reached_beyond_the_reference(limit);
     Ok(None)

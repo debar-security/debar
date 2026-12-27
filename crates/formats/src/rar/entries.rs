@@ -1844,7 +1844,9 @@ mod tests {
     #[test]
     fn each_item_is_contained_by_its_own_provenance() {
         let held = ProducedBytesHeld::default();
-        let mut context = context(&held);
+        let extra = ExtraWork(WorkMeter::allowing(1));
+        assert!(extra.0.charge_within_the_budget(2).is_err());
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
 
         let comment_only_debar_finds =
             contained_beyond_the_reference(FoundBy::DebarAlone, read_past_the_end(), &mut context);
@@ -1869,6 +1871,25 @@ mod tests {
                 Reached::BeyondTheReference(Limit::AddedScanTime)
             ]
         );
+    }
+
+    #[test]
+    fn required_work_that_ran_out_is_never_named_as_the_work_of_extra_content() {
+        let held = ProducedBytesHeld::default();
+        let extra = ExtraWork(WorkMeter::allowing(1));
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+
+        let spent = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),
+            &mut context,
+        );
+
+        assert!(matches!(
+            spent,
+            Err(ModuleError::Input(InputError::WorkSpent))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
     }
 
     struct ExtraWork(WorkMeter);

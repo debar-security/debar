@@ -24,6 +24,10 @@ impl ExtraWork {
         self.meter.get().map_or(0, WorkMeter::spent)
     }
 
+    pub(crate) fn ran_out(&self) -> bool {
+        self.meter.get().is_some_and(WorkMeter::ran_out)
+    }
+
     pub(crate) fn stopped_for(&self) -> Option<StopReason> {
         self.meter.get().and_then(WorkMeter::stopped_for)
     }
