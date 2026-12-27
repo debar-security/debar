@@ -584,6 +584,20 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_value_whose_reading_leaves_a_nul_keeps_its_opening_quote() {
+        let mut read = PartHeaders::default();
+        read.add_parameter("boundary=\"\u{440}b\"".as_bytes());
+        read.add_parameter("name=\"\u{440}.exe\"".as_bytes());
+        assert_eq!(read.boundary().unwrap(), b"\"Q");
+        assert_eq!(read.filename().unwrap(), b"\"Q");
+
+        let mut without_a_value = PartHeaders::default();
+        without_a_value.add_parameter(b"name\x80=a.exe");
+        assert_eq!(without_a_value.filename(), None);
+        assert_eq!(without_a_value.media_type, MediaType::Unstated);
+    }
+
+    #[test]
     fn a_quoted_value_ends_at_its_next_quote_whatever_follows() {
         let mut read = PartHeaders::default();
         read.add_parameter(b"boundary=\"in\"; x=\"y\"");

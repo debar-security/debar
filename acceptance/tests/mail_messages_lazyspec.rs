@@ -1524,11 +1524,17 @@ Test.AnyContainer:*:*:^invoice__1_\\.exe$:7:7:0:0:77:*
 Test.NoName:CL_TYPE_MAIL:*:^attachment$:3-5:4:*:*:*:*
 Test.HighestBitLost:CL_TYPE_MAIL:*:^cafC_$:*:*:*:*:*:*
 Test.PercentEncoded:CL_TYPE_MAIL:*:^caf__$:*:*:*:*:*:*
+Test.CutAtTheEr:CL_TYPE_MAIL:*:^_P_P_P3P_P2P_Q$:*:*:*:*:*:*
+Test.CutAtTheDash:CL_TYPE_MAIL:*:^_Rechnungb$:*:*:*:*:*:*
+Test.CutAtAByteOfNoBits:CL_TYPE_MAIL:*:^ab$:*:*:*:*:*:*
+Test.Dash:CL_TYPE_MAIL:*:^x_y$:*:*:*:*:*:*
+Test.EmptyPart:CL_TYPE_MAIL:*:^empty$:0:0:*:*:*:*
+Test.HeadersNameIt:CL_TYPE_MAIL:*:^stated$:*:*:*:*:*:*
 Test.Unknown:CL_TYPE_MAIL:*:^unknown$:*:*:*:*:*:*
 Test.Shown:CL_TYPE_MAIL:*:^mixedtextportion$:*:*:*:*:*:*
 Test.Attached:CL_TYPE_MAIL:*:^textportion$:*:*:*:*:*:*
 Test.Bounced:CL_TYPE_MAIL:*:^bounce$:*:*:*:*:*:*
-Test.Yenc:CL_TYPE_MAIL:*:^y_1.bin$:3:3:*:*:*:*
+Test.Yenc:CL_TYPE_MAIL:*:^y_1\\.bin$:3:3:*:*:*:*
 Test.Large:CL_TYPE_MAIL:*:*:3000-3000:*:*:*:*:*
 Test.OtherSize:CL_TYPE_MAIL:*:^invoice__1_\\.exe$:8-0:*:*:*:*:*
 Test.Archive:CL_TYPE_ZIP:*:^invoice__1_\\.exe$:*:*:*:*:*:*
@@ -1609,13 +1615,49 @@ fn messages_with_a_name_stated_in_each_way() -> Vec<NamedPart> {
             ),
             vec!["Test.HighestBitLost.UNOFFICIAL"],
         ),
+        (
+            "a Cyrillic name, in an encoded word",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename=\"=?UTF-8?B?0JTQvtCz0L7QstC+0YAuZXhl?=\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtTheEr.UNOFFICIAL"],
+        ),
+        (
+            "a name with a dash of typography, written as it is",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename=\"Rechnung\u{2013}2024.exe\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtTheDash.UNOFFICIAL"],
+        ),
+        (
+            "a percent-encoded name with a byte of no bits",
+            with_an_attachment(
+                "\nContent-Disposition: attachment; filename*=utf-8''ab%00.exe\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.CutAtAByteOfNoBits.UNOFFICIAL"],
+        ),
+        (
+            "a name with a dash",
+            with_an_attachment(
+                "; name=\"x-y\"\nContent-Transfer-Encoding: base64",
+                "QUJDREVGRw==",
+            ),
+            vec!["Test.Dash.UNOFFICIAL"],
+        ),
     ]
 }
 
 fn messages_with_named_parts() -> Vec<NamedPart> {
     let large = Base64::encode_string(&[b'a'; 3000]);
-    let mut yenc = b"From: a@b.c\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: x-yencode\n\n=ybegin line=128 size=3 name=y 1.bin\n".to_vec();
-    yenc.extend_from_slice(b"KKK\n=yend size=3\n");
+    let yenc_named = |headers: &str| {
+        mail(&multipart("mixed", &[&format!(
+            "Content-Type: application/octet-stream{headers}\n\n=ybegin line=128 size=3 name=y 1.bin\t \nKKK\n=yend size=3\n"
+        )]))
+        .into_bytes()
+    };
     vec![
         (
             "a text message attached without an encoding",
@@ -1651,8 +1693,18 @@ fn messages_with_named_parts() -> Vec<NamedPart> {
         ),
         (
             "a yEnc file",
-            yenc,
+            yenc_named("; name=stated\nContent-Transfer-Encoding: x-yencode"),
             vec!["Test.Yenc.UNOFFICIAL"],
+        ),
+        (
+            "a yEnc file whose headers state no encoding",
+            yenc_named("; name=stated"),
+            vec!["Test.HeadersNameIt.UNOFFICIAL"],
+        ),
+        (
+            "a part that decodes to nothing",
+            with_an_attachment("; name=empty\nContent-Transfer-Encoding: base64", "===="),
+            vec!["Test.EmptyPart.UNOFFICIAL"],
         ),
         (
             "a bounced message",
