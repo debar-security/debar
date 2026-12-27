@@ -54,6 +54,26 @@ To use such a database all the same, set `update.allow-expired-database-certific
 
 A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. So does one that holds more than 16 certificates or signers, more than 16 members in any other set, or more than 2,048 values in all; the publisher's hold 3 certificates, one signer and 272 values. If the databases in use hold a `.sign` file that is now refused for one of these reasons, the next `debar update` from a source that offers the same database replaces it, asking each mirror in turn. Until one gives it, updates are refused and the image in use stays; where the source lacks only that database, the refusal names the file: take one from a source that holds that database, such as a folder given with `--from`. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
 
+## A database signed with a certificate used against its limits
+
+A certificate can state limits on its own use: what its key may sign, for which purposes, how many authorities may stand below it, and for which names it may certify. `debar-compiler` and `debar update` refuse a database whose signature rests on a certificate used against one of them, up to and including the publisher's root, and the image in use stays. No setting allows it. The message names the certificate's holder and the limit:
+
+```
+CertificateAgainstItsLimit { holder: "CN=...", limit: AuthoritiesBelow { most: 0 } }
+```
+
+| Limit | What the certificate states |
+| --- | --- |
+| `KeyUsageWithoutSigningData`, `KeyUsageWithoutSigningCertificates` | a key usage that leaves out what its key was used for |
+| `PurposesWithoutMailProtection` | extended purposes, or a Netscape type, without e-mail protection, the purpose of a signature over a message |
+| `NotAnAuthority` | nothing that makes it an authority, though it signed another certificate |
+| `AuthoritiesBelow` | a path length shorter than the chain below it |
+| `NamesItMayCertify` | a limit on the names it may certify; Debar does not compare names, so it refuses every such authority |
+| `UnknownCriticalExtension` | an extension marked critical that Debar does not know |
+| `UnreadableOrRepeatedExtension` | one of the limits above in a form that cannot be read, or twice |
+
+The publisher's certificates of today keep every limit they state.
+
 ## Switches
 
 A line of a `.cfg` file turns parts of a scan on or off, for every database in the folder. Debar does with each switch what the scanner the format was written for does, wherever it has the thing switched. The publisher's own file holds 21 such lines; none applies at Debar's functionality level, so with the publisher's databases alone every switch stands at its default.
