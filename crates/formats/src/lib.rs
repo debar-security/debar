@@ -41,6 +41,7 @@ mod disk_layouts;
 mod egg;
 mod encoded_scripts;
 mod encoded_text;
+mod exact_mathematics;
 mod executable_layout;
 mod facts;
 mod file_system_volume;
