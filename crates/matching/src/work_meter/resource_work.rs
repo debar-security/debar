@@ -1,4 +1,4 @@
-use super::instructions::{as_count, each};
+use super::instructions::{as_count, each, parts_for_instructions};
 
 const INSTRUCTIONS_FOR_A_READ: u64 = 110;
 const BYTES_COPIED_FOR_AN_INSTRUCTION: u64 = 7;
@@ -53,6 +53,11 @@ pub enum ResourceWork {
 }
 
 impl ResourceWork {
+    #[inline]
+    pub(super) fn parts(self) -> u64 {
+        parts_for_instructions(self.instructions())
+    }
+
     #[inline]
     pub(super) fn instructions(self) -> u64 {
         match self {
