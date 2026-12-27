@@ -104,34 +104,35 @@ impl<'o> ResourcePages<'o> {
             .pages
             .iter()
             .rposition(|(start, _)| *start == page_start);
-        let kept = match kept {
-            Some(kept) => kept,
-            None => {
-                let page_length = self
-                    .object
-                    .length()
-                    .saturating_sub(page_start)
-                    .min(PAGE_BYTES);
-                let Some(left) = self.left_to_read_in_whole_pages.checked_sub(page_length) else {
-                    return Ok(None);
-                };
-                self.left_to_read_in_whole_pages = left;
-                let mut contents = if self.pages.len() < PAGES_KEPT {
-                    Vec::new()
-                } else {
-                    self.pages
-                        .pop_front()
-                        .map_or_else(Vec::new, |(_, contents)| contents)
-                };
-                contents.resize(usize::try_from(page_length).unwrap_or(0), 0);
-                self.object.read_at(page_start, &mut contents)?;
-                self.pages.push_back((page_start, contents));
-                self.pages.len().saturating_sub(1)
-            }
+        if kept.is_none() && !self.reads_a_page(page_start)? {
+            return Ok(None);
+        }
+        let page = match kept {
+            Some(kept) => self.pages.get(kept),
+            None => self.pages.back(),
         };
-        Ok(self
-            .pages
-            .get(kept)
-            .map(|(_, contents)| contents.as_slice()))
+        Ok(page.map(|(_, contents)| contents.as_slice()))
+    }
+
+    fn reads_a_page(&mut self, page_start: u64) -> Result<bool, InputError> {
+        let page_length = self
+            .object
+            .length()
+            .saturating_sub(page_start)
+            .min(PAGE_BYTES);
+        let Some(left) = self.left_to_read_in_whole_pages.checked_sub(page_length) else {
+            return Ok(false);
+        };
+        self.left_to_read_in_whole_pages = left;
+        let mut contents = Vec::new();
+        if self.pages.len() >= PAGES_KEPT
+            && let Some((_, let_go)) = self.pages.pop_front()
+        {
+            contents = let_go;
+        }
+        contents.resize(usize::try_from(page_length).unwrap_or(0), 0);
+        self.object.read_at(page_start, &mut contents)?;
+        self.pages.push_back((page_start, contents));
+        Ok(true)
     }
 }

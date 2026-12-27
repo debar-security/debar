@@ -33,6 +33,11 @@ pub(crate) struct OwnBytesMatched {
     pub(crate) digests_while_read: Option<ObjectDigests>,
 }
 
+pub(crate) struct MatchingAllowance<'a> {
+    pub(crate) work: &'a mut WorkMeter,
+    pub(crate) version_information: &'a mut RoomForVersionInformation,
+}
+
 pub(crate) fn match_own_bytes(
     image: &Image<'_>,
     bytes: &ReadsWatched<'_>,
@@ -40,9 +45,12 @@ pub(crate) fn match_own_bytes(
     digests: DigestsWhileRead,
     matched_before: &MatchedGroups,
     admits_beyond_the_reference: Option<Box<AdmitsBeyondTheReference<'_>>>,
-    room_for_version_information: &mut RoomForVersionInformation,
-    work: &mut WorkMeter,
+    allowance: MatchingAllowance<'_>,
 ) -> Result<OwnBytesEnd, ScanFailure> {
+    let MatchingAllowance {
+        work,
+        version_information: room_for_version_information,
+    } = allowance;
     let kind = request.selection.kind();
     let layout_work = work.clone();
     let mut scan = PatternScan::reusing_with_layout_for(

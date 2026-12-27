@@ -21,7 +21,7 @@ use crate::expression_search::{
     start_of_the_match_ending_at, starts_where_it_is_searched_from,
 };
 use crate::logical_state::ObjectContext;
-use crate::logical_state::{CountedMatches, LogicalState};
+use crate::logical_state::{CountedMatches, LogicalState, MatchedObject};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, units_searching};
 use crate::text_present::{TextPresent, first_piece_of_one_of};
@@ -356,9 +356,11 @@ fn expression_to_search<'m>(
         trigger.signature,
         request.image,
         &request.settings,
-        &request.context,
-        object_length,
-        request.layout,
+        MatchedObject {
+            context: &request.context,
+            length: object_length,
+            layout: request.layout,
+        },
     )? {
         return Ok(None);
     }

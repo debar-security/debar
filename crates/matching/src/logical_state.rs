@@ -723,9 +723,7 @@ impl<'m> LogicalState<'m> {
         id: LogicalSignatureId,
         image: &Image<'_>,
         settings: &PatternSettings<'_>,
-        context: &ObjectContext<'_>,
-        object_length: u64,
-        layout: LayoutState<'_>,
+        object: MatchedObject<'_>,
     ) -> Result<bool, PatternScanError> {
         let record = self
             .view
@@ -741,21 +739,17 @@ impl<'m> LogicalState<'m> {
         let Some(conditions) = &conditions else {
             return Ok(true);
         };
-        Ok(
-            match conditions_before_the_outcome(conditions, context, object_length, layout) {
-                ConditionsOutcome::Hold => true,
-                ConditionsOutcome::FailOnAncestors | ConditionsOutcome::Fail => false,
-            },
-        )
+        Ok(match conditions_before_the_outcome(conditions, object) {
+            ConditionsOutcome::Hold => true,
+            ConditionsOutcome::FailOnAncestors | ConditionsOutcome::Fail => false,
+        })
     }
 
     pub(crate) fn evaluate(
         &self,
         image: &Image<'_>,
         settings: &PatternSettings<'_>,
-        context: &ObjectContext<'_>,
-        object_length: u64,
-        layout: LayoutState<'_>,
+        object: MatchedObject<'_>,
         room: &mut RoomForFinds,
         work: &WorkMeter,
     ) -> Result<LogicalFindings, PatternScanError> {
@@ -794,7 +788,7 @@ impl<'m> LogicalState<'m> {
                 .conditions(&record)
                 .map_err(|reason| self.malformed(reason))?;
             if let Some(conditions) = &conditions {
-                match conditions_before_the_outcome(conditions, context, object_length, layout) {
+                match conditions_before_the_outcome(conditions, object) {
                     ConditionsOutcome::Hold => {}
                     ConditionsOutcome::FailOnAncestors => {
                         findings.do_not_cache = true;
@@ -806,7 +800,7 @@ impl<'m> LogicalState<'m> {
             if let Some(kind) = conditions
                 .as_ref()
                 .and_then(|conditions| conditions.handler_type)
-                && !context.retyped
+                && !object.context.retyped
             {
                 findings.keep_a_rescan(kind, &mut rescans_past_the_room, room);
                 continue;
@@ -826,7 +820,7 @@ impl<'m> LogicalState<'m> {
                 .as_ref()
                 .is_some_and(|conditions| conditions.icon_groups.names_any());
             if asks_for_icons {
-                if let LayoutState::Known(_) = layout {
+                if let LayoutState::Known(_) = object.layout {
                     let asked_by = SignatureOnIcons {
                         group: self.group,
                         signature: id,
@@ -886,13 +880,19 @@ enum ConditionsOutcome {
     Fail,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MatchedObject<'o> {
+    pub(crate) context: &'o ObjectContext<'o>,
+    pub(crate) length: u64,
+    pub(crate) layout: LayoutState<'o>,
+}
+
 fn conditions_before_the_outcome(
     conditions: &ConditionsRecord<'_>,
-    context: &ObjectContext<'_>,
-    object_length: u64,
-    layout: LayoutState<'_>,
+    object: MatchedObject<'_>,
 ) -> ConditionsOutcome {
-    let parent = context
+    let parent = object
+        .context
         .ancestors
         .first()
         .copied()
@@ -906,16 +906,16 @@ fn conditions_before_the_outcome(
             return ConditionsOutcome::FailOnAncestors;
         }
     }
-    if !context.lies_within(&conditions.intermediates) {
+    if !object.context.lies_within(&conditions.intermediates) {
         return ConditionsOutcome::FailOnAncestors;
     }
     if conditions
         .file_size
-        .is_some_and(|range| !range.holds(object_length))
+        .is_some_and(|range| !range.holds(object.length))
     {
         return ConditionsOutcome::Fail;
     }
-    let executable = match layout {
+    let executable = match object.layout {
         LayoutState::Known(layout) => Some(layout),
         LayoutState::Missing | LayoutState::NotExecutable => None,
     };

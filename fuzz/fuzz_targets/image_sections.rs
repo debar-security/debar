@@ -13,8 +13,8 @@ use debar_image::{
     X86InstructionRecord,
 };
 use debar_matching::{
-    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest, PlacesMarked,
-    PatternScan, PatternSettings, UnwantedCategories,
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, PlacesMarked, UnwantedCategories,
 };
 use debar_platform::input::ObjectBytes;
 

@@ -45,10 +45,10 @@ pub(crate) fn placed_range(
     (first <= last_position).then_some((first, last.min(last_position)))
 }
 
-pub(crate) const fn version_information_of<'l>(
+pub(crate) const fn version_information_of(
     placement: Placement,
-    layout: LayoutState<'l>,
-) -> Option<&'l PlacesMarked> {
+    layout: LayoutState<'_>,
+) -> Option<&PlacesMarked> {
     match (placement, layout) {
         (
             Placement::InExecutable {

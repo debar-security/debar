@@ -80,7 +80,7 @@ use crate::not_scanned::{
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches};
-use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
+use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::readings_of_other_parts::PlaceInAContainer;
@@ -5621,13 +5621,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             matched_before,
             admits_beyond_the_reference,
-            &mut room_for_version_information,
-            self.ledger.work(),
+            MatchingAllowance {
+                work: self.ledger.work(),
+                version_information: &mut room_for_version_information,
+            },
         );
-        if room_for_version_information.left_some_out() {
-            self.limit_reached_silently(Limit::RegeneratedReadingMemory);
-        }
-        drop(room_for_version_information);
+        self.version_information_let_go(room_for_version_information);
         self.ending_archive_left_unproved(ending_archive_search)?;
         if let Some(holds_the_mark) = watched.holds_the_mark() {
             self.current_mut().holds_the_mark_ending_archives = Some(holds_the_mark);
@@ -5669,17 +5668,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if outcomes.logical.asked_for_past_the_room || outcomes.logical.repeated_rescans_left_out {
             self.results.something_found_no_room();
         }
-        let while_each_is_listed = self.results.charged_with(widened(
-            outcomes
-                .detections
-                .capacity()
-                .saturating_mul(size_of::<PatternDetection>()),
-        ));
-        if self.alert_each_found(&outcomes)? == Flow::Abort {
+        if self.alert_each_listed(&mut outcomes)? == Flow::Abort {
             return Ok(BytesMatched::Aborted);
         }
-        outcomes.detections = Vec::new();
-        drop(while_each_is_listed);
         if self.digests_matched(digest_need, length)? == Flow::Abort {
             return Ok(BytesMatched::Aborted);
         }
@@ -5688,6 +5679,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             types_found: outcomes.types_found,
             matched_groups,
         })
+    }
+
+    fn version_information_let_go(&mut self, room: RoomForVersionInformation) {
+        if room.left_some_out() {
+            self.limit_reached_silently(Limit::RegeneratedReadingMemory);
+        }
+        drop(room);
+    }
+
+    fn alert_each_listed(&mut self, outcomes: &mut PatternOutcomes) -> Result<Flow, ScanFailure> {
+        let _while_each_is_listed = self.results.charged_with(widened(
+            outcomes
+                .detections
+                .capacity()
+                .saturating_mul(size_of::<PatternDetection>()),
+        ));
+        let alerted = self.alert_each_found(outcomes)?;
+        outcomes.detections = Vec::new();
+        Ok(alerted)
     }
 
     fn limits_of_matching_reached(&mut self, outcomes: &PatternOutcomes) {

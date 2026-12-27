@@ -31,7 +31,7 @@ use crate::first_part_starts::FirstPartStarts;
 use crate::held_lists::{ROOM_A_GROWN_LIST_TAKES, list_bytes, widened};
 use crate::kept_in_order::{KeptInOrder, Ordered};
 use crate::logical_state::{
-    CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
+    CountedMatches, LogicalFindings, LogicalState, MatchedObject, ObjectContext, StartsLeftToCount,
     UnwantedCategories,
 };
 use crate::matching_bounds::MatchingBounds;
@@ -1995,11 +1995,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
         let selection_filter = image.selection_filter(&matched_ids)?;
-        let lookback = groups
-            .iter()
-            .map(|group| group.view.lookback())
-            .max()
-            .unwrap_or(0);
+        let lookback = farthest_lookback(&groups);
         let executable_layout =
             LayoutRead::of(selected.layout, || executable_layout(version_information))?;
         Ok(Self {
@@ -2391,9 +2387,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 Some(logical) => logical.evaluate(
                     self.image,
                     &self.settings,
-                    &self.context,
-                    self.object_length,
-                    layout,
+                    MatchedObject {
+                        context: &self.context,
+                        length: self.object_length,
+                        layout,
+                    },
                     room,
                     &self.work,
                 )?,
@@ -4900,6 +4898,14 @@ fn match_start(
         return Err(unverified(program_id, reason));
     }
     Ok(found)
+}
+
+fn farthest_lookback(groups: &[SelectedGroup<'_>]) -> u32 {
+    groups
+        .iter()
+        .map(|group| group.view.lookback())
+        .max()
+        .unwrap_or(0)
 }
 
 fn as_count(count: usize) -> u64 {
