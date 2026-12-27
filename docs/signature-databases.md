@@ -21,6 +21,8 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
 
+One hash listed more than once at one size is reported under one name. With `matching.potentially-unwanted` on, a hash that `.hdb` or `.hsb` files list more than once may be reported under another of its names than the reference scanner gives. It is detected all the same.
+
 ## Not supported
 
 | Files or signatures | What they hold |

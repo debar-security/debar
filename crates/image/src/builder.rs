@@ -230,6 +230,7 @@ pub struct HashBucket {
     pub key: PartitionKey,
     pub size: HashedSize,
     pub entries_in_load_order: Vec<(HashEntryId, Digest)>,
+    pub looked_up_beside: BTreeSet<HashEntryId>,
 }
 
 #[derive(Default)]
@@ -695,53 +696,25 @@ impl ImageBuilder {
     pub fn hash_buckets_with_repeated_keys(&self) -> Vec<HashBucket> {
         self.partitions
             .iter()
-            .flat_map(|(key, pending)| {
-                buckets_by_size(*key, pending.iter().collect())
+            .flat_map(|(key, own)| {
+                buckets_by_size(*key, own, self.hashes_looked_up_beside(*key))
                     .into_iter()
                     .filter(repeats_a_digest)
             })
             .collect()
     }
 
-    #[must_use]
-    pub fn hash_buckets_shared_with_unwanted(&self) -> Vec<(HashBucket, BTreeSet<HashEntryId>)> {
-        let mut buckets = Vec::new();
-        for (key, unwanted) in &self.partitions {
-            if key.category != Category::PotentiallyUnwanted {
-                continue;
-            }
-            let malware_key = PartitionKey {
-                category: Category::Malware,
-                ..*key
-            };
-            let Some(malware) = self.partitions.get(&malware_key) else {
-                continue;
-            };
-            let unwanted_keys: BTreeSet<(HashedSize, Digest)> = unwanted
-                .iter()
-                .map(|hash| (hash.size, hash.digest))
-                .collect();
-            let shared_sizes: BTreeSet<HashedSize> = malware
-                .iter()
-                .filter(|hash| unwanted_keys.contains(&(hash.size, hash.digest)))
-                .map(|hash| hash.size)
-                .collect();
-            let of_a_shared_size = |hash: &&PendingHash| shared_sizes.contains(&hash.size);
-            let mut unwanted_ids: BTreeMap<HashedSize, BTreeSet<HashEntryId>> = BTreeMap::new();
-            for hash in unwanted.iter().filter(of_a_shared_size) {
-                unwanted_ids.entry(hash.size).or_default().insert(hash.id);
-            }
-            let hashes = malware
-                .iter()
-                .chain(unwanted)
-                .filter(of_a_shared_size)
-                .collect();
-            buckets.extend(buckets_by_size(*key, hashes).into_iter().map(|bucket| {
-                let unwanted = unwanted_ids.remove(&bucket.size).unwrap_or_default();
-                (bucket, unwanted)
-            }));
+    fn hashes_looked_up_beside(&self, key: PartitionKey) -> &[PendingHash] {
+        match key.category {
+            Category::Malware => &[],
+            Category::PotentiallyUnwanted => self
+                .partitions
+                .get(&PartitionKey {
+                    category: Category::Malware,
+                    ..key
+                })
+                .map_or(&[], Vec::as_slice),
         }
-        buckets
     }
 
     pub fn withdraw_hash_signatures(&mut self, ids: impl IntoIterator<Item = HashEntryId>) {
@@ -1108,7 +1081,20 @@ fn name_id(name_ids: &[NameId], pending: u32) -> Result<NameId, BuildError> {
         .ok_or(BuildError::Names)
 }
 
-fn buckets_by_size(key: PartitionKey, mut hashes: Vec<&PendingHash>) -> Vec<HashBucket> {
+fn buckets_by_size(
+    key: PartitionKey,
+    own: &[PendingHash],
+    beside: &[PendingHash],
+) -> Vec<HashBucket> {
+    let mut hashes: Vec<&PendingHash> = own.iter().collect();
+    let mut ids_beside: BTreeMap<HashedSize, BTreeSet<HashEntryId>> = BTreeMap::new();
+    if !beside.is_empty() {
+        let sizes: BTreeSet<HashedSize> = own.iter().map(|hash| hash.size).collect();
+        for hash in beside.iter().filter(|hash| sizes.contains(&hash.size)) {
+            hashes.push(hash);
+            ids_beside.entry(hash.size).or_default().insert(hash.id);
+        }
+    }
     hashes.sort_unstable_by_key(|hash| (hash.size, hash.id));
     hashes
         .chunk_by(|one, other| one.size == other.size)
@@ -1120,6 +1106,7 @@ fn buckets_by_size(key: PartitionKey, mut hashes: Vec<&PendingHash>) -> Vec<Hash
                     .iter()
                     .map(|hash| (hash.id, hash.digest))
                     .collect(),
+                looked_up_beside: ids_beside.remove(&first.size).unwrap_or_default(),
             })
         })
         .collect()

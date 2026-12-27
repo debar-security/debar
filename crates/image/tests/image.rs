@@ -600,41 +600,66 @@ fn the_recognition_beyond_the_reference_finds_only_kinds_debar_alone_finds() {
 }
 
 #[test]
-fn hashes_are_shared_with_unwanted_ones_only_at_the_sizes_where_both_hold_one() {
+fn an_unwanted_hash_is_looked_up_among_the_malware_hashes_of_its_size() {
     let unwanted = |size, digest| HashSignature {
         category: Category::PotentiallyUnwanted,
         ..signature(size, digest, "Unwanted")
     };
-    let (shared, unshared) = (HashedSize::Exactly(5), HashedSize::Exactly(6));
+    let malware = |size, digest| signature(size, digest, "Malware");
+    let (repeated, once, other) = (
+        HashedSize::Exactly(5),
+        HashedSize::Exactly(6),
+        HashedSize::Exactly(7),
+    );
     let mut builder = ImageBuilder::new();
     let ids: Vec<_> = [
-        unwanted(shared, md5(1)),
-        signature(shared, md5(1), "Malware"),
-        signature(shared, md5(2), "Malware"),
-        unwanted(shared, md5(3)),
-        signature(unshared, md5(1), "Malware"),
-        unwanted(unshared, md5(2)),
+        unwanted(repeated, md5(1)),
+        malware(repeated, md5(2)),
+        unwanted(repeated, md5(1)),
+        malware(once, md5(1)),
+        unwanted(once, md5(2)),
+        malware(other, md5(3)),
+        malware(other, md5(3)),
+        unwanted(other, md5(3)),
     ]
     .iter()
     .map(|hash| builder.add_hash_signature(hash).unwrap())
     .collect();
 
-    let buckets = builder.hash_buckets_shared_with_unwanted();
+    let buckets: Vec<_> = builder
+        .hash_buckets_with_repeated_keys()
+        .into_iter()
+        .map(|bucket| {
+            (
+                bucket.key.category,
+                bucket.size,
+                bucket.entries_in_load_order,
+                bucket.looked_up_beside.into_iter().collect::<Vec<_>>(),
+            )
+        })
+        .collect();
 
-    assert_eq!(buckets.len(), 1);
-    let (bucket, of_unwanted) = &buckets[0];
-    assert_eq!(bucket.size, shared);
     assert_eq!(
-        bucket.entries_in_load_order,
+        buckets,
         [
-            (ids[0], md5(1)),
-            (ids[1], md5(1)),
-            (ids[2], md5(2)),
-            (ids[3], md5(3)),
+            (
+                Category::Malware,
+                other,
+                vec![(ids[5], md5(3)), (ids[6], md5(3))],
+                vec![],
+            ),
+            (
+                Category::PotentiallyUnwanted,
+                repeated,
+                vec![(ids[0], md5(1)), (ids[1], md5(2)), (ids[2], md5(1))],
+                vec![ids[1]],
+            ),
+            (
+                Category::PotentiallyUnwanted,
+                other,
+                vec![(ids[5], md5(3)), (ids[6], md5(3)), (ids[7], md5(3))],
+                vec![ids[5], ids[6]],
+            ),
         ]
-    );
-    assert_eq!(
-        of_unwanted.iter().copied().collect::<Vec<_>>(),
-        [ids[0], ids[3]]
     );
 }
