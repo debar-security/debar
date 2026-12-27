@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::{Barrier, Mutex};
 use std::time::Duration;
 
 use debar_platform::mapped_file::{
@@ -12,7 +13,7 @@ use debar_platform::mapped_file::{
     SharedFolder,
 };
 use debar_platform::process::{
-    InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
+    FreedMemory, InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
     confine_this_process, confine_this_scanner, confinement_in_force,
     hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
     limit_this_process_memory, refuse_the_system_call_filter_to_this_process, run_to_end,
@@ -23,6 +24,9 @@ const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
 const SHELL: &str = "/bin/sh";
 const REFUSED_AS_NOT_PERMITTED: &str = "Operation not permitted";
+const READY_PROCESS_BYTES: u64 = 8 * 1024 * 1024;
+const BLOCKS_TO_A_RESULT: usize = 20;
+const BYTES_OF_A_RESULT: usize = 2_048;
 const IMAGE_IN_USE: &[u8] = b"an image";
 
 enum ProbeError {
@@ -130,18 +134,6 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             report(&format!("descriptors {}", open_descriptors()?.join(",")));
             Ok(ExitCode::SUCCESS)
         }
-        ["allocate", limit, bytes] => {
-            let limit = limit_this_process_memory(number(limit)?)
-                .map_err(setup("limit this process's memory"))?;
-            report(&format!("limit {limit:?}"));
-            let mut held: Vec<u8> = Vec::new();
-            let outcome = match held.try_reserve_exact(number(bytes)?) {
-                Ok(()) => "allocated",
-                Err(_) => "refused",
-            };
-            report(outcome);
-            Ok(ExitCode::SUCCESS)
-        }
         ["write-a-file", limit, bytes, path] => {
             let limit = limit_each_file_this_process_writes(number(limit)?)
                 .map_err(setup("limit the files this process writes"))?;
@@ -159,8 +151,106 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
         ["confined", reading, writing, outside] => {
             confined(Path::new(reading), Path::new(writing), Path::new(outside))
         }
+        _ => memory_probe(words),
+    }
+}
+
+fn memory_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
+    match words {
+        ["allocate", limit, bytes] => {
+            let limit = limit_this_process_memory(number(limit)?)
+                .map_err(setup("limit this process's memory"))?;
+            report(&format!("limit {limit:?}"));
+            let mut held: Vec<u8> = Vec::new();
+            let outcome = match held.try_reserve_exact(number(bytes)?) {
+                Ok(()) => "allocated",
+                Err(_) => "refused",
+            };
+            report(outcome);
+            Ok(ExitCode::SUCCESS)
+        }
+        [
+            "free-memory-on-threads",
+            most_kept,
+            threads,
+            blocks,
+            bytes,
+            results,
+        ] => {
+            let work = FreedWork {
+                blocks: number(blocks)?,
+                bytes: number(bytes)?,
+                results_outlive_it: *results == "results-outlive-it",
+            };
+            memory_kept_by_threads_that_freed_it(number(most_kept)?, number(threads)?, work)
+        }
         _ => confinement_probe(words),
     }
+}
+
+#[derive(Clone, Copy)]
+struct FreedWork {
+    blocks: usize,
+    bytes: usize,
+    results_outlive_it: bool,
+}
+
+impl FreedWork {
+    fn done(self) -> Vec<Vec<u8>> {
+        let mut results = Vec::new();
+        for _round in 0..2 {
+            let mut held = Vec::new();
+            for block in 1..=self.blocks {
+                held.push(vec![1_u8; self.bytes]);
+                if self.results_outlive_it && block.is_multiple_of(BLOCKS_TO_A_RESULT) {
+                    results.push(vec![1_u8; BYTES_OF_A_RESULT]);
+                }
+            }
+        }
+        results
+    }
+}
+
+fn memory_kept_by_threads_that_freed_it(
+    most_kept: u64,
+    threads: usize,
+    work: FreedWork,
+) -> Result<ExitCode, ProbeError> {
+    let scan_threads = NonZeroUsize::new(threads).ok_or(ProbeError::NotUnderstood)?;
+    let kept = FreedMemory::kept_within(most_kept, READY_PROCESS_BYTES, scan_threads.into())
+        .map_err(setup("bound the memory kept"))?;
+    let every_thread_is_done = Barrier::new(threads.saturating_add(1));
+    let one_at_a_time = Mutex::new(());
+    let private = std::thread::scope(|scope| {
+        for _thread in 0..threads {
+            scope.spawn(|| {
+                let results = {
+                    let _turn = one_at_a_time.lock();
+                    let results = work.done();
+                    kept.give_back_what_is_kept_past_the_bound();
+                    results
+                };
+                every_thread_is_done.wait();
+                every_thread_is_done.wait();
+                drop(results);
+            });
+        }
+        every_thread_is_done.wait();
+        let private = private_kibibytes();
+        every_thread_is_done.wait();
+        private
+    })?;
+    report(&format!("private {private}"));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn private_kibibytes() -> Result<u64, ProbeError> {
+    std::fs::read_to_string("/proc/self/status")
+        .map_err(setup("read this process's memory"))?
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))
+        .and_then(|held| held.trim().strip_suffix(" kB")?.parse().ok())
+        .ok_or(ProbeError::NotUnderstood)
 }
 
 fn after_closing_the_inherited_descriptors() -> Result<ExitCode, ProbeError> {

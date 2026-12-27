@@ -1,6 +1,7 @@
 mod child_status;
 mod confinement;
 mod file_size_limit;
+mod freed_memory;
 mod inherited_descriptors;
 mod memory_limit;
 mod process_group;
@@ -37,6 +38,7 @@ pub use confinement::{
 };
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
+pub use freed_memory::FreedMemory;
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
 use process_group::{ChildGroup, TIME_TO_END_THE_GROUP};
 use readable_pipe::ReadablePipe;

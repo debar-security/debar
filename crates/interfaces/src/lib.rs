@@ -15,6 +15,7 @@ mod image_check;
 mod image_handle;
 mod matched_content_lines;
 mod measuring_tools;
+mod memory_ended_scans_keep;
 mod most_scans_at_once;
 mod scan_measurement;
 mod scan_stop;
@@ -80,6 +81,7 @@ pub mod for_the_debar_program {
         RESULTS_UNWRITABLE, StandardOutput, ended_with_results, say, say_the_results_are_unwritable,
     };
     pub use crate::measuring_tools::run_measuring_tool;
+    pub use crate::memory_ended_scans_keep::MemoryEndedScansKeep;
 }
 
 #[doc(hidden)]
