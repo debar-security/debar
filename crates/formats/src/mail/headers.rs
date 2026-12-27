@@ -517,9 +517,11 @@ fn without_leading_spaces(text: &[u8]) -> &[u8] {
 
 fn without_its_quotes(value: &[u8]) -> &[u8] {
     match value.split_first() {
-        Some((b'"', rest)) if rest.contains(&b'"') => {
-            rest.split_last().map_or(rest, |(_, unquoted)| unquoted)
-        }
+        Some((b'"', rest)) => rest
+            .iter()
+            .position(|byte| *byte == b'"')
+            .and_then(|closing| rest.get(..closing))
+            .unwrap_or(value),
         _ => value,
     }
 }
@@ -579,6 +581,15 @@ mod tests {
         assert_eq!(read.subtype, b"mixed");
         assert_eq!(read.boundary().unwrap(), b"b 1");
         assert_eq!(read.filename(), None);
+    }
+
+    #[test]
+    fn a_quoted_value_ends_at_its_next_quote_whatever_follows() {
+        let mut read = PartHeaders::default();
+        read.add_parameter(b"boundary=\"in\"; x=\"y\"");
+        read.add_parameter(b"filename=\"a b.exe\"; size=7");
+        assert_eq!(read.boundary().unwrap(), b"in");
+        assert_eq!(read.filename().unwrap(), b"a b.exe");
     }
 
     #[test]

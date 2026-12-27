@@ -8,12 +8,15 @@ use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::line_decoding::Decoding;
-use crate::mail::lines::{Reading, without_line_ends};
-use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
+use crate::mail::lines::{Reading, charge_work_on, without_line_ends};
+use crate::mail::marker_lines::{
+    is_a_binhex_notice, name_in_a_yenc_line, names_an_encoding, starts_yenc_data,
+};
 use crate::mail::message::{
     MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
     read_inner_message,
 };
+use crate::mail::named_parts::{NamedOutput, PartName};
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::stored::{
@@ -23,6 +26,7 @@ use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
+const NAME_OF_A_BOUNCE: PartName = PartName::Fixed(b"bounce");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -89,11 +93,12 @@ enum ExportRule {
     ByWhatTheExportLeaves,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default)]
 struct FoundMarkers {
     encoding_line: Option<Mark>,
     binhex_line: Option<u64>,
     yenc_data: Option<YencStart>,
+    yenc_name: Option<Vec<u8>>,
 }
 
 impl FoundMarkers {
@@ -113,7 +118,7 @@ struct Section<'t> {
 }
 
 pub struct Plan {
-    pub at_once: ChargedItems<Output>,
+    pub at_once: ChargedItems<NamedOutput>,
     pub folder: ChargedItems<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
@@ -147,7 +152,7 @@ pub struct Walker<'r, 'o> {
     deepest_level: u32,
     links: LinksInMail,
     files: u64,
-    at_once: ChargedList<Output>,
+    at_once: ChargedList<NamedOutput>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
     texts_with_links: ChargedList<Output>,
@@ -199,8 +204,9 @@ impl<'r, 'o> Walker<'r, 'o> {
         held
     }
 
-    fn planned_at_once(&mut self, output: Output) {
-        if !self.at_once.pushed(output) {
+    fn planned_at_once(&mut self, output: Output, name: PartName) {
+        let name_left_out = matches!(name, PartName::NotHeld);
+        if !self.at_once.pushed(NamedOutput { output, name }) || name_left_out {
             self.reached(Limit::RegeneratedReadingMemory);
         }
     }
@@ -427,12 +433,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         for bounce in bounces {
-            self.planned_at_once(Output::TypedBounce {
-                text: held.clone(),
-                from: bounce.from,
-                until: bounce.until,
-                lines: bounce.lines,
-            });
+            self.planned_at_once(
+                Output::TypedBounce {
+                    text: held.clone(),
+                    from: bounce.from,
+                    until: bounce.until,
+                    lines: bounce.lines,
+                },
+                NAME_OF_A_BOUNCE,
+            );
             self.files = self.files.saturating_add(1);
         }
         Ok(())
@@ -948,7 +957,15 @@ impl<'r, 'o> Walker<'r, 'o> {
                     }
                 };
             if at_once {
-                self.planned_at_once(output);
+                let named_by_its_yenc_line = from.is_some() && !exports.named_by_the_headers_alone;
+                let stated = if named_by_its_yenc_line {
+                    markers.yenc_name.as_deref()
+                } else {
+                    part.message.headers.filename()
+                };
+                charge_work_on(self.object, stated.map_or(0, <[u8]>::len))?;
+                let name = PartName::within(&self.memory, stated);
+                self.planned_at_once(output, name);
             } else {
                 self.planned_in_the_folder(output.into());
             }
@@ -1002,6 +1019,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 found.binhex_line = Some(line.mark.position);
             } else if found.yenc_data.is_none() && starts_yenc_data(text) {
                 found.yenc_data = Some(YencStart::AfterTheLastLine);
+                found.yenc_name = name_in_a_yenc_line(text).map(<[u8]>::to_vec);
                 awaiting_yenc_data = true;
             }
             if !awaiting_yenc_data {
@@ -1019,10 +1037,12 @@ struct Exports {
     outputs: Vec<(TransferEncoding, Decoding, Option<Mark>)>,
     through_the_loop: bool,
     completed: bool,
+    named_by_the_headers_alone: bool,
 }
 
 fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> Exports {
-    if headers.encodings.is_empty() {
+    let named_by_the_headers_alone = headers.encodings.is_empty();
+    if named_by_the_headers_alone {
         if headers.filename().is_none() {
             headers.add_parameter(b"name=attachment");
         } else if !headers.has_filename() {
@@ -1033,6 +1053,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
                 outputs: vec![(TransferEncoding::AsWritten, Decoding::AsWritten, None)],
                 through_the_loop: false,
                 completed: true,
+                named_by_the_headers_alone,
             };
         }
     }
@@ -1047,6 +1068,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
                     outputs,
                     through_the_loop: true,
                     completed: false,
+                    named_by_the_headers_alone,
                 };
             };
             outputs.push((TransferEncoding::Yencode, Decoding::YEnc, Some(from)));
@@ -1072,6 +1094,7 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
         outputs,
         through_the_loop: true,
         completed: true,
+        named_by_the_headers_alone,
     }
 }
 
@@ -1173,6 +1196,7 @@ mod tests {
             .unwrap();
         let plan = walker.walk(message, None).unwrap();
         plan.at_once
+            .map(|named| named.output)
             .chain(plan.folder.filter_map(|planned| match planned {
                 Planned::Output(output) => Some(output),
                 Planned::UuencodedBlocks(_) => None,

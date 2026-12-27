@@ -77,7 +77,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
 
 - A signature whose name is not UTF-8 text, one for an unknown target and one with an unknown attribute never detect, and the others in the file are compiled.
-- The account counts each.
+- So does a container signature for mail that no part of a message can match: one that asks for an encrypted part, for a position other than 0, or for two sizes that are never the same.
+- The account counts each, and lists the line of each that never reports.
 
 ## A Number In A Database Line Is Read As The Signature Format Reads It
 

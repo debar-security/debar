@@ -77,6 +77,16 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - So is a message holding an uuencoded file, forwarded as an attached message in quoted-printable any number of times.
 - So is a message of a text and several documents attached in base64, and one whose first header is its content type, forwarded as an attached message in quoted-printable.
 
+## A Container Signature For Mail Is Tested On The Attachments Of A Mail Message
+
+- One that names `CL_TYPE_MAIL`, and one for any container, is tested on each part of a multipart message and on each bounced message found in a text. A message without parts is tested when its headers state one encoding, other than 7bit and uuencode. What matches is reported on the message.
+- A message attached without an encoding is not tested. The parts inside it are, as parts of the attached message, and what matches is reported on that one.
+- The entry's name is the `filename` the part's headers state, or else their `name`; for a yEnc file whose headers state an encoding it is the name its yEnc line states. Each byte but an ASCII letter, a digit, `.` and `_` is `_`, a byte above 127 first losing its highest bit unless the name is percent-encoded.
+- Without a `filename`, and whatever `name` is stated, it is `unknown` when the headers hold a disposition, `mixedtextportion` for text shown in the message and not sent as unencoded plain text, and `textportion` for a message's own text and a message attached in an encoding.
+- With neither it is `attachment`. A bounced message is `bounce`.
+- Its two sizes are the length of the bytes the part is scanned as, even when a limit leaves the part unscanned. Its position is 0, it is never encrypted, and no CRC-32 is compared.
+- It is not tested on the parts of a message scanned as extra content.
+
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 
 - With the recursion limit above 64, a part inside 64 multipart bodies nested in the message's own is scanned, and one a level deeper is not, the recursion limit reported as reached.

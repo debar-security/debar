@@ -775,7 +775,7 @@ fn a_signature_the_signature_format_loads_but_never_reports_does_not_fail_the_co
             ),
             (
                 "names.cdb",
-                b"Own.N\xe4me:CL_TYPE_ZIP:*:a.txt:*:*:*:*:*:*\n",
+                b"Own.N\xe4me:CL_TYPE_ZIP:*:a.txt:*:*:*:*:*:*\nOwn.Encrypted:CL_TYPE_MAIL:*:*:*:*:1:*:*:*\nOwn.Later:CL_TYPE_MAIL:*:*:*:*:*:2:*:*\nOwn.Sizes:CL_TYPE_MHTML:*:*:5:6:*:*:*:*\n",
             ),
         ],
     );
@@ -793,7 +793,7 @@ fn a_signature_the_signature_format_loads_but_never_reports_does_not_fail_the_co
     );
     let totals = &compiled.account["line_totals"];
     for (outcome, lines) in [
-        ("never_reports", 4),
+        ("never_reports", 7),
         ("target_not_loaded", 1),
         ("not_loaded", 1),
         ("compiled", 1),
@@ -805,6 +805,23 @@ fn a_signature_the_signature_format_loads_but_never_reports_does_not_fail_the_co
             "{REQUIREMENT}: {outcome}"
         );
     }
+    let containers = compiled.account["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["file"] == "names.cdb")
+        .unwrap();
+    let listed: Vec<_> = containers["lines_not_compiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| (line["line"].as_u64(), line["outcome"].as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [1, 2, 3, 4].map(|line| (Some(line), Some("never_reports"))),
+        "{REQUIREMENT}"
+    );
 }
 
 const CONTENT_FOR_NUMBERS: &[u8] = b"0123456789OWN-MARKER and a tail\n";

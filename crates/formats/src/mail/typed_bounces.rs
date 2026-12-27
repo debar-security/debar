@@ -441,6 +441,7 @@ mod tests {
         .walk(message, None)
         .unwrap();
         plan.at_once
+            .map(|named| named.output)
             .filter(|output| matches!(output, Output::TypedBounce { .. }))
             .collect()
     }
