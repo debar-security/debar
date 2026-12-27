@@ -8,8 +8,7 @@ use crate::object::Object;
 const HEADER_BYTES: u64 = 8;
 const UNITS_FOR_A_RECORD: u64 = 48;
 const KINDS_OF_RECORDS: u16 = 0xf000;
-const MACROS_OF_EXCEL: u16 = 0xf006;
-const MACROS: u16 = 0xf007;
+const KINDS_OF_MACROS: [u16; 3] = [0xf006, 0xf007, 0xf008];
 const END_OF_THE_FILE: u16 = 0xf00b;
 const BYTES_IN_THE_LAST_RECORD: u64 = 4;
 const BYTES_BEFORE_A_SIGNATURE: u64 = 16;
@@ -111,7 +110,7 @@ impl PlacesOfPackedData {
                 is_said_by_a_record: true,
             }));
         }
-        self.macros_lead_to_no_data |= matches!(record.kind, MACROS | MACROS_OF_EXCEL);
+        self.macros_lead_to_no_data |= KINDS_OF_MACROS.contains(&record.kind);
         let searched = bytes_searched(file, record.contents.behind(said.searched_from))?;
         let found = first_start_of_a_zlib_stream(&searched, 0);
         Ok(found.map(|at| Place {

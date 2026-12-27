@@ -9,9 +9,9 @@ use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::active_mime_file::{
-    MACROS, MACROS_OF_EXCEL, WHERE_EXCEL_STARTS_THE_DATA, WHERE_WORD_STARTS_THE_DATA,
-    active_mime_file, active_mime_file_of, active_mime_file_starting_its_data_at,
-    keys_and_commands, macros, record, zlib,
+    MACROS, MACROS_OF_EXCEL, MACROS_OF_POWERPOINT, WHERE_EXCEL_STARTS_THE_DATA,
+    WHERE_WORD_STARTS_THE_DATA, active_mime_file, active_mime_file_of,
+    active_mime_file_starting_its_data_at, keys_and_commands, macros, record, zlib,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
@@ -373,6 +373,8 @@ fn damaged_files(words: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     .unwrap();
     keys_cut.truncate(keys_cut.len() - 20);
     let excels = active_mime_file_of(&[record(MACROS_OF_EXCEL, &[7; 40]).unwrap()]).unwrap();
+    let powerpoints =
+        active_mime_file_of(&[record(MACROS_OF_POWERPOINT, &[7; 40]).unwrap()]).unwrap();
     vec![
         ("damaged", damaged.clone()),
         ("damaged in a page archive", page_archive_holding(&damaged)),
@@ -391,6 +393,10 @@ fn damaged_files(words: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             hidden_by_other_data,
         ),
         ("holding no data in a record of Excel's macros", excels),
+        (
+            "holding no data in a record of PowerPoint's macros",
+            powerpoints,
+        ),
         ("cut in the keys behind its data", keys_cut),
         ("cut behind its data", whole[..whole.len() - 12].to_vec()),
         ("cut in its last record", whole[..whole.len() - 1].to_vec()),

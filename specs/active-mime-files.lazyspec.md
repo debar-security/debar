@@ -22,6 +22,6 @@ What a scan finds in an ActiveMime file, the packed form in which Word, Excel an
 ## An ActiveMime File That Is Damaged Or Packed In Another Way Is Incomplete
 
 - Packed data that is damaged or cut short is scanned as far as it unpacks, and `damaged-structure` is named among the limits reached.
-- A file whose records do not go on to a whole last record names `damaged-structure`, so one that is cut anywhere does, and so does one with a record of macros that says its data starts where no zlib data does, whatever is found in it elsewhere.
+- A file whose records do not go on to a whole last record names `damaged-structure`, so one that is cut anywhere does, and so does one with a record of the macros of Word, Excel or PowerPoint, each of which has a kind of its own, that says its data starts where no zlib data does, whatever is found in it elsewhere.
 - A record of any other kind that leads to no zlib data packs nothing and names nothing: Word and PowerPoint write such records for keys and commands, embedded fonts and names, with no macros beside them.
 - A text that starts with the word `ActiveMime` names nothing, for its first 4 KiB hold no zero byte.
