@@ -1726,6 +1726,21 @@ fn a_symbol_running_past_its_blocks_declared_end_is_decoded_and_named() {
 }
 
 #[test]
+fn tables_running_past_their_blocks_declared_end_are_used_and_named() {
+    let contents = b"decoded by the tables of the block before".to_vec();
+    let mut packed =
+        with_one_valid_bit_fewer(compressed_blocks(&[Block::of(Vec::new()).not_last()]));
+    packed.extend(compressed_blocks(&[
+        Block::of(literals(&contents)).reusing_the_tables()
+    ]));
+    let walked = walked(one_file(
+        Entry::file("short-tables.txt", &contents).packed_as(packed),
+    ));
+    assert_eq!(walked.parts, [contents]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
 fn a_filter_declared_longer_than_4_mib_leaves_its_bytes_plain_and_is_named() {
     let stored = b"keep every one of these bytes".to_vec();
     for kind in [FilterKind::Delta { channels: 1 }, FilterKind::Unknown(5)] {

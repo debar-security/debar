@@ -1,4 +1,4 @@
-use debar_matching::{DecodingWork, SetupWork};
+use debar_matching::SetupWork;
 
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -6,30 +6,10 @@ use crate::rar::headers::Rar5Distances;
 use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar5_blocks::{BlockHeader, Tables, TablesRead, block_header, tables};
-use crate::rar::rar5_filters::FilterKind;
-use crate::rar::rar5_output::{EntryOutput, FilteredBlock, Releases, StreamPoint};
-
-const LITERALS: u16 = 256;
-const FILTER_SYMBOL: u16 = 256;
-const REPEAT_LAST_SYMBOL: u16 = 257;
-const FIRST_OLD_DISTANCE_SYMBOL: u16 = 258;
-const FIRST_LENGTH_SYMBOL: u16 = 262;
-const OLD_DISTANCES: usize = 4;
-const SHORTEST_MATCH: u32 = 2;
-const DIRECT_LENGTH_SLOTS: u32 = 8;
-const DIRECT_DISTANCE_SLOTS: u32 = 4;
-const LOW_DISTANCE_BITS: u32 = 4;
-const LONGER_FROM_DISTANCES: [u64; 3] = [0x100, 0x2000, 0x4_0000];
-const BASE_DISTANCE_MASK: u64 = 0xffff_ffff;
-const FILTER_NUMBER_BYTES_BITS: u32 = 2;
-const FILTER_KIND_BITS: u32 = 3;
-const DELTA_CHANNELS_BITS: u32 = 5;
-const BYTE_BITS: u32 = 8;
-const DELTA: u32 = 0;
-const X86_CALLS: u32 = 1;
-const X86_CALLS_AND_JUMPS: u32 = 2;
-const ARM_CALLS: u32 = 3;
-pub const LARGEST_FILTER_BLOCK: u32 = 0x40_0000;
+use crate::rar::rar5_filter_records::{FilterRecord, filter_record};
+use crate::rar::rar5_matches::{Match, Recency, RecentMatches, distance_of, length_of};
+use crate::rar::rar5_output::EntryOutput;
+use crate::rar::rar5_releases::Releases;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryEnd {
@@ -40,40 +20,76 @@ pub enum EntryEnd {
     Damaged,
 }
 
-pub struct Rar5Decoder {
-    window: RarWindow,
-    position: u64,
-    decoded_in_the_stream: u64,
-    releases: Releases,
-    read_otherwise_than_declared: bool,
-    tables: Option<Box<Tables>>,
-    distances: Rar5Distances,
-    old_distances: [u64; OLD_DISTANCES],
-    last_length: u32,
+enum MainSymbol {
+    Byte(u8),
+    Filter,
+    LatestMatch,
+    RecentDistance(Recency),
+    NewMatch { length_symbol: u16 },
 }
 
-enum Step {
-    Going,
-    InputEnded,
+impl MainSymbol {
+    fn of(symbol: u16) -> Self {
+        match symbol {
+            0..=255 => {
+                let [byte, _] = symbol.to_le_bytes();
+                Self::Byte(byte)
+            }
+            256 => Self::Filter,
+            257 => Self::LatestMatch,
+            258 => Self::RecentDistance(Recency::Latest),
+            259 => Self::RecentDistance(Recency::OneBefore),
+            260 => Self::RecentDistance(Recency::TwoBefore),
+            261 => Self::RecentDistance(Recency::ThreeBefore),
+            262.. => Self::NewMatch {
+                length_symbol: symbol.saturating_sub(262),
+            },
+        }
+    }
+}
+
+enum BlockEnd {
+    AllDecoded,
+    PastTheDeclaredSize,
+    DataEnded,
+}
+
+pub struct Rar5Decoder {
+    tables_in_force: Option<Box<Tables>>,
+    stream: DecodedStream,
+}
+
+struct DecodedStream {
+    window: RarWindow,
+    reached: u64,
+    releases: Releases,
+    recent_matches: RecentMatches,
+    read_otherwise_than_declared: bool,
+}
+
+struct EntryBeingDecoded<'e, 'o, 's> {
+    packed: &'e Object<'o>,
+    bits: PackedBits<'o>,
+    distances: Rar5Distances,
+    output: &'e mut EntryOutput<'s>,
 }
 
 impl Rar5Decoder {
-    pub const fn new(window: RarWindow) -> Self {
+    pub fn new(window: RarWindow) -> Self {
         Self {
-            window,
-            position: 0,
-            decoded_in_the_stream: 0,
-            releases: Releases::new(),
-            read_otherwise_than_declared: false,
-            tables: None,
-            distances: Rar5Distances::Base,
-            old_distances: [0; OLD_DISTANCES],
-            last_length: 0,
+            tables_in_force: None,
+            stream: DecodedStream {
+                window,
+                reached: 0,
+                releases: Releases::new(),
+                recent_matches: RecentMatches::default(),
+                read_otherwise_than_declared: false,
+            },
         }
     }
 
     pub fn window(&self) -> &RarWindow {
-        &self.window
+        &self.stream.window
     }
 
     pub fn grow_the_window(
@@ -81,11 +97,7 @@ impl Rar5Decoder {
         larger: RarWindow,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        let reached = self.reached();
-        let smaller = &self.window;
-        self.releases.window_grown(smaller, &larger, reached);
-        self.window = smaller.grown_into(larger, self.position, packed)?;
-        Ok(())
+        self.stream.grow_the_window(larger, packed)
     }
 
     pub fn entry(
@@ -95,292 +107,202 @@ impl Rar5Decoder {
         distances: Rar5Distances,
         output: &mut EntryOutput<'_>,
     ) -> Result<EntryEnd, ModuleError> {
-        self.distances = distances;
-        let end = self.decoded_entry(packed, solid, output)?;
-        Ok(self.ended(end, output))
+        if !solid {
+            self.tables_in_force = None;
+            self.stream.start_afresh();
+        }
+        self.stream.start_an_entry();
+        let mut entry = EntryBeingDecoded {
+            packed,
+            bits: PackedBits::new(packed.clone()),
+            distances,
+            output,
+        };
+        let end = self.blocks_of(&mut entry)?;
+        Ok(self.stream.ended(end, output))
     }
 
-    fn decoded_entry(
+    fn blocks_of(
         &mut self,
-        packed: &Object<'_>,
-        solid: bool,
-        output: &mut EntryOutput<'_>,
+        entry: &mut EntryBeingDecoded<'_, '_, '_>,
     ) -> Result<EntryEnd, ModuleError> {
-        self.start(solid);
-        let mut tables_in_force = self.tables.take();
-        let end = self.decoded_with(&mut tables_in_force, packed, output);
-        self.tables = tables_in_force;
-        end
-    }
-
-    fn decoded_with(
-        &mut self,
-        tables_in_force: &mut Option<Box<Tables>>,
-        packed: &Object<'_>,
-        output: &mut EntryOutput<'_>,
-    ) -> Result<EntryEnd, ModuleError> {
-        let mut bits = PackedBits::new(packed.clone());
-        let Some(mut header) = self.block(&mut bits, tables_in_force, packed)? else {
-            return Ok(EntryEnd::Damaged);
-        };
-        let Some(mut in_force) = tables_in_force.as_deref() else {
-            return Ok(EntryEnd::Damaged);
-        };
-        let end = loop {
-            self.position &= self.window.mask();
-            if bits.consumed() >= header.end {
-                if bits.consumed() > header.end.max(header.content_from) {
-                    self.read_otherwise_than_declared = true;
-                }
-                if header.last {
-                    if bits.data_left_unread() || bits.read_past_the_data() {
-                        self.read_otherwise_than_declared = true;
-                    }
-                    break EntryEnd::Whole;
-                }
-                let Some(next) = self.block(&mut bits, tables_in_force, packed)? else {
-                    return Ok(EntryEnd::Damaged);
-                };
-                let Some(read) = tables_in_force.as_deref() else {
-                    return Ok(EntryEnd::Damaged);
-                };
-                header = next;
-                in_force = read;
-                continue;
-            }
-            if bits.beyond_the_data() {
-                break EntryEnd::DataEnded;
-            }
-            if self.releases.due(&self.window, self.reached()) {
-                self.releases
-                    .release(&self.window, self.reached(), output)?;
-                if output.past_the_declared_size() {
-                    if bits.data_left_unread() || bits.read_past_the_data() {
-                        self.read_otherwise_than_declared = true;
-                    }
+        loop {
+            let Some(block) = self.block_opened(entry)? else {
+                return Ok(EntryEnd::Damaged);
+            };
+            let Some(tables) = self.tables_in_force.as_deref() else {
+                return Ok(EntryEnd::Damaged);
+            };
+            match self.stream.block(&block, tables, entry)? {
+                BlockEnd::AllDecoded if !block.last => {}
+                BlockEnd::AllDecoded => {
+                    self.stream.compare_with_the_packed_size(&entry.bits);
+                    self.stream.release(entry.output)?;
                     return Ok(EntryEnd::Whole);
                 }
+                BlockEnd::PastTheDeclaredSize => {
+                    self.stream.compare_with_the_packed_size(&entry.bits);
+                    return Ok(EntryEnd::Whole);
+                }
+                BlockEnd::DataEnded => {
+                    self.stream.release(entry.output)?;
+                    return Ok(EntryEnd::DataEnded);
+                }
             }
-            if let Step::InputEnded = self.symbol(&mut bits, in_force, packed, output)? {
-                break EntryEnd::DataEnded;
-            }
-        };
-        self.releases
-            .release(&self.window, self.reached(), output)?;
-        Ok(end)
-    }
-
-    const fn reached(&self) -> StreamPoint {
-        StreamPoint {
-            decoded: self.decoded_in_the_stream,
-            position: self.position,
         }
     }
 
-    fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
-        let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
-        let held_back = self.releases.unreleased(self.reached()) > 0
-            || self.releases.left_out_block_passed_over(self.reached());
-        let filtered_bytes_lost =
-            output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
-        let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);
-        match end {
-            EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
-            EntryEnd::Whole if read_otherwise_than_declared => EntryEnd::ReadOtherwiseThanDeclared,
-            end => end,
-        }
-    }
-
-    fn start(&mut self, solid: bool) {
-        self.read_otherwise_than_declared = false;
-        if !solid {
-            self.old_distances = [0; OLD_DISTANCES];
-            self.last_length = 0;
-            self.tables = None;
-            self.position = 0;
-            self.decoded_in_the_stream = 0;
-            self.releases.start_a_stream(&self.window);
-        }
-        self.releases.start_an_entry();
-    }
-
-    fn block(
-        &self,
-        bits: &mut PackedBits<'_>,
-        tables_in_force: &mut Option<Box<Tables>>,
-        packed: &Object<'_>,
+    fn block_opened(
+        &mut self,
+        entry: &mut EntryBeingDecoded<'_, '_, '_>,
     ) -> Result<Option<BlockHeader>, ModuleError> {
+        let packed = entry.packed;
         packed
             .work()
             .charge_setup_within_the_budget(SetupWork::RarBlock)?;
-        let Some(header) = block_header(bits)? else {
+        let Some(header) = block_header(&mut entry.bits)? else {
             return Ok(None);
         };
         if !header.tables_present {
             return Ok(Some(header));
         }
-        match tables(bits, self.distances, packed)? {
+        match tables(&mut entry.bits, entry.distances, packed)? {
             TablesRead::Read(read) => {
-                *tables_in_force = Some(read);
+                self.tables_in_force = Some(read);
                 Ok(Some(header))
             }
             TablesRead::ReadPastTheData => {
-                if tables_in_force.is_none() {
-                    *tables_in_force = Some(Box::new(Tables::zeroed(self.distances, packed)?));
+                if self.tables_in_force.is_none() {
+                    let zeroed = Tables::zeroed(entry.distances, packed)?;
+                    self.tables_in_force = Some(Box::new(zeroed));
                 }
                 Ok(None)
             }
             TablesRead::Refused => Ok(None),
         }
     }
+}
 
-    fn symbol(
+impl DecodedStream {
+    fn grow_the_window(
         &mut self,
-        bits: &mut PackedBits<'_>,
-        tables: &Tables,
+        larger: RarWindow,
         packed: &Object<'_>,
-        output: &mut EntryOutput<'_>,
-    ) -> Result<Step, ModuleError> {
-        let symbol = tables.main.read_from(bits)?;
-        if symbol < LITERALS {
-            self.put(u8::try_from(symbol).unwrap_or(0), bits);
-            return Ok(Step::Going);
+    ) -> Result<(), ModuleError> {
+        self.reached = self
+            .releases
+            .window_grown(&self.window, &larger, self.reached);
+        self.window = self.window.grown_into(larger, self.reached, packed)?;
+        Ok(())
+    }
+
+    fn start_afresh(&mut self) {
+        self.reached = 0;
+        self.recent_matches = RecentMatches::default();
+        self.releases.start_a_stream(&self.window);
+    }
+
+    fn start_an_entry(&mut self) {
+        self.read_otherwise_than_declared = false;
+        self.releases.start_an_entry();
+    }
+
+    fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
+        let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
+        let held_back = self.releases.unreleased(self.reached) > 0
+            || self.releases.left_out_block_passed_over(self.reached);
+        let filtered_bytes_lost =
+            output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
+        match end {
+            EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
+            EntryEnd::Whole if self.read_otherwise_than_declared => {
+                EntryEnd::ReadOtherwiseThanDeclared
+            }
+            end => end,
         }
-        let (length, distance) = match symbol {
-            FILTER_SYMBOL => return self.filter(bits, packed, output),
-            REPEAT_LAST_SYMBOL => {
-                if self.last_length == 0 {
-                    return Ok(Step::Going);
-                }
-                let distance = self.old_distances.first().copied().unwrap_or(0);
-                (self.last_length, distance)
+    }
+
+    fn block(
+        &mut self,
+        block: &BlockHeader,
+        tables: &Tables,
+        entry: &mut EntryBeingDecoded<'_, '_, '_>,
+    ) -> Result<BlockEnd, ModuleError> {
+        while entry.bits.consumed() < block.end {
+            if entry.bits.beyond_the_data() {
+                return Ok(BlockEnd::DataEnded);
             }
-            old if old < FIRST_LENGTH_SYMBOL => {
-                let index = usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL));
-                let distance = self.old_distances.get(index).copied().unwrap_or(0);
-                if let Some(moved) = self.old_distances.get_mut(..=index) {
-                    moved.rotate_right(1);
+            if self.releases.due(&self.window, self.reached) {
+                self.release(entry.output)?;
+                if entry.output.past_the_declared_size() {
+                    return Ok(BlockEnd::PastTheDeclaredSize);
                 }
-                let slot = tables.length.read_from(bits)?;
-                let length = length_of(bits, slot)?;
-                self.last_length = length;
-                (length, distance)
             }
-            slot => {
-                let mut length = length_of(bits, slot.saturating_sub(FIRST_LENGTH_SYMBOL))?;
-                let distance = distance_of(bits, tables, self.distances)?;
-                for longer_from in LONGER_FROM_DISTANCES {
-                    if distance > longer_from {
-                        length = length.saturating_add(1);
+            match MainSymbol::of(tables.main.read_from(&mut entry.bits)?) {
+                MainSymbol::Byte(byte) => self.put(byte, &mut entry.bits),
+                MainSymbol::Filter => {
+                    let Some(record) = filter_record(&mut entry.bits, entry.packed)? else {
+                        return Ok(BlockEnd::DataEnded);
+                    };
+                    self.take_filter(record, entry.output)?;
+                }
+                MainSymbol::LatestMatch => {
+                    if let Some(latest) = self.recent_matches.latest() {
+                        self.copy(latest, &mut entry.bits)?;
                     }
                 }
-                self.old_distances.rotate_right(1);
-                if let Some(newest) = self.old_distances.first_mut() {
-                    *newest = distance;
+                MainSymbol::RecentDistance(recency) => {
+                    let length_symbol = tables.length.read_from(&mut entry.bits)?;
+                    let length = length_of(length_symbol, &mut entry.bits)?;
+                    let again = self.recent_matches.matched_again_at(recency, length);
+                    self.copy(again, &mut entry.bits)?;
                 }
-                self.last_length = length;
-                (length, distance)
+                MainSymbol::NewMatch { length_symbol } => {
+                    let length = length_of(length_symbol, &mut entry.bits)?;
+                    let distance = distance_of(tables, entry.distances, &mut entry.bits)?;
+                    let new = self.recent_matches.matched_at(distance, length);
+                    self.copy(new, &mut entry.bits)?;
+                }
             }
-        };
-        self.window
-            .copy_from_behind(self.position, distance, u64::from(length), bits.tally())?;
-        self.moved_on(u64::from(length));
-        Ok(Step::Going)
+        }
+        if entry.bits.consumed() > block.end.max(block.content_from) {
+            self.read_otherwise_than_declared = true;
+        }
+        Ok(BlockEnd::AllDecoded)
+    }
+
+    fn compare_with_the_packed_size(&mut self, bits: &PackedBits<'_>) {
+        if bits.data_left_unread() || bits.read_past_the_data() {
+            self.read_otherwise_than_declared = true;
+        }
+    }
+
+    fn release(&mut self, output: &mut EntryOutput<'_>) -> Result<(), ModuleError> {
+        self.releases.release(&self.window, self.reached, output)
     }
 
     fn put(&mut self, byte: u8, bits: &mut PackedBits<'_>) {
-        self.window.set(self.position, byte, bits.tally());
-        self.moved_on(1);
+        self.window.set(self.reached, byte, bits.tally());
+        self.reached = self.reached.saturating_add(1);
     }
 
-    fn moved_on(&mut self, count: u64) {
-        self.position = self.position.wrapping_add(count) & self.window.mask();
-        self.decoded_in_the_stream = self.decoded_in_the_stream.saturating_add(count);
+    fn copy(&mut self, copied: Match, bits: &mut PackedBits<'_>) -> Result<(), ModuleError> {
+        let Match { distance, length } = copied;
+        self.window
+            .copy_from_behind(self.reached, distance, length, bits.tally())?;
+        self.reached = self.reached.saturating_add(length);
+        Ok(())
     }
 
-    fn filter(
+    fn take_filter(
         &mut self,
-        bits: &mut PackedBits<'_>,
-        packed: &Object<'_>,
+        record: FilterRecord,
         output: &mut EntryOutput<'_>,
-    ) -> Result<Step, ModuleError> {
-        packed.charge_decoding(DecodingWork::RarFilterRead { bytes: 0 })?;
-        if bits.beyond_the_data() {
-            return Ok(Step::InputEnded);
-        }
-        let start = filter_number(bits)?;
-        let mut length = filter_number(bits)?;
-        if length > LARGEST_FILTER_BLOCK {
+    ) -> Result<(), ModuleError> {
+        if record.is_too_long_to_apply() {
             self.read_otherwise_than_declared = true;
-            length = 0;
         }
-        let kind = match bits.bits(FILTER_KIND_BITS)? {
-            DELTA => FilteredBlock::Transformed(FilterKind::Delta {
-                channels: usize::try_from(bits.bits(DELTA_CHANNELS_BITS)?)
-                    .unwrap_or(0)
-                    .saturating_add(1),
-            }),
-            X86_CALLS => FilteredBlock::Transformed(FilterKind::X86Calls),
-            X86_CALLS_AND_JUMPS => FilteredBlock::Transformed(FilterKind::X86CallsAndJumps),
-            ARM_CALLS => FilteredBlock::Transformed(FilterKind::ArmCalls),
-            _ => FilteredBlock::LeftOut,
-        };
-        let reached = self.reached();
         self.releases
-            .add_filter(&self.window, reached, (start, length), kind, output)?;
-        Ok(Step::Going)
+            .take_filter(&self.window, self.reached, record, output)
     }
-}
-
-fn length_of(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {
-    let slot = u32::from(slot);
-    if slot < DIRECT_LENGTH_SLOTS {
-        return Ok(SHORTEST_MATCH.wrapping_add(slot));
-    }
-    let extra_bits = (slot / 4).saturating_sub(1);
-    let base = (4 | (slot & 3)).checked_shl(extra_bits).unwrap_or(0);
-    let extra = bits.bits(extra_bits)?;
-    Ok(SHORTEST_MATCH.wrapping_add(base).wrapping_add(extra))
-}
-
-fn distance_of(
-    bits: &mut PackedBits<'_>,
-    tables: &Tables,
-    distances: Rar5Distances,
-) -> Result<u64, ModuleError> {
-    let slot = u32::from(tables.distance.read_from(bits)?);
-    if slot < DIRECT_DISTANCE_SLOTS {
-        return Ok(u64::from(slot).wrapping_add(1));
-    }
-    let extra_bits = (slot / 2).saturating_sub(1);
-    let base = u64::from(2 | (slot & 1))
-        .checked_shl(extra_bits)
-        .unwrap_or(0);
-    let extra = if extra_bits >= LOW_DISTANCE_BITS {
-        let high = bits
-            .wide_bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
-            .checked_shl(LOW_DISTANCE_BITS)
-            .unwrap_or(0);
-        high.wrapping_add(u64::from(tables.low_distance.read_from(bits)?))
-    } else {
-        u64::from(bits.bits(extra_bits)?)
-    };
-    let distance = base.wrapping_add(extra).wrapping_add(1);
-    Ok(match distances {
-        Rar5Distances::Base => distance & BASE_DISTANCE_MASK,
-        Rar5Distances::Extended => distance,
-    })
-}
-
-fn filter_number(bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
-    let bytes = bits.bits(FILTER_NUMBER_BYTES_BITS)?.saturating_add(1);
-    let mut value = 0u32;
-    for index in 0..bytes {
-        value = value.wrapping_add(
-            bits.bits(BYTE_BITS)?
-                .checked_shl(index.saturating_mul(BYTE_BITS))
-                .unwrap_or(0),
-        );
-    }
-    Ok(value)
 }

@@ -24,7 +24,7 @@ name = "LONGEST_NAME_PASSED"
 observed = "knowledge/format-modules-rar.md"
 
 [[bound]]
-path = "crates/formats/src/rar/names.rs"
+path = "crates/formats/src/rar/packed_wide_names.rs"
 name = "LONGEST_WIDE_NAME"
 observed = "knowledge/format-modules-rar.md"
 
@@ -49,14 +49,14 @@ name = "LONGEST_CODE_BITS"
 format = "RAR 5 code lengths are four-bit values, so at most 15 bits"
 
 [[bound]]
-path = "crates/formats/src/rar/rar5_decoder.rs"
+path = "crates/formats/src/rar/rar5_filter_records.rs"
 name = "LARGEST_FILTER_BLOCK"
 observed = "knowledge/format-modules-rar5-decoder.md"
 
 [[bound]]
-path = "crates/formats/src/rar/rar5_output.rs"
-name = "WRITTEN_AT_THE_LATEST_WITHIN"
-observed = "knowledge/format-modules-rar5-decoder.md"
+path = "crates/formats/src/rar/rar5_matches.rs"
+name = "LONGEST_MATCH"
+format = "the longest of the 44 length intervals of RAR 5 ends at 4,097, and a far distance adds at most three"
 
 [[bound]]
 path = "crates/formats/src/rar/rar_window.rs"
@@ -119,6 +119,6 @@ name = "MOST_DELTA_CHANNELS"
 observed = "knowledge/format-modules-rar3-decoder.md"
 
 [[bound]]
-path = "crates/formats/src/rar/rar5_output.rs"
+path = "crates/formats/src/rar/rar5_releases.rs"
 name = "MOST_FILTERS_WAITING"
 observed = "knowledge/format-modules-rar5-decoder.md"
