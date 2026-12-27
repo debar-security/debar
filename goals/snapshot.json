@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T00:27:50Z",
+ "generatedAt": "2026-12-27T00:53:39Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1253,9 +1253,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 19,
+    "open": 21,
     "closed14d": 40,
-    "active": 8,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -1451,6 +1451,16 @@
      "number": 1135,
      "title": "A part of a mail message with a damaged header can stay unnamed",
      "url": "https://github.com/debar-security/debar/issues/1135",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1137,
+     "title": "Scan .conda packages whole, and name no archive in a program that only holds an archive's mark",
+     "url": "https://github.com/debar-security/debar/issues/1137",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1899,6 +1909,18 @@
      "number": 1110,
      "title": "Match files typed as never scanned as data",
      "url": "https://github.com/debar-security/debar/pull/1110",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1138,
+     "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
+     "url": "https://github.com/debar-security/debar/pull/1138",
      "draft": true,
      "conflicts": false,
      "gates": {
