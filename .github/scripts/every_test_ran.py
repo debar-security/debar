@@ -62,8 +62,9 @@ def every_test_ran_once(shares):
 def worth_a_line(seconds):
     programs = {}
     for (program, test), took in sorted(seconds.items()):
+        measured = programs.setdefault(program, {})
         if took >= SECONDS_WORTH_A_LINE:
-            programs.setdefault(program, {})[test] = round(took)
+            measured[test] = round(took)
     return programs
 
 

@@ -8,6 +8,7 @@ use crate::shard::Shard;
 pub const TEST_SECONDS: &str = "xtask/test-seconds.json";
 const THE_LIST: &str = "nextest's list of the tests";
 const SECONDS_OF_A_TEST_NOT_LISTED: f64 = 0.1;
+const SECONDS_OF_A_TEST_IN_A_PROGRAM_NEVER_MEASURED: f64 = 10.0;
 const HIGHEST_PRIORITY: usize = 100;
 
 #[derive(Debug)]
@@ -83,7 +84,10 @@ impl TestSeconds {
     }
 
     fn of(&self, program: &str, test: &str) -> Option<f64> {
-        self.0.get(program)?.get(test)?.as_f64()
+        self.0.get(program).map_or(
+            Some(SECONDS_OF_A_TEST_IN_A_PROGRAM_NEVER_MEASURED),
+            |tests| tests.get(test)?.as_f64(),
+        )
     }
 }
 
@@ -251,6 +255,26 @@ mod tests {
             share(&listed, "1/1").longest_first(),
             "[[profile.default.overrides]]\nfilter = \"(binary_id(=scan::limits) & test(=slowest))\"\npriority = 100\n\n\
              [[profile.default.overrides]]\nfilter = \"(binary_id(=scan) & test(=slow))\"\npriority = 99\n\n"
+        );
+    }
+
+    #[test]
+    fn a_program_never_measured_is_counted_as_long_and_a_test_new_to_a_measured_one_as_short() {
+        let listed = ListedTests::parse(
+            r#"{"rust-suites": {
+                "scan": {"binary-path": "scan", "testcases": {"quick": {"ignored": false}}},
+                "costs": {"binary-path": "costs", "testcases": {
+                    "one": {"ignored": false}, "other": {"ignored": false}}}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            share(&listed, "1/1").0,
+            [
+                (10.0, Part::Test("costs", "one")),
+                (10.0, Part::Test("costs", "other")),
+                (0.1, Part::EveryTestBut("scan", vec![])),
+            ]
         );
     }
 

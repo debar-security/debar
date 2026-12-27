@@ -50,7 +50,7 @@ impl Workspace {
         std::fs::write(root.join("xtask/Cargo.toml"), "").unwrap();
         std::fs::write(
             root.join("xtask/test-seconds.json"),
-            r#"{"scan": {"slow": 60}}"#,
+            r#"{"debar-updater": {}, "scan": {"slow": 60}}"#,
         )
         .unwrap();
         std::fs::write(root.join("runs/listing"), LISTING).unwrap();

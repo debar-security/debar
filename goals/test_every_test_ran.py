@@ -11,6 +11,7 @@ spec = importlib.util.spec_from_file_location("every_test_ran", ROOT / ".github"
 judge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(judge)
 
+QUICK_ALONE = {"scan": {"quick": False}}
 WHOLE = {"scan": {"quick": False, "slow": False, "left_out": True}, "debar::limits": {"quick": False}, "empty": {}}
 
 
@@ -57,6 +58,9 @@ class EveryTestRan(unittest.TestCase):
         verdict, seconds = self.judged((WHOLE, [SLOW]), (WHOLE, [OTHER, QUICK]))
         self.assertEqual(verdict, 0)
         self.assertEqual(seconds, {"debar::limits": {"quick": 1}, "scan": {"slow": 61}})
+
+    def test_a_program_of_short_tests_is_named_too_so_that_one_never_measured_is_known_as_such(self):
+        self.assertEqual(self.judged((QUICK_ALONE, [QUICK])), (0, {"scan": {}}))
 
     def test_a_test_no_share_ran_fails_and_is_named(self):
         self.assert_refused("1 tests: no share ran debar::limits quick", (WHOLE, [SLOW]), (WHOLE, [QUICK]))
