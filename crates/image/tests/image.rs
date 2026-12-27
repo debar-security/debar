@@ -321,19 +321,23 @@ fn a_changed_byte_in_the_header_is_refused_at_opening() {
 }
 
 const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 13;
+const LAYOUT_BEFORE_THE_CALL_THAT_COMPARES_ICONS: u32 = 28;
 const LAYOUT_VERSION_AT: std::ops::Range<usize> = 8..12;
 
 #[test]
-fn an_image_of_the_layout_before_database_build_times_is_refused_at_opening() {
-    let mut bytes = image_of(&[]);
-    bytes[LAYOUT_VERSION_AT].copy_from_slice(&LAYOUT_BEFORE_DATABASE_BUILD_TIMES.to_le_bytes());
+fn an_image_of_an_earlier_layout_is_refused_at_opening() {
+    for earlier in [
+        LAYOUT_BEFORE_DATABASE_BUILD_TIMES,
+        LAYOUT_BEFORE_THE_CALL_THAT_COMPARES_ICONS,
+    ] {
+        let mut bytes = image_of(&[]);
+        bytes[LAYOUT_VERSION_AT].copy_from_slice(&earlier.to_le_bytes());
 
-    assert_eq!(
-        Image::open(&bytes).err(),
-        Some(ImageError::UnsupportedLayout {
-            found: LAYOUT_BEFORE_DATABASE_BUILD_TIMES
-        })
-    );
+        assert_eq!(
+            Image::open(&bytes).err(),
+            Some(ImageError::UnsupportedLayout { found: earlier })
+        );
+    }
 }
 
 #[test]
