@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T20:31:13Z",
+ "generatedAt": "2026-12-27T20:56:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -876,7 +876,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 15,
     "closed14d": 18,
     "active": 3,
     "waiting": 0
@@ -989,6 +989,56 @@
      "number": 1218,
      "title": "A body in both wide and narrow form is counted once more than by the reference when their first parts stand in another order",
      "url": "https://github.com/debar-security/debar/issues/1218",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1223,
+     "title": "A rule that trusts an authority stops vouching for it when the signature carries the authority's certificate",
+     "url": "https://github.com/debar-security/debar/issues/1223",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1224,
+     "title": "Turning off link checks or signature programs in a switch file has no effect on what was read before it",
+     "url": "https://github.com/debar-security/debar/issues/1224",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1225,
+     "title": "Extended signatures of two plain bytes for one kind of file are refused",
+     "url": "https://github.com/debar-security/debar/issues/1225",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1226,
+     "title": "Unsigned containers packed in several streams lose signatures, and ordinary tar ones are refused",
+     "url": "https://github.com/debar-security/debar/issues/1226",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1227,
+     "title": "An ignore list leaves out more signatures than it names",
+     "url": "https://github.com/debar-security/debar/issues/1227",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2324,9 +2374,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "f97731defbb18a85541c16db4b9911e6d84da7b2",
-     "committedAt": "2026-12-27T18:55:20Z",
-     "commitsBehindMain": 0,
+     "sha": "28548dafa4eee04fdf338c0c2152f8b30821fb9a",
+     "committedAt": "2026-12-27T18:24:13Z",
+     "commitsBehindMain": 1,
      "mainHead": "f97731defbb18a85541c16db4b9911e6d84da7b2"
     },
     "checks": {
