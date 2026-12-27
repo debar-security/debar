@@ -30,6 +30,8 @@ const NAME_IS: &[u8] = b"name=";
 const WORK_OF_LOOKING_FOR_A_PARAMETER_READ_BEFORE_IN_BYTES: usize = 64;
 const TIMES_A_PARAMETER_IS_COMPARED: usize = 2;
 const WORK_OF_COMPARING_TWO_NAMES_IN_BYTES: usize = 384;
+const BYTES_KEPT_WITH_A_PARAMETER_READ_BEFORE: usize = 72;
+const BYTES_KEPT_OF_A_VALUE_WITHOUT_ROOM: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum FirstParameter {
@@ -57,6 +59,14 @@ impl FirstParameter {
             Self::Absent | Self::WithoutAValue => None,
         }
     }
+
+    fn shortened(&self) -> Self {
+        match self {
+            Self::Value(value) => Self::Value(shortened(value)),
+            Self::Absent => Self::Absent,
+            Self::WithoutAValue => Self::WithoutAValue,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,6 +84,21 @@ impl Parameters {
             self.filename.keep(FILENAME, parameter);
         } else if starts_with_ignoring_case(parameter, NAME) {
             self.name.keep(NAME, parameter);
+        }
+    }
+
+    fn bytes_kept(&self) -> usize {
+        [&self.boundary, &self.filename, &self.name]
+            .into_iter()
+            .map(|parameter| parameter.value().map_or(0, <[u8]>::len))
+            .fold(0, usize::saturating_add)
+    }
+
+    fn shortened(&self) -> Self {
+        Self {
+            boundary: self.boundary.shortened(),
+            filename: self.filename.shortened(),
+            name: self.name.shortened(),
         }
     }
 }
@@ -166,6 +191,7 @@ pub struct PartHeaders {
     disposition: Option<Vec<u8>>,
     parameters: Box<Parameters>,
     parameters_read_before_the_media_type: BTreeSet<Vec<u8>>,
+    bytes_of_parameters_read_before: usize,
     pub limits_reached: Vec<Limit>,
     cut_short: bool,
     work_of_comparing_names_in_bytes: usize,
@@ -192,6 +218,31 @@ impl PartHeaders {
     pub fn cut_short_for_want_of_room(&mut self) {
         self.cut_short = true;
         self.reached(Limit::RegeneratedReadingMemory);
+    }
+
+    pub fn bytes_kept(&self) -> usize {
+        self.parameters
+            .bytes_kept()
+            .saturating_add(self.subtype.len())
+            .saturating_add(self.disposition().len())
+            .saturating_add(self.bytes_of_parameters_read_before)
+    }
+
+    pub fn shortened_for_want_of_room(&self) -> Self {
+        let mut short = Self {
+            media_type: self.media_type,
+            subtype: shortened(&self.subtype),
+            encodings: self.encodings.clone(),
+            disposition: self.disposition.as_deref().map(shortened),
+            parameters: Box::new(self.parameters.shortened()),
+            parameters_read_before_the_media_type: BTreeSet::new(),
+            bytes_of_parameters_read_before: 0,
+            limits_reached: self.limits_reached.clone(),
+            cut_short: self.cut_short,
+            work_of_comparing_names_in_bytes: self.work_of_comparing_names_in_bytes,
+        };
+        short.cut_short_for_want_of_room();
+        short
     }
 
     pub const fn are_cut_short(&self) -> bool {
@@ -469,8 +520,15 @@ impl PartHeaders {
         {
             return true;
         }
-        self.parameters_read_before_the_media_type
+        let is_new = self
+            .parameters_read_before_the_media_type
             .insert(value.to_ascii_lowercase());
+        if is_new {
+            self.bytes_of_parameters_read_before = self
+                .bytes_of_parameters_read_before
+                .saturating_add(value.len())
+                .saturating_add(BYTES_KEPT_WITH_A_PARAMETER_READ_BEFORE);
+        }
         false
     }
 
@@ -515,6 +573,13 @@ impl<'t> NextPlace<'t> {
         }
         self.place
     }
+}
+
+fn shortened(value: &[u8]) -> Vec<u8> {
+    value
+        .get(..BYTES_KEPT_OF_A_VALUE_WITHOUT_ROOM)
+        .unwrap_or(value)
+        .to_vec()
 }
 
 fn without_leading_spaces(text: &[u8]) -> &[u8] {
