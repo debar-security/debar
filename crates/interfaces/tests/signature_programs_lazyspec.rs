@@ -43,7 +43,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{publish_read_only_file, read_file, write_file_atomically};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
-    FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
+    DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectObserver, ObjectSteps,
     SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanReport, ScanSettings, ScanTime, SignaturePrograms,
     Unobserved, UnsignedPrograms, Verdict, scan,
 };
@@ -4873,13 +4873,12 @@ fn a_signature_program_is_told_the_settings_of_the_scan_it_runs_in() {
 const AFTER_HOOK_MARK: &[u8] = b"HOOK-AFTER-ITS-OBJECT-MARK";
 const AFTER_HOOK_NAME: &str = "Test.Program.AfterHook";
 const LATER_AFTER_HOOK_NAME: &str = "Test.Program.LaterAfterHook";
+const OTHER_FAILING_NAME: &str = "Test.Program.Aborting";
 const UNWANTED_AT_A_HOOK_POINT: &str = "BC.HeuristicsWithoutADot";
 const HOOKS_AFTER_AN_OBJECT: [ProgramKind; 2] =
     [ProgramKind::ElfUnpacker, ProgramKind::MachOUnpacker];
 
-fn image_running_after_an_object(bodies: &[ProgramBody]) -> Vec<u8> {
-    let mut builder = builder_with_kinds();
-    describe_executable_kinds(&mut builder);
+fn rules_of_a_hook_after_an_object() -> ProgramRules {
     let mut rules = rules_with_executable_facts();
     rules.hooks.result_that_stops = Some(RESULT_THAT_STOPS);
     rules.hooks.name_classes = NameClasses {
@@ -4889,7 +4888,13 @@ fn image_running_after_an_object(bodies: &[ProgramBody]) -> Vec<u8> {
         }],
         otherwise: Indicator::Strong,
     };
-    builder.set_program_rules(rules);
+    rules
+}
+
+fn image_running_after_an_object(bodies: &[ProgramBody]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    describe_executable_kinds(&mut builder);
+    builder.set_program_rules(rules_of_a_hook_after_an_object());
     for kind in HOOKS_AFTER_AN_OBJECT {
         for (number, body) in bodies.iter().enumerate() {
             let id = builder
@@ -5032,38 +5037,24 @@ fn a_name_left_by_a_program_that_failed_at_a_hook_point_is_reported_when_the_nex
         body
     };
     let file = elf_holding(&[AFTER_HOOK_MARK]);
-    for triggered in [true, false] {
-        let mut builder = builder_with_kinds();
-        builder.set_program_rules(rules());
-        for (identifier, proven_inert, body) in [
-            ("fails.cbc", false, Some(failing())),
-            ("inert.cbc", true, None),
-        ] {
-            let id = builder
-                .add_signature_program(SignatureProgram {
-                    triggered,
-                    proven_inert,
-                    body,
-                    ..program(identifier, ProgramKind::ElfUnpacker)
-                })
-                .unwrap();
-            if triggered {
-                add_trigger(
-                    &mut builder,
-                    LogicalOutcome::HookTriggered(id),
-                    AFTER_HOOK_MARK,
-                );
-            }
-        }
-        let image = builder.finish().unwrap();
-        assert_eq!(
-            names_reported(&Scanned::of(&Image::open(&image).unwrap(), &file)),
-            json!([FAILING_NAME]),
-            "{requirement}: the next is one proven to do nothing, triggered {triggered}"
-        );
-    }
+    a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement, &file);
+    let aborting = || {
+        let mut body = naming_then_dividing_by_zero(OTHER_FAILING_NAME);
+        body.functions[0].instructions[1] = I::Abort;
+        body
+    };
     for (case, bodies, names) in [
         ("alone", vec![failing()], json!([])),
+        (
+            "and one more, then one with no name",
+            vec![failing(), aborting(), silent()],
+            json!([OTHER_FAILING_NAME]),
+        ),
+        (
+            "after one that aborts, then one with no name",
+            vec![aborting(), failing(), silent()],
+            json!([FAILING_NAME]),
+        ),
         (
             "then one with no name",
             vec![failing(), silent()],
@@ -5099,6 +5090,86 @@ fn a_name_left_by_a_program_that_failed_at_a_hook_point_is_reported_when_the_nex
             scanned.native_line()
         );
     }
+    a_name_left_counts_with_the_state_of_the_runs_after_it(requirement);
+}
+
+fn a_name_left_before_a_program_proven_to_do_nothing_is_reported(requirement: &str, file: &[u8]) {
+    let strong_then_none = (FAILING_NAME, silent(), FAILING_NAME);
+    let strong_ends_the_scan = (FAILING_NAME, naming(AFTER_HOOK_NAME), FAILING_NAME);
+    let unwanted_is_held_back = (
+        UNWANTED_AT_A_HOOK_POINT,
+        naming(AFTER_HOOK_NAME),
+        AFTER_HOOK_NAME,
+    );
+    for (triggered, (left, after_it, reported)) in [true, false].into_iter().flat_map(|triggered| {
+        [
+            strong_then_none.clone(),
+            strong_ends_the_scan.clone(),
+            unwanted_is_held_back.clone(),
+        ]
+        .map(|case| (triggered, case))
+    }) {
+        let mut builder = builder_with_kinds();
+        builder.set_program_rules(rules_of_a_hook_after_an_object());
+        for (identifier, proven_inert, body) in [
+            ("fails.cbc", false, Some(naming_then_dividing_by_zero(left))),
+            ("inert.cbc", true, None),
+            ("after.cbc", false, Some(after_it)),
+        ] {
+            let id = builder
+                .add_signature_program(SignatureProgram {
+                    triggered,
+                    proven_inert,
+                    body,
+                    ..program(identifier, ProgramKind::ElfUnpacker)
+                })
+                .unwrap();
+            if triggered {
+                add_trigger(
+                    &mut builder,
+                    LogicalOutcome::HookTriggered(id),
+                    AFTER_HOOK_MARK,
+                );
+            }
+        }
+        let image = builder.finish().unwrap();
+        assert_eq!(
+            names_reported(&Scanned::of(&Image::open(&image).unwrap(), file)),
+            json!([reported]),
+            "{requirement}: {left} left before one proven to do nothing, triggered {triggered}"
+        );
+    }
+}
+
+fn a_name_left_counts_with_the_state_of_the_runs_after_it(requirement: &str) {
+    const NAME_BYTES: usize = 30_000;
+    const STATE_OF_THE_RUN_AFTER_IT: u32 = 50_000;
+    const MOST_STATE: u64 = 70_000;
+    let long_name = "N".repeat(NAME_BYTES);
+    let holding = || holding_state(naming(AFTER_HOOK_NAME), STATE_OF_THE_RUN_AFTER_IT);
+    for (case, first, passes_it) in [
+        ("a short name", naming_then_dividing_by_zero("N"), false),
+        (
+            "a long name",
+            naming_then_dividing_by_zero(&long_name),
+            true,
+        ),
+    ] {
+        let image = image_running_after_an_object(&[first, holding()]);
+        let report = report_under(
+            &Image::open(&image).unwrap(),
+            &elf_holding(&[AFTER_HOOK_MARK]),
+            &with_limits(&Limits {
+                largest_program_state: Some(MOST_STATE),
+                ..Limits::default()
+            }),
+        );
+        assert_eq!(
+            limits_of(&report).contains(&Limit::ProgramState),
+            passes_it,
+            "{requirement}: {case} left before a run that holds {STATE_OF_THE_RUN_AFTER_IT} bytes"
+        );
+    }
 }
 
 #[derive(Default)]
@@ -5120,10 +5191,12 @@ const XZ_NUMBER: u32 = 3;
 const PASSED_OVER_NUMBER: u32 = 4;
 const RECOGNISED_NUMBER: u32 = 0;
 const PASSED_OVER: u32 = 12;
+const PASSED_OVER_FROM: u32 = 6;
 
 #[derive(Debug, Clone, Copy)]
 enum Asked {
     Write,
+    WriteItsName,
     HandBack,
     ScanAs(u32),
     ReadWhatItWrote(u32),
@@ -5164,6 +5237,7 @@ fn asking_then_naming_when_answered(
     for step in asked {
         let (call, first, count) = match step {
             Asked::Write => (HostCall::WriteContent, 2, 2),
+            Asked::WriteItsName => (HostCall::WriteContent, 0, 2),
             Asked::FindAllItWrote => (HostCall::FindInObject, 2, 2),
             Asked::HandBack => (HostCall::HandBackContent, 4, 1),
             Asked::SeekToTheStart => (HostCall::SeekObject, 4, 2),
@@ -5216,6 +5290,7 @@ fn image_writing_as_chosen_kinds(program: ProgramBody, elf_program: ProgramBody)
         scanned: 0,
         too_deep: TOO_DEEP,
         passed_over: PASSED_OVER,
+        passed_over_from: PASSED_OVER_FROM,
     };
     rules.hooks.content_kinds = ContentKinds {
         by_ascending_number: vec![
@@ -5364,6 +5439,54 @@ fn what_a_program_writes_as_a_kind_it_chooses_is_scanned_as_that_kind_within_the
     }
     a_program_whose_typed_content_starts_it_again_stops_at_the_depth(requirement);
     a_program_whose_typed_content_starts_it_twice_stops_at_the_objects(requirement);
+    a_detection_at_the_hook_point_of_typed_content_ends_the_scan(requirement);
+    content_of_a_kind_that_is_passed_over_is_charged_as_what_is_scanned(requirement);
+}
+
+fn a_detection_at_the_hook_point_of_typed_content_ends_the_scan(requirement: &str) {
+    let content = file_holding(&[AFTER_HOOK_MARK]);
+    let asked = [Asked::ScanAs(ELF_NUMBER), Asked::Write, Asked::HandBack];
+    let program = asking_then_naming_when_answered(TYPED_NAME, &content, &asked, 0);
+    let image = image_writing_as_chosen_kinds(program, naming(AFTER_HOOK_NAME));
+    let image = Image::open(&image).unwrap();
+    for (settings, names) in [
+        (ScanSettings::default(), json!([AFTER_HOOK_NAME])),
+        (every_match(), json!([AFTER_HOOK_NAME, TYPED_NAME])),
+    ] {
+        let scanned = Scanned::under(&image, &file_holding(&[TYPED_MARK]), &settings);
+        assert_eq!(
+            names_reported(&scanned),
+            names,
+            "{requirement}: {}",
+            scanned.native_line()
+        );
+    }
+}
+
+fn content_of_a_kind_that_is_passed_over_is_charged_as_what_is_scanned(requirement: &str) {
+    const TIMES: u64 = 1_000;
+    const LEAST_FOR_ONE: u64 = 20;
+    let work_of = |asked: &[Asked]| {
+        let asked = [
+            &[Asked::ScanAs(PASSED_OVER_NUMBER)][..],
+            &asked.repeat(usize::try_from(TIMES).unwrap()),
+        ]
+        .concat();
+        let program = asking_then_naming_when_answered(TYPED_NAME, b"passed", &asked, 1);
+        let image = image_writing_as_chosen_kinds(program, silent());
+        report_under(
+            &Image::open(&image).unwrap(),
+            &file_holding(&[TYPED_MARK]),
+            &every_match(),
+        )
+        .work_spent
+    };
+    let handed_back = work_of(&[Asked::Write, Asked::HandBack]);
+    let kept = work_of(&[Asked::Write, Asked::ScanAs(PASSED_OVER_NUMBER)]);
+    assert!(
+        handed_back - kept >= TIMES * LEAST_FOR_ONE,
+        "{requirement}: {handed_back} against {kept}"
+    );
 }
 
 fn typed_content_that_starts_its_program_again(length: usize, copies: usize) -> Vec<u8> {
@@ -5461,6 +5584,19 @@ fn a_program_reads_what_it_wrote_as_it_reads_its_object_until_it_turns_back() {
             0,
         ),
         (
+            "what it hands back after that is not read in its place",
+            vec![
+                write,
+                read,
+                Asked::HandBack,
+                Asked::WriteItsName,
+                Asked::HandBack,
+                Asked::SeekToTheStart,
+                find,
+            ],
+            0,
+        ),
+        (
             "it finds nothing to read once it has handed everything back",
             vec![write, Asked::HandBack, read],
             u32::MAX,
@@ -5482,6 +5618,7 @@ fn a_program_reads_what_it_wrote_as_it_reads_its_object_until_it_turns_back() {
     }
     what_a_program_reads_back_from_the_spill_is_what_it_wrote(requirement);
     content_read_after_it_was_handed_back_stays_within_the_bytes_a_scan_keeps(requirement);
+    content_refused_while_it_is_read_can_no_longer_be_read(requirement);
 }
 
 fn what_a_program_reads_back_from_the_spill_is_what_it_wrote(requirement: &str) {
@@ -5576,4 +5713,29 @@ fn content_read_after_it_was_handed_back_stays_within_the_bytes_a_scan_keeps(req
             report.verdict
         );
     }
+}
+
+fn content_refused_while_it_is_read_can_no_longer_be_read(requirement: &str) {
+    let content = [&[b'.'; 900][..], ORDINARY_MARK].concat();
+    let asked = [
+        Asked::Write,
+        Asked::ReadWhatItWrote(1),
+        Asked::HandBack,
+        Asked::FindAllItWrote,
+    ];
+    let program = asking_then_naming_when_answered(TYPED_NAME, &content, &asked, u32::MAX);
+    let image = image_writing_as_chosen_kinds(program, silent());
+    let mut settings = every_match();
+    settings.limits.deepest_level = DeepestLevel::new(0).unwrap();
+    let scanned = Scanned::under(
+        &Image::open(&image).unwrap(),
+        &file_holding(&[TYPED_MARK]),
+        &settings,
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([TYPED_NAME]),
+        "{requirement}: content past `limits.depth`: {}",
+        scanned.native_line()
+    );
 }

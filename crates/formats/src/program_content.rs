@@ -18,7 +18,7 @@ pub enum HandedBack {
     KeptForALimit,
     Scanned,
     TooDeep,
-    PassedOver,
+    PassedOver { length: u64 },
 }
 
 pub trait ProgramContent {
@@ -72,7 +72,9 @@ impl ProgramContent for ContentCollected {
         }
         let written = std::mem::take(&mut self.written);
         if self.scanned_as == ContentScannedAs::Nothing {
-            return Ok(HandedBack::PassedOver);
+            return Ok(HandedBack::PassedOver {
+                length: written.as_slice().length(),
+            });
         }
         if self.is_read {
             self.read_since_handed_back
