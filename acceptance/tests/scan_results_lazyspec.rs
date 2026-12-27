@@ -2995,15 +2995,8 @@ fn repeating_marks_cost_a_small_multiple_of_the_file(
             .arg(&marks),
     )?;
     let record = record_for(&records, &marks)?;
-    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
-    assert_eq!(
-        content_findings(record)?,
-        [(
-            "object-found-past-the-recorded-count".to_owned(),
-            "limit".to_owned()
-        )],
-        "{requirement}: {record}"
-    );
+    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
+    assert_eq!(content_findings(record)?, [], "{requirement}: {record}");
     assert_eq!(findings(record)?, [], "{requirement}: {record}");
     let reference = acceptance::comparison_report(image, &marks, files)?;
     assert_eq!(

@@ -829,17 +829,17 @@ const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
     ),
     (
         "own.ftm",
-        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS",
         0,
     ),
     (
         "own.ftm",
-        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS",
         10,
     ),
     (
         "own.ftm",
-        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED:{lowest level}",
+        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS:{lowest level}",
         100,
     ),
 ];
@@ -895,7 +895,7 @@ fn names_detected_with(
     std::fs::create_dir(&databases).unwrap();
     write_file(
         &databases.join("other.ndb"),
-        b"Own.Tail:0:*:616e642061207461696c\n",
+        b"Own.Tail:0:*:616e642061207461696c\nOwn.Picture:5:*:616e642061207461696c\n",
     )
     .unwrap();
     write_file(&databases.join(file), format!("{line}\n").as_bytes()).unwrap();
@@ -926,7 +926,7 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             names_detected_with(&directory, file, &format!("{before}{written}{after}"))
         };
         let expected = Ok(if file == "own.ftm" {
-            names(&[])
+            names(&["Own.Picture.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
         } else {
             names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
         });
@@ -975,10 +975,14 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
     );
 
     let magic = |offset: &str| {
-        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");
+        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_GRAPHICS");
         names_detected_with(&directory, "own.ftm", &line)
     };
-    assert_eq!(magic("10"), Ok(names(&[])), "{REQUIREMENT}");
+    assert_eq!(
+        magic("10"),
+        Ok(names(&["Own.Picture.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}"
+    );
     assert_eq!(
         magic("4294967295"),
         Ok(names(&["Own.Tail.UNOFFICIAL"])),

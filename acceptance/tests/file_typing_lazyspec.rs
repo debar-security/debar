@@ -184,37 +184,324 @@ fn every_mark_in_a_files_first_bytes_is_weighed_in_the_order_it_is_found() {
     }
 }
 
+const NEVER_SCANNED_TYPE: &str = "CL_TYPE_IGNORED";
+const MARK_OF_A_PICTURE_NEVER_SCANNED: &[u8] = b"/RGB\nID\n";
+const FOR_ANY_TYPE: &[u8] = b"FORANYTYPE";
+const FOR_DATA: &[u8] = b"FORDATAOFNOOTHERTYPE";
+const FOR_PROGRAMS: &[u8] = b"FORPROGRAMS";
+const FOR_WEB_PAGES: &[u8] = b"FORWEBPAGES";
+const FOR_WHAT_LIES_IN_A_ZIP: &[u8] = b"FORWHATLIESINAZIP";
+const BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED: [u8; 1_000] = [0; 1_000];
+const LOGICAL_PARTS: [&[u8]; 2] = [b"FIRSTLOGICALPART", b"SECONDLOGICALPART"];
+
+fn never_scanned_type_databases(more: &[(&str, String)]) -> Vec<(&'static str, String)> {
+    let hex = lowercase_hex;
+    let types = format!(
+        "{FILE_TYPES}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n\
+         0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n\
+         1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX\n\
+         1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n\
+         1:0,128:{}:PDF image:CL_TYPE_ANY:{NEVER_SCANNED_TYPE}\n",
+        hex(MARK_OF_A_PICTURE_NEVER_SCANNED)
+    );
+    let patterns = format!(
+        "Test.AnyType:0:*:{}\nTest.Data:14:*:{}\nTest.Program:1:*:{}\nTest.WebPage:3:*:{}\n",
+        hex(FOR_ANY_TYPE),
+        hex(FOR_DATA),
+        hex(FOR_PROGRAMS),
+        hex(&FOR_WEB_PAGES.to_ascii_lowercase())
+    );
+    let logical = format!(
+        "Test.Logical;Engine:51-255,Target:0;0&1;{};{}\n\
+         Test.InZip;Engine:51-255,Container:CL_TYPE_ZIP,Target:0;0;{}\n",
+        hex(LOGICAL_PARTS[0]),
+        hex(LOGICAL_PARTS[1]),
+        hex(FOR_WHAT_LIES_IN_A_ZIP)
+    );
+    let mut databases = vec![
+        ("types.ftm", types),
+        ("local.ndb", patterns),
+        ("local.ldb", logical),
+    ];
+    for (name, contents) in more {
+        let name = match *name {
+            "local.hdb" => "local.hdb",
+            _ => "local.fp",
+        };
+        databases.push((name, contents.clone()));
+    }
+    databases
+}
+
+fn recording_holding(marks: &[&[u8]]) -> Vec<u8> {
+    [
+        b"ID3\x03\0\0 a recording ".as_slice(),
+        &marks.concat(),
+        b" ends\n",
+    ]
+    .concat()
+}
+
+struct NativeScan {
+    verdict: String,
+    detections: Vec<String>,
+    limits_named: Vec<String>,
+}
+
+fn native_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> NativeScan {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    NativeScan {
+        verdict: record["verdict"].as_str().unwrap().to_owned(),
+        detections: texts("detections", "name"),
+        limits_named: texts("findings", "limit"),
+    }
+}
+
 #[test]
-fn a_file_typed_as_never_scanned_has_no_detection() {
-    const REQUIREMENT: &str = "A File Typed As Never Scanned Has No Detection";
-    let contents = b"ID3 a file holding NEVERSCANNED bytes\n";
+fn a_file_typed_as_never_scanned_is_matched_as_data() {
+    const REQUIREMENT: &str = "A File Typed As Never Scanned Is Matched As Data";
+    let hashed = recording_holding(&[b"only its hash is listed"]);
+    let listed_as_false_positive = recording_holding(&[FOR_ANY_TYPE, b"and trusted"]);
+    let archive_listed_as_one = zip_archive(&[Member::deflated(
+        "a.mp3",
+        &recording_holding(&[FOR_ANY_TYPE, &BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED]),
+    )]);
+    let hash_line = |contents: &[u8], name: &str| {
+        format!(
+            "{}:{}:{name}\n",
+            lowercase_hex(&Md5::digest(contents)),
+            contents.len()
+        )
+    };
     let (directory, compiled) = databases_with(
         "typing-never-scanned",
-        &[
-            ("types.ftm", FILE_TYPES.to_owned()),
-            ("local.ndb", "Test.Body:0:*:4e45564552534341".to_owned()),
+        &never_scanned_type_databases(&[
+            ("local.hdb", hash_line(&hashed, "Test.Hash")),
             (
-                "local.hdb",
-                format!(
-                    "{}:{}:Test.Hash\n",
-                    lowercase_hex(&Md5::digest(contents)),
-                    contents.len()
-                ),
+                "local.fp",
+                [&listed_as_false_positive, &archive_listed_as_one]
+                    .map(|trusted| hash_line(trusted, "Trusted"))
+                    .concat(),
             ),
-        ],
+        ]),
+    );
+    let objects_in = |contents: &[u8]| {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        comparison_report_objects(&compiled.image, &["--every-match"], &input, &directory).unwrap()
+    };
+    let found_in = |contents: &[u8]| {
+        let mut names = detections(&objects_in(contents)[0]);
+        names.sort();
+        names
+    };
+
+    for (marks, expected) in [
+        (vec![FOR_ANY_TYPE], vec!["Test.AnyType.UNOFFICIAL"]),
+        (vec![FOR_DATA], vec!["Test.Data.UNOFFICIAL"]),
+        (LOGICAL_PARTS.to_vec(), vec!["Test.Logical.UNOFFICIAL"]),
+        (vec![LOGICAL_PARTS[0]], vec![]),
+        (vec![FOR_PROGRAMS], vec![]),
+        (
+            vec![FOR_DATA, FOR_ANY_TYPE],
+            vec!["Test.AnyType.UNOFFICIAL", "Test.Data.UNOFFICIAL"],
+        ),
+    ] {
+        let recording = recording_holding(&marks);
+        let marked_later = [
+            b"\0\x01 a picture ",
+            MARK_OF_A_PICTURE_NEVER_SCANNED,
+            &marks.concat(),
+        ]
+        .concat();
+        for contents in [&recording, &marked_later] {
+            let objects = objects_in(contents);
+            assert_eq!(objects.len(), 1, "{REQUIREMENT}: {objects:?}");
+            assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{REQUIREMENT}");
+            assert_eq!(found_in(contents), expected, "{REQUIREMENT}");
+        }
+        let archive = zip_archive(&[Member::deflated("a.mp3", &recording)]);
+        let objects = objects_in(&archive);
+        assert_eq!(objects.len(), 2, "{REQUIREMENT}: {objects:?}");
+        assert_eq!(objects[1]["type"], NEVER_SCANNED_TYPE, "{REQUIREMENT}");
+        let mut names = detections(&objects[1]);
+        names.sort();
+        assert_eq!(names, expected, "{REQUIREMENT}: in an archive");
+    }
+    assert_eq!(found_in(&hashed), ["Test.Hash.UNOFFICIAL"], "{REQUIREMENT}");
+    assert!(
+        found_in(&listed_as_false_positive).is_empty(),
+        "{REQUIREMENT}: listed as a false positive"
     );
 
-    let scanned = report(&directory, &compiled.image, contents);
+    let data = [[0x90, 1, 2, 3].as_slice(), &[0; 100], FOR_DATA].concat();
+    archives_in_it_are_opened_and_pages_are_not(REQUIREMENT, &directory, &compiled.image, &data);
+    what_it_lies_in_counts(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &archive_listed_as_one,
+    );
+    its_detections_wait_for_the_other_objects(REQUIREMENT, &directory, &compiled.image, &data);
+}
 
-    assert_eq!(scanned["type"], "CL_TYPE_IGNORED", "{REQUIREMENT}");
-    assert!(detections(&scanned).is_empty(), "{REQUIREMENT}");
-    let mut renamed = contents.to_vec();
-    renamed[..3].copy_from_slice(b"XX3");
+fn archives_in_it_are_opened_and_pages_are_not(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    data: &[u8],
+) {
+    let objects_in = |contents: &[u8]| {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        comparison_report_objects(image, &["--every-match"], &input, directory).unwrap()
+    };
+    let rar = rar_archive(Format::Rar4, &[rar_archive::Entry::file("a.bin", data)]);
+    let rar_behind = [recording_holding(&[]), rar].concat();
+    let page_inside = recording_holding(&[b"<html><body>", FOR_WEB_PAGES, b"</body></html>"]);
+    for (contents, objects_seen) in [(&rar_behind, 3), (&page_inside, 1)] {
+        let objects = objects_in(contents);
+        assert_eq!(objects.len(), objects_seen, "{requirement}: {objects:?}");
+        assert_eq!(objects[0]["type"], NEVER_SCANNED_TYPE, "{requirement}");
+    }
+    assert!(
+        detections(&objects_in(&page_inside)[0]).is_empty(),
+        "{requirement}: a page"
+    );
+    let page_typed_otherwise = page_inside.strip_prefix(b"ID3").unwrap();
     assert_eq!(
-        detections(&report(&directory, &compiled.image, &renamed)),
-        ["Test.Body.UNOFFICIAL"],
-        "{REQUIREMENT}: the same bytes typed otherwise are detected"
+        native_scan(directory, image, page_typed_otherwise, &[]).detections,
+        ["Test.WebPage.UNOFFICIAL"],
+        "{requirement}: the same page typed as one"
     );
+    let zip_behind = [
+        recording_holding(&[]),
+        zip_archive(&[Member::deflated("a.bin", data)]),
+    ]
+    .concat();
+    assert_eq!(
+        native_scan(directory, image, &zip_behind, &[]).detections,
+        ["Test.Data.UNOFFICIAL"],
+        "{requirement}: a ZIP archive that ends the file is opened"
+    );
+}
+
+fn what_it_lies_in_counts(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    archive_listed_as_a_false_positive: &[u8],
+) {
+    let archive_holding = |mark: &[u8]| {
+        let recording = recording_holding(&[mark, &BYTES_THAT_HIDE_A_MARK_ONCE_DEFLATED]);
+        zip_archive(&[Member::deflated("a.mp3", &recording)])
+    };
+    let inside_another_archive =
+        zip_archive(&[Member::stored("a.zip", archive_listed_as_a_false_positive)]);
+    let behind_another = |archive: &[u8]| [&recording_holding(&[]), archive].concat();
+    for (what, contents, expected) in [
+        (
+            "in an archive listed as a false positive",
+            archive_listed_as_a_false_positive.to_vec(),
+            None,
+        ),
+        (
+            "in such an archive inside another",
+            inside_another_archive,
+            None,
+        ),
+        (
+            "in an archive behind another such file",
+            behind_another(&archive_holding(FOR_ANY_TYPE)),
+            Some("Test.AnyType.UNOFFICIAL"),
+        ),
+        (
+            "in a ZIP archive, by a signature for what lies in one",
+            archive_holding(FOR_WHAT_LIES_IN_A_ZIP),
+            Some("Test.InZip.UNOFFICIAL"),
+        ),
+        (
+            "outside a ZIP archive, by a signature for what lies in one",
+            recording_holding(&[FOR_WHAT_LIES_IN_A_ZIP]),
+            None,
+        ),
+    ] {
+        let scanned = native_scan(directory, image, &contents, &[]);
+        let found: Vec<&str> = scanned.detections.iter().map(String::as_str).collect();
+        let verdict = if expected.is_some() {
+            "detected"
+        } else {
+            "clean"
+        };
+        assert_eq!(found, Vec::from_iter(expected), "{requirement}: {what}");
+        assert_eq!(scanned.verdict, verdict, "{requirement}: {what}");
+    }
+}
+
+fn its_detections_wait_for_the_other_objects(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    data: &[u8],
+) {
+    let recording = recording_holding(&[FOR_ANY_TYPE]);
+    let recording_first = zip_archive(&[
+        Member::stored("a.mp3", &recording),
+        Member::stored("b.bin", data),
+    ]);
+    let scanned =
+        |contents: &[u8], settings: &[&str]| native_scan(directory, image, contents, settings);
+    assert_eq!(
+        scanned(&recording_first, &[]).detections,
+        ["Test.Data.UNOFFICIAL"],
+        "{requirement}: the archive's other member answers first"
+    );
+    assert_eq!(
+        scanned(&recording_first, &["--matching.every-match=true"])
+            .detections
+            .len(),
+        2,
+        "{requirement}"
+    );
+    let alone = scanned(&recording, &["--memory.extra-content=0B"]);
+    assert_eq!(alone.verdict, "detected", "{requirement}");
+    assert_eq!(
+        alone.detections,
+        ["Test.AnyType.UNOFFICIAL"],
+        "{requirement}"
+    );
+    for (setting, limit) in [
+        ("--limits.extra-content-objects=0", "extra-content-objects"),
+        ("--limits.extra-content-work=0ms", "extra-content-work"),
+    ] {
+        let left_out = scanned(&recording, &[setting]);
+        assert_eq!(left_out.verdict, "incomplete", "{requirement}: {setting}");
+        assert_eq!(left_out.limits_named, [limit], "{requirement}: {setting}");
+        assert_eq!(
+            scanned(&recording_first, &[setting]).detections,
+            ["Test.Data.UNOFFICIAL"],
+            "{requirement}: {setting}"
+        );
+    }
 }
 
 const LINES_HOLDING_THE_MARKER: usize = 40;

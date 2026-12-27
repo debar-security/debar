@@ -10,6 +10,7 @@
 #[allow(dead_code)]
 mod samples;
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 
@@ -49,6 +50,21 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "nullsoft_installer",
     "ole2",
     "hangul",
+];
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 13] = [
+    "autoit-ea06",
+    "binhex",
+    "hangul",
+    "hangul-3",
+    "help-file",
+    "hwpml-behind-a-byte-order-mark",
+    "installshield-cabinet-FilesInRecords-InChunks",
+    "solid-egg",
+    "symbian-Later-Compressed",
+    "symbian-of-fields-Compressed",
+    "szdd",
+    "word-2003-xml",
+    "xdp",
 ];
 const PAGE: &[u8] = b"<HTML><HEAD><TITLE>Read me</TITLE></HEAD><BODY>Notes</BODY></HTML>\n";
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\nstartxref\n0\n%%EOF\n";
@@ -496,4 +512,38 @@ fn a_disk_image_behind_an_archive_is_scanned(bench: &Bench, requirement: &str) {
     let archive = zip_archive(&[Member::deflated("one", b"plain words")]);
     let found = bench.scan(&[archive, image].concat(), &[]);
     assert_eq!(found.detections, [DETECTED], "{requirement}: DMG behind");
+}
+
+#[test]
+fn an_archive_behind_a_file_typed_as_never_scanned_is_looked_for_as_behind_a_picture() {
+    let requirement =
+        "An Archive Behind A File Typed As Never Scanned Is Looked For As Behind A Picture";
+    let bench = Bench::new("content-behind-a-file-never-scanned");
+    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
+    let picture = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+    let never_scanned = [&b"ID3\x03"[..], b"OggS", b".RMF", b"SQLite format 3\0"]
+        .map(|first| [first, &[1; 100]].concat());
+    let mut not_looked_for = BTreeSet::new();
+    let formats = samples::FORMATS;
+    for (format, holding) in formats.iter().flat_map(|of| [(of, marks), (of, QUIET)]) {
+        for planted in (format.samples)(&holding) {
+            let name = &planted.name;
+            let expected = bench.scan(&[&picture[..], &planted.file].concat(), &[]);
+            for first in &never_scanned {
+                let file = [first, &planted.file[..]].concat();
+                assert_eq!(bench.scan(&file, &[]), expected, "{requirement}: {name}");
+                let archive = zip_archive(&[Member::deflated("one", &file)]);
+                let inside = bench.scan(&archive, &[]);
+                assert_eq!(inside, expected, "{requirement}: {name} in an archive");
+            }
+            if holding == marks && expected.verdict == "clean" {
+                not_looked_for.insert(planted.name);
+            }
+        }
+    }
+    assert_eq!(
+        not_looked_for,
+        NOT_LOOKED_FOR_BEHIND_A_PICTURE.map(str::to_owned).into(),
+        "{requirement}"
+    );
 }
