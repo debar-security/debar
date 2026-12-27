@@ -765,6 +765,10 @@ Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
 Test.Class.Behind;Target:0;0&1;4d41524b;0/(?<=(?[ [a-d] - [c] ]))x/
 Test.Refers.To.Itself;Target:0;0&1;4d41524b;0/(]|\\1*)}/
 Test.Takes.The.Same.Byte;Target:0;0&1;4d41524b;0/\\v?\\Sa/
+Test.Before.A.Possessive.Group;Target:0;0&1;4d41524b;0/x?(y)?+x/
+Test.Lowers.Its.Own.Limit;Target:0;0&1;4d41524b;0/(*LIMIT_MATCH=5)(?:a|b)*c/
+Test.Calls.Itself.Without.End;Target:0;0&1;4d41524b;0/((?1)a|b)/
+Test.Behind.A.Call.Without.End;Target:0;0&1;4d41524b;0/qaz/
 ";
 
 #[test]
@@ -781,6 +785,9 @@ fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_ov
         (b"MARK dx", "Test.Class.Behind"),
         (b"MARK }", "Test.Refers.To.Itself"),
         (b"MARK \x85a", "Test.Takes.The.Same.Byte"),
+        (b"MARK x", "Test.Before.A.Possessive.Group"),
+        (b"MARK ababc", "Test.Lowers.Its.Own.Limit"),
+        (b"MARK qaz", "Test.Behind.A.Call.Without.End"),
     ] {
         assert!(
             scanned(&directory, &compiled.image, &[], contents)

@@ -104,3 +104,5 @@ What a scan reports for a file whose content a logical signature describes.
 
 - An expression matches although it starts with a possessive group that holds `.*`, or holds a `{0}` group with a branch after its first that starts with `^`, or holds an extended class and a lookbehind.
 - An expression matches although it holds a group that refers to itself, such as `(]|\1*)}` on `}`, or repeats `\v` or `\h` before a class that takes the same byte, such as `\v?\Sa` on the byte 0x85 and an `a`.
+- An expression matches although it repeats a byte before a possessive group that may match nothing and the same byte, such as `x?(y)?+x` on `x`, or lowers its own limits at its start, such as `(*LIMIT_MATCH=5)(?:a|b)*c` on `ababc`. The limits of the configuration apply to it.
+- An expression matches although another of the same databases calls itself without end on the file, such as `((?1)a|b)`.
