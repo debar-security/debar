@@ -38,6 +38,7 @@ const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const PRIVATE_MEMORY_ONCE_READY_BYTES: u64 = 64 * 1024 * 1024;
 const FUNCTION_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 const FUNCTION_MEMORY_HOLDING_ITS_TEMPORARY_SPACE_BYTES: u64 = 1536 * 1024 * 1024;
+const DECODER_MEBIBYTES_OF_A_SMALL_FUNCTION: u64 = 64;
 const MORE_THAN_ANY_DISK: &str = "--spill.space=1048576TiB";
 const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
 const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
@@ -562,6 +563,11 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
             .lines()
             .any(|line| line.starts_with("threads.scans = 1 ")),
         "{REQUIREMENT}: more than one scan at a time"
+    );
+    assert_eq!(
+        listed_mebibytes(&described, "memory.decoder"),
+        DECODER_MEBIBYTES_OF_A_SMALL_FUNCTION,
+        "{REQUIREMENT}: the page leaves memory.decoder to its default"
     );
     assert!(
         ready_and_scanning <= FUNCTION_MEMORY_BYTES,

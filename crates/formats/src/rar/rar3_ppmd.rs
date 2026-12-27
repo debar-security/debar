@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::decoder_history::{DecoderHistory, DecoderMemory};
+use crate::decoder_history::{DecoderMemory, ModelMemory};
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -31,7 +31,7 @@ pub enum PpmdModelHeld {
 
 pub struct HeldModel {
     model: PpmdModel,
-    memory: DecoderHistory,
+    memory: ModelMemory,
     size: u32,
 }
 
@@ -167,8 +167,7 @@ impl PpmdModelHeld {
         let Self::Held(held) = self else {
             return None;
         };
-        let size = usize::try_from(held.size).ok()?;
-        Some((&mut held.model, held.memory.bytes_mut(0..size)?))
+        Some((&mut held.model, held.memory.bytes_mut()))
     }
 
     fn restarted(
@@ -181,7 +180,7 @@ impl PpmdModelHeld {
         if !matches!(self, Self::Held(held) if held.size == size) {
             *self = Self::Missing;
             let length = usize::try_from(size).unwrap_or(usize::MAX);
-            let history = match memory.history(length) {
+            let history = match memory.model(length) {
                 Ok(history) => history,
                 Err(limit) => {
                     *self = Self::Lost(limit);
@@ -198,10 +197,7 @@ impl PpmdModelHeld {
         let Self::Held(held) = self else {
             return Ok(BlockStart::Failed);
         };
-        let length = usize::try_from(held.size).unwrap_or(usize::MAX);
-        let Some(heap) = held.memory.bytes_mut(0..length) else {
-            return Ok(BlockStart::Failed);
-        };
+        let heap = held.memory.bytes_mut();
         let mut charging = Charging::new(packed);
         let started = held.model.started(heap, order, &mut charging);
         charging.finished(0)?;
@@ -318,11 +314,13 @@ mod tests {
     fn decoded_by_debar(encoded: &[u8], order: u32, size: u32, count: usize) -> Vec<u8> {
         let packed = Object::held(encoded.to_vec(), WorkMeter::unlimited());
         let mut bits = PackedBits::new(packed.clone());
-        let Ok(mut memory) = DecoderHistory::held_alone(usize::try_from(size).unwrap()) else {
+        let Ok(mut memory) =
+            DecoderMemory::of_its_own(u64::from(size)).model(usize::try_from(size).unwrap())
+        else {
             panic!("the model's memory is held");
         };
         let mut model = PpmdModel::new(size);
-        let heap = memory.bytes_mut(0..usize::try_from(size).unwrap()).unwrap();
+        let heap = memory.bytes_mut();
         let Ok(()) = model.started(heap, order, &mut Charging::new(&packed)) else {
             panic!("the model starts");
         };

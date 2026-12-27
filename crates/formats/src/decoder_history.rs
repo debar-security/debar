@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_platform::input::InputError;
+use debar_platform::untouched_memory::UntouchedMemory;
 
 use crate::decoding_tally::DecodingTally;
 use crate::limits::Limit;
@@ -84,11 +85,32 @@ impl DecoderMemory {
         DecoderHistory::within(&self.held, self.largest, length)
     }
 
+    pub(crate) fn model(&self, length: usize) -> Result<ModelMemory, Limit> {
+        let wanted = u64::try_from(length).map_err(|_| Limit::LargestDecoderHistory)?;
+        let charged = self.charged(wanted)?;
+        let zeros = UntouchedMemory::of_zeros(length).map_err(|_| Limit::LargestDecoderHistory)?;
+        Ok(ModelMemory {
+            zeros,
+            _charged: charged,
+        })
+    }
+
     pub(crate) fn charged(&self, bytes: u64) -> Result<HistoryCharged, Limit> {
         if self.held.bytes().saturating_add(bytes) > self.largest {
             return Err(Limit::LargestDecoderHistory);
         }
         Ok(self.held.charged(bytes))
+    }
+}
+
+pub struct ModelMemory {
+    zeros: UntouchedMemory,
+    _charged: HistoryCharged,
+}
+
+impl ModelMemory {
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        self.zeros.bytes_mut()
     }
 }
 

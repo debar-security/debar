@@ -23,11 +23,12 @@ const STEP: u64 = 16_842_752;
 const READY_PROCESS: u64 = 64 * MEBIBYTE;
 const SPILL_DIRECTORY: &str = "/function/tmp";
 const CRAFTED_FILES_HEADING: &str = "## What a crafted file reaches first";
-const SERVERLESS_PROFILE: [&str; 6] = [
+const SERVERLESS_PROFILE: [&str; 7] = [
     "limits.scan-size=100MiB",
     "limits.file-size=50MiB",
     "limits.objects=1000",
     "limits.decoded-solid-archive-size=128MiB",
+    "memory.decoder=64MiB",
     "memory.picture-or-script=64MiB",
     "memory.type-finds=16384",
 ];

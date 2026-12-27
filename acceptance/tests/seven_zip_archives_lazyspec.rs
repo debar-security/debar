@@ -36,7 +36,11 @@ const PPMD: Method = Method::Ppmd {
 };
 const INVALID_LZMA2_CONTROL: u8 = 0x03;
 const TWO_GIBIBYTE_MODEL: u32 = 1 << 31;
-const MODEL_OVER_THE_DEFAULT_DECODER_LIMIT: u32 = 128 << 20;
+const MODEL_OVER_THE_DEFAULT_DECODER_LIMIT: u32 = 512 << 20;
+const MODEL_OF_THE_HIGHEST_LEVEL: Method = Method::PpmdOfOrder {
+    order: 32,
+    memory: 256 << 20,
+};
 
 fn databases(
     test: &str,
@@ -1643,6 +1647,8 @@ fn a_7z_folder_compressed_with_ppmd_or_split_into_four_streams_by_bcj2_has_its_f
         false,
     );
     scanned(&separate, "a PPMd folder for each file")?;
+    let (highest, _) = three_files(&[Folder::of(MODEL_OF_THE_HIGHEST_LEVEL)], true);
+    scanned(&highest, "a folder with the model of 7-Zip's highest level")?;
     let (encoded, _) = three_files(&[Folder::of(Method::Lzma2)], true);
     scanned(
         &encoded.clone().with_an_encoded_header(PPMD),

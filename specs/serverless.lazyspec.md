@@ -50,6 +50,7 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - The settings of `docs/serverless.md` run one scan at a time.
 - One scan's peak memory at them, with the page's limits for a smaller function, and the 64 MiB the process holds once ready are together within 1 GiB.
+- Those limits name `memory.decoder`, 64 MiB, so a larger default does not raise that peak.
 - Where `/tmp` is memory, they are within 1.5 GiB together with all the content one scan keeps and an object of `limits.file-size` written there.
 - The peak heap of one invocation, from its start to its result, is at most that peak and those 64 MiB, for a detected object and for a decompression bomb given as a stream.
 
