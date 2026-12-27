@@ -26,6 +26,7 @@ A setting is named `<scope>.<setting>` and is given on the command line as `--<s
 - [`limits.reads-per-scanned-byte`](./limits/#limits-reads-per-scanned-byte)
 - [`limits.section-hash-bytes-per-object-byte`](./limits/#limits-section-hash-bytes-per-object-byte)
 - [`limits.icon-group-entries`](./limits/#limits-icon-group-entries)
+- [`limits.executable-imports`](./limits/#limits-executable-imports)
 - [`limits.rtf-object-data-depth`](./limits/#limits-rtf-object-data-depth)
 - [`limits.regular-expression-steps`](./limits/#limits-regular-expression-steps)
 - [`limits.regular-expression-choices`](./limits/#limits-regular-expression-choices)

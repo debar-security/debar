@@ -464,6 +464,33 @@ How many entries of a Windows program's first icon group are measured for icon s
 
 **What it costs.** each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-work`; processor: the cost is linear in the entries measured, a few milliseconds an entry on a current core; memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; disk: none
 
+<a id="limits-executable-imports"></a>
+
+## `limits.executable-imports`
+
+How many functions a Windows program's import table may name and still be hashed, for import table hash signatures; the table of a program that names more is not compared, and `executable-imports` is named among the limits reached and the scan is not complete, with no limit alert. No table is read unless such a signature is loaded.
+
+| | |
+| --- | --- |
+| Type | count |
+| Unit | functions |
+| Takes | a whole number of at least 1 |
+| Default | `262144` |
+| Command line | `--limits.executable-imports=262144` |
+| Environment | `DEBAR_LIMITS__EXECUTABLE_IMPORTS` |
+| Settings file | `executable-imports = 262144` under `[limits]` |
+| Per request | yes |
+| Applies | live |
+| Changes results | yes |
+
+**When to change it.** Raise it when results are `incomplete` with a finding naming `executable-imports` on Windows programs you need compared with import table hash signatures. It is a safety bound: raising it lets a crafted import table cost more processor time, counted in `limits.scan-work`.
+
+**How to size it.** Count the functions the import table of your largest legitimate program names; the longest table of 59 real programs measured names under 1,000. The memory it needs does not grow with the value, and no table is read unless an import table hash signature is loaded.
+
+**What it bounds.** the functions read from one Windows program's import table
+
+**What it costs.** processor: a program with ordinary names at the default was hashed in 0.06 s, and one naming a 256-byte function of a 256-byte library as many times in 0.6 s, with MD5, SHA-1 and SHA-256 signatures loaded, all of it counted in `limits.scan-work`; memory: 16KiB whatever the value; the longest table of 59 real programs measured names under 1,000 functions
+
 <a id="limits-rtf-object-data-depth"></a>
 
 ## `limits.rtf-object-data-depth`

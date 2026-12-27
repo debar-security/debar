@@ -70,6 +70,10 @@ pub const fn guidance(id: SettingId) -> Guidance {
             when_to_change: "Raise it when results name `icon-group-entries` and you rely on icon signatures matching programs whose first icon group holds more entries. It is a safety bound: raising it lets a hostile program cost more processor time.",
             how_to_size: "Processor time grows in proportion to the entries measured, each decoding the icons it names, all counted by `limits.scan-work`. Memory barely moves: one decoded icon is held at a time and each measured icon keeps a little.",
         },
+        SettingId::ExecutableImports => Guidance {
+            when_to_change: "Raise it when results are `incomplete` with a finding naming `executable-imports` on Windows programs you need compared with import table hash signatures. It is a safety bound: raising it lets a crafted import table cost more processor time, counted in `limits.scan-work`.",
+            how_to_size: "Count the functions the import table of your largest legitimate program names; the longest table of 59 real programs measured names under 1,000. The memory it needs does not grow with the value, and no table is read unless an import table hash signature is loaded.",
+        },
         SettingId::RtfObjectDataDepth => Guidance {
             when_to_change: "Raise it when results name `rtf-object-data-depth` on RTF documents you need read to their end. It is a safety bound: raising it lets a hostile document hold more memory.",
             how_to_size: "Memory grows in proportion to the groups open at once, each keeping the state of the object it pauses; opening and closing a group is counted by `limits.scan-work`, and it uses no disk. Choose the deepest nesting of groups inside object data your legitimate documents reach.",
