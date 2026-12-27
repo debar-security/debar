@@ -217,8 +217,8 @@ fn opened_alone(kind: ObjectKind) -> ContextOfTheObject {
     }
 }
 
-fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
-    let unread = ALLOCATOR.allocated();
+fn state_beyond_what_is_stated(part: &dyn Regenerable, charged: impl Fn() -> u64) -> usize {
+    let (unread, charged_unread) = (ALLOCATOR.allocated(), charged());
     let half = part.length() / 2;
     let mut some = [0u8; 16];
     let wanted = usize::try_from(part.length() - half)
@@ -226,7 +226,8 @@ fn state_beyond_what_is_stated(part: &dyn Regenerable) -> usize {
         .min(some.len());
     part.read_at(half, &mut some[..wanted]).unwrap();
     let state = ALLOCATOR.allocated().saturating_sub(unread);
-    state.saturating_sub(usize::try_from(part.most_reading_state_bytes()).unwrap())
+    let bounded = part.most_reading_state_bytes() + charged().saturating_sub(charged_unread);
+    state.saturating_sub(usize::try_from(bounded).unwrap())
 }
 
 fn held_by_the_walk_alone(walk: impl Fn() -> Walked) -> Walked {
@@ -462,7 +463,9 @@ fn walked(
             PartBytes::Regenerable(part) => {
                 walked.most_state_beyond_what_was_stated = walked
                     .most_state_beyond_what_was_stated
-                    .max(state_beyond_what_is_stated(&*part));
+                    .max(state_beyond_what_is_stated(&*part, || {
+                        reading.held() + extra.held()
+                    }));
                 seen_in(&*part, 0, part.length())
             }
             PartBytes::Decoded { kept, from, .. } => {

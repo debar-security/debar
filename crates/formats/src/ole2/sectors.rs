@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use debar_matching::WorkMeter;
@@ -10,6 +9,7 @@ use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
 use crate::little_endian::Fields;
 use crate::object::Object;
 use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
+use crate::ole2::pieces_remembered::{Piece, PiecesRemembered};
 use crate::ole2::visited::VisitedCharge;
 
 pub const PIECE_BYTES: u64 = 512;
@@ -22,7 +22,8 @@ const SHARED_TABLE_BYTES: u64 = PIECE_BYTES + 16;
 const SECTOR_BYTES_KEPT: u64 = 4;
 const FIRST_CHAIN_CAPACITY: usize = 4;
 const UNITS_FOR_A_CHAIN_STEP: u64 = 4;
-const UNITS_FOR_A_UNIT_WALKED: u64 = 2;
+const UNITS_FOR_A_SECTOR_WALKED: u64 = 5;
+const UNITS_FOR_A_MINI_SECTOR_WALKED: u64 = 5;
 const BITMAP_BYTES_CLEARED_IN_A_UNIT: u64 = 256;
 const UNITS_FOR_AN_ENTRY_KEPT: u64 = 8;
 
@@ -97,16 +98,16 @@ enum TablesKept {
     WhileAStreamIsRead,
 }
 
-type PiecesOf<K> = BTreeMap<(K, i32), Option<Rc<[u8]>>>;
-
 pub struct Sectors<'o> {
     document: Object<'o>,
     geometry: Box<Geometry>,
-    fat: RefCell<PiecesOf<i32>>,
-    tables: RefCell<PiecesOf<Sector>>,
+    fat: RefCell<PiecesRemembered<(i32, i32)>>,
+    mini_fat: RefCell<PiecesRemembered<(i32, i32)>>,
+    tables: RefCell<PiecesRemembered<(Sector, i32)>>,
     chains: RefCell<Chains>,
     difat: RefCell<Chain>,
     mini_stream_start: Cell<Option<Sector>>,
+    mini_stream_sector_at_hand: Cell<Option<(u64, Option<Span>)>>,
     remembered: RefCell<GrowingRoom>,
     chains_held: RefCell<GrowingRoom>,
     memory: BoundedMemory,
@@ -121,11 +122,13 @@ impl<'o> Sectors<'o> {
         Self {
             document,
             geometry,
-            fat: RefCell::new(BTreeMap::new()),
-            tables: RefCell::new(BTreeMap::new()),
+            fat: RefCell::new(PiecesRemembered::none_yet()),
+            mini_fat: RefCell::new(PiecesRemembered::none_yet()),
+            tables: RefCell::new(PiecesRemembered::none_yet()),
             chains: RefCell::new(Chains::default()),
             difat: RefCell::new(Chain::default()),
             mini_stream_start: Cell::new(None),
+            mini_stream_sector_at_hand: Cell::new(None),
             remembered: RefCell::new(memory.growing_room()),
             chains_held: RefCell::new(memory.growing_room()),
             memory: memory.clone(),
@@ -177,10 +180,16 @@ impl<'o> Sectors<'o> {
             && self.document.is_read_from_the_scanned_input()
     }
 
-    pub fn charge_a_unit_walked(&self) -> Result<(), InputError> {
+    pub fn charge_a_sector_walked(&self) -> Result<(), InputError> {
         self.document
             .work()
-            .charge_within_the_budget(UNITS_FOR_A_UNIT_WALKED)
+            .charge_within_the_budget(UNITS_FOR_A_SECTOR_WALKED)
+    }
+
+    pub fn charge_a_mini_sector_walked(&self) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_MINI_SECTOR_WALKED)
     }
 
     pub fn charge_a_bitmap_cleared(&self, bytes: u64) -> Result<(), InputError> {
@@ -255,15 +264,17 @@ impl<'o> Sectors<'o> {
     }
 
     fn forget_the_tables(&self) {
-        let (Ok(mut fat), Ok(mut tables), Ok(mut remembered)) = (
+        let (Ok(mut fat), Ok(mut mini_fat), Ok(mut tables), Ok(mut remembered)) = (
             self.fat.try_borrow_mut(),
+            self.mini_fat.try_borrow_mut(),
             self.tables.try_borrow_mut(),
             self.remembered.try_borrow_mut(),
         ) else {
             return;
         };
-        fat.clear();
-        tables.clear();
+        fat.forget_all();
+        mini_fat.forget_all();
+        tables.forget_all();
         *remembered = self.memory.growing_room();
     }
 
@@ -302,6 +313,7 @@ impl<'o> Sectors<'o> {
 
     pub fn set_mini_stream_start(&self, start: Sector) {
         self.mini_stream_start.set(Some(start));
+        self.mini_stream_sector_at_hand.set(None);
     }
 
     pub fn is_beyond_the_highest_unit(&self, number: i32) -> bool {
@@ -358,8 +370,7 @@ impl<'o> Sectors<'o> {
             .checked_rem(per_sector)
             .unwrap_or(0)
             .saturating_mul(self.geometry.mini_sector_bytes());
-        let sector = self.chain_from(ChainOf::MiniStream, steps)?;
-        let Some(holding) = self.span(sector, self.geometry.sector_bytes()) else {
+        let Some(holding) = self.mini_stream_sector(steps)? else {
             return Ok(None);
         };
         let offset = holding.offset.saturating_add(within);
@@ -370,6 +381,18 @@ impl<'o> Sectors<'o> {
             present,
             length,
         }))
+    }
+
+    fn mini_stream_sector(&self, steps: u64) -> Result<Option<Span>, InputError> {
+        if let Some((at_hand, span)) = self.mini_stream_sector_at_hand.get()
+            && at_hand == steps
+        {
+            return Ok(span);
+        }
+        let sector = self.chain_from(ChainOf::MiniStream, steps)?;
+        let span = self.span(sector, self.geometry.sector_bytes());
+        self.mini_stream_sector_at_hand.set(Some((steps, span)));
+        Ok(span)
     }
 
     pub fn read(&self, span: Span) -> Result<Vec<u8>, InputError> {
@@ -403,15 +426,13 @@ impl<'o> Sectors<'o> {
     }
 
     pub fn next_mini_sector(&self, mini: MiniSector) -> Result<MiniSector, InputError> {
-        let Ok(number) = u64::try_from(mini.0) else {
+        if mini.0 < 0 {
             return Ok(mini);
-        };
+        }
         let entries = self.geometry.sectors_hold.table_entries;
-        let per_table = u64::try_from(entries).unwrap_or(1);
-        let steps = number.checked_div(per_table).unwrap_or(0);
+        let table_index = mini.0.checked_div(entries).unwrap_or(0);
         let slot = mini.0.checked_rem(entries).unwrap_or(0);
-        let sector = self.chain_from(ChainOf::MiniFat, steps)?;
-        let Some(table) = self.table(sector, piece_holding(slot))? else {
+        let Some(table) = self.mini_fat_table(table_index, piece_holding(slot))? else {
             return Ok(MiniSector(UNREADABLE.0));
         };
         Ok(MiniSector::from_field(entry_at(
@@ -524,14 +545,17 @@ impl<'o> Sectors<'o> {
         self.remembered.borrow_mut().grown_by(bytes)
     }
 
-    fn table(&self, sector: Sector, piece: i32) -> Result<Option<Rc<[u8]>>, InputError> {
-        if let Some(cached) = self.tables.borrow().get(&(sector, piece)) {
-            return Ok(cached.clone());
+    fn table(&self, sector: Sector, piece: i32) -> Result<Piece, InputError> {
+        if let Some(remembered) = self.tables.borrow_mut().get((sector, piece)) {
+            return Ok(remembered);
         }
         let read = match self.piece(sector, piece) {
             Some(span) => Some(Rc::from(self.read(span)?)),
             None => None,
         };
+        self.tables
+            .borrow_mut()
+            .keep_at_hand((sector, piece), read.clone());
         let bytes = if read.is_some() {
             MAP_ENTRY_BYTES.saturating_add(SHARED_TABLE_BYTES)
         } else {
@@ -540,27 +564,58 @@ impl<'o> Sectors<'o> {
         if self.remember(bytes) {
             self.tables
                 .borrow_mut()
-                .insert((sector, piece), read.clone());
+                .remember((sector, piece), read.clone());
         }
         Ok(read)
     }
 
-    fn fat_table(&self, table_index: i32, piece: i32) -> Result<Option<Rc<[u8]>>, InputError> {
-        if let Some(cached) = self.fat.borrow().get(&(table_index, piece)) {
-            return Ok(cached.clone());
+    fn mini_fat_table(&self, table_index: i32, piece: i32) -> Result<Piece, InputError> {
+        if let Some(remembered) = self.mini_fat.borrow_mut().get((table_index, piece)) {
+            return Ok(remembered);
+        }
+        let steps = u64::try_from(table_index).unwrap_or(0);
+        let sector = self.chain_from(ChainOf::MiniFat, steps)?;
+        let table = self.table(sector, piece)?;
+        self.keep_a_table_of(
+            &self.mini_fat,
+            (table_index, piece),
+            &table,
+            self.tables.borrow().holds((sector, piece)),
+        );
+        Ok(table)
+    }
+
+    fn keep_a_table_of(
+        &self,
+        tables: &RefCell<PiecesRemembered<(i32, i32)>>,
+        of: (i32, i32),
+        table: &Piece,
+        its_bytes_are_charged: bool,
+    ) {
+        let mut tables = tables.borrow_mut();
+        tables.keep_at_hand(of, table.clone());
+        if its_bytes_are_charged && self.remember(MAP_ENTRY_BYTES) {
+            tables.remember(of, table.clone());
+        }
+    }
+
+    fn fat_table(&self, table_index: i32, piece: i32) -> Result<Piece, InputError> {
+        if let Some(remembered) = self.fat.borrow_mut().get((table_index, piece)) {
+            return Ok(remembered);
         }
         let holding = self.fat_sector_holding(table_index)?;
         let table = match holding {
             Some(sector) => self.table(sector, piece)?,
             None => None,
         };
-        let charged =
-            holding.is_none_or(|sector| self.tables.borrow().contains_key(&(sector, piece)));
-        if charged && self.remember(MAP_ENTRY_BYTES) {
-            self.fat
-                .borrow_mut()
-                .insert((table_index, piece), table.clone());
-        }
+        let its_bytes_are_charged =
+            holding.is_none_or(|sector| self.tables.borrow().holds((sector, piece)));
+        self.keep_a_table_of(
+            &self.fat,
+            (table_index, piece),
+            &table,
+            its_bytes_are_charged,
+        );
         Ok(table)
     }
 

@@ -26,6 +26,7 @@ const LEAST_INSTRUCTIONS_A_UNIT_COSTS: u64 = 10;
 const LEAST_INSTRUCTIONS_WHERE_MOST_OBJECTS_ARE_SMALL: u64 = 5;
 const LEAST_INSTRUCTIONS_WHERE_LONG_COPIES_COUNT_AS_ONE: u64 = 1;
 const MEASURED_AT_ONCE: usize = 4;
+const TWICE_THE_SIZE_COSTS_AT_MOST_TIMES_IN_TENTHS: u64 = 23;
 
 pub struct Shape {
     named: &'static str,
@@ -67,6 +68,13 @@ impl Shape {
 struct Work {
     instructions: u64,
     units: u64,
+    units_of_extra_content: u64,
+}
+
+impl Work {
+    const fn all_units(&self) -> u64 {
+        self.units.saturating_add(self.units_of_extra_content)
+    }
 }
 
 pub fn each_costs_what_it_is_charged(test: &str, file_types: &str, shapes: &[Shape]) {
@@ -78,6 +86,64 @@ pub fn each_costs_what_it_is_charged_under(
     file_types: &str,
     rules: &[(&str, &str)],
     shapes: &[Shape],
+) {
+    each_shape_measured(test, file_types, rules, shapes, |shape, measured| {
+        let (one, two) = (measured(shape.size), measured(2 * shape.size));
+        let units = two.units.saturating_sub(one.units).max(1);
+        let each = two.instructions.saturating_sub(one.instructions) / units;
+        Priced {
+            line: format!(
+                "{}: {each} instructions a unit, {units} units more for twice the size",
+                shape.named
+            ),
+            is_fair: (shape.least..=MOST_INSTRUCTIONS_A_UNIT_COSTS).contains(&each),
+        }
+    });
+}
+
+pub fn each_costs_what_it_is_charged_at_doubling_sizes(
+    test: &str,
+    file_types: &str,
+    shapes: &[Shape],
+) {
+    each_shape_measured(test, file_types, &[], shapes, |shape, measured| {
+        let [one, two, four] = [1, 2, 4].map(|times| measured(times * shape.size));
+        let more = |smaller: Work, larger: Work| {
+            (
+                larger.instructions.saturating_sub(smaller.instructions),
+                larger
+                    .all_units()
+                    .saturating_sub(smaller.all_units())
+                    .max(1),
+            )
+        };
+        let doubled = [more(one, two), more(two, four)];
+        let each = doubled.map(|(instructions, units)| instructions / units);
+        let [(first, _), (second, _)] = doubled;
+        Priced {
+            line: format!(
+                "{}: {each:?} instructions a unit for each doubling, {first} then {second} instructions more",
+                shape.named
+            ),
+            is_fair: each
+                .iter()
+                .all(|each| (shape.least..=MOST_INSTRUCTIONS_A_UNIT_COSTS).contains(each))
+                && second * 10 <= first * TWICE_THE_SIZE_COSTS_AT_MOST_TIMES_IN_TENTHS,
+        }
+    });
+}
+
+struct Priced {
+    line: String,
+    is_fair: bool,
+}
+
+fn each_shape_measured(
+    test: &str,
+    file_types: &str,
+    rules: &[(&str, &str)],
+    shapes: &[Shape],
+    priced: impl Fn(&Shape, &dyn Fn(usize) -> Work) -> Priced + Sync,
 ) {
     let (directory, image) = compiled(test, file_types, rules);
     let next = AtomicUsize::new(0);
@@ -94,15 +160,9 @@ pub fn each_costs_what_it_is_charged_under(
                         std::fs::remove_file(&input).unwrap();
                         work
                     };
-                    let (one, two) = (measured(shape.size), measured(2 * shape.size));
-                    let units = two.units.saturating_sub(one.units).max(1);
-                    let each = two.instructions.saturating_sub(one.instructions) / units;
-                    let line = format!(
-                        "{}: {each} instructions a unit, {units} units more for twice the size",
-                        shape.named
-                    );
+                    let Priced { line, is_fair } = priced(shape, &measured);
                     println!("{line}");
-                    if !(shape.least..=MOST_INSTRUCTIONS_A_UNIT_COSTS).contains(&each) {
+                    if !is_fair {
                         mispriced.lock().unwrap().push(line);
                     }
                 }
@@ -171,12 +231,12 @@ fn units_to_scan(image: &Path, input: &Path) -> u64 {
         .arg(input)
         .output()
         .unwrap();
-    units_of(&output.stdout)
+    units_of(&output.stdout, "work_units")
 }
 
-fn units_of(measured: &[u8]) -> u64 {
+fn units_of(measured: &[u8], kind: &str) -> u64 {
     let measured: Value = serde_json::from_slice(measured).unwrap();
-    measured["work_units"].as_u64().unwrap()
+    measured[kind].as_u64().unwrap()
 }
 
 fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
@@ -200,6 +260,7 @@ fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
         .unwrap();
     Work {
         instructions,
-        units: units_of(&output.stdout),
+        units: units_of(&output.stdout, "work_units"),
+        units_of_extra_content: units_of(&output.stdout, "extra_content_work_units"),
     }
 }
