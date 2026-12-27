@@ -176,7 +176,11 @@ impl<'o> PartSource<'o> for InstallerParts<'o> {
                 let is_sound =
                     is_one && starts_as_one && header.may_state_blocks() && !header.is_cut_short();
                 let is_a_find = self.installer.bytes_ahead_where_it_was_found().is_some();
-                if !is_sound && (is_one || !is_a_find) {
+                let is_none_for_all_it_shows = is_a_find
+                    && !is_one
+                    && !(starts_as_one
+                        && holds_a_header_in_one_stream(&self.installer, &header, context)?);
+                if !is_sound && !is_none_for_all_it_shows {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 self.walks = Walks::Chosen(if is_one {
@@ -278,6 +282,19 @@ fn as_the_other_layout<'o>(
     };
     let starts_as_one = stream.starts_with(installer, &header, context)?;
     Ok(starts_as_one.then(|| Walk::OneStream(Box::new(stream))))
+}
+
+fn holds_a_header_in_one_stream(
+    installer: &Object<'_>,
+    header: &FirstHeader,
+    context: &mut ModuleContext,
+) -> Result<bool, ModuleError> {
+    let coding = coding_at(installer, header.blocks())?;
+    let stream = OneStream::starting(installer, header, coding, ReadBy::DebarAlone, context)?;
+    match stream {
+        Some(mut stream) => stream.starts_with(installer, header, context),
+        None => Ok(false),
+    }
 }
 
 fn is_installed_from_blocks(

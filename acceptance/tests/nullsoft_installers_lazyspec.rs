@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use acceptance::nullsoft_installers::{
-    CHECKSUM, Entry, MARK, Method, Pointers, block, installer, installer_around, packed_block,
-    patches, script, solid_installer,
+    CHECKSUM, Entry, FIRST_HEADER_BYTES, MARK, Method, Pointers, block, installer,
+    installer_around, packed_block, patches, script, solid_installer,
 };
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -501,6 +501,21 @@ fn an_nsis_installer_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_rea
     let inside_a_program = [&b"MZ"[..], &[0; 2_000], &table_of_signatures].concat();
     let scan = scanned(&directory, &compiled.image, &inside_a_program);
     assert_eq!(scan.verdict, "clean", "{REQUIREMENT}: a mark in a program");
+    for method in READ_BY_BOTH {
+        for build in EACH_BY_ITSELF_AND_ALL_AS_ONE {
+            for stated in [0u32, 32] {
+                let mut file = build(&[SCRIPT, FIRST], method).unwrap();
+                file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES]
+                    .copy_from_slice(&stated.to_le_bytes());
+                let inside_a_program = [&b"MZ"[..], &[0; 2_000], &file].concat();
+                let scan = scanned(&directory, &compiled.image, &inside_a_program);
+                assert_eq!(
+                    scan.limits_named, named,
+                    "{REQUIREMENT}: {method:?}, {stated} bytes stated in a program"
+                );
+            }
+        }
+    }
     let mut unknown_flags = installer(&[SCRIPT, FIRST], Method::Deflate).unwrap();
     unknown_flags[1] = 1;
     let scan = scanned(&directory, &compiled.image, &unknown_flags);

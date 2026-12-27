@@ -20,7 +20,8 @@ mod nullsoft_installers;
 mod prefix_code_lengths;
 
 use debar_formats::{
-    Limit, ModuleOutput, NULLSOFT_INSTALLERS, Part, PartBytes, PartRole, Reached, Settlement,
+    BoundedMemory, Limit, ModuleOutput, NULLSOFT_INSTALLERS, Object, Part, PartBytes, PartRole,
+    Reached, Settlement, ends_told_by_the_format_of,
 };
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::ObjectBytes;
@@ -474,6 +475,40 @@ fn a_first_header_that_states_no_length_does_not_hide_the_files_behind_it() {
         }
         assert_eq!(read.named, [Limit::DamagedStructure], "{stated}");
     }
+}
+
+#[test]
+fn a_first_header_that_states_no_length_is_named_inside_a_program_too() {
+    let with_room_for_a_checksum_alone = FIRST_HEADER_BYTES + CHECKSUM.len();
+    for method in EVERY_METHOD_THE_REFERENCE_READS {
+        for build in [installer, solid_installer] {
+            for stated in [0, 1, FIRST_HEADER_BYTES, with_room_for_a_checksum_alone] {
+                let mut file = build(&FILES, method).unwrap();
+                file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES]
+                    .copy_from_slice(&u32::try_from(stated).unwrap().to_le_bytes());
+                assert_eq!(
+                    read_behind(b"a program", &file).named,
+                    [Limit::DamagedStructure],
+                    "{method:?}, {stated}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_end_is_told_of_an_installer_alone() {
+    let ends_of = ends_told_by_the_format_of(ObjectKind::NullsoftInstaller).unwrap();
+    let told = |file: &[u8]| {
+        let object = Object::held(file.to_vec(), Meters::allowing(None, None).work);
+        ends_of(&object, &BoundedMemory::default()).unwrap()
+    };
+    let mut file = installer(&FILES, Method::Deflate).unwrap();
+    let end = u64::try_from(file.len()).unwrap();
+    file.extend_from_slice(b"words behind it");
+    assert_eq!(told(&file), [end]);
+    file[4] ^= 1;
+    assert_eq!(told(&file), []);
 }
 
 #[test]
