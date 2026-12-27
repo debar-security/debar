@@ -25,6 +25,7 @@ const VALUE_LENGTH_AT: u64 = 2;
 
 pub struct VersionBlocks<'r> {
     resources_examined: PlacesMarked,
+    tables_finished: PlacesMarked,
     tables: BlockRuns,
     strings: VersionStrings<'r>,
 }
@@ -40,6 +41,7 @@ impl<'r> VersionBlocks<'r> {
     pub fn kept_within(room_for_keys: &'r mut WalkRoom) -> Self {
         Self {
             resources_examined: PlacesMarked::default(),
+            tables_finished: PlacesMarked::default(),
             tables: BlockRuns::default(),
             strings: VersionStrings {
                 keys: PlacesMarked::default(),
@@ -136,7 +138,10 @@ impl<'r> VersionBlocks<'r> {
         resources: &mut Resources<'_, '_>,
     ) -> Result<Walked, WalkCutShort> {
         let Self {
-            tables, strings, ..
+            tables_finished,
+            tables,
+            strings,
+            ..
         } = self;
         tables.walk(first, end, resources, &mut |table, left, resources| {
             let Some(length) = declared_length(&mut resources.pages, table)? else {
@@ -145,15 +150,21 @@ impl<'r> VersionBlocks<'r> {
             if length <= STRING_TABLE_STRINGS_AT || length > left {
                 return Ok(None);
             }
+            resources.pages.charge(ResourceWork::PlaceLookedUp)?;
+            if tables_finished.contains(table) {
+                return Ok(Some(length));
+            }
             let walked = strings.walk(
                 table.saturating_add(STRING_TABLE_STRINGS_AT),
                 table.saturating_add(length),
                 resources,
             )?;
-            Ok(match walked {
-                Walked::Finished => Some(length),
-                Walked::Stopped => None,
-            })
+            if walked == Walked::Stopped {
+                return Ok(None);
+            }
+            resources.pages.charge(ResourceWork::PlaceMarked)?;
+            resources.room.mark(tables_finished, table)?;
+            Ok(Some(length))
         })
     }
 }
@@ -276,6 +287,10 @@ mod tests {
     const LONGEST_WALK: usize = 0xffff;
     const STRINGS_IN_A_ROW: usize = 400;
     const WALKS_OVER_A_LAYOUT: usize = 40;
+    const FEW_BLOCKS: usize = 31;
+    const STRING_BYTES: usize = 20;
+    const TABLE_HEADER_BYTES: usize = 24;
+    const TABLES_AT: usize = 0x5c + 0x24;
 
     struct NoAddresses;
 
@@ -328,6 +343,79 @@ mod tests {
             string += length;
         }
         true
+    }
+
+    fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
+        bytes[at..at + field.len()].copy_from_slice(field);
+    }
+
+    fn block_begun(bytes: &mut [u8], at: usize, key: &str) {
+        let length = u16::try_from(bytes.len() - at).unwrap();
+        put(bytes, at, &length.to_le_bytes());
+        let key: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        put(bytes, at + 6, &key);
+    }
+
+    fn tables_of_strings(tables: usize, strings: usize) -> Vec<u8> {
+        let length = TABLE_HEADER_BYTES + STRING_BYTES * strings;
+        let mut table = vec![0; TABLE_HEADER_BYTES];
+        put(&mut table, 0, &u16::try_from(length).unwrap().to_le_bytes());
+        for _ in 0..strings {
+            let mut string = vec![0; STRING_BYTES];
+            put(&mut string, 0, &[u8::try_from(STRING_BYTES).unwrap()]);
+            table.extend(string);
+        }
+        table.repeat(tables)
+    }
+
+    fn version_information(tables: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; TABLES_AT];
+        bytes.extend_from_slice(tables);
+        block_begun(&mut bytes, 0, VERSION_INFO_KEY);
+        put(&mut bytes, 2, &VERSION_INFO_FIXED_BYTES.to_le_bytes());
+        put(&mut bytes, 0x28, &FIXED_FILE_INFO_SIGNATURE.to_le_bytes());
+        block_begun(&mut bytes, 0x5c, STRING_FILE_INFO_KEY);
+        bytes
+    }
+
+    #[test]
+    fn the_strings_of_a_table_are_not_walked_again_however_few_they_are() {
+        let bytes = tables_of_strings(FEW_BLOCKS, FEW_BLOCKS);
+        let object: &[u8] = &bytes;
+        let work = WorkMeter::unlimited();
+        let mut resources = resources_of(&object, &work);
+        let mut room = WalkRoom::within(&BoundedMemory::default());
+        let mut blocks = VersionBlocks::kept_within(&mut room);
+        let mut units_to_walk = || {
+            let before = work.spent();
+            let walked = blocks
+                .string_tables(0, u64::try_from(bytes.len()).unwrap(), &mut resources)
+                .unwrap();
+            assert_eq!(walked, Walked::Finished);
+            work.spent() - before
+        };
+        let reading = units_to_walk();
+        let again = units_to_walk();
+        assert!(
+            again * u64::try_from(FEW_BLOCKS).unwrap() < reading,
+            "{again} units to walk the tables again, {reading} to read them"
+        );
+    }
+
+    #[test]
+    fn a_resource_longer_than_one_entry_states_is_read_where_another_states_enough() {
+        let bytes = version_information(&tables_of_strings(1, 1));
+        let object: &[u8] = &bytes;
+        let work = WorkMeter::unlimited();
+        let mut resources = resources_of(&object, &work);
+        let mut room = WalkRoom::within(&BoundedMemory::default());
+        let mut blocks = VersionBlocks::kept_within(&mut room);
+        let length = u64::try_from(bytes.len()).unwrap();
+        for available in [length - 1, length] {
+            blocks.read_resource(0, available, &mut resources).unwrap();
+        }
+        let key = u64::try_from(TABLES_AT + TABLE_HEADER_BYTES + 6).unwrap();
+        assert_eq!(blocks.into_keys(), [key].into_iter().collect());
     }
 
     #[test]
