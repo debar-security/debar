@@ -9,7 +9,7 @@ use std::path::Path;
 
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
-    native_verdict, official_image, scratch_directory, write_file,
+    native_scan, native_verdict, official_image, scratch_directory, write_file,
 };
 use base64ct::{Base64, Encoding as _};
 use sha2::{Digest as _, Sha256};
@@ -512,6 +512,28 @@ fn a_link_is_checked_beside_a_style_that_holds_images_or_is_not_wholly_read() {
             lists.found_in_a_page(&format!("<style>{style}</style>{spoofed}")),
             [SPOOFED],
             "{REQUIREMENT}: {style}"
+        );
+    }
+    let opened = format!("<html><body>{spoofed}<style>");
+    for (style_ends_at, checked) in [(8_100, true), (8_185, false)] {
+        let style = "x".repeat(style_ends_at - opened.len());
+        let message = mail(
+            "Content-Type: text/html\r\n",
+            &format!("{opened}{style}</style> words"),
+        );
+        assert_eq!(
+            lists.found_in(&message),
+            checked.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: a style that ends at {style_ends_at}"
+        );
+        let input = lists.directory.join("message");
+        let scanned = native_scan(&lists.compiled.image, &[], &input).unwrap();
+        assert_eq!(
+            scanned["findings"]
+                .to_string()
+                .contains("web-page-cut-short-at-a-style-end"),
+            !checked,
+            "{REQUIREMENT}: {scanned}"
         );
     }
 }

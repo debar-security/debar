@@ -35,7 +35,7 @@ What a scan reports for the links in a mail message, checked by default against 
 ## The Links Of A Message's Text Are Checked In Each Part The Signature Format Checks
 
 - The body of a message that is not multipart, and each text part shown inline that is not plain unencoded text, are checked, decoded, whatever kind of text they say they hold.
-- They are checked whatever the text's style holds.
+- They are checked beside a style that holds images, also where data in it is not decoded. In a text whose reading stops at a `</style>` none is, and the message is not wholly scanned, naming `web-page-cut-short-at-a-style-end`.
 - A text part with a name and no encoding stated is checked as its lines decoded as base64.
 - An attachment, a part that is not text, a text larger than the signature format's scanner checks, a web page outside mail and a message the databases do not type as mail are not checked.
 
