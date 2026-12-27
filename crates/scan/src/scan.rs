@@ -3265,11 +3265,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             where_the_carrier_holds(windows, &searched.objects_found, &self.ledger.shared_work())?;
         let count = widened(stretches.len().saturating_add(objects_found.len()));
         let bytes = BytesPartsCarry::held_once_added(&stretches, &objects_found);
-        if bytes > self.room_made_for(bytes) {
+        let room = if bytes <= self.room_made_for(bytes) {
+            ChargedRoom::charged_to(self.held(), bytes)
+        } else if let Some(room) = self.accounts.memory().room_for(bytes) {
+            room
+        } else {
             return Ok(());
-        }
+        };
         self.ledger.shared_work().charge(count);
-        let room = ChargedRoom::charged_to(self.held(), bytes);
         self.current_mut()
             .bytes_its_parts_carry
             .add(stretches, objects_found, room);
