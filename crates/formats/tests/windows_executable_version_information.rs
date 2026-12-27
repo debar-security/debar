@@ -1056,7 +1056,10 @@ fn resources_inside_one_another(
         for (block_at, length) in [
             (0, left),
             (0x5c, left.saturating_sub(0x5c)),
-            (0x5c + 0x24, table_end.saturating_sub(at + 0x5c + 0x24)),
+            (
+                0x5c + 0x24,
+                table_end.saturating_sub(at.saturating_add(0x5c + 0x24)),
+            ),
             (headers, opening),
         ] {
             let length = u16::try_from(length)?;

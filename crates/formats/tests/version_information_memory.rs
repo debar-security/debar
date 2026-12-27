@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![expect(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 #[path = "../../../acceptance/src/windows_executable.rs"]

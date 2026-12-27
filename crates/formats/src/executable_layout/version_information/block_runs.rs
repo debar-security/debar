@@ -16,6 +16,9 @@ const PART_OF_A_LIST_IT_GROWS_BY: usize = 8;
 const _: () = assert!(3 * size_of::<Run>() + 24 <= 192);
 const _: () = assert!(size_of::<(u64, Place)>() <= 16);
 
+type ReadsABlock<'r> =
+    dyn FnMut(u64, u64, &mut Resources<'_, '_>) -> Result<Option<u64>, WalkCutShort> + 'r;
+
 #[derive(Default)]
 pub struct BlockRuns {
     places: BTreeMap<u64, Place>,
@@ -45,7 +48,7 @@ impl BlockRuns {
         first: u64,
         end: u64,
         resources: &mut Resources<'_, '_>,
-        read: &mut dyn FnMut(u64, u64, &mut Resources<'_, '_>) -> Result<Option<u64>, WalkCutShort>,
+        length_of_the_block: &mut ReadsABlock<'_>,
     ) -> Result<Walked, WalkCutShort> {
         let mut block = first;
         let mut followed_to_its_end = None;
@@ -75,7 +78,8 @@ impl BlockRuns {
                     continue;
                 }
             }
-            let Some(length) = read(block, end.saturating_sub(block), resources)? else {
+            let Some(length) = length_of_the_block(block, end.saturating_sub(block), resources)?
+            else {
                 return Ok(Walked::Stopped);
             };
             let block_end = block.saturating_add(length);
