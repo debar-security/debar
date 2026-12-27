@@ -15,7 +15,7 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 
 ```
 # What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure.
-# one scan's peak memory: 841793296 bytes
+# one scan's peak memory: 841633296 bytes
 # one scan's kept content, in memory and its spill together: 4082106368 bytes
 # one scan's temporary space, its spill: 4092788736 bytes
 ```
