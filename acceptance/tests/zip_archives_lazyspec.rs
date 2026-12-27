@@ -18,7 +18,7 @@ use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
 use crate::zip_of_any_fields::{
-    AnyMember, ENCRYPTED, Laid, NO_MEANING, TOLD_ELSEWHERE, archive_of, end_of, zip64_ends,
+    AnyMember, ENCRYPTED, NO_MEANING, TOLD_ELSEWHERE, archive_of, end_of, laid_out, zip64_ends,
 };
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
@@ -1965,10 +1965,14 @@ fn told_by_a_zip64_field(member: AnyMember) -> AnyMember {
     })
 }
 
-const MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ: usize = 12;
-const INNERMOST_DATA_BLOCKS: usize = 2_500;
+const MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ: usize = 5;
+const INNERMOST_DATA_BLOCKS: usize = 17_000;
 
-fn archive_of_members_inside_each_other(first: &AnyMember, members: usize) -> Vec<u8> {
+fn archive_of_members_inside_each_other(
+    before: &[AnyMember],
+    members: usize,
+    after: &[AnyMember],
+) -> Vec<u8> {
     let mut nested = vec![told_by_a_zip64_field(AnyMember::stored(
         "in",
         &b"nothing to find ".repeat(INNERMOST_DATA_BLOCKS),
@@ -1977,21 +1981,21 @@ fn archive_of_members_inside_each_other(first: &AnyMember, members: usize) -> Ve
         let inside = nested.last().unwrap().local_record();
         nested.push(told_by_a_zip64_field(AnyMember::stored("in", &inside)));
     }
-    let members_of_it = [first, nested.last().unwrap()]
-        .map(AnyMember::local_record)
-        .concat();
-    let listed = nested
-        .iter()
-        .map(|member| member.central_record(members_of_it.len() - member.local_record().len()));
-    let archive = Laid {
-        directory: std::iter::once(first.central_record(0))
-            .chain(listed)
-            .collect::<Vec<_>>()
-            .concat(),
-        members: members_of_it.clone(),
-        entries: u16::try_from(members + 1).unwrap(),
-    };
-    archive.ended(b"")
+    let mut laid = laid_out(before);
+    let outermost = nested.last().unwrap().local_record();
+    let ends_at = laid.members.len() + outermost.len();
+    laid.members.extend_from_slice(&outermost);
+    for member in &nested {
+        laid.directory
+            .extend(member.central_record(ends_at - member.local_record().len()));
+    }
+    for member in after {
+        laid.directory
+            .extend(member.central_record(laid.members.len()));
+        laid.members.extend(member.local_record());
+    }
+    laid.entries += u16::try_from(members + after.len()).unwrap();
+    laid.ended(b"")
 }
 
 #[test]
@@ -2115,15 +2119,39 @@ fn a_zip_member_whose_local_header_tells_its_sizes_in_a_zip64_field_is_scanned_i
     );
 
     for (members, wanted) in [
-        (2, "clean"),
-        (MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ, "incomplete"),
+        (MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ - 1, clean),
+        (
+            MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ,
+            incomplete("zip64-member-sizes"),
+        ),
     ] {
         assert_eq!(
-            named(&archive_of_members_inside_each_other(&first, members)).0,
+            named(&archive_of_members_inside_each_other(
+                std::slice::from_ref(&first),
+                members,
+                &[]
+            )),
             wanted,
             "{REQUIREMENT}: {members} members, each in the data of the one before"
         );
     }
+
+    let into_the_next =
+        AnyMember::stored("long.txt", &plain.repeat(60_000 / plain.len())).whose(|member| {
+            for header in [&mut member.local, &mut member.listed] {
+                header.compressed += 1;
+                header.real += 1;
+            }
+        });
+    assert_eq!(
+        named(&archive_of_members_inside_each_other(
+            &[],
+            MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ - 1,
+            &[into_the_next, first.clone()],
+        )),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: a member told as usual that is past what is read"
+    );
 
     let behind_its_stream = innocent.whose(|member| {
         member.data.extend_from_slice(&deflate(&contents));
@@ -2347,7 +2375,10 @@ fn names_what_is_past_a_bound_at_marks(
     };
     for (which, sizes_are_told) in [("told whole", true), ("told in part", false)] {
         for (count, wanted) in [
-            (2, ("clean".to_owned(), Vec::new())),
+            (
+                MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ - 1,
+                ("clean".to_owned(), Vec::new()),
+            ),
             (
                 MEMBERS_THAT_TELL_OF_MORE_THAN_IS_READ,
                 incomplete("damaged-structure"),

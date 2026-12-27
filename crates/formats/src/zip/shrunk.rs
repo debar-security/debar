@@ -9,10 +9,13 @@ const LONGER_CODES: u32 = 1;
 const PARTIAL_CLEARING: u32 = 2;
 const ABOVE_THE_FIRST_FREE_CODE: u32 = 258;
 const CODES_LOOKED_AT: u32 = 16;
-const LONGEST_START_LOOKED_AT: u64 = 64;
+const CODES_A_CONTROL_TAKES: u32 = 2;
 
 pub fn begins_as_shrunk_data(data: &dyn ObjectBytes) -> Result<bool, InputError> {
-    let start = data.length().min(LONGEST_START_LOOKED_AT);
+    let bits_of_the_codes = CODES_LOOKED_AT
+        .saturating_mul(CODES_A_CONTROL_TAKES)
+        .saturating_mul(MOST_BITS_OF_A_CODE);
+    let start = u64::from(bits_of_the_codes.div_ceil(u8::BITS)).min(data.length());
     let start = read_within(data, 0, start)?.unwrap_or_default();
     let mut codes = Codes {
         bytes: &start,
