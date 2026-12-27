@@ -443,7 +443,7 @@ fn take_from_mirrors(
     staging: &Staging,
 ) -> Result<MirrorIntake<DatabaseSet>, UpdateError> {
     let held = match current {
-        Some(current) => current.records(settings)?,
+        Some(current) => current.held_databases(settings)?,
         None => Vec::new(),
     };
     mirrors.take_into(staging, settings, &held, |staging| {
