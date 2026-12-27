@@ -101,6 +101,7 @@ fn host_answers() -> HostAnswers {
         },
         number: recognised(vec![NUMBER_SOUGHT]),
         number_pair: recognised(PAIR_SOUGHT.to_vec()),
+        host_words: Vec::new(),
     }
 }
 

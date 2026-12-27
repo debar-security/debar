@@ -29,6 +29,7 @@ pub enum ProgramFault {
     NameUnreadable,
     FrameNumbersExhausted,
     Malformed,
+    UnansweredCall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +192,8 @@ enum ByteWork {
     ObjectRead,
     ObjectSearch,
     NumberParse,
+    CountByValue,
+    TextWalk,
 }
 
 impl ByteWork {
@@ -202,6 +205,8 @@ impl ByteWork {
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
             Self::NumberParse => 3,
+            Self::CountByValue => 10,
+            Self::TextWalk => 4,
         }
     }
 }

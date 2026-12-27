@@ -1,11 +1,11 @@
 use std::fmt;
 
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
-    NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
+    Argument, ArgumentRange, Arithmetic, Comparison, Computation, DivisionOverflow, Fact,
+    FactField, FactRegion, GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, HostWord,
+    MOST_OPERAND_OFFSET, NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
+    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -84,6 +84,18 @@ const HOST_DESCRIPTION: [(usize, &[u8]); 13] = [
     (485, &[2]),
     (486, &[0x0a]),
     (488, &[1]),
+];
+
+const PLATFORM_WORDS: [(u32, &[u32]); 3] = [
+    (
+        0,
+        &[0xff00_0000, 0x00f0_0000, 0x000f_0000, 0x0000_ff00, 0xff],
+    ),
+    (
+        4,
+        &[0xf000_0000, 0x0f00_0000, 0x00ff_0000, 0x0000_ff00, 0xff],
+    ),
+    (8, &[0xff00_0000, 0x00ff_0000, 0x0000_ff00, 0xff]),
 ];
 
 const SCAN_OPTIONS: [(SettingInForce, u32); 4] = [
@@ -234,6 +246,13 @@ pub fn program_rules() -> ProgramRules {
                     recognised: 0x1234_5678,
                     otherwise: 0x55,
                 },
+                host_words: PLATFORM_WORDS
+                    .into_iter()
+                    .map(|(offset, fields)| HostWord {
+                        offset,
+                        fields: fields.to_vec(),
+                    })
+                    .collect(),
             },
             content_kinds: kinds_a_program_may_give_its_content(),
             name_classes: name_classes_at_a_hook_point(),
@@ -361,7 +380,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 49] = [
+const HOST_CALLS: [(&str, CallMapping); 60] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -489,6 +508,50 @@ const HOST_CALLS: [(&str, CallMapping); 49] = [
         CallMapping::Host(HostCall::ChooseContentKind),
     ),
     ("input_switch", CallMapping::Host(HostCall::SwitchInput)),
+    (
+        "fill_buffer",
+        CallMapping::Host(HostCall::Compute(Computation::RefillBuffer)),
+    ),
+    (
+        "hex2ui",
+        CallMapping::Host(HostCall::Compute(Computation::ByteTwoDigitsSpell)),
+    ),
+    (
+        "atoi",
+        CallMapping::Host(HostCall::Compute(Computation::NumberATextStartsWith)),
+    ),
+    (
+        "ilog2",
+        CallMapping::Host(HostCall::Compute(Computation::BinaryLogarithm)),
+    ),
+    (
+        "ipow",
+        CallMapping::Host(HostCall::Compute(Computation::ScaledPower)),
+    ),
+    (
+        "iexp",
+        CallMapping::Host(HostCall::Compute(Computation::ScaledExponential)),
+    ),
+    (
+        "isin",
+        CallMapping::Host(HostCall::Compute(Computation::ScaledSine)),
+    ),
+    (
+        "icos",
+        CallMapping::Host(HostCall::Compute(Computation::ScaledCosine)),
+    ),
+    (
+        "entropy_buffer",
+        CallMapping::Host(HostCall::Compute(Computation::EntropyOfBytes)),
+    ),
+    (
+        "version_compare",
+        CallMapping::Host(HostCall::Compute(Computation::CompareVersions)),
+    ),
+    (
+        "check_platform",
+        CallMapping::Host(HostCall::Compute(Computation::HostIsDescribedBy)),
+    ),
 ];
 
 const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
@@ -1638,7 +1701,7 @@ mod tests {
     use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
-        ContentScannedAs, HostCall, Indicator, ObjectKind, Operand, ProgramBody,
+        Computation, ContentScannedAs, HostCall, Indicator, ObjectKind, Operand, ProgramBody,
         ProgramInstruction as Lowered, ProgramKind, SettingInForce, SettingsAnswer, Width,
     };
 
@@ -2117,6 +2180,29 @@ mod tests {
             ("json_get_object", HostCall::CheckTextAndRefuse),
             ("json_get_string", HostCall::CheckTextAndRefuse),
             ("pdf_getobj", HostCall::DocumentObjectBytes),
+            ("fill_buffer", HostCall::Compute(Computation::RefillBuffer)),
+            ("hex2ui", HostCall::Compute(Computation::ByteTwoDigitsSpell)),
+            (
+                "atoi",
+                HostCall::Compute(Computation::NumberATextStartsWith),
+            ),
+            ("ilog2", HostCall::Compute(Computation::BinaryLogarithm)),
+            ("ipow", HostCall::Compute(Computation::ScaledPower)),
+            ("iexp", HostCall::Compute(Computation::ScaledExponential)),
+            ("isin", HostCall::Compute(Computation::ScaledSine)),
+            ("icos", HostCall::Compute(Computation::ScaledCosine)),
+            (
+                "entropy_buffer",
+                HostCall::Compute(Computation::EntropyOfBytes),
+            ),
+            (
+                "version_compare",
+                HostCall::Compute(Computation::CompareVersions),
+            ),
+            (
+                "check_platform",
+                HostCall::Compute(Computation::HostIsDescribedBy),
+            ),
         ] {
             let lowered = first_instruction(name);
             let expected = if name == "pdf_getobj" {

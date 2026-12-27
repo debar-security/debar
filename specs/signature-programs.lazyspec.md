@@ -154,6 +154,19 @@ What a scan reports for the signature programs its image holds: the code a signa
 - Whatever is found or written in an object, by a format, by a program or only by Debar, answers as that object does, unless it is itself found so or unpacked: the nearest answers.
 - The answer does not depend on `memory.produced-bytes`, nor on whether the object waited for the rest of the scan.
 
+## A Signature Program's Small Computations Answer Alike On Every Processor
+
+- A run may ask for a logarithm, a power, an exponential, a sine or a cosine of its numbers, for the entropy of bytes in its memory, for the byte two digits spell, for the order of two version texts, and whether the machine is the one it describes.
+- Each answers as the signature format's scanner answers on x86-64, up to and past what an integer holds, and the same on every processor.
+- Two versions compare by the numbers in them, and a number runs on past the part it stands in: `1.05` is higher than `1.5`.
+- The machine a program may ask about is the one it is told it runs on.
+- What a computation costs counts as program work, and what it reads lies inside the program's memory.
+
+## A Signature Program Asking For The Number A Text Starts With Is Not Answered Where There Is One
+
+- A text that starts with no number, or holds only spaces, is answered as holding none, and the run goes on.
+- A text that starts with a number ends the run as one that fails, so a file with no detection is `incomplete` and names the program.
+
 ## A Signature Program Decodes The x86 Instruction At Its Position In The Object
 
 - A run gets the operation, the prefixes and up to three operands of the instruction at its position, each operand with its kind, its size or register, and its value or address, and where the next instruction starts; its position does not move.

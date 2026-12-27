@@ -21,7 +21,7 @@ const INTEGER_HOST_RESULT_BYTES: u32 = 4;
 const POINTER_BYTES: u32 = 8;
 const HIGHEST_INTEGER_TYPE: u16 = 64;
 
-const PURE_OBSERVATIONS: [&str; 46] = [
+const PURE_OBSERVATIONS: [&str; 55] = [
     "read",
     "seek",
     "file_find",
@@ -68,6 +68,15 @@ const PURE_OBSERVATIONS: [&str; 46] = [
     "json_get_string",
     "json_get_boolean",
     "json_get_int",
+    "hex2ui",
+    "ilog2",
+    "ipow",
+    "iexp",
+    "isin",
+    "icos",
+    "entropy_buffer",
+    "version_compare",
+    "check_platform",
 ];
 
 pub struct DatabaseProofSteps {
@@ -1076,6 +1085,7 @@ mod tests {
             "malloc",
             "disable_bytecode_if",
             "pdf_set_flags",
+            "atoi",
         ] {
             let program = acting_unconditionally(|entry, block| {
                 entry.call_api(block, call, Vec::new());

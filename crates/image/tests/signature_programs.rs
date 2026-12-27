@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs,
     DetectsOnlyWith, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan, HandBackAnswers,
-    HookRules, HostAnswers, HostCall, Image, ImageBuilder, ImageError, Indicator,
+    HookRules, HostAnswers, HostCall, HostWord, Image, ImageBuilder, ImageError, Indicator,
     LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, NumbersRecognised, ObjectKind,
     Operand, OriginAnswers, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord,
@@ -106,6 +106,16 @@ fn host_answers() -> HostAnswers {
             recognised: 10,
             otherwise: 11,
         },
+        host_words: vec![
+            HostWord {
+                offset: 4,
+                fields: vec![0xff00, 0xff],
+            },
+            HostWord {
+                offset: 0,
+                fields: Vec::new(),
+            },
+        ],
     }
 }
 

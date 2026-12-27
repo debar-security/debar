@@ -1,3 +1,5 @@
+mod computations;
+
 use std::ops::Range;
 
 use debar_image::{
@@ -136,6 +138,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
+        HostCall::Compute(computation) => computations::compute(run, computation, arguments),
     })
 }
 

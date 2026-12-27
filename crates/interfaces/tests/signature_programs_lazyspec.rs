@@ -26,14 +26,14 @@ use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentKinds,
+    Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, Computation, ContentKinds,
     ContentScannedAs, ContentSubsignature, Digest, EmbeddedObject, EngineFeature, Expression, Fact,
     FactField, FactRegion, FoundAtAnOffset, FoundBy, GlobalSpan, HandBackAnswers, HashPurpose,
-    HashSignature, HashedSize, HeldStarts, HookRules, HostAnswers, HostCall, Hosts, Image,
-    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers,
-    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
+    HashSignature, HashedSize, HeldStarts, HookRules, HostAnswers, HostCall, HostWord, Hosts,
+    Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
+    OriginAnswers, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
     SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
     TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
@@ -1996,14 +1996,26 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::FindInObjectWithin
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber
-        | HostCall::DecodeInstruction => Reach::TheObject,
+        | HostCall::DecodeInstruction
+        | HostCall::Compute(Computation::RefillBuffer) => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse
         | HostCall::RecogniseNumber
         | HostCall::RecogniseNumberPair
         | HostCall::AllocateBuffer
-        | HostCall::FindInMemory => Reach::ItsOwnMemory,
+        | HostCall::FindInMemory
+        | HostCall::Compute(
+            Computation::ByteTwoDigitsSpell
+            | Computation::NumberATextStartsWith
+            | Computation::BinaryLogarithm
+            | Computation::ScaledPower
+            | Computation::ScaledExponential
+            | Computation::ScaledSine
+            | Computation::ScaledCosine
+            | Computation::EntropyOfBytes
+            | Computation::CompareVersions,
+        ) => Reach::ItsOwnMemory,
         HostCall::ExecutableSection
         | HostCall::ExecutableOffsetOfAnAddress
         | HostCall::CheckIconGroupNames
@@ -2014,7 +2026,9 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::HandBackContent
         | HostCall::ChooseContentKind
         | HostCall::SwitchInput => Reach::TheContentItWrites,
-        HostCall::DescribeHost => Reach::AFixedAnswer,
+        HostCall::DescribeHost | HostCall::Compute(Computation::HostIsDescribedBy) => {
+            Reach::AFixedAnswer
+        }
         HostCall::DescribeScanSettings | HostCall::DescribeDatabaseSettings => {
             Reach::TheScansSettings
         }
@@ -2053,6 +2067,17 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::DocumentObjectBytes,
         HostCall::ChooseContentKind,
         HostCall::SwitchInput,
+        HostCall::Compute(Computation::RefillBuffer),
+        HostCall::Compute(Computation::ByteTwoDigitsSpell),
+        HostCall::Compute(Computation::NumberATextStartsWith),
+        HostCall::Compute(Computation::BinaryLogarithm),
+        HostCall::Compute(Computation::ScaledPower),
+        HostCall::Compute(Computation::ScaledExponential),
+        HostCall::Compute(Computation::ScaledSine),
+        HostCall::Compute(Computation::ScaledCosine),
+        HostCall::Compute(Computation::EntropyOfBytes),
+        HostCall::Compute(Computation::CompareVersions),
+        HostCall::Compute(Computation::HostIsDescribedBy),
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2137,6 +2162,17 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::DescribeDatabaseSettings
         | HostCall::DescribeOrigin => (0, 0),
         HostCall::SwitchInput => (1, 1),
+        HostCall::Compute(computation) => match computation {
+            Computation::RefillBuffer => (0, 5),
+            Computation::EntropyOfBytes | Computation::NumberATextStartsWith => (0, 2),
+            Computation::CompareVersions => (6, 4),
+            Computation::BinaryLogarithm | Computation::ByteTwoDigitsSpell => (1, 2),
+            Computation::ScaledPower
+            | Computation::ScaledExponential
+            | Computation::ScaledSine
+            | Computation::ScaledCosine
+            | Computation::HostIsDescribedBy => (1, 3),
+        },
         HostCall::WriteContent | HostCall::DescribeHost => (0, 2),
         HostCall::ReadNumber => (5, 1),
         HostCall::AllocateBuffer => (7, 1),
@@ -5442,6 +5478,245 @@ fn content_read_after_it_was_handed_back_stays_within_the_bytes_a_scan_keeps(req
             ),
             "{requirement}: {:?}",
             report.verdict
+        );
+    }
+}
+
+const COMPUTING_PROGRAM: &str = "computes.cbc";
+const COMPUTING_MARK: &[u8] = b"COMPUTES-MARK";
+const COMPUTED_AS_EXPECTED: &str = "Test.Program.ComputedAsExpected";
+const HOST_DESCRIBED: [u32; 3] = [0x0a21_eaea, 0x0800_0000, 0x000e_0200];
+const ANY_BYTE: u32 = 0xff;
+
+enum Given<'g> {
+    Number(i64),
+    Text(&'g [u8]),
+}
+
+fn image_naming_what_is_computed_as(
+    computation: Computation,
+    given: &[Given<'_>],
+    answer: u32,
+) -> Vec<u8> {
+    let mut globals = globals_holding_a_name(COMPUTED_AS_EXPECTED);
+    let mut constants = vec![
+        pointer_into(GLOBALS_REGION, NAME_AT),
+        u64::try_from(COMPUTED_AS_EXPECTED.len()).unwrap(),
+        u64::from(answer),
+    ];
+    let mut arguments = vec![
+        passing(frame_constant(0), Width::Double),
+        passing(frame_constant(1), Width::Word),
+    ];
+    for given in given {
+        let next = frame_constant(u32::try_from(constants.len()).unwrap());
+        match given {
+            Given::Number(number) => {
+                constants.push(number.cast_unsigned() & u64::from(u32::MAX));
+                arguments.push(passing(next, Width::Word));
+            }
+            Given::Text(text) => {
+                constants.push(pointer_into(GLOBALS_REGION, globals.length));
+                arguments.push(passing(next, Width::Double));
+                globals.spans[0].bytes.extend_from_slice(text);
+                globals.length += u32::try_from(text.len()).unwrap();
+            }
+        }
+    }
+    let computing = body(
+        globals,
+        constants,
+        vec![
+            I::Host {
+                call: HostCall::Compute(computation),
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange {
+                    first: 2,
+                    count: u32::try_from(given.len()).unwrap(),
+                },
+            },
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 12,
+                left: Operand::Frame(8),
+                right: frame_constant(2),
+            },
+            I::Branch {
+                condition: Operand::Frame(12),
+                if_set: 3,
+                if_clear: 4,
+            },
+            report_name_at(0),
+            I::ReturnNothing,
+        ],
+        arguments,
+    );
+    let mut builder = builder_with_kinds();
+    let mut rules = rules();
+    rules.hooks.host_description = HOST_DESCRIBED
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    rules.hooks.host_answers = HostAnswers {
+        host_words: [0, 4, 8]
+            .map(|offset| HostWord {
+                offset,
+                fields: [0, 8, 16, 24].map(|at| ANY_BYTE << at).to_vec(),
+            })
+            .to_vec(),
+        ..HostAnswers::default()
+    };
+    builder.set_program_rules(rules);
+    let id = builder
+        .add_signature_program(hook_program(
+            COMPUTING_PROGRAM,
+            ProgramKind::Logical,
+            computing,
+        ))
+        .unwrap();
+    add_trigger(&mut builder, LogicalOutcome::RunProgram(id), COMPUTING_MARK);
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_signature_programs_small_computations_answer_alike_on_every_processor() {
+    use Given::{Number, Text};
+    let requirement = "A Signature Program's Small Computations Answer Alike On Every Processor";
+    let minus_one = u32::MAX;
+    let [first, second, third] = HOST_DESCRIBED.map(i64::from);
+    for (computation, given, answer) in [
+        (
+            Computation::BinaryLogarithm,
+            vec![Number(10), Number(3)],
+            0x06f2_a71c,
+        ),
+        (
+            Computation::BinaryLogarithm,
+            vec![Number(0), Number(1)],
+            0x8000_0000,
+        ),
+        (
+            Computation::ScaledPower,
+            vec![Number(10), Number(-3), Number(1_500)],
+            2,
+        ),
+        (
+            Computation::ScaledPower,
+            vec![Number(2), Number(40), Number(1)],
+            0x8000_0000,
+        ),
+        (
+            Computation::ScaledExponential,
+            vec![Number(1), Number(1), Number(1_000)],
+            2_718,
+        ),
+        (
+            Computation::ScaledExponential,
+            vec![Number(40), Number(1), Number(1)],
+            0x2f2e_5d60,
+        ),
+        (
+            Computation::ScaledSine,
+            vec![Number(1), Number(1), Number(1_000)],
+            841,
+        ),
+        (
+            Computation::ScaledSine,
+            vec![Number(0x7fff_ffff), Number(1), Number(0x7fff_ffff)],
+            0xa335_ef30,
+        ),
+        (
+            Computation::ScaledCosine,
+            vec![Number(1), Number(1), Number(1_000)],
+            540,
+        ),
+        (
+            Computation::EntropyOfBytes,
+            vec![Text(b"abc"), Number(3)],
+            0x0657_0068,
+        ),
+        (
+            Computation::ByteTwoDigitsSpell,
+            vec![Number(0x34), Number(0x31)],
+            0x41,
+        ),
+        (
+            Computation::ByteTwoDigitsSpell,
+            vec![Number(0x38), Number(0x30)],
+            0xffff_ff80,
+        ),
+        (
+            Computation::CompareVersions,
+            vec![Text(b"1.5.4"), Number(5), Text(b"1.10"), Number(4)],
+            minus_one,
+        ),
+        (
+            Computation::CompareVersions,
+            vec![Text(b"1.05"), Number(4), Text(b"1.5"), Number(3)],
+            1,
+        ),
+        (
+            Computation::HostIsDescribedBy,
+            vec![Number(first), Number(-1), Number(third)],
+            1,
+        ),
+        (
+            Computation::HostIsDescribedBy,
+            vec![Number(first + 1), Number(second), Number(third)],
+            0,
+        ),
+    ] {
+        let image = image_naming_what_is_computed_as(computation, &given, answer);
+        let image = Image::open(&image).unwrap();
+        let scanned = Scanned::of(&image, &file_holding(&[COMPUTING_MARK]));
+        assert_eq!(
+            names_reported(&scanned),
+            json!([COMPUTED_AS_EXPECTED]),
+            "{requirement}: {computation:?}, {answer:#x}: {}",
+            scanned.native_line()
+        );
+    }
+}
+
+#[test]
+fn a_signature_program_asking_for_the_number_a_text_starts_with_is_not_answered_where_there_is_one()
+{
+    use Given::{Number, Text};
+    let requirement = "A Signature Program Asking For The Number A Text Starts With Is Not Answered Where There Is One";
+    let scanned = |text: &[u8]| {
+        let length = i64::try_from(text.len()).unwrap();
+        let image = image_naming_what_is_computed_as(
+            Computation::NumberATextStartsWith,
+            &[Text(text), Number(length)],
+            u32::MAX,
+        );
+        let image = Image::open(&image).unwrap();
+        Scanned::of(&image, &file_holding(&[COMPUTING_MARK]))
+    };
+    for text in [b"   ".as_slice(), b"-5", b"five"] {
+        let scanned = scanned(text);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([COMPUTED_AS_EXPECTED]),
+            "{requirement}: {text:?}: {}",
+            scanned.native_line()
+        );
+    }
+    for text in [b"5".as_slice(), b"  +42 files"] {
+        let line = scanned(text).native_line();
+        assert_eq!(line["verdict"], "incomplete", "{requirement}: {line}");
+        assert_eq!(
+            line["findings"],
+            json!([{
+                "kind": "not-scanned",
+                "what": "signature-program",
+                "program": COMPUTING_PROGRAM,
+                "cause": "program-fault",
+            }]),
+            "{requirement}: {line}"
         );
     }
 }
