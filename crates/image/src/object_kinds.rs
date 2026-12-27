@@ -226,6 +226,14 @@ struct KindEntry {
     matching_counts: [U64; COUNTED_FIELDS],
 }
 
+fn kind_matching(own_bytes: OwnBytes) -> u16 {
+    match own_bytes {
+        OwnBytes::Matched { as_kind, .. } => code_or_none(as_kind),
+        OwnBytes::MatchedByDebarAlone { as_kind } => as_kind.code(),
+        OwnBytes::NotMatched => NO_KIND,
+    }
+}
+
 fn code_or_none(kind: Option<ObjectKind>) -> u16 {
     kind.map_or(NO_KIND, ObjectKind::code)
 }
@@ -316,14 +324,9 @@ pub fn build(
     no_kind_found_by_debar_alone_retypes_its_host(kinds)?;
     for (kind, description) in kinds {
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
-        let matched_as = match description.own_bytes {
-            OwnBytes::Matched { as_kind, .. } => code_or_none(as_kind),
-            OwnBytes::MatchedByDebarAlone { as_kind } => as_kind.code(),
-            OwnBytes::NotMatched => NO_KIND,
-        };
         entries.push(KindEntry {
             kind: U16::new(kind.code()),
-            matched_as: U16::new(matched_as),
+            matched_as: U16::new(kind_matching(description.own_bytes)),
             matched_again_as: U16::new(code_or_none(description.matched_again_as)),
             flags: flags_of(description),
             held_starts: match offset.embedded.map(|object| object.held_starts) {
