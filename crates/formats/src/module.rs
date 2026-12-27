@@ -427,6 +427,9 @@ pub enum PartRole {
     AnotherForm {
         read_as: ObjectKind,
     },
+    MatchedAlone {
+        kind: ObjectKind,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

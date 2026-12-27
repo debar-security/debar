@@ -51,6 +51,7 @@ pub(crate) enum Arrival {
     PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
     View(ViewOf),
+    MatchedAlone,
     Embedded(Embedding),
     Retyped,
     ReadAgain,
@@ -65,7 +66,7 @@ pub(crate) enum FoundByItsBeginning {
 impl Arrival {
     const fn taken_up(self) -> SetupWork {
         match self {
-            Self::View(_) => SetupWork::ViewTakenUp,
+            Self::View(_) | Self::MatchedAlone => SetupWork::ViewTakenUp,
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
@@ -83,7 +84,8 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::OwnBytesOnly
             | Self::NormalisedPart
-            | Self::View(_) => true,
+            | Self::View(_)
+            | Self::MatchedAlone => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
         }
     }
@@ -105,9 +107,18 @@ impl Arrival {
             Self::Embedded(_)
             | Self::OwnBytesOnly
             | Self::View(_)
+            | Self::MatchedAlone
             | Self::NormalisedPart
             | Self::ReadAgain => false,
         }
+    }
+
+    pub(crate) const fn has_its_hashes_looked_up(self) -> bool {
+        !matches!(self, Self::MatchedAlone)
+    }
+
+    const fn runs_its_owners_programs(self) -> bool {
+        matches!(self, Self::View(_) | Self::MatchedAlone)
     }
 
     pub(crate) const fn brings_data_alone(self) -> bool {
@@ -129,6 +140,7 @@ impl Arrival {
             | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::View(_)
+            | Self::MatchedAlone
             | Self::Embedded(_)
             | Self::ReadAgain
             | Self::Retyped => None,
@@ -158,6 +170,12 @@ impl OwnBytesPass {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LedTo {
+    Nothing,
+    Something,
+}
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -175,6 +193,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
+    pub(crate) its_last_pass_led_to: LedTo,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -278,6 +297,7 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
+            its_last_pass_led_to: LedTo::Something,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
@@ -306,6 +326,7 @@ impl<'o> Layer<'o> {
                 | Arrival::NormalisedPart
                 | Arrival::View(_)
                 | Arrival::ReadAgain
+                | Arrival::MatchedAlone
                 | Arrival::Embedded(_) => parent.within.of_a_part(),
             }),
             places_once_decoded: None,
@@ -551,6 +572,10 @@ impl<'o> Layers<'o> {
         self.chain().kinds_holding_each_other_up().skip(1).collect()
     }
 
+    pub(crate) fn kinds_around_a_part(&self) -> Vec<ObjectKind> {
+        self.chain().kinds_holding_each_other_up().collect()
+    }
+
     pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
         self.chain().kinds_holding_each_other_up().nth(1)
     }
@@ -576,7 +601,7 @@ impl<'o> Layers<'o> {
     pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
         if let Some(owner) = self
             .each_from_the_current_up()
-            .find(|layer| !matches!(layer.arrival, Arrival::View(_)))
+            .find(|layer| !layer.arrival.runs_its_owners_programs())
             && !owner.programs_waiting_at_its_hook_points.contains(&program)
         {
             owner.programs_waiting_at_its_hook_points.push(program);

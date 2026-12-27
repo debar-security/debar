@@ -20,6 +20,7 @@ pub(crate) struct Ledger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChargedWork {
     TheScans,
+    WhatIsMatchedAlone,
     SignatureTrusts { ended: bool },
 }
 
@@ -85,6 +86,25 @@ impl Ledger {
             stop: stop.cloned(),
             charged: ChargedWork::TheScans,
         }
+    }
+
+    pub(crate) fn for_what_is_matched_alone(limits: &Limits, stop: Option<&ScanStop>) -> Self {
+        let its_share = |allowed: Option<ScanTime>| allowed.map(ScanTime::share_for_macros);
+        Self {
+            charged: ChargedWork::WhatIsMatchedAlone,
+            ..Self::new(
+                &Limits {
+                    longest_scan: its_share(limits.longest_scan),
+                    longest_program_time: its_share(limits.longest_program_time),
+                    ..*limits
+                },
+                stop,
+            )
+        }
+    }
+
+    pub(crate) const fn is_of_what_is_matched_alone(&self) -> bool {
+        matches!(self.charged, ChargedWork::WhatIsMatchedAlone)
     }
 
     pub(crate) fn for_extra_content(&self, work: WorkMeter) -> Self {

@@ -285,10 +285,17 @@ pub fn project_text_of<'o>(
             ProjectRecords::LeftOutUnder(limit) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             ProjectRecords::Unread(unread) => {
-                name_an_unread_project(unread, &mut lacking_unicode_names, context, pending);
+                name_an_unread_project(
+                    unread,
+                    &mut lacking_unicode_names,
+                    beside_them,
+                    context,
+                    pending,
+                );
                 continue;
             }
         };
@@ -309,6 +316,7 @@ pub fn project_text_of<'o>(
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
+                beside_them.are_named_unread();
                 continue;
             }
             noted => losses = losses.and(noted?).and(sources.losses()),
@@ -354,6 +362,7 @@ pub fn project_text_of<'o>(
         pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
             Unsupported::VbaProjectCodePage,
         )));
+        beside_them.are_named_unread();
     }
     Ok(ascii)
 }
@@ -419,6 +428,7 @@ enum LackOfUnicodeNames {
 fn name_an_unread_project(
     unread: ProjectUnread,
     lacking_unicode_names: &mut LackOfUnicodeNames,
+    modules: &mut dyn ModuleStreams,
     context: &mut ModuleContext,
     pending: &mut PendingOutputs<'_>,
 ) {
@@ -428,6 +438,7 @@ fn name_an_unread_project(
             context
                 .left_out_under(Limit::DamagedStructure)
                 .settles(owed);
+            modules.are_named_unread();
         }
         ProjectUnread::WithoutUnicodeModuleNames => {
             let named_before = std::mem::replace(lacking_unicode_names, LackOfUnicodeNames::Named);
@@ -439,6 +450,7 @@ fn name_an_unread_project(
                 pending.push_back(owed.named_by(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
+                modules.are_named_unread();
             }
         }
     }
@@ -587,16 +599,43 @@ const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
 }
 
 fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
-    Part {
-        bytes: PartBytes::Decoded {
-            kept: text,
-            from: ReadFrom::BytesOtherPartsHold,
-            ended: DecodingEnd::WhereTheFormatEndsIt,
-        },
-        role: PartRole::View {
+    decoded_view(
+        text,
+        PartRole::View {
             matched_as: ObjectKind::Script,
             of: ViewOf::ContentTheObjectHolds,
         },
+    )
+}
+
+pub fn what_fits_of(length: u64, context: &mut ModuleContext) -> Result<u64, Limit> {
+    let most = context.most_written_before_admission();
+    if length <= most {
+        return context.admit_a_view(length).map(|()| length);
+    }
+    match context.admit_a_view(length) {
+        Err(limit @ (Limit::MostFiles | Limit::ScanTime)) => Err(limit),
+        Ok(()) | Err(_) => context.admit_a_view(most).map(|()| most),
+    }
+}
+
+pub fn matched_as_a_macro<'o>(source: Rc<dyn ObjectBytes>) -> Part<'o> {
+    decoded_view(
+        source,
+        PartRole::MatchedAlone {
+            kind: ObjectKind::Ole2,
+        },
+    )
+}
+
+fn decoded_view<'o>(kept: Rc<dyn ObjectBytes>, role: PartRole) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept,
+            from: ReadFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
+        role,
     }
 }
 
@@ -617,8 +656,11 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         role: PartRole::Child {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as, .. } => Some(matched_as),
-                PartRole::AnotherForm { read_as } => Some(read_as),
+                PartRole::View {
+                    matched_as: kind, ..
+                }
+                | PartRole::MatchedAlone { kind }
+                | PartRole::AnotherForm { read_as: kind } => Some(kind),
                 PartRole::NormalisedChild
                 | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ChildAnotherPartOpensAs { .. } => None,

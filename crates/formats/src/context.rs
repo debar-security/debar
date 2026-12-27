@@ -70,6 +70,7 @@ pub struct ModuleContext<'s> {
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
     reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
+    room_to_match_alone: Option<RoomToMatchAlone<'s>>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
@@ -83,6 +84,13 @@ pub struct ModuleContext<'s> {
     hook_points: HookPoints,
     imports_wanted: ImportsWanted,
     content_switches: ContentSwitches,
+}
+
+#[derive(Clone)]
+pub struct RoomToMatchAlone<'s> {
+    pub room: Room,
+    pub work: WorkMeter,
+    pub store: &'s dyn ByteStore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +407,7 @@ impl<'s> ModuleContext<'s> {
             work_beyond_the_reference: None,
             reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
+            room_to_match_alone: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
@@ -662,6 +671,35 @@ impl<'s> ModuleContext<'s> {
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
         self.reading_beyond_the_reference = Some(memory);
         self
+    }
+
+    #[must_use]
+    pub fn matching_alone_within(mut self, room: RoomToMatchAlone<'s>) -> Self {
+        self.room_to_match_alone = Some(room);
+        self
+    }
+
+    pub(crate) fn to_match_alone(&self) -> Option<Self> {
+        let RoomToMatchAlone { room, work, store } = self.room_to_match_alone.clone()?;
+        Some(Self {
+            room,
+            work,
+            store: Some(store),
+            live_room: None,
+            refusals: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn name_what_was_not_matched_alone(&mut self, alone: Self) {
+        for reached in alone.into_refusals() {
+            self.record(match reached {
+                Reached::Alerting(Limit::ScanTime) | Reached::Silently(Limit::ScanTime) => {
+                    Reached::CuttingShort(Limit::ScanTime)
+                }
+                reached => reached,
+            });
+        }
     }
 
     pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
