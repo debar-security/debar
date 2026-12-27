@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{ControlFlow, Range};
@@ -12,10 +12,9 @@ use debar_image::{
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
     MacroBodyId, MacroSubsignatures, MatchingCounts, MatchingPass, ObjectKind, ObjectKinds,
     OffsetAction, PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement,
-    PlugInSubsignatures, ProgramHeader, ProgramId, ProgramMalformed, ProgramView, RecordedOutcome,
-    ReportWindows, SHORT_ANCHOR_LENGTH, STARTS_PER_BLOCK, SelectionFilter, SelectionShape,
-    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
-    SignatureGroup, StepView, ascii_lowercase,
+    PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows,
+    SHORT_ANCHOR_LENGTH, STARTS_PER_BLOCK, SelectionFilter, SelectionShape, ShortAnchorEntries,
+    ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -50,7 +49,7 @@ use crate::types_found::{
 };
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
-    each_run_start, earliest_end, every_end,
+    each_place_matching, each_run_start, earliest_end, every_end,
 };
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
@@ -4023,36 +4022,44 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(left) = left else {
             return Ok(CountedMatches::Completion { first_part_start });
         };
-        let mut places: Vec<u64> = Vec::new();
-        match counted_by(program).map_err(|_| GroupMalformed::Program(candidate.program))? {
-            CountedBy::Start => each_start_matching(
-                (program, candidate.program),
-                &self.retained_bytes(),
-                &self.object,
-                self.reach_of(header),
-                starts,
-                |start| {
-                    if !left.already_completed_at(start) {
-                        places.push(start);
-                    }
-                    if places.len() >= left.left {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                },
-            )?,
-            CountedBy::End => {
-                let ends = self.ends_of(candidate, header, program, starts, EndsWanted::Every)?;
-                places.extend(
-                    ends.positions()
-                        .filter(|end| !left.already_completed_at(*end))
-                        .take(left.left),
-                );
-            }
+        let placing_step = program
+            .step_that_places_it()
+            .map_err(|_| GroupMalformed::Program(candidate.program))?
+            .unwrap_or(0);
+        let mut places = BTreeSet::new();
+        let mut stopped = None;
+        each_window_of_starts(
+            &self.retained_bytes(),
+            &self.object,
+            self.reach_of(header),
+            starts,
+            |window, starts| {
+                each_place_matching(
+                    program,
+                    placing_step,
+                    window,
+                    starts,
+                    |place| left.already_completed_at(place),
+                    |place| {
+                        places.insert(place);
+                        if places.len() >= left.left {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    },
+                )
+                .unwrap_or_else(|reason| {
+                    stopped = Some(reason);
+                    ControlFlow::Break(())
+                })
+            },
+        )?;
+        if let Some(reason) = stopped {
+            return Err(unverified(candidate.program, reason));
         }
         Ok(CountedMatches::CompletionsAt {
-            places,
+            places: places.into_iter().collect(),
             first_part_start,
         })
     }
@@ -5045,51 +5052,6 @@ fn unarmed_in_the_second_pass(
     }
 }
 
-const FIXED_BYTES_THAT_PLACE_A_PART: usize = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CountedBy {
-    Start,
-    End,
-}
-
-fn counted_by(program: &ProgramView<'_>) -> Result<CountedBy, ProgramMalformed> {
-    let mut lengths_vary = false;
-    let mut longest: usize = 0;
-    let mut counted_by = CountedBy::Start;
-    for step in program.steps() {
-        match step? {
-            StepView::Bytes(run) => {
-                let mut fixed: usize = 0;
-                for byte in run.iter() {
-                    fixed = if byte.is_exact_but_for_its_case() {
-                        fixed.saturating_add(1)
-                    } else {
-                        0
-                    };
-                    if fixed > 0 && fixed >= longest {
-                        longest = fixed;
-                        counted_by = if lengths_vary {
-                            CountedBy::End
-                        } else {
-                            CountedBy::Start
-                        };
-                    }
-                    if longest >= FIXED_BYTES_THAT_PLACE_A_PART {
-                        return Ok(counted_by);
-                    }
-                }
-            }
-            StepView::Gap { .. } | StepView::Choice(_) => lengths_vary = true,
-            StepView::OneOf(_)
-            | StepView::NoneOf { .. }
-            | StepView::PrecededBy(_)
-            | StepView::FollowedBy(_)
-            | StepView::ByteBeside(_) => {}
-        }
-    }
-    Ok(counted_by)
-}
 fn starts_counted(
     program: &ProgramView<'_>,
     program_id: ProgramId,

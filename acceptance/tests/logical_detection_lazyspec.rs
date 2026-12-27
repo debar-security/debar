@@ -136,6 +136,9 @@ fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
         counted_up_to_three("ByEnd", "6162*6364(65|656666)666666"),
         counted_up_to_three("Ends", "7879*7a77(74|747575)"),
         counted_up_to_three("OneEnd", "3031*(32|3332)343536"),
+        counted_up_to_three("Between", "2122*(23|24)252627(28|2829)"),
+        counted_up_to_three("Fewer", "5859*61(61|62)6161(6161|61)62"),
+        counted_up_to_three("Zeros", "2a2b*000000(2c|002c)2d2e2f"),
     ]
     .concat();
     let (directory, compiled) = loose_databases("logical-counts", &[("local.ldb", &signatures)]);
@@ -150,6 +153,10 @@ fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
         (b"ab..cdefffff.cdefff.", "ByEnd.3"),
         (b"xy..zwtuu.", "Ends.1"),
         (b"01..32456.", "OneEnd.1"),
+        (b"!\"..#%&'().", "Between.1"),
+        (b"!\"..#%&'()..$%&'().", "Between.2"),
+        (b"XY.aaaaaab.", "Fewer.2"),
+        (b"*+\0\0\0\0,-./.", "Zeros.1"),
     ] {
         assert_eq!(
             detected(&directory, &compiled.image, &[object]),

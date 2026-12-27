@@ -20,8 +20,9 @@ What a scan reports for a file whose content a logical signature describes.
 ## A Body In Several Parts Is Counted Once For Each Match Of Its Last Part
 
 - One match counts once where the last part holds alternatives of several lengths, also when the byte after them repeats.
-- Where three or more fixed bytes stand before the alternatives, or nothing fixed after them, matches with one start count once, however many of the alternatives fit there.
-- Otherwise each end of a match counts once: two alternatives that both fit at one start count twice, and two starts with one end count once.
+- A match of the last part is placed by the first three fixed bytes that stand together in it, or by the longest run of them where no three do. A run that begins with two zero bytes places it only where no other run of two or more does, or where the part begins with it and its third byte is not zero.
+- Matches placed at one point count once, whichever alternatives fit before and after it.
+- Matches placed at two points count twice, also where they share their start or their end.
 
 ## A Logical Expression Is Read Without Operator Precedence
 

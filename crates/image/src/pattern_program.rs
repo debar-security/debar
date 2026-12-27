@@ -1127,6 +1127,28 @@ impl<'m> ProgramView<'m> {
         })
     }
 
+    pub fn step_that_places_it(&self) -> Result<Option<usize>, ProgramMalformed> {
+        let mut placing = PlacingRun::default();
+        for (index, step) in self.steps().enumerate() {
+            let StepView::Bytes(run) = step? else {
+                continue;
+            };
+            let bytes: Vec<Option<u8>> = run
+                .iter()
+                .map(|byte| byte.is_exact_but_for_its_case().then_some(byte.value))
+                .collect();
+            if index == 0 && begins_with_what_places_it(&bytes) {
+                return Ok(Some(index));
+            }
+            for fixed in bytes.split(Option::is_none) {
+                if placing.is_settled_by(index, fixed) {
+                    return Ok(Some(index));
+                }
+            }
+        }
+        Ok(placing.step())
+    }
+
     #[must_use]
     pub fn armed_anchor(&self) -> Option<ArmedAnchor> {
         if !self.header.is_armed_by_predecessor() {
@@ -1157,6 +1179,53 @@ impl<'m> ProgramView<'m> {
             Ok(StepView::Bytes(run)) => Some(run),
             _ => None,
         }
+    }
+}
+
+const FIXED_BYTES_THAT_PLACE_A_PART: usize = 3;
+
+fn begins_with_what_places_it(bytes: &[Option<u8>]) -> bool {
+    bytes
+        .first_chunk::<FIXED_BYTES_THAT_PLACE_A_PART>()
+        .is_some_and(|first| {
+            first.iter().all(Option::is_some) && first.iter().any(|byte| *byte != Some(0))
+        })
+}
+
+#[derive(Default)]
+struct PlacingRun {
+    longest: usize,
+    longest_at: Option<usize>,
+    longest_is_of_zeros: bool,
+    pair_at: Option<usize>,
+}
+
+impl PlacingRun {
+    fn is_settled_by(&mut self, step: usize, fixed: &[Option<u8>]) -> bool {
+        for from in 0..fixed.len() {
+            let window = fixed.get(from..).unwrap_or_default();
+            let length = window.len().min(FIXED_BYTES_THAT_PLACE_A_PART);
+            let of_zeros = window.iter().take(2).all(|byte| *byte == Some(0));
+            if length == FIXED_BYTES_THAT_PLACE_A_PART && !of_zeros {
+                return true;
+            }
+            if length < self.longest {
+                continue;
+            }
+            self.longest = length;
+            self.longest_at = Some(step);
+            self.longest_is_of_zeros = of_zeros;
+            if length == 2 && !of_zeros {
+                self.pair_at.get_or_insert(step);
+            }
+        }
+        false
+    }
+
+    fn step(&self) -> Option<usize> {
+        self.pair_at
+            .filter(|_| self.longest_is_of_zeros)
+            .or(self.longest_at)
     }
 }
 
@@ -1332,5 +1401,76 @@ mod tests {
             })
             .collect();
         assert_eq!(reaches, [(3, 7)]);
+    }
+
+    fn step_that_places(body: &str) -> Option<usize> {
+        let byte = |value: u8, mask: u8| PatternElement::Byte(MaskedByte { value, mask });
+        let elements = body
+            .chars()
+            .map(|written| match written {
+                '?' => PatternElement::Byte(MaskedByte::ANY),
+                '4' => byte(0x40, 0xf0),
+                '0' => byte(0, 0xff),
+                '*' => PatternElement::Gap {
+                    minimum: 0,
+                    maximum: Some(5),
+                },
+                '|' => PatternElement::Choice(vec![
+                    vec![MaskedByte::exactly(b'x')],
+                    vec![MaskedByte::exactly(b'y'); 3],
+                ]),
+                'A'..='Z' => byte(u8::try_from(written).unwrap(), !0x20),
+                _ => byte(u8::try_from(written).unwrap(), 0xff),
+            })
+            .collect();
+        let pattern = Pattern {
+            before: None,
+            elements,
+            after: None,
+        };
+        let segment = segments_of(&pattern, MatchedContent::AnyBytes)
+            .unwrap()
+            .remove(0);
+        let program = encode(&segment, &ProgramPlace::on_its_own(0)).unwrap();
+        ProgramView::read(&program)
+            .unwrap()
+            .step_that_places_it()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_part_is_placed_by_its_first_three_fixed_bytes_or_the_most_it_has() {
+        for (body, step) in [
+            ("abc|def", 0),
+            ("ab|cde", 2),
+            ("ab|cde|fgh", 2),
+            ("ab|cd|e", 2),
+            ("ab|c", 0),
+            ("a|b", 2),
+            ("ABC|def", 0),
+            ("ab?c|def", 2),
+            ("ab4c|def", 2),
+            ("ab*cd", 2),
+        ] {
+            assert_eq!(step_that_places(body), Some(step), "{body}");
+        }
+        assert_eq!(step_that_places("?|?"), None);
+    }
+
+    #[test]
+    fn zeros_place_a_part_only_where_nothing_else_does() {
+        for (body, step) in [
+            ("000|abc", 2),
+            ("000|ab", 0),
+            ("ab|000", 0),
+            ("ab|cd|000", 0),
+            ("ab|00", 0),
+            ("00|00", 2),
+            ("00a|bcd", 0),
+            ("|00a|bcd", 3),
+            ("|0ab|cde", 1),
+        ] {
+            assert_eq!(step_that_places(body), Some(step), "{body}");
+        }
     }
 }

@@ -507,8 +507,7 @@ fn a_trigger_holds_the_same_logical_state_however_many_times_it_matches() {
     assert!(many <= ordinary_many + trigger_subsignatures * PROGRAM_COUNT_BYTES_AT_MOST);
 }
 
-#[test]
-fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_once() {
+fn ending_in_two_lengths() -> Subsignature {
     let mut body = pattern(bytes(b"ABCD"));
     body.elements.push(PatternElement::PartBreak {
         minimum: 0,
@@ -520,13 +519,15 @@ fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_on
         b"FF".map(MaskedByte::exactly).to_vec(),
     ]));
     body.elements.extend(bytes(b"]]]]]]"));
-    let image = trigger_image(
-        &leaf(0),
-        &[Subsignature::Content(ContentSubsignature {
-            placement: Placement::Anywhere,
-            patterns: vec![body],
-        })],
-    );
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![body],
+    })
+}
+
+#[test]
+fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_once() {
+    let image = trigger_image(&leaf(0), &[ending_in_two_lengths()]);
     for (object, completions) in [
         (&b"..ABCD..xyE]]]]]]]]]]]]"[..], 1),
         (b"..ABCD..xyFF]]]]]]]]]]]]", 1),
@@ -535,4 +536,29 @@ fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_on
         let found = facts(&image, object);
         assert_eq!(found[0].count, completions, "{}", object.escape_ascii());
     }
+}
+
+#[test]
+fn a_body_ending_in_several_lengths_holds_no_more_places_than_its_expression_counts() {
+    const COUNTED: usize = 7;
+    let image = image_of(
+        LogicalOutcome::Detection,
+        &more_than(0, 6),
+        &[ending_in_two_lengths()],
+    );
+    let image = Image::open(&image).unwrap();
+    let state_after = |times: usize| {
+        let object = repeated(b"ABCD..xyE]]]]]]]].", times);
+        let mut scan =
+            PatternScan::new(&image, request(&object), &object[..], || Ok(None)).unwrap();
+        scan.feed(&object).unwrap();
+        let state = scan.logical_state_bytes();
+        (state, matched(scan, &[]).logical.detections().count())
+    };
+    let (none, _) = state_after(0);
+    let (short_of_it, undetected) = state_after(COUNTED - 1);
+    let (all, detected) = state_after(COUNTED);
+    assert!(short_of_it >= none + (COUNTED - 1) * std::mem::size_of::<u64>());
+    assert_eq!((undetected, detected), (0, 1));
+    assert_eq!(state_after(500), (all, 1));
 }
