@@ -5346,6 +5346,45 @@ fn word_file(stream: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn a_macro_whose_source_a_database_trusts_keeps_what_signatures_of_one_body_find_in_it() {
+    const REQUIREMENT: &str =
+        "A Macro Whose Source A Database Trusts Keeps What Signatures Of One Body Find In It";
+    let stream =
+        word_document_with_macros(WordVersion::Six, &[], &[enciphered(FIRST_AS_WRITTEN, 0x5a)]);
+    let document = word_file(&stream);
+    let of_one_body: &[&str] = &["Test.AnyKind.UNOFFICIAL", "Test.InDocuments.UNOFFICIAL"];
+
+    for (trusted, reported) in [
+        (FIRST_AS_WRITTEN, of_one_body),
+        (SECOND_AS_WRITTEN, &FOUND_IN_THE_FIRST),
+        (&document, &[]),
+    ] {
+        let (directory, compiled) = databases_with(
+            "ole2-trusted-macro",
+            &[
+                ("macros.ndb", MACRO_PATTERNS),
+                ("macros.ldb", LOGICAL_MACRO_PATTERNS),
+                ("macros.fp", &md5_line(trusted, "Test.Listed")),
+                ("archives.ftm", ARCHIVE_TYPE),
+            ],
+        );
+        let scans = MacroScans {
+            directory,
+            compiled,
+        };
+
+        assert_eq!(scans.detected(&document), reported, "{REQUIREMENT}");
+        let first_match = scans.verdict_and_limits(&document, &[]).0;
+        let verdict = if reported.is_empty() {
+            "clean"
+        } else {
+            "detected"
+        };
+        assert_eq!(first_match, verdict, "{REQUIREMENT}");
+    }
+}
+
+#[test]
 fn the_macros_of_a_word_6_or_95_document_are_matched_deciphered() {
     const REQUIREMENT: &str = "The Macros Of A Word 6 Or 95 Document Are Matched Deciphered";
     const COMMANDS_BEFORE_THE_TABLE: &[&[u8]] = &[

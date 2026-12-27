@@ -103,6 +103,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Each macro the command table of a `WordDocument` stream lists is matched as it is written, deciphered with its own key, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document, and it is tested against no hash signature.
 - They are read whatever version the document says it is of.
 
+## A Macro Whose Source A Database Trusts Keeps What Signatures Of One Body Find In It
+
+- Where a database lists the hash of a macro's source, as it is matched in a Word 6 or 95 document or from a project's performance cache, as a false positive, what logical signatures find in that source is not reported, and what `.ndb` signatures find in it is.
+- Where it lists the document's hash, neither is.
+
 ## A Command Table Whose Place Passes The Largest Number Starts From The First Byte
 
 - The place of a Word document's commands is counted in 32 bits: a place past the largest such number starts over from the stream's first byte.

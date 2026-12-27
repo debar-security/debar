@@ -20,6 +20,13 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - A part sent unencoded is its lines, each ended by one line feed, whatever line end the message used.
 - A part with a filename and no transfer encoding but 7bit is scanned twice: as written, and as its lines decoded as base64.
 
+## An Image In The Style Of A Message's Text Is Scanned As A Part Of The Message
+
+- The base64 data of each `url(data:…;base64,…)` in the `<style>` elements of a text whose links the signature format checks is scanned as an object the message itself holds, beside what the text's own part gives: whatever kind of text it says it is, whether or not it is read as a web page, and also where a database lists the hash of that text as a false positive.
+- It is found with no monitored address in the databases.
+- A text larger than the signature format's scanner checks, and an attached one, give their images only where they are web pages themselves.
+- Where the databases switch the check of links off, or list the message's own hash, none is reported so.
+
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own
 
 - A `message/rfc822` part whose body names a transfer encoding other than 7bit is an object typed as mail, and its own parts are objects below it.
