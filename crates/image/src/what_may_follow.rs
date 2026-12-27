@@ -30,13 +30,20 @@ impl WhatFollows {
         }
     }
 
+    fn whichever_of(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SureToMatch, Self::SureToMatch) => Self::SureToMatch,
+            _ => Self::OnlyBefore(self.next_bytes().with(&other.next_bytes())),
+        }
+    }
+
     fn if_next_is_in(self, allowed: &ByteSet) -> Self {
         Self::OnlyBefore(self.next_bytes().shared_with(allowed))
     }
 
     pub(crate) fn behind(self, item: &ExpressionTree) -> Self {
         match item {
-            ExpressionTree::Empty => self,
+            ExpressionTree::Empty | ExpressionTree::Defined(_) => self,
             ExpressionTree::Byte(set) => Self::OnlyBefore(*set),
             ExpressionTree::Concat(items) => items.iter().rev().fold(self, Self::behind),
             ExpressionTree::Alternation(branches) => branches
@@ -55,7 +62,13 @@ impl WhatFollows {
             ExpressionTree::Capture { item, .. } | ExpressionTree::Atomic(item) => {
                 self.behind(item)
             }
-            ExpressionTree::Backreference { .. } => Self::anything(),
+            ExpressionTree::Backreference { .. }
+            | ExpressionTree::BackreferenceToTheFirstCaptured { .. } => Self::anything(),
+            ExpressionTree::Conditional(conditional) => {
+                let yes = self.behind(&conditional.yes);
+                let no = conditional.no.as_ref().map_or(self, |no| self.behind(no));
+                yes.whichever_of(no)
+            }
             ExpressionTree::Assertion(assertion) => match assertion {
                 Assertion::SubjectEnd => self.if_next_is_in(&ByteSet::of([])),
                 Assertion::SubjectEndOrBeforeFinalNewline | Assertion::LineEnd => {
@@ -64,7 +77,9 @@ impl WhatFollows {
                 Assertion::SubjectStart
                 | Assertion::LineStartNotAtSubjectEnd
                 | Assertion::WordBoundary
-                | Assertion::NotWordBoundary => Self::OnlyBefore(self.next_bytes()),
+                | Assertion::NotWordBoundary
+                | Assertion::NotWhereTheMatchStarted
+                | Assertion::NotWhereTheSearchStarted => Self::OnlyBefore(self.next_bytes()),
             },
             ExpressionTree::Lookaround {
                 direction: LookDirection::Ahead,

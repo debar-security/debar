@@ -1,4 +1,4 @@
-use debar_image::{ExpressionTree, Greed};
+use debar_image::Greed;
 
 use crate::regular_expression_classes::ByteClass;
 use crate::regular_expression_items::{
@@ -6,11 +6,11 @@ use crate::regular_expression_items::{
 };
 use crate::regular_expression_numbers::{counted_repetition, number_at_the_start};
 use crate::regular_expression_options::Options;
+use crate::regular_expression_settings::Settings;
 use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
-use crate::regular_expression_zero_width::{end_of_line, start_of_line};
+use crate::regular_expression_zero_width::ZeroWidth;
 
 pub const DEEPEST_NESTING: usize = 250;
-pub(crate) const NEWLINE: u8 = b'\n';
 const LONGEST_NAME: usize = 128;
 const NEXT_LINE: u8 = 0x85;
 
@@ -18,15 +18,21 @@ pub struct Reader<'p> {
     pub(crate) pattern: &'p [u8],
     pub(crate) at: usize,
     pub(crate) quoting: bool,
-    dollar_end_only: bool,
+    pub(crate) settings: Settings,
     pub(crate) groups: u32,
     pub(crate) open_groups: Vec<u32>,
     pub(crate) names: GroupNames<'p>,
     pub(crate) groups_share_numbers: bool,
+    pub(crate) lookarounds_open: usize,
     pub(crate) unsupported: Option<UnsupportedConstruct>,
     nesting: usize,
     highest_group_referred_to: u32,
-    names_referred_to: Vec<&'p [u8]>,
+    names_referred_to: Vec<NameReferredTo<'p>>,
+}
+
+struct NameReferredTo<'p> {
+    name: &'p [u8],
+    or_else_group: Option<u32>,
 }
 
 pub(crate) enum Atom<'p> {
@@ -43,16 +49,17 @@ pub(crate) enum GroupNumbers {
 
 impl<'p> Reader<'p> {
     #[must_use]
-    pub fn new(pattern: &'p [u8], dollar_end_only: bool) -> Self {
+    pub fn new(pattern: &'p [u8], at: usize, settings: Settings) -> Self {
         Self {
             pattern,
-            at: 0,
+            at,
             quoting: false,
-            dollar_end_only,
+            settings,
             groups: 0,
             open_groups: Vec::new(),
             names: GroupNames::default(),
             groups_share_numbers: false,
+            lookarounds_open: 0,
             unsupported: None,
             nesting: 0,
             highest_group_referred_to: 0,
@@ -86,10 +93,12 @@ impl<'p> Reader<'p> {
         if self.highest_group_referred_to > self.groups {
             return Err(MalformedRegularExpression::ReferenceToNoGroup);
         }
-        let all_are_groups = self
-            .names_referred_to
-            .iter()
-            .all(|name| !self.names.groups_named(name).is_empty());
+        let all_are_groups = self.names_referred_to.iter().all(|referred| {
+            !self.names.groups_named(referred.name).is_empty()
+                || referred
+                    .or_else_group
+                    .is_some_and(|group| group <= self.groups)
+        });
         if !all_are_groups {
             return Err(MalformedRegularExpression::UnknownGroupName);
         }
@@ -101,12 +110,23 @@ impl<'p> Reader<'p> {
             ReferenceTarget::Number(group) => {
                 self.highest_group_referred_to = self.highest_group_referred_to.max(group);
             }
-            ReferenceTarget::Name(name) => self.names_referred_to.push(name),
+            ReferenceTarget::Name(name) => self.refer_to_name(name, None),
         }
+    }
+
+    pub(crate) fn refer_to_name(&mut self, name: &'p [u8], or_else_group: Option<u32>) {
+        self.names_referred_to.push(NameReferredTo {
+            name,
+            or_else_group,
+        });
     }
 
     pub(crate) fn peek(&self) -> Option<u8> {
         self.pattern.get(self.at).copied()
+    }
+
+    pub(crate) fn peek_at(&self, distance: usize) -> Option<u8> {
+        self.pattern.get(self.at.saturating_add(distance)).copied()
     }
 
     pub(crate) fn rest(&self) -> &'p [u8] {
@@ -180,7 +200,7 @@ impl<'p> Reader<'p> {
                     self.advance(1);
                 }
                 Some(b'#') if options.extended => {
-                    self.skip_past(NEWLINE);
+                    self.skip_past(self.settings.newline);
                 }
                 _ => return Ok(()),
             }
@@ -236,7 +256,7 @@ impl<'p> Reader<'p> {
             let Some(byte) = self.peek() else { break };
             if self.quoting {
                 self.advance(1);
-                let item = Item::Byte(ByteClass::of_the_letter(byte, options.caseless));
+                let item = Item::Byte(self.settings.folded(byte, *options));
                 items.push(self.quantified(item, *options)?);
                 continue;
             }
@@ -275,9 +295,6 @@ impl<'p> Reader<'p> {
             },
             _ => return Ok(item),
         };
-        if item.is_an_assertion() {
-            self.note(UnsupportedConstruct::QuantifiedAssertion);
-        }
         self.advance(length);
         self.skip_what_means_nothing(options)?;
         let modifier = self.peek().filter(|_| !self.quoting);
@@ -298,6 +315,15 @@ impl<'p> Reader<'p> {
         })))
     }
 
+    pub(crate) fn zero_width(&self, options: Options) -> ZeroWidth {
+        ZeroWidth {
+            newline: self.settings.newline,
+            multiline: options.multiline,
+            dollar_end_only: self.settings.dollar_end_only,
+            words: self.settings.words(options),
+        }
+    }
+
     fn atom(&mut self, options: &mut Options) -> Result<Atom<'p>, MalformedRegularExpression> {
         let Some(byte) = self.peek() else {
             return Ok(Atom::Nothing);
@@ -306,7 +332,7 @@ impl<'p> Reader<'p> {
             return Err(MalformedRegularExpression::NothingToRepeat);
         }
         self.advance(1);
-        let not_the_newline = ByteClass::of([NEWLINE]).complement();
+        let not_the_newline = ByteClass::of([self.settings.newline]).complement();
         Ok(match byte {
             b'(' => self.group(options)?,
             b'[' => self.class_or_word_edge(*options)?,
@@ -314,19 +340,11 @@ impl<'p> Reader<'p> {
                 Atom::Repeatable(Item::Byte(ByteClass::default().complement()))
             }
             b'.' => Atom::Repeatable(Item::Byte(not_the_newline)),
-            b'^' => Atom::Fixed(Item::ZeroWidth(ExpressionTree::Assertion(start_of_line(
-                *options,
-            )))),
-            b'$' => Atom::Fixed(Item::ZeroWidth(ExpressionTree::Assertion(end_of_line(
-                *options,
-                self.dollar_end_only,
-            )))),
+            b'^' => Atom::Fixed(Item::ZeroWidth(self.zero_width(*options).start_of_line())),
+            b'$' => Atom::Fixed(Item::ZeroWidth(self.zero_width(*options).end_of_line())),
             b'\\' => self.escape(*options)?,
             b'*' | b'+' | b'?' => return Err(MalformedRegularExpression::NothingToRepeat),
-            literal => Atom::Repeatable(Item::Byte(ByteClass::of_the_letter(
-                literal,
-                options.caseless,
-            ))),
+            literal => Atom::Repeatable(Item::Byte(self.settings.folded(literal, *options))),
         })
     }
 

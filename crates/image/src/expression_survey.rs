@@ -112,7 +112,17 @@ impl<'t> ExpressionSurvey<'t> {
                 open.groups.pop();
             }
             ExpressionTree::Backreference { group, .. } => self.refer(*group, open),
-            ExpressionTree::Lookaround { item, .. } => {
+            ExpressionTree::BackreferenceToTheFirstCaptured { groups, .. } => {
+                for group in groups {
+                    self.refer(*group, open);
+                }
+            }
+            ExpressionTree::Conditional(conditional) => {
+                for branch in conditional.branches() {
+                    self.visit(branch, open);
+                }
+            }
+            ExpressionTree::Lookaround { item, .. } | ExpressionTree::Defined(item) => {
                 let around = open.outside_the_last_lookaround;
                 open.outside_the_last_lookaround = open.groups.len();
                 self.visit(item, open);
@@ -126,7 +136,14 @@ impl<'t> ExpressionSurvey<'t> {
         match tree {
             ExpressionTree::Empty
             | ExpressionTree::Assertion(_)
-            | ExpressionTree::Lookaround { .. } => MatchLengths::NONE,
+            | ExpressionTree::Lookaround { .. }
+            | ExpressionTree::Defined(_) => MatchLengths::NONE,
+            ExpressionTree::Conditional(conditional) => conditional
+                .branches()
+                .map(|branch| self.lengths(branch))
+                .reduce(MatchLengths::or)
+                .unwrap_or(MatchLengths::NONE),
+            ExpressionTree::BackreferenceToTheFirstCaptured { .. } => MatchLengths::UNKNOWN,
             ExpressionTree::Byte(_) => MatchLengths {
                 shortest: 1,
                 longest: Some(1),

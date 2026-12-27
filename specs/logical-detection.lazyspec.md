@@ -80,6 +80,11 @@ What a scan reports for a file whose content a logical signature describes.
 - A lookbehind may vary in length, up to 255 bytes, and hold a backreference. It tries the longest reach of a branch first, and keeps what its groups captured.
 - With the `m` flag, `^` matches after a newline unless the text ends there.
 - `[[:<:]]` and `[[:>:]]` match at the start and at the end of a word.
+- `\R` and `\X` take a carriage return with the newline after it as one. `\p{...}` and `\P{...}` read a byte as the character that has its number in ISO 8859-1.
+- An expression may start with settings: `(*UCP)` reads `\w`, `\d`, `\s`, `\b`, named classes and the `i` flag over those characters too, `(*CR)`, `(*LF)` and `(*NUL)` name the newline, `(*BSR_ANYCRLF)` narrows `\R`, and `(*NOTEMPTY)` and `(*NOTEMPTY_ATSTART)` refuse an empty match. Settings that only make a search faster or shorten its limits change nothing.
+- `(?n)` leaves plain groups unnumbered, `(?J)` lets groups share a name, of which a reference takes the first that has captured, `(?a)`, `(?aD)`, `(?aS)`, `(?aW)`, `(?aP)` and `(?aT)` keep named sets to ASCII, and `(?^)` returns to no options.
+- `(*FAIL)` fails there, `(*MARK:name)` and callouts match nothing, and assertions, atomic groups and script runs may be spelled out, as `(*positive_lookahead:...)`. An assertion may be quantified.
+- `(?(VERSION>=n.m)...)` compares with PCRE2 10.46, and what `(?(DEFINE)...)` holds is not matched where it stands.
 
 ## A Call Of A Group Is Not Read As A Backreference
 

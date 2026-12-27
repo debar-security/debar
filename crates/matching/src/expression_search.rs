@@ -1218,8 +1218,8 @@ async fn match_start<R: Stepping>(
 )]
 mod tests {
     use debar_image::{
-        BacktrackingProgram, ByteSet, ExpressionTree, Greed, InPlaceAutomaton, LookDirection,
-        TreeRepetition, compile_backtracking, compile_text, compile_text_lazily,
+        BacktrackingProgram, ByteSet, CaseFolding, ExpressionTree, Greed, InPlaceAutomaton,
+        LookDirection, TreeRepetition, compile_backtracking, compile_text, compile_text_lazily,
     };
     use regex_automata::dfa::regex::Regex;
     use regex_automata::dfa::{StartKind, dense};
@@ -1829,7 +1829,7 @@ mod tests {
                 ExpressionTree::literal(b" "),
                 ExpressionTree::Backreference {
                     group: 1,
-                    caseless: false,
+                    folding: CaseFolding::None,
                 },
             ]),
             ExpressionTree::Concat(vec![

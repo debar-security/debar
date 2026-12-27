@@ -6,20 +6,7 @@ use crate::regular_expression_syntax::{MalformedRegularExpression, UnsupportedCo
 
 const LARGEST_CALLOUT: u32 = 255;
 const MOST_NAMES: usize = 10_000;
-const OPENINGS_OF_A_CONDITION_THAT_LOOKS_AROUND: [&[u8]; 12] = [
-    b"(?=",
-    b"(?!",
-    b"(?<=",
-    b"(?<!",
-    b"(*pla:",
-    b"(*nla:",
-    b"(*plb:",
-    b"(*nlb:",
-    b"(*positive_lookahead:",
-    b"(*negative_lookahead:",
-    b"(*positive_lookbehind:",
-    b"(*negative_lookbehind:",
-];
+const LONGEST_MARK: usize = 255;
 const CALLOUT_DELIMITERS: [(u8, u8); 8] = [
     (b'`', b'`'),
     (b'\'', b'\''),
@@ -39,6 +26,9 @@ impl<'p> Reader<'p> {
         match self.peek() {
             Some(b'*') => return self.worded_group(*options),
             Some(b'?') => self.advance(1),
+            _ if options.plain_groups_unnumbered => {
+                return self.group_of(GroupKind::Plain, *options);
+            }
             _ => return self.capture(None, *options),
         }
         let kind = self
@@ -128,10 +118,13 @@ impl<'p> Reader<'p> {
         options: Options,
         numbers: &GroupNumbers,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
+        let looks = usize::from(kind.is_a_lookaround());
+        self.lookarounds_open = self.lookarounds_open.saturating_add(looks);
         let branches = self.within_parentheses(|reader| {
             let mut scoped = options;
             reader.branches(&mut scoped, numbers)
         })?;
+        self.lookarounds_open = self.lookarounds_open.saturating_sub(looks);
         Ok(Atom::Repeatable(Item::Group(Group { kind, branches })))
     }
 
@@ -206,42 +199,8 @@ impl<'p> Reader<'p> {
         options: Options,
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         self.note(UnsupportedConstruct::NonAtomicAssertion);
-        self.group_of(GroupKind::Lookahead { negated: false }, options)
-    }
-
-    fn conditional(&mut self, options: Options) -> Result<Atom<'p>, MalformedRegularExpression> {
-        self.note(UnsupportedConstruct::Conditional);
-        self.within_parentheses(|reader| {
-            reader.condition(options)?;
-            let mut scoped = options;
-            reader.branches(&mut scoped, &GroupNumbers::GoOn)
-        })?;
+        self.group_of(GroupKind::Lookahead { negated: false }, options)?;
         Ok(Atom::Repeatable(Item::Unsupported))
-    }
-
-    fn condition(&mut self, options: Options) -> Result<(), MalformedRegularExpression> {
-        if !matches!(self.peek(), Some(b'?' | b'*')) {
-            return if self.skip_past(b')') {
-                Ok(())
-            } else {
-                Err(MalformedRegularExpression::UnmatchedOpeningParenthesis)
-            };
-        }
-        self.step_back();
-        self.skip_what_means_nothing(options)?;
-        if self.take(b"(?C") {
-            self.callout()?;
-            self.skip_what_means_nothing(options)?;
-        }
-        let looks_around = OPENINGS_OF_A_CONDITION_THAT_LOOKS_AROUND
-            .iter()
-            .any(|opening| self.rest().starts_with(opening));
-        if self.quoting || !looks_around {
-            return Err(MalformedRegularExpression::MalformedCondition);
-        }
-        self.advance(1);
-        let mut scoped = options;
-        self.group(&mut scoped).map(drop)
     }
 
     fn option_setting(
@@ -258,6 +217,7 @@ impl<'p> Reader<'p> {
                 multiline: false,
                 extended: false,
                 extended_in_classes: false,
+                plain_groups_unnumbered: false,
                 ..changed
             };
             hyphen_allowed = false;
@@ -277,24 +237,36 @@ impl<'p> Reader<'p> {
                 b'i' => named.caseless = true,
                 b's' => named.dot_all = true,
                 b'm' => named.multiline = true,
-                b'n' | b'r' => self.note(UnsupportedConstruct::UnsupportedOption),
+                b'n' => named.plain_groups_unnumbered = true,
                 b'U' => named.ungreedy = true,
-                b'J' => {
-                    self.note(UnsupportedConstruct::UnsupportedOption);
-                    named.names_may_repeat = true;
-                }
+                b'J' => named.names_may_repeat = true,
+                b'r' => {}
                 b'x' => {
                     named.extended = true;
                     if self.take(b"x") {
                         named.extended_in_classes = true;
                     }
                 }
-                b'a' => {
-                    self.note(UnsupportedConstruct::UnsupportedOption);
-                    if matches!(self.peek(), Some(b'D' | b'P' | b'S' | b'T' | b'W')) {
+                b'a' => match self.peek() {
+                    Some(b'D' | b'T') => self.advance(1),
+                    Some(b'P') => {
                         self.advance(1);
+                        named.ascii_posix_classes = true;
                     }
-                }
+                    Some(b'S') => {
+                        self.advance(1);
+                        named.ascii_spaces = true;
+                    }
+                    Some(b'W') => {
+                        self.advance(1);
+                        named.ascii_words = true;
+                    }
+                    _ => {
+                        named.ascii_posix_classes = true;
+                        named.ascii_spaces = true;
+                        named.ascii_words = true;
+                    }
+                },
                 b')' => {
                     *options = changed.with(set, unset);
                     return Ok(Atom::Nothing);
@@ -308,7 +280,6 @@ impl<'p> Reader<'p> {
     }
 
     fn callout(&mut self) -> Result<Atom<'p>, MalformedRegularExpression> {
-        self.note(UnsupportedConstruct::Callout);
         let malformed = MalformedRegularExpression::MalformedCallout;
         match self.peek() {
             Some(b')') => {}
@@ -339,17 +310,95 @@ impl<'p> Reader<'p> {
     }
 
     fn worded_group(&mut self, options: Options) -> Result<Atom<'p>, MalformedRegularExpression> {
-        self.note(UnsupportedConstruct::ControlVerb);
-        self.advance(1);
-        if self.peek().is_some_and(|byte| byte.is_ascii_lowercase()) {
-            self.word();
-            if self.next() != Some(b':') {
-                return Err(MalformedRegularExpression::MalformedNamedGroup);
-            }
-            self.group_of(GroupKind::Plain, options)?;
-        } else if !self.skip_past(b')') {
-            return Err(MalformedRegularExpression::UnmatchedOpeningParenthesis);
+        let first = self.peek_at(1);
+        if matches!(first, None | Some(b')')) {
+            return Err(MalformedRegularExpression::NothingToRepeat);
         }
+        self.advance(1);
+        let word = self.word();
+        if !first.is_some_and(|byte| byte.is_ascii_lowercase()) {
+            return self.verb(word);
+        }
+        if self.next() != Some(b':') {
+            return Err(MalformedRegularExpression::UnknownVerb);
+        }
+        let kind = match word {
+            b"pla" | b"positive_lookahead" => GroupKind::Lookahead { negated: false },
+            b"nla" | b"negative_lookahead" => GroupKind::Lookahead { negated: true },
+            b"plb" | b"positive_lookbehind" => GroupKind::Lookbehind { negated: false },
+            b"nlb" | b"negative_lookbehind" => GroupKind::Lookbehind { negated: true },
+            b"atomic" | b"asr" | b"atomic_script_run" => GroupKind::Atomic,
+            b"sr" | b"script_run" => GroupKind::Plain,
+            b"napla"
+            | b"non_atomic_positive_lookahead"
+            | b"naplb"
+            | b"non_atomic_positive_lookbehind" => {
+                return self.non_atomic_assertion(options);
+            }
+            b"scs" | b"scan_substring" => return self.scan_of_captures(options),
+            _ => return Err(MalformedRegularExpression::UnknownVerb),
+        };
+        self.group_of(kind, options)
+    }
+
+    fn scan_of_captures(
+        &mut self,
+        options: Options,
+    ) -> Result<Atom<'p>, MalformedRegularExpression> {
+        let malformed = MalformedRegularExpression::ReferenceToNoGroup;
+        if self.next() != Some(b'(') {
+            return Err(malformed);
+        }
+        loop {
+            let target = match self.signed_number(LARGEST_GROUP_NUMBER)? {
+                Some(0) => return Err(malformed),
+                Some(number) => ReferenceTarget::Number(number),
+                None => ReferenceTarget::Name(match self.next() {
+                    Some(b'<') => self.name_ending_with(b'>')?,
+                    Some(b'\'') => self.name_ending_with(b'\'')?,
+                    _ => return Err(malformed),
+                }),
+            };
+            self.refer_to(target);
+            match self.next() {
+                Some(b')') => break,
+                Some(b',') => {}
+                _ => return Err(malformed),
+            }
+        }
+        self.group_of(GroupKind::Lookahead { negated: false }, options)?;
+        self.note(UnsupportedConstruct::ScanOfCapturedText);
         Ok(Atom::Repeatable(Item::Unsupported))
+    }
+
+    fn verb(&mut self, word: &[u8]) -> Result<Atom<'p>, MalformedRegularExpression> {
+        let unknown = MalformedRegularExpression::UnknownVerb;
+        let has_argument = match self.next() {
+            Some(b')') => false,
+            Some(b':') => {
+                let length = self
+                    .rest()
+                    .iter()
+                    .position(|byte| *byte == b')')
+                    .filter(|length| *length <= LONGEST_MARK)
+                    .ok_or(unknown)?;
+                self.advance(length.saturating_add(1));
+                length > 0
+            }
+            _ => return Err(unknown),
+        };
+        match word {
+            b"" | b"MARK" if has_argument => Ok(Atom::Nothing),
+            b"F" | b"FAIL" => Ok(Atom::Fixed(Item::NeverMatches)),
+            b"ACCEPT" => {
+                self.note(UnsupportedConstruct::ControlVerb);
+                Ok(Atom::Repeatable(Item::Unsupported))
+            }
+            b"COMMIT" | b"PRUNE" | b"SKIP" | b"THEN" => {
+                self.note(UnsupportedConstruct::ControlVerb);
+                Ok(Atom::Fixed(Item::Unsupported))
+            }
+            _ => Err(unknown),
+        }
     }
 }

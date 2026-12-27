@@ -5,7 +5,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::expression_survey::ExpressionSurvey;
 use crate::expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, TreeRepetition,
+    Assertion, CaseFolding, ExpressionTree, Greed, LookDirection, NeededByte, TreeCondition,
+    TreeRepetition,
 };
 use crate::model::ByteSet;
 use crate::what_may_follow::WhatFollows;
@@ -31,10 +32,12 @@ const OP_MARK: u8 = 11;
 const OP_CHECK_PROGRESS: u8 = 12;
 const OP_STEP_BACK: u8 = 13;
 const OP_CAPTURE_FROM: u8 = 14;
+const OP_JUMP_UNLESS_CAPTURED: u8 = 15;
 
 const LOOK_BEHIND: u8 = 1;
 const LOOK_NEGATED: u8 = 2;
-const CASELESS: u8 = 1;
+const FOLDS_ASCII_LETTERS: u8 = 1;
+const FOLDS_LATIN_ONE_LETTERS: u8 = 2;
 const GREED_GREEDY: u8 = 1;
 const GREED_LAZY: u8 = 2;
 const GREED_POSSESSIVE: u8 = 3;
@@ -110,7 +113,7 @@ pub enum Instruction {
     Jump { to: u32 },
     Save { slot: u32 },
     Assert(Assertion),
-    Backreference { group: u32, caseless: bool },
+    Backreference { group: u32, folding: CaseFolding },
     RepeatByte(RepeatedByte),
     Look(LookInstruction),
     Atomic { continuation: u32 },
@@ -118,6 +121,7 @@ pub enum Instruction {
     CheckProgress { register: u32, loop_head: u32 },
     StepBack { shortest: u32, longest: u32 },
     CaptureFrom { group: u32, register: u32 },
+    JumpUnlessCaptured { group: u32, to: u32 },
 }
 
 pub fn compile_backtracking(tree: &ExpressionTree) -> Result<Vec<u8>, BacktrackingNotCompiled> {
@@ -259,7 +263,13 @@ impl<'t> Compiler<'t> {
         follows: WhatFollows,
     ) -> Result<(), BacktrackingNotCompiled> {
         match tree {
-            ExpressionTree::Empty => Ok(()),
+            ExpressionTree::Empty | ExpressionTree::Defined(_) => Ok(()),
+            ExpressionTree::Conditional(conditional) => match conditional.condition {
+                TreeCondition::Decided(holds) => match conditional.branch_taken(holds) {
+                    Some(taken) => self.tree(taken, nesting, follows),
+                    None => Ok(()),
+                },
+            },
             ExpressionTree::Byte(set) => {
                 let set = self.set(set)?;
                 self.emit(OP_BYTE, 0, set, 0).map(drop)
@@ -296,9 +306,11 @@ impl<'t> Compiler<'t> {
                 self.tree(item, nesting, follows)?;
                 self.emit(OP_SAVE, 0, start.saturating_add(1), 0).map(drop)
             }
-            ExpressionTree::Backreference { group, caseless } => {
-                let flag = if *caseless { CASELESS } else { 0 };
-                self.emit(OP_BACKREFERENCE, flag, *group, 0).map(drop)
+            ExpressionTree::Backreference { group, folding } => {
+                self.backreference(*group, *folding).map(drop)
+            }
+            ExpressionTree::BackreferenceToTheFirstCaptured { groups, folding } => {
+                self.backreference_to_the_first_captured(groups, *folding)
             }
             ExpressionTree::Assertion(assertion) => self
                 .emit(OP_ASSERT, 0, assertion_code(*assertion), 0)
@@ -326,6 +338,39 @@ impl<'t> Compiler<'t> {
             }
             ExpressionTree::Atomic(item) => self.atomic(item, nesting),
         }
+    }
+
+    fn backreference(
+        &mut self,
+        group: u32,
+        folding: CaseFolding,
+    ) -> Result<u32, BacktrackingNotCompiled> {
+        let flag = match folding {
+            CaseFolding::None => 0,
+            CaseFolding::AsciiLetters => FOLDS_ASCII_LETTERS,
+            CaseFolding::LatinOneLetters => FOLDS_LATIN_ONE_LETTERS,
+        };
+        self.emit(OP_BACKREFERENCE, flag, group, 0)
+    }
+
+    fn backreference_to_the_first_captured(
+        &mut self,
+        groups: &[u32],
+        folding: CaseFolding,
+    ) -> Result<(), BacktrackingNotCompiled> {
+        let Some((last, others)) = groups.split_last() else {
+            return Ok(());
+        };
+        let mut jumps_to_end = Vec::new();
+        for group in others {
+            let test = self.emit(OP_JUMP_UNLESS_CAPTURED, 0, *group, 0)?;
+            self.backreference(*group, folding)?;
+            jumps_to_end.push(self.emit(OP_JUMP, 0, 0, 0)?);
+            let next = self.here()?;
+            self.patch(test, None, Some(next));
+        }
+        self.backreference(*last, folding)?;
+        self.end_at_here(&jumps_to_end)
     }
 
     fn end_at_here(&mut self, jumps: &[u32]) -> Result<(), BacktrackingNotCompiled> {
@@ -571,15 +616,17 @@ impl<'t> Compiler<'t> {
 
 fn says_nothing(tree: &ExpressionTree) -> bool {
     match tree {
-        ExpressionTree::Empty => true,
+        ExpressionTree::Empty | ExpressionTree::Defined(_) => true,
         ExpressionTree::Concat(items) | ExpressionTree::Alternation(items) => {
             items.iter().all(says_nothing)
         }
         ExpressionTree::Repetition(repetition) => says_nothing(&repetition.item),
         ExpressionTree::Atomic(item) => says_nothing(item),
+        ExpressionTree::Conditional(conditional) => conditional.branches().all(says_nothing),
         ExpressionTree::Byte(_)
         | ExpressionTree::Capture { .. }
         | ExpressionTree::Backreference { .. }
+        | ExpressionTree::BackreferenceToTheFirstCaptured { .. }
         | ExpressionTree::Assertion(_)
         | ExpressionTree::Lookaround { .. } => false,
     }
@@ -594,6 +641,8 @@ const fn assertion_code(assertion: Assertion) -> u32 {
         Assertion::LineEnd => 5,
         Assertion::WordBoundary => 6,
         Assertion::NotWordBoundary => 7,
+        Assertion::NotWhereTheMatchStarted => 8,
+        Assertion::NotWhereTheSearchStarted => 9,
     }
 }
 
@@ -606,6 +655,8 @@ const fn assertion_of(code: u32) -> Option<Assertion> {
         5 => Some(Assertion::LineEnd),
         6 => Some(Assertion::WordBoundary),
         7 => Some(Assertion::NotWordBoundary),
+        8 => Some(Assertion::NotWhereTheMatchStarted),
+        9 => Some(Assertion::NotWhereTheSearchStarted),
         _ => None,
     }
 }
@@ -744,7 +795,12 @@ impl<'m> BacktrackingProgram<'m> {
             OP_ASSERT => Instruction::Assert(assertion_of(a).ok_or(BacktrackingProgramMalformed)?),
             OP_BACKREFERENCE => Instruction::Backreference {
                 group: a,
-                caseless: entry.flag & CASELESS != 0,
+                folding: match entry.flag {
+                    0 => CaseFolding::None,
+                    FOLDS_ASCII_LETTERS => CaseFolding::AsciiLetters,
+                    FOLDS_LATIN_ONE_LETTERS => CaseFolding::LatinOneLetters,
+                    _ => return Err(BacktrackingProgramMalformed),
+                },
             },
             OP_REPEAT_BYTE => {
                 let (min, max) = range(b)?;
@@ -784,6 +840,7 @@ impl<'m> BacktrackingProgram<'m> {
                 group: a,
                 register: b,
             },
+            OP_JUMP_UNLESS_CAPTURED => Instruction::JumpUnlessCaptured { group: a, to: b },
             OP_ATOMIC => Instruction::Atomic { continuation: a },
             OP_MARK => Instruction::Mark { register: a },
             OP_CHECK_PROGRESS => Instruction::CheckProgress {

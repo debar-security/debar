@@ -82,16 +82,6 @@ impl ByteClass {
     }
 
     #[must_use]
-    pub fn of_the_letter(byte: u8, caseless: bool) -> Self {
-        let letter = Self::of([byte]);
-        if caseless {
-            letter.case_folded()
-        } else {
-            letter
-        }
-    }
-
-    #[must_use]
     pub fn case_folded(&self) -> Self {
         let mut folded = *self;
         for byte in 0..=u8::MAX {

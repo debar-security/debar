@@ -9,7 +9,11 @@ pub struct Options {
     pub extended: bool,
     pub extended_in_classes: bool,
     pub ungreedy: bool,
+    pub plain_groups_unnumbered: bool,
     pub names_may_repeat: bool,
+    pub ascii_spaces: bool,
+    pub ascii_words: bool,
+    pub ascii_posix_classes: bool,
 }
 
 impl From<ExpressionFlags> for Options {
@@ -43,10 +47,22 @@ impl Options {
                 unset.extended_in_classes,
             ),
             ungreedy: settled(self.ungreedy, set.ungreedy, unset.ungreedy),
+            plain_groups_unnumbered: settled(
+                self.plain_groups_unnumbered,
+                set.plain_groups_unnumbered,
+                unset.plain_groups_unnumbered,
+            ),
             names_may_repeat: settled(
                 self.names_may_repeat,
                 set.names_may_repeat,
                 unset.names_may_repeat,
+            ),
+            ascii_spaces: settled(self.ascii_spaces, set.ascii_spaces, unset.ascii_spaces),
+            ascii_words: settled(self.ascii_words, set.ascii_words, unset.ascii_words),
+            ascii_posix_classes: settled(
+                self.ascii_posix_classes,
+                set.ascii_posix_classes,
+                unset.ascii_posix_classes,
             ),
         }
     }

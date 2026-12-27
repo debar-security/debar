@@ -146,7 +146,7 @@ fn a_regular_expression_with_a_construct_debar_does_not_support_is_not_yet_compi
     for subsignature in [
         "414243;0/(*UTF)a/",
         "414243;0/(a)(?1)/",
-        "414243;0/(?(1)a|b)/",
+        "414243;0/(?(1)a|b)(c)/",
         "414243;0/(a)\\g<1>/",
         "414243;0/a\\Kb/",
     ] {

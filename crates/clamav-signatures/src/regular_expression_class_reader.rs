@@ -1,12 +1,10 @@
-use debar_image::{Assertion, ExpressionTree, LookDirection};
-
-use crate::regular_expression_classes::{ByteClass, posix_class_named};
+use crate::regular_expression_classes::ByteClass;
 use crate::regular_expression_escapes::DataEscape;
 use crate::regular_expression_items::Item;
 use crate::regular_expression_options::Options;
 use crate::regular_expression_reader::{Atom, Reader};
 use crate::regular_expression_syntax::MalformedRegularExpression;
-use crate::regular_expression_zero_width::word_byte;
+use crate::regular_expression_zero_width::ZeroWidth;
 
 const BACKSPACE: u8 = 0x08;
 const DEEPEST_CLASS_NESTING: usize = 15;
@@ -32,14 +30,22 @@ impl<'p> Reader<'p> {
     ) -> Result<Atom<'p>, MalformedRegularExpression> {
         let starts_a_word = self.take(b"[:<:]]");
         if starts_a_word || self.take(b"[:>:]]") {
-            let direction = if starts_a_word {
-                LookDirection::Ahead
-            } else {
-                LookDirection::Behind
+            let boundary = self.zero_width(options).word_boundary(true);
+            let words = self.settings.words(Options {
+                ascii_words: false,
+                ..options
+            });
+            let edge = ZeroWidth {
+                words,
+                ..self.zero_width(options)
             };
             return Ok(Atom::FixedThenRepeatable(
-                Item::ZeroWidth(ExpressionTree::Assertion(Assertion::WordBoundary)),
-                Item::ZeroWidth(word_byte(direction)),
+                Item::ZeroWidth(boundary),
+                Item::ZeroWidth(if starts_a_word {
+                    edge.word_ahead()
+                } else {
+                    edge.word_behind()
+                }),
             ));
         }
         if length_of_a_posix_class(self.rest()).is_some() {
@@ -119,7 +125,7 @@ impl<'p> Reader<'p> {
                         continue;
                     }
                     b'\\' if self.take(b"E") => continue,
-                    b'\\' => match self.escape_in_class()? {
+                    b'\\' => match self.escape_in_class(options)? {
                         DataEscape::Byte(byte) => byte,
                         DataEscape::Bytes(bytes) => {
                             class.insert_all(&bytes);
@@ -136,13 +142,13 @@ impl<'p> Reader<'p> {
                 }
                 LastRead::StartOfARange(low) => {
                     for byte in low..=literal {
-                        class.insert_all(&ByteClass::of_the_letter(byte, options.caseless));
+                        class.insert_all(&self.settings.folded(byte, options));
                     }
                     LastRead::NothingThatStartsARange
                 }
                 LastRead::BytesThenAHyphen => return Err(MalformedRegularExpression::InvalidRange),
                 LastRead::NothingThatStartsARange | LastRead::Byte(_) | LastRead::Bytes => {
-                    class.insert_all(&ByteClass::of_the_letter(literal, options.caseless));
+                    class.insert_all(&self.settings.folded(literal, options));
                     LastRead::Byte(literal)
                 }
             };
@@ -162,15 +168,14 @@ impl<'p> Reader<'p> {
             Some((b'^', name)) => (true, name),
             _ => (false, name),
         };
-        let name = match name {
-            b"lower" | b"upper" if options.caseless => b"alpha",
-            name => name,
-        };
-        let class = posix_class_named(name).ok_or(unknown)?;
+        let class = self.settings.posix_class(name, options).ok_or(unknown)?;
         Ok(if negated { class.complement() } else { class })
     }
 
-    fn escape_in_class(&mut self) -> Result<DataEscape, MalformedRegularExpression> {
+    fn escape_in_class(
+        &mut self,
+        options: Options,
+    ) -> Result<DataEscape, MalformedRegularExpression> {
         match self.peek() {
             Some(b'b') => {
                 self.advance(1);
@@ -180,7 +185,7 @@ impl<'p> Reader<'p> {
                 self.advance(1);
                 Ok(DataEscape::Byte(literal))
             }
-            _ => self.data_escape(),
+            _ => self.data_escape(options),
         }
     }
 
@@ -258,8 +263,8 @@ impl<'p> Reader<'p> {
                 ..options
             })?,
             b'(' => self.set_expression(options, b')', inner)?,
-            b'\\' => match self.escape_in_class()? {
-                DataEscape::Byte(byte) => ByteClass::of_the_letter(byte, options.caseless),
+            b'\\' => match self.escape_in_class(options)? {
+                DataEscape::Byte(byte) => self.settings.folded(byte, options),
                 DataEscape::Bytes(bytes) => bytes,
             },
             _ => return Err(malformed),

@@ -68,8 +68,8 @@ pub use expression_automata::{
     compile_text_read_backwards,
 };
 pub use expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking, TreeRepetition,
-    byte_set_hir,
+    Assertion, CaseFolding, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking,
+    TreeCondition, TreeConditional, TreeRepetition, byte_set_hir,
 };
 pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};

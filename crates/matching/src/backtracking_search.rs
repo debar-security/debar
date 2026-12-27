@@ -4,7 +4,7 @@ use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 use debar_image::{
     Assertion, BacktrackingInstruction, BacktrackingProgram, BacktrackingProgramMalformed, ByteSet,
-    Greed, LookDirection, LookInstruction, NeededByte, RepeatedByte,
+    CaseFolding, Greed, LookDirection, LookInstruction, NeededByte, RepeatedByte,
 };
 
 pub const DEFAULT_STEPS_PER_START: u64 = 100_000;
@@ -230,6 +230,8 @@ pub(crate) struct Machine<'p, 'm, 's, S> {
     most_steps: u64,
     most_choices: u64,
     most_stack_entries: usize,
+    searched_from: usize,
+    match_started: usize,
 }
 
 enum Backtrack {
@@ -289,6 +291,8 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
             most_choices: bounds.live_choices.unwrap_or(u64::MAX),
             most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
+            searched_from: 0,
+            match_started: 0,
         })
     }
 
@@ -337,6 +341,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         } else {
             last_with_room
         };
+        self.searched_from = from;
         let mut start = from;
         while start <= last {
             let starts_here = self.may_start.is_some_and(|(bytes, _)| {
@@ -351,6 +356,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
                 start = next;
             }
             self.restart(work)?;
+            self.match_started = start;
             match self.run(work, 0, start, None) {
                 Ok(Run::Matched(end)) => return Ok(Some((start, end))),
                 Err(Halt::Reached(Exhaustion::Bound(_)))
@@ -929,8 +935,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     Flow::Fail
                 }
             }
-            BacktrackingInstruction::Backreference { group, caseless } => {
-                match self.backreference_end(work, group, caseless, at)? {
+            BacktrackingInstruction::Backreference { group, folding } => {
+                match self.backreference_end(work, group, folding, at)? {
                     Some(end) => Flow::Next(next, end),
                     None => Flow::Fail,
                 }
@@ -979,6 +985,10 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 self.set_slot(start_slot, started)?;
                 self.set_slot(end_slot, at)?;
                 Flow::Next(next, at)
+            }
+            BacktrackingInstruction::JumpUnlessCaptured { group, to } => {
+                let captured = self.captured(group)?.is_some();
+                Flow::Next(if captured { next } else { to }, at)
             }
         })
     }
@@ -1259,6 +1269,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             Assertion::LineEnd => at == length || after == Some(NEWLINE),
             Assertion::WordBoundary => is_word(before) != is_word(after),
             Assertion::NotWordBoundary => is_word(before) == is_word(after),
+            Assertion::NotWhereTheMatchStarted => at != self.match_started,
+            Assertion::NotWhereTheSearchStarted => at != self.searched_from,
         }
     }
 
@@ -1266,7 +1278,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         &mut self,
         work: &WorkMeter,
         group: u32,
-        caseless: bool,
+        folding: CaseFolding,
         at: usize,
     ) -> Result<Option<usize>, Halt> {
         let Some((start, end)) = self.captured(group)? else {
@@ -1281,10 +1293,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             let captured = self.subject.byte(start.saturating_add(offset));
             let candidate = self.subject.byte(at.saturating_add(offset));
             let same = match (captured, candidate) {
-                (Some(captured), Some(candidate)) if caseless => {
-                    captured.eq_ignore_ascii_case(&candidate)
+                (Some(captured), Some(candidate)) => {
+                    captured == candidate || folding.other_case(captured) == Some(candidate)
                 }
-                (Some(captured), Some(candidate)) => captured == candidate,
                 _ => false,
             };
             if !same {
@@ -1309,8 +1320,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use debar_image::{
-        BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
-        compile_backtracking,
+        BacktrackingProgram, ByteSet, CaseFolding, ExpressionTree, Greed, LookDirection,
+        TreeRepetition, compile_backtracking,
     };
 
     use super::{
@@ -1674,7 +1685,7 @@ mod tests {
             ]),
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&tree).unwrap();
@@ -1720,7 +1731,7 @@ mod tests {
             behind_a_then_three_letters,
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&tree).unwrap();
@@ -1918,7 +1929,7 @@ mod tests {
             ]),
             ExpressionTree::Backreference {
                 group: 1,
-                caseless: false,
+                folding: CaseFolding::None,
             },
         ]);
         let compiled = compile_backtracking(&a_group_or_another).unwrap();

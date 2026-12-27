@@ -8,7 +8,7 @@
 )]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, ExpressionMatches, ExpressionTree, Greed,
+    Assertion, BacktrackingProgram, ByteSet, CaseFolding, ExpressionMatches, ExpressionTree, Greed,
     LookDirection, TreeRepetition, compile_backtracking,
 };
 use debar_matching::{
@@ -61,7 +61,7 @@ fn capture(group: u32, item: ExpressionTree) -> ExpressionTree {
 fn reference(group: u32) -> ExpressionTree {
     ExpressionTree::Backreference {
         group,
-        caseless: false,
+        folding: CaseFolding::None,
     }
 }
 
@@ -140,7 +140,7 @@ fn a_caseless_backreference_ignores_ascii_case() {
         capture(1, bytes(b"ab")),
         ExpressionTree::Backreference {
             group: 1,
-            caseless: true,
+            folding: CaseFolding::AsciiLetters,
         },
     ]);
     assert_eq!(found(&tree, b"abAB"), Some((0, 4)));

@@ -25,6 +25,10 @@ impl Lengths {
         shortest: 1,
         longest: 1,
     };
+    const LINE_BREAK: Self = Self {
+        shortest: 1,
+        longest: 2,
+    };
 }
 
 pub fn check_lookbehinds(read: &ReadExpression<'_>) -> Result<(), MalformedRegularExpression> {
@@ -78,7 +82,15 @@ impl<'e, 'p> Measurer<'e, 'p> {
                 | GroupKind::Atomic
                 | GroupKind::Lookahead { .. } => self.check(&group.branches),
             },
-            Item::Byte(_) | Item::ZeroWidth(_) | Item::Reference(_) | Item::Unsupported => Ok(()),
+            Item::Defined(branches) => self.check(branches),
+            Item::Conditional(conditional) => self.check(&conditional.branches),
+            Item::Byte(_)
+            | Item::LineBreak(_)
+            | Item::CharacterCluster
+            | Item::NeverMatches
+            | Item::ZeroWidth(_)
+            | Item::Reference(_)
+            | Item::Unsupported => Ok(()),
         }
     }
 
@@ -127,7 +139,7 @@ impl<'e, 'p> Measurer<'e, 'p> {
         }
         self.branches_measured = self.branches_measured.saturating_add(1);
         let mut total = Lengths::NONE;
-        for item in branch {
+        for item in reachable(branch) {
             let lengths = self.item(item)?;
             total.shortest = total.shortest.saturating_add(lengths.shortest);
             total.longest = total.longest.saturating_add(lengths.longest);
@@ -141,7 +153,12 @@ impl<'e, 'p> Measurer<'e, 'p> {
     fn item(&mut self, item: &'e Item<'p>) -> Measured<Lengths> {
         match item {
             Item::Byte(_) => Ok(Lengths::ONE_BYTE),
-            Item::ZeroWidth(_) | Item::Unsupported => Ok(Lengths::NONE),
+            Item::LineBreak(_) => Ok(Lengths::LINE_BREAK),
+            Item::CharacterCluster | Item::Unsupported => {
+                Err(MalformedRegularExpression::UnboundedLookbehind)
+            }
+            Item::ZeroWidth(_) | Item::NeverMatches | Item::Defined(_) => Ok(Lengths::NONE),
+            Item::Conditional(conditional) => self.group(&conditional.branches),
             Item::Reference(reference) => self.reference(reference),
             Item::Group(group) => self.inline_group(group),
             Item::Quantified(quantified) => self.quantified(quantified),
@@ -165,6 +182,11 @@ impl<'e, 'p> Measurer<'e, 'p> {
 
     fn quantified(&mut self, quantified: &'e Quantified<'p>) -> Measured<Lengths> {
         let lengths = self.item(&quantified.item)?;
+        if let Item::Group(group) = &quantified.item
+            && matches!(group.kind, GroupKind::Lookahead { .. })
+        {
+            return Ok(Lengths::NONE);
+        }
         let max = quantified
             .max
             .ok_or(MalformedRegularExpression::UnboundedLookbehind)?;
@@ -241,7 +263,7 @@ impl<'e, 'p> Measurer<'e, 'p> {
         within: Within,
         steps: &mut Vec<Step>,
     ) -> Measured<()> {
-        for item in branches.iter().flatten() {
+        for item in branches.iter().flat_map(|branch| reachable(branch)) {
             self.ask_for_the_group_an_item_refers_to(item, within, steps)?;
         }
         Ok(())
@@ -269,9 +291,25 @@ impl<'e, 'p> Measurer<'e, 'p> {
                 };
                 self.ask_for_the_groups_referred_to(&group.branches, within, steps)
             }
-            Item::Reference(_) | Item::Byte(_) | Item::ZeroWidth(_) | Item::Unsupported => Ok(()),
+            Item::Conditional(conditional) => {
+                self.ask_for_the_groups_referred_to(&conditional.branches, within, steps)
+            }
+            Item::Reference(_)
+            | Item::Byte(_)
+            | Item::LineBreak(_)
+            | Item::CharacterCluster
+            | Item::NeverMatches
+            | Item::ZeroWidth(_)
+            | Item::Defined(_)
+            | Item::Unsupported => Ok(()),
         }
     }
+}
+
+fn reachable<'e, 'p>(branch: &'e [Item<'p>]) -> impl Iterator<Item = &'e Item<'p>> {
+    branch
+        .iter()
+        .take_while(|item| **item != Item::NeverMatches)
 }
 
 fn collect_captures<'e, 'p>(
@@ -292,6 +330,14 @@ fn collect_captures_of<'e, 'p>(item: &'e Item<'p>, found: &mut BTreeMap<u32, &'e
             }
             collect_captures(&group.branches, found);
         }
-        Item::Byte(_) | Item::ZeroWidth(_) | Item::Reference(_) | Item::Unsupported => {}
+        Item::Defined(branches) => collect_captures(branches, found),
+        Item::Conditional(conditional) => collect_captures(&conditional.branches, found),
+        Item::Byte(_)
+        | Item::LineBreak(_)
+        | Item::CharacterCluster
+        | Item::NeverMatches
+        | Item::ZeroWidth(_)
+        | Item::Reference(_)
+        | Item::Unsupported => {}
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use debar_image::{ExpressionTree, Greed};
+use debar_image::{CaseFolding, ExpressionTree, Greed};
 
 use crate::regular_expression_classes::ByteClass;
 
@@ -9,10 +9,15 @@ pub type Branch<'p> = Vec<Item<'p>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item<'p> {
     Byte(ByteClass),
+    LineBreak(ByteClass),
+    CharacterCluster,
+    NeverMatches,
     ZeroWidth(ExpressionTree),
     Reference(Reference<'p>),
     Group(Group<'p>),
     Quantified(Box<Quantified<'p>>),
+    Defined(Vec<Branch<'p>>),
+    Conditional(Box<Conditional<'p>>),
     Unsupported,
 }
 
@@ -25,7 +30,7 @@ pub enum ReferenceTarget<'p> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reference<'p> {
     pub target: ReferenceTarget<'p>,
-    pub caseless: bool,
+    pub folding: CaseFolding,
     pub within_its_group: bool,
 }
 
@@ -38,16 +43,12 @@ pub enum GroupKind {
     Lookbehind { negated: bool },
 }
 
-impl Item<'_> {
+impl GroupKind {
     #[must_use]
-    pub const fn is_an_assertion(&self) -> bool {
+    pub const fn is_a_lookaround(self) -> bool {
         match self {
-            Self::ZeroWidth(_) => true,
-            Self::Group(group) => matches!(
-                group.kind,
-                GroupKind::Lookahead { .. } | GroupKind::Lookbehind { .. }
-            ),
-            Self::Byte(_) | Self::Reference(_) | Self::Quantified(_) | Self::Unsupported => false,
+            Self::Lookahead { .. } | Self::Lookbehind { .. } => true,
+            Self::Plain | Self::Capture(_) | Self::Atomic => false,
         }
     }
 }
@@ -56,6 +57,21 @@ impl Item<'_> {
 pub struct Group<'p> {
     pub kind: GroupKind,
     pub branches: Vec<Branch<'p>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conditional<'p> {
+    pub condition: Condition<'p>,
+    pub branches: Vec<Branch<'p>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition<'p> {
+    Decided(bool),
+    Captured(ReferenceTarget<'p>),
+    CapturedOrInACall { name: &'p [u8], group: Option<u32> },
+    InACallOf(&'p [u8]),
+    Look(Group<'p>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
