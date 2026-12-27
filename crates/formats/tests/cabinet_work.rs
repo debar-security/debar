@@ -87,6 +87,8 @@ const MSZIP_DECODER_HOLDS_AT_MOST: usize = 64 * 1024;
 const HELD_FOR_THE_CATALOGUE_AND_ITS_STATE: usize = 8 * 1024;
 const MALFORMED_FINAL_DEFLATE_BLOCK: u8 = 0b111;
 const LARGEST_FILE_END: u32 = 32_768 * 65_535;
+const FOLDER_INPUT_RUN_BYTES: usize = 4096;
+const LONGEST_FILE_READ_FROM_ONE_BLOCK: usize = 4 * BLOCK_DATA_BYTES;
 
 struct Member {
     offset: u32,
@@ -1945,6 +1947,274 @@ fn an_mszip_match_is_cut_where_the_32_kib_frame_ends() -> Outcome {
     assert!(
         parts == [expected],
         "the frame holds what was written past its end at its start"
+    );
+    Ok(())
+}
+
+fn stored_deflate_block(last: bool, declared: &[u8]) -> Built {
+    let length = u16::try_from(declared.len())?;
+    Ok([
+        &[u8::from(last)],
+        length.to_le_bytes().as_slice(),
+        &(!length).to_le_bytes(),
+        declared,
+    ]
+    .concat())
+}
+
+fn whole_mszip_block(contents: &[u8]) -> Built {
+    Ok([MSZIP_MARK, &stored_deflate_block(true, contents)?].concat())
+}
+
+fn filled_to_a_frame(decoded: &[u8]) -> Vec<u8> {
+    let mut frame = decoded.to_vec();
+    frame.resize(BLOCK_DATA_BYTES, 0);
+    frame
+}
+
+fn mszip_file_of(packed: Vec<u8>) -> Built {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let block = Block {
+        payload: packed,
+        decoded_length: BLOCK_DATA_BYTES,
+    };
+    let declared = LONGEST_FILE_READ_FROM_ONE_BLOCK;
+    let (parts, reached) = extracted(one_member_cabinet(MSZIP, &[block], declared)?)?;
+    assert!(
+        reached.contains(&Reached::Silently(Limit::DamagedStructure)),
+        "{reached:?}"
+    );
+    Ok(parts.concat())
+}
+
+#[test]
+fn the_mszip_blocks_a_failed_one_was_decoded_over_are_decoded_after_it() -> Outcome {
+    let second = whole_mszip_block(b"the second block")?;
+    let third = whole_mszip_block(b"the third block")?;
+    let failed = [
+        MSZIP_MARK,
+        &stored_deflate_block(false, &second)?,
+        &[MALFORMED_FINAL_DEFLATE_BLOCK],
+    ]
+    .concat();
+
+    let file = mszip_file_of([failed, third].concat())?;
+
+    let expected = [
+        filled_to_a_frame(&second),
+        b"the second block".to_vec(),
+        b"the third block".to_vec(),
+    ]
+    .concat();
+    assert!(
+        file == expected,
+        "the block decoded over is decoded, {} bytes in all",
+        file.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn after_a_failed_mszip_block_the_next_is_looked_for_from_the_run_of_input_it_failed_in() -> Outcome
+{
+    let in_the_first_run = whole_mszip_block(b"in the run the failed block began in")?;
+    let in_the_second_run = whole_mszip_block(b"in the run it failed in")?;
+    let mut decoded_over = in_the_first_run;
+    decoded_over.resize(FOLDER_INPUT_RUN_BYTES, b'.');
+    decoded_over.extend_from_slice(&in_the_second_run);
+    let after = whole_mszip_block(b"after it")?;
+    let failed = [
+        MSZIP_MARK,
+        &stored_deflate_block(false, &decoded_over)?,
+        &[MALFORMED_FINAL_DEFLATE_BLOCK],
+    ]
+    .concat();
+
+    let file = mszip_file_of([failed, after].concat())?;
+
+    let expected = [
+        filled_to_a_frame(&decoded_over),
+        b"in the run it failed in".to_vec(),
+        b"after it".to_vec(),
+    ]
+    .concat();
+    assert!(
+        file == expected,
+        "the block of the earlier run is not decoded, {} bytes in all",
+        file.len()
+    );
+    Ok(())
+}
+
+fn numbered(bits: &mut DeflateBits, value: u32, length: u32) {
+    for at in 0..length {
+        bits.bit(value >> at);
+    }
+}
+
+const CODED_A: u32 = 0;
+const CODED_END_OF_BLOCK: u32 = 1;
+
+fn block_coding_a_with_unused_codes_of(literal: u32, distance: u32) -> DeflateBits {
+    const LENGTHS_IN_ORDER: [u32; 18] =
+        [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
+    const RUN_OF_ZEROS: u32 = 18;
+    const SHORTEST_RUN_OF_ZEROS: u32 = 11;
+    let mut lengths_coded = [1, distance, literal, RUN_OF_ZEROS];
+    lengths_coded.sort_unstable();
+    let mut bits = DeflateBits::default();
+    let last_block = 0;
+    let dynamic_block = 2;
+    let distances = 3;
+    numbered(&mut bits, last_block, 1);
+    numbered(&mut bits, dynamic_block, 2);
+    numbered(&mut bits, 0, 5);
+    numbered(&mut bits, distances - 1, 5);
+    numbered(&mut bits, 18 - 4, 4);
+    for length in LENGTHS_IN_ORDER {
+        numbered(&mut bits, 2 * u32::from(lengths_coded.contains(&length)), 3);
+    }
+    let coded = |bits: &mut DeflateBits, length: u32| {
+        let code = lengths_coded.iter().position(|coded| *coded == length);
+        bits.fixed_code(u32::try_from(code.unwrap_or(0)).unwrap_or(0), 2);
+    };
+    let zeros = |bits: &mut DeflateBits, count: u32| {
+        coded(bits, RUN_OF_ZEROS);
+        numbered(bits, count - SHORTEST_RUN_OF_ZEROS, 7);
+    };
+    zeros(&mut bits, u32::from(b'A'));
+    coded(&mut bits, 1);
+    coded(&mut bits, literal);
+    zeros(&mut bits, 138);
+    zeros(&mut bits, 256 - 138 - u32::from(b'C'));
+    for length in [1, 1, 1, distance] {
+        coded(&mut bits, length);
+    }
+    bits
+}
+
+#[test]
+fn an_mszip_block_is_read_by_its_short_codes_when_they_leave_none_unused_beside_longer_ones()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (literal, distance, read) in [(10, 7, true), (9, 7, false), (10, 6, false)] {
+        let mut bits = block_coding_a_with_unused_codes_of(literal, distance);
+        for code in [CODED_A, CODED_A, CODED_A, CODED_END_OF_BLOCK] {
+            bits.bit(code);
+        }
+        let empty_last_block = 0b011;
+        numbered(&mut bits, empty_last_block, 3);
+        bits.fixed_code(0, 7);
+        let block = Block {
+            payload: [MSZIP_MARK, &bits.bytes].concat(),
+            decoded_length: 3,
+        };
+
+        let (parts, reached) = extracted(one_member_cabinet(MSZIP, &[block], 3)?)?;
+
+        let expected = if read { b"AAA" } else { &[0; 3] };
+        assert_eq!(parts, [expected], "codes of {literal} and {distance} bits");
+        assert_eq!(
+            reached.is_empty(),
+            read,
+            "codes of {literal} and {distance} bits: {reached:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn after_a_failed_mszip_block_the_next_is_looked_for_past_the_last_code_lengths_read() -> Outcome {
+    let before_the_lengths = whole_mszip_block(b"before the code lengths")?;
+    let after = whole_mszip_block(b"after them")?;
+    let mut code_lengths = block_coding_a_with_unused_codes_of(10, 7);
+    code_lengths.bit(CODED_END_OF_BLOCK);
+    numbered(
+        &mut code_lengths,
+        u32::from(MALFORMED_FINAL_DEFLATE_BLOCK),
+        3,
+    );
+    let failed = [
+        MSZIP_MARK,
+        &stored_deflate_block(false, &before_the_lengths)?,
+        &code_lengths.bytes,
+    ]
+    .concat();
+
+    let file = mszip_file_of([failed, after].concat())?;
+
+    let expected = [
+        filled_to_a_frame(&before_the_lengths),
+        b"after them".to_vec(),
+    ]
+    .concat();
+    assert!(
+        file == expected,
+        "the block before the code lengths is not decoded, {} bytes in all",
+        file.len()
+    );
+    Ok(())
+}
+
+fn runs_of_blocks_each_decoded_to_the_end_of_its_run(runs: usize) -> (Vec<u8>, usize) {
+    let marked_header_bytes = MSZIP_MARK.len() + 5;
+    let ends_at = FOLDER_INPUT_RUN_BYTES - 1;
+    let mut run = Vec::new();
+    while let Some(left) = ends_at.checked_sub(run.len() + marked_header_bytes) {
+        let length = u16::try_from(left).unwrap_or(0);
+        run.extend_from_slice(MSZIP_MARK);
+        run.push(0);
+        run.extend_from_slice(&length.to_le_bytes());
+        run.extend_from_slice(&(!length).to_le_bytes());
+    }
+    let blocks = runs * (run.len() / marked_header_bytes);
+    run.resize(FOLDER_INPUT_RUN_BYTES, MALFORMED_FINAL_DEFLATE_BLOCK);
+    (run.repeat(runs), blocks)
+}
+
+#[test]
+fn every_byte_decoded_again_after_a_failed_mszip_block_is_charged_and_the_work_grows_with_the_input()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let work_over = |runs: usize| -> Result<u64, Box<dyn std::error::Error>> {
+        let (payload, blocks) = runs_of_blocks_each_decoded_to_the_end_of_its_run(runs);
+        let decoded_again = payload.len() / 2 * blocks / runs;
+        let block = Block {
+            payload,
+            decoded_length: BLOCK_DATA_BYTES,
+        };
+        let spent = work_walking(one_member_cabinet(
+            MSZIP,
+            &[block],
+            blocks * BLOCK_DATA_BYTES,
+        )?)?;
+        let price = price_of(
+            DecodingWork::Decoded {
+                by: Codec::Mszip,
+                decoded: Decoded {
+                    bytes_taken: u64::try_from(decoded_again)?,
+                    bytes_made: u64::try_from(blocks * BLOCK_DATA_BYTES)?,
+                    ..Decoded::default()
+                },
+            },
+            1,
+        );
+        assert!(spent >= price, "{spent} units over {runs} runs, at {price}");
+        Ok(spent)
+    };
+
+    let one = work_over(4)?;
+    let twice = work_over(8)?;
+
+    assert!(
+        twice <= 2 * one,
+        "{twice} units over twice the input that took {one}"
     );
     Ok(())
 }
