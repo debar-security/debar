@@ -780,6 +780,7 @@ fn debar_scan_stays_within_the_memory_an_auto_memory_budget_was_sized_from_howev
     let one_at_once: &[(&str, &str)] = &[("memory.picture-or-script", "512MiB")];
     let three_at_once: &[(&str, &str)] = &[
         ("memory.picture-or-script", "64MiB"),
+        ("memory.decoder", "64MiB"),
         ("memory.matching-state", "8MiB"),
         ("memory.type-finds", "8192"),
         ("memory.container-reading", "8MiB"),
