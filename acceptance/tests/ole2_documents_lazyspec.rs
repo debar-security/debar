@@ -5639,11 +5639,10 @@ fn a_module_refused_its_memory_names_it(requirement: &str, scans: &MacroScans) {
         )
     };
     assert_eq!(within("8MiB"), whole(), "{requirement}: enough memory");
-    let (verdict, limits) = within("64KiB");
-    assert_eq!(verdict, "incomplete", "{requirement}: too little memory");
-    assert!(
-        limits.contains(&"container-reading".to_owned()),
-        "{requirement}: too little to open every module: {limits:?}"
+    assert_eq!(
+        within("95KiB"),
+        incomplete_for("container-reading"),
+        "{requirement}: too little to open every module again"
     );
 }
 
