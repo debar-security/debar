@@ -161,23 +161,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
         }
         loop {
             match &mut self.state {
-                State::Unread if context.opened_as() == OpenedAs::AKindItsBeginningShows => {
-                    self.state = self.reading_generously(context);
-                }
-                State::Unread => {
-                    if self.was_opened_before(context)? {
-                        self.state = State::Finished;
-                        continue;
-                    }
-                    let plan = self.planned(context)?;
-                    for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
-                        context.reached_silently(*limit);
-                    }
-                    self.state = match plan {
-                        Some(plan) => plan_outputs(plan),
-                        None => self.reading_generously(context),
-                    };
-                }
+                State::Unread => self.state = self.once_read(context)?,
                 State::Yielding {
                     outputs,
                     finding,
@@ -365,6 +349,23 @@ impl<'o> MessageParts<'o> {
         let work = context.work_beyond_the_reference()?;
         let object = self.object.clone().read_again_and_metered_by(work);
         Some(StatedContent::of(&object))
+    }
+
+    fn once_read(&mut self, context: &mut ModuleContext) -> Result<State<'o>, ModuleError> {
+        if context.opened_as() == OpenedAs::AKindItsBeginningShows {
+            return Ok(self.reading_generously(context));
+        }
+        if self.was_opened_before(context)? {
+            return Ok(State::Finished);
+        }
+        let plan = self.planned(context)?;
+        for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
+            context.reached_silently(*limit);
+        }
+        Ok(match plan {
+            Some(plan) => plan_outputs(plan),
+            None => self.reading_generously(context),
+        })
     }
 
     fn was_opened_before(&self, context: &mut ModuleContext) -> Result<bool, ModuleError> {

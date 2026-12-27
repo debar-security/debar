@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use debar_matching::{ResourceWork, SetupWork, WorkMeter};
+use debar_matching::{ResourceWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::version_information::AddressMap;
@@ -32,8 +32,7 @@ impl<'o> ResourcePages<'o> {
     }
 
     pub fn charge(&self, walked: ResourceWork) -> Result<(), InputError> {
-        self.work
-            .charge_setup_within_the_budget(SetupWork::Resource(walked))
+        self.work.charge_resource_within_the_budget(walked)
     }
 
     pub fn bytes(&mut self, at: u64, length: u64) -> Result<Option<Vec<u8>>, InputError> {
