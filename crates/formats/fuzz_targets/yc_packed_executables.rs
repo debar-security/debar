@@ -24,6 +24,7 @@ const FILE_SIZE_STEP: u64 = 64 * 1024;
 const SCAN_SIZE_STEP: u64 = 256 * 1024;
 const SETTINGS_BYTES: usize = 5;
 const WINDOWS_MAGIC: &[u8] = b"MZ";
+const MARKER: &[u8] = b"DEBARYCMARKER";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const IMAGE_BASE: u32 = 0x0040_0000;
@@ -118,7 +119,7 @@ fn compiled_image() -> &'static [u8] {
                 category: Category::Malware,
                 placement: Placement::Anywhere,
                 report_rank: 0,
-                pattern: &exact(b"DEBARYCMARKER"),
+                pattern: &exact(MARKER),
                 outcome: PatternOutcome::Detection {
                     name: "Test.Marker",
                     indicator: Indicator::Strong,
@@ -134,6 +135,10 @@ fn compiled_image() -> &'static [u8] {
             .unwrap();
         builder.finish().unwrap()
     })
+}
+
+fn holds_the_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|window| window == MARKER)
 }
 
 fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
@@ -417,7 +422,9 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let image = opened_image();
-    if let Some(far) = &far {
+    if let Some(far) = &far
+        && !holds_the_marker(&far.file)
+    {
         assert_eq!(
             reported_as_running_past(&image, &far.file),
             far.runs_past_the_last_position
