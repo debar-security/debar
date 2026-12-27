@@ -89,6 +89,7 @@ pub struct ContentSwitches {
     pub normalised_text: NormalisedText,
     pub texts_found_to_be_pages: TextsFoundToBePages,
     pub partition_tables: PartitionTablesOpened,
+    pub infectors: InfectorsLookedFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,53 @@ pub struct PartitionTablesOpened {
     pub boot_records: bool,
     pub guid_tables: bool,
     pub apple_maps: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfectorLookedFor {
+    Parite,
+    Kriz,
+    Magistr,
+    Polipos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InfectorsLookedFor {
+    looked_for: u8,
+}
+
+impl InfectorsLookedFor {
+    pub const EVERY_ONE: Self = Self {
+        looked_for: Self::flag(InfectorLookedFor::Parite)
+            | Self::flag(InfectorLookedFor::Kriz)
+            | Self::flag(InfectorLookedFor::Magistr)
+            | Self::flag(InfectorLookedFor::Polipos),
+    };
+
+    #[must_use]
+    pub const fn without(mut self, infector: InfectorLookedFor) -> Self {
+        self.looked_for &= !Self::flag(infector);
+        self
+    }
+
+    #[must_use]
+    pub const fn any_is_looked_for(self) -> bool {
+        self.looked_for != 0
+    }
+
+    #[must_use]
+    pub const fn looks_for(self, infector: InfectorLookedFor) -> bool {
+        self.looked_for & Self::flag(infector) != 0
+    }
+
+    const fn flag(infector: InfectorLookedFor) -> u8 {
+        match infector {
+            InfectorLookedFor::Parite => 1,
+            InfectorLookedFor::Kriz => 2,
+            InfectorLookedFor::Magistr => 4,
+            InfectorLookedFor::Polipos => 8,
+        }
+    }
 }
 
 impl ContentSwitches {
@@ -110,6 +158,7 @@ impl ContentSwitches {
             guid_tables: true,
             apple_maps: true,
         },
+        infectors: InfectorsLookedFor::EVERY_ONE,
     };
 }
 

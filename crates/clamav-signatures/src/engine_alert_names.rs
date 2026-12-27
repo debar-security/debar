@@ -1,6 +1,6 @@
 use debar_image::{BuildError, EngineAlert, ImageBuilder, Indicator};
 
-const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 13] = [
+const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 21] = [
     (
         EngineAlert::ScanSizeLimitExceeded,
         "Heuristics.Limits.Exceeded.MaxScanSize",
@@ -52,6 +52,23 @@ const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 13] = [
     (
         EngineAlert::LinkHoldingANullByte,
         "Heuristics.Phishing.Email.Cloaked.Null",
+    ),
+    (EngineAlert::InfectedByParite, "Heuristics.W32.Parite.B"),
+    (EngineAlert::InfectedByKriz, "Heuristics.W32.Kriz"),
+    (EngineAlert::InfectedByMagistrA, "Heuristics.W32.Magistr.A"),
+    (
+        EngineAlert::InfectedByMagistrADamaged,
+        "Heuristics.W32.Magistr.A.dam",
+    ),
+    (EngineAlert::InfectedByMagistrB, "Heuristics.W32.Magistr.B"),
+    (
+        EngineAlert::InfectedByMagistrBDamaged,
+        "Heuristics.W32.Magistr.B.dam",
+    ),
+    (EngineAlert::InfectedByPolipos, "Heuristics.W32.Polipos.A"),
+    (
+        EngineAlert::CursorHeaderOfAnotherSize,
+        "Heuristics.Exploit.W32.MS05-002",
     ),
 ];
 

@@ -67,8 +67,8 @@ use acceptance::{
     scratch_directory, write_file,
 };
 
-const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
+const PLACE: &str = "database_switches_lazyspec.rs or built_in_alerts_lazyspec.rs";
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 44] = [
     "archive-alz",
     "archive-arj",
     "archive-autoit",
@@ -97,11 +97,16 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
     "document-script",
     "executable-certificates",
     "executable-icons",
+    "executable-kriz-check",
+    "executable-magistr-check",
+    "executable-parite-check",
+    "executable-polipos-check",
     "executable-section-hashes",
     "mail-mbox",
     "mail-tnef",
     "other-lzw",
     "other-pdf-name-objects",
+    "other-riff",
     "phishing-engine",
     "phishing-entity-conversion",
     "program-interpreter",

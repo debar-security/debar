@@ -42,6 +42,7 @@ mod encoded_scripts;
 mod encoded_text;
 mod executable_layout;
 mod facts;
+mod file_infectors;
 mod file_system_volume;
 mod filter_chain;
 mod filtered_history;
@@ -108,6 +109,7 @@ mod raw_deflate_stream;
 mod read_ahead;
 mod repeated_byte;
 mod resource_fork;
+mod riff;
 mod rtf;
 mod scan_room;
 mod self_extracting;
@@ -160,10 +162,10 @@ pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
-    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    ViewSizeBound, WorkBeyondTheReference,
+    InfectorLookedFor, InfectorsLookedFor, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
+    LzwStreams, ModuleContext, NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened,
+    Residence, ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -176,8 +178,8 @@ pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
-    ScriptLanguage, Unsupported,
+    DocumentAction, EncryptedContent, Fact, FileInfector, LeftByASwitch, MacroLanguage,
+    MagistrBody, PartitionTable, ScriptLanguage, Unsupported,
 };
 pub use file_system_volume::FileSystemVolume;
 pub use held_bytes::{
@@ -256,6 +258,7 @@ pub use program_buffers::{
 };
 pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
+pub use riff::{RIFF_FILES, RiffFiles};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
