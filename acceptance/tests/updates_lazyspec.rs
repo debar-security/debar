@@ -922,18 +922,11 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         "{REQUIREMENT}: {output:?}"
     );
 
-    let no_pinned_database_is_fresher_than_daily = acceptance::cargo()
+    let no_pinned_database_is_fresher_than_daily = acceptance::tests_of_the_updater()
         .args([
-            "test",
-            "--locked",
-            "--package",
-            "debar-updater",
-            "--lib",
-            "--",
             "--exact",
             "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
         ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
     assert!(

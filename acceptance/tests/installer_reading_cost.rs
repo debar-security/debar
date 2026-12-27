@@ -2,13 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use acceptance::hostile_nullsoft_installers::{HostileInstaller, hostile_installers};
-use acceptance::{
-    instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
-};
+use acceptance::{instruction_counter, release_example, run, scratch_directory, write_file};
 
+const COUNTED_FUNCTION_WITHOUT_ITS_CLOSURES: &str = "installer_reading_cost::read_alone";
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 9;
 const FEWEST_WHERE_INFLATING_COPIES_BYTES: u64 = 4;
@@ -22,22 +20,7 @@ struct Cost {
 }
 
 fn reader_alone() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "installer_reading_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("installer_reading_cost")
+    release_example("installer_reading_cost").unwrap()
 }
 
 fn cost_of_reading(reader: &Path, installer: &HostileInstaller, into: &Path) -> Cost {
@@ -46,7 +29,9 @@ fn cost_of_reading(reader: &Path, installer: &HostileInstaller, into: &Path) -> 
     write_file(&input, &installer.bytes).unwrap();
     let profile = into.join("callgrind.out");
     let charged = run(instruction_counter("callgrind")
-        .arg("--toggle-collect=*read_alone*")
+        .arg(format!(
+            "--toggle-collect={COUNTED_FUNCTION_WITHOUT_ITS_CLOSURES}"
+        ))
         .arg(format!("--callgrind-out-file={}", profile.display()))
         .arg(reader)
         .arg(&input)

@@ -11,7 +11,8 @@ use std::process::Command;
 use acceptance::windows_executable::program_with_imports;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    compile, instructions_to_measure_scan, release_binaries, run, scratch_directory, write_file,
+    THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER, compile, instructions_to_measure_scan,
+    release_binaries, run, scratch_directory, write_file,
 };
 use serde_json::Value;
 
@@ -27,6 +28,7 @@ const EVERY_DIGEST: &str = "\
 ";
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 20;
+const FEWEST_WHERE_THE_PROCESSOR_HASHES_BY_ITSELF: u64 = 6;
 const SECTION_ADDRESS: u32 = 0x1000;
 const BY_ORDINAL: u32 = 0x8000_0000;
 const LIBRARY_BYTES: usize = 20;
@@ -223,7 +225,15 @@ fn units_to_scan(image: &Path, input: &Path) -> u64 {
 #[test]
 fn hashing_an_import_table_costs_about_what_it_is_charged_whatever_the_table_repeats() {
     let mut out_of_step = Vec::new();
-    for (digests, lines) in [("md5", MD5), ("every-digest", EVERY_DIGEST)] {
+    let fewest_with_sha = if THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER {
+        FEWEST_WHERE_THE_PROCESSOR_HASHES_BY_ITSELF
+    } else {
+        FEWEST_INSTRUCTIONS_FOR_A_UNIT
+    };
+    for (digests, lines, fewest) in [
+        ("md5", MD5, FEWEST_INSTRUCTIONS_FOR_A_UNIT),
+        ("every-digest", EVERY_DIGEST, fewest_with_sha),
+    ] {
         let directory = scratch_directory(&format!("import-table-cost-{digests}")).unwrap();
         let image_with = |test: &str, lines: Option<&str>| {
             let databases = directory.join(test);
@@ -257,8 +267,7 @@ fn hashing_an_import_table_costs_about_what_it_is_charged_whatever_the_table_rep
                 spent / charged
             );
             println!("{line}");
-            let costs =
-                charged * FEWEST_INSTRUCTIONS_FOR_A_UNIT..=charged * MOST_INSTRUCTIONS_FOR_A_UNIT;
+            let costs = charged * fewest..=charged * MOST_INSTRUCTIONS_FOR_A_UNIT;
             if !costs.contains(&spent) {
                 out_of_step.push(line);
             }

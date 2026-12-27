@@ -16,6 +16,8 @@ const NAMES_A_MERGE_NEEDS: [&str; 5] = [
 
 const EARLIER_PROOF: &str = "earlier-proof";
 const NOTHING_PROVED_EARLIER: &str = "!needs.earlier-proof.outputs.run";
+const CHECKS: &str = "checks.yml";
+const STARTS_UNLESS_CANCELLED: &str = "!cancelled() && ";
 const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
 
 const WHEN_CHECKS_RUN: &str = r#"on:
@@ -220,6 +222,7 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
     let judges: Vec<Job> = jobs_a_pull_request_reaches()
         .into_iter()
         .filter(|job| job.waits_for.iter().any(|needed| needed != EARLIER_PROOF))
+        .filter(|job| job.workflow != CHECKS || !job.condition.starts_with(STARTS_UNLESS_CANCELLED))
         .filter(|job| {
             !COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE
                 .contains(&(job.workflow.as_str(), job.key.as_str()))
@@ -280,39 +283,111 @@ fn a_pull_request_leaves_fuzzing_from_the_kept_corpus_and_codeql_for_rust_to_mai
     assert!(triggers(&scanning).contains("  schedule:\n"));
 }
 
+fn jobs_of_the_checks() -> Vec<Job> {
+    jobs_a_pull_request_reaches()
+        .into_iter()
+        .filter(|job| job.workflow == CHECKS)
+        .collect()
+}
+
 #[test]
-fn no_step_of_the_required_checks_is_skipped_or_run_in_a_shell_that_hides_failure() {
-    let workflow = fs::read_to_string(workflows_directory().join("checks.yml")).unwrap();
-    let steps_with_conditions: Vec<&str> = workflow
-        .lines()
-        .filter(|line| {
-            line.starts_with("      ") && line.trim_start_matches([' ', '-']).starts_with("if: ")
-        })
-        .map(str::trim)
+fn every_job_of_the_checks_is_judged_by_one_a_merge_needs() {
+    let jobs = jobs_of_the_checks();
+    let (judges, workers): (Vec<&Job>, Vec<&Job>) = jobs
+        .iter()
+        .partition(|job| job.condition.starts_with("always() && "));
+
+    assert_eq!(judges.len(), NAMES_A_MERGE_NEEDS.len());
+    assert!(workers.len() >= 10);
+    for worker in workers {
+        assert!(
+            judges
+                .iter()
+                .any(|judge| judge.waits_for.contains(&worker.key)),
+            "nothing a merge needs waits for {}",
+            worker.key
+        );
+    }
+}
+
+#[test]
+fn the_jobs_that_share_work_hold_every_share_of_it() {
+    let sharing: Vec<Job> = jobs_of_the_checks()
+        .into_iter()
+        .filter(|job| job.text.contains("matrix"))
         .collect();
 
-    let unless_proved = format!("if: ${{{{ {NOTHING_PROVED_EARLIER} }}}}");
-    assert_eq!(
-        steps_with_conditions,
-        [
-            "if: ${{ matrix.part == '1/2' }}",
-            &unless_proved,
-            &unless_proved
-        ]
-    );
-    assert!(
-        workflow
+    assert_eq!(sharing.len(), 3);
+    for job in sharing {
+        let parts: Vec<&str> = job
+            .text
             .lines()
-            .filter_map(|line| line.trim().strip_prefix("shell: "))
-            .all(|shell| shell == "bash")
-    );
-    assert_eq!(
-        workflow.matches("failed=0\n").count(),
-        workflow.matches("exit \"$failed\"\n").count()
-    );
-    for line in workflow.lines().map(str::trim) {
-        if let Some(part) = line.strip_prefix("PART: ") {
-            assert_eq!(part, "${{ matrix.part }}");
+            .find_map(|line| line.strip_prefix("        part: [")?.strip_suffix(']'))
+            .unwrap()
+            .split(", ")
+            .collect();
+        let every_part: Vec<String> = (1..=parts.len())
+            .map(|part| format!("{part}/{}", parts.len()))
+            .collect();
+        assert_eq!(parts, every_part, "{}", job.key);
+        assert!(
+            job.text.contains("      matrix:\n        part: [") && !job.text.contains("clude:"),
+            "{}",
+            job.key
+        );
+        assert_eq!(
+            job.text.matches("PART: ${{ matrix.part }}\n").count(),
+            1,
+            "{}",
+            job.key
+        );
+        assert_eq!(job.text.matches(" --shard \"$PART\"").count(), 1);
+    }
+}
+
+#[test]
+fn a_merge_needs_every_test_to_have_run_in_exactly_one_share() {
+    for (runner, architecture) in [("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")] {
+        let jobs = jobs_of_the_checks();
+        let job = |key: String| jobs.iter().find(|job| job.key == key).unwrap();
+        let shares = job(format!("tests-{architecture}"));
+        let judge = job(format!("check-{architecture}"));
+
+        assert_eq!(
+            judge.name,
+            name_left_out_of_drafts(&format!("cargo xtask check ({runner})"))
+        );
+        assert!(judge.waits_for.contains(&shares.key));
+        assert!(shares.text.contains(&format!(
+            "          name: tests-of-the-share-{architecture}-${{{{ strategy.job-index }}}}\n          path: |\n            target/tests-of-the-share/listed.json\n            target/tests-of-the-share/junit.xml\n          if-no-files-found: error\n"
+        )));
+        assert!(judge.text.contains(&format!(
+            "          pattern: tests-of-the-share-{architecture}-*\n          path: shares\n"
+        )));
+        assert!(judge.text.contains(
+            "        run: python3 -I .github/scripts/every_test_ran.py shares test-seconds.json\n"
+        ));
+    }
+}
+
+#[test]
+fn no_step_of_the_required_checks_is_skipped_or_run_in_a_shell_that_hides_failure() {
+    let unless_proved = format!("if: ${{{{ {NOTHING_PROVED_EARLIER} }}}}");
+    for job in jobs_of_the_checks() {
+        for condition in job.text.lines().filter(|line| {
+            line.starts_with("      ") && line.trim_start_matches([' ', '-']).starts_with("if: ")
+        }) {
+            assert_eq!(condition.trim(), unless_proved, "{}", job.key);
+            assert!(job.condition.starts_with("always() && "), "{}", job.key);
+        }
+        for line in job.text.lines().map(str::trim) {
+            assert!(!line.contains("shell: "), "{}", job.key);
+            assert!(!line.contains("|| true"), "{}", job.key);
+            assert!(
+                !line.ends_with("run: |") || job.key == "same-image-on-every-platform",
+                "{}",
+                job.key
+            );
         }
     }
 }
@@ -333,10 +408,19 @@ fn only_a_push_to_main_believes_an_earlier_run_and_the_night_repeats_everything(
             .lines()
             .find_map(|line| line.strip_prefix("    if: "))
             .unwrap();
-        let worker =
-            format!("${{{{ !cancelled() && {NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER} }}}}");
+        let worker = format!(
+            "${{{{ {STARTS_UNLESS_CANCELLED}{NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER} }}}}"
+        );
+        let once_built = ["amd64", "arm64"].map(|architecture| {
+            format!("${{{{ {STARTS_UNLESS_CANCELLED}{NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER} && needs.build-tests-{architecture}.result == 'success' && needs.build-programs-{architecture}.result == 'success' }}}}")
+        });
         let judge = format!("${{{{ always() && {NOT_A_DRAFT} }}}}");
-        assert!(condition == worker || condition == judge, "{job}");
+        assert!(
+            condition == worker
+                || condition == judge
+                || once_built.iter().any(|once_built| condition == once_built),
+            "{job}"
+        );
         assert!(
             job.contains("\n    needs: earlier-proof\n")
                 || job.contains("\n    needs: [earlier-proof, "),

@@ -145,8 +145,9 @@ class WhatMainCost(unittest.TestCase):
 
     def test_every_share_of_the_checks_fetches_the_figures_before_it_runs(self):
         checks = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
-        fetched = "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: python3 -I .github/scripts/main_speed.py\n      - name: Run this part of the checks\n"
+        fetched = "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: python3 -I .github/scripts/main_speed.py\n      - name: Run this share of the tests\n"
         self.assertEqual(checks.count(fetched), checks.count("cargo xtask tests --shard"))
+        self.assertEqual(checks.count(fetched), 2)
         allowed = "    permissions:\n      contents: read\n      actions: read # reads what main's own run measured\n    steps:\n"
         self.assertEqual(checks.count(allowed), checks.count(fetched))
 
