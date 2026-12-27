@@ -1283,6 +1283,7 @@ fn an_update_warns_of_each_start_up_program_it_does_not_obey_and_exits_0() {
         ),
     )
     .unwrap();
+    fs::write(own.join("gone.ndb"), "Own.Marker:0:*:41424344\n").unwrap();
 
     let published = deployment.update(&[&own_setting]);
 
@@ -1314,6 +1315,15 @@ fn an_update_warns_of_each_start_up_program_it_does_not_obey_and_exits_0() {
         "{REQUIREMENT}: {again:?}"
     );
     assert_eq!(deployment.published(), kept, "{REQUIREMENT}");
+
+    fs::remove_file(own.join("gone.ndb")).unwrap();
+    let with_another_warning = deployment.update(&[&own_setting]);
+    assert_published_without(&with_another_warning, "gone.ndb", REQUIREMENT);
+    let warned = text(&with_another_warning.stderr);
+    assert!(
+        warned.contains("debar: warning: not obeyed: first.cbc, second.cbc in own.cud;"),
+        "{REQUIREMENT}: {warned}"
+    );
 }
 
 #[test]
@@ -2315,6 +2325,66 @@ fn an_update_that_publishes_without_an_own_database_the_generation_in_use_held_w
     fs::write(&hash, own_hash_signature(OWN_OBJECT, OWN_SIGNATURE_NAME)).unwrap();
     assert_silent(&deployment.update(&[&own_setting]), "published generation");
     assert_warned_once(&[], "own.hdb, renamed.ndb");
+}
+
+#[test]
+fn an_update_does_not_warn_of_an_own_file_that_held_only_programs_that_never_run() {
+    const REQUIREMENT: &str =
+        "An Update That Publishes Without An Own Database The Generation In Use Held Warns Once";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-that-never-detect",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let start_up = that_turns_every_program_off(START_UP, "");
+    let on_metadata = that_turns_every_program_off(METADATA_HOOK, "");
+    let marker = "Own.Marker:0:*:41424344\n";
+    let container = |members: &[(&str, &[u8])]| unsigned_container("own", 1, members, 0);
+    fs::write(own.join("stays.ndb"), marker).unwrap();
+    fs::write(own.join("start-up.cbc"), &start_up).unwrap();
+    fs::write(own.join("metadata.cbc"), &on_metadata).unwrap();
+    fs::write(
+        own.join("never.cud"),
+        container(&[
+            ("first.cbc", start_up.as_bytes()),
+            ("second.cbc", on_metadata.as_bytes()),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        own.join("mixed.cud"),
+        container(&[
+            ("third.cbc", start_up.as_bytes()),
+            ("third.ndb", marker.as_bytes()),
+        ]),
+    )
+    .unwrap();
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+
+    for name in ["start-up.cbc", "metadata.cbc", "never.cud"] {
+        fs::remove_file(own.join(name)).unwrap();
+    }
+    let without_the_programs = deployment.update(&[&own_setting]);
+
+    assert_eq!(
+        without_the_programs.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {without_the_programs:?}"
+    );
+    assert!(
+        text(&without_the_programs.stdout).contains("published generation")
+            && !text(&without_the_programs.stderr).contains("own databases"),
+        "{REQUIREMENT}: {without_the_programs:?}"
+    );
+
+    fs::write(own.join("start-up.cbc"), &start_up).unwrap();
+    let again = deployment.update(&[&own_setting]);
+    assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+    fs::remove_file(own.join("start-up.cbc")).unwrap();
+    fs::remove_file(own.join("mixed.cud")).unwrap();
+    let without_a_detecting_one = deployment.update(&[&own_setting]);
+    assert_published_without(&without_a_detecting_one, "mixed.cud", REQUIREMENT);
 }
 
 #[test]

@@ -9,8 +9,8 @@ use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
     CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
     DatabaseValidityMoment, ExpiredCertificates, INDICATORS_LINE_PREFIX, MOST_FILES_NAMED,
-    OUTPUTS_LEFT, Outputs, UnsupportedSignatures, WARNING_LINE_PREFIX, WhenUnfinished,
-    compile_to_files, files_not_read, unfinished_list,
+    NEVER_RUN_LINE_PREFIX, OUTPUTS_LEFT, Outputs, UnsupportedSignatures, WARNING_LINE_PREFIX,
+    WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
@@ -204,6 +204,12 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 say(
                     &"no database lists a file magic, so the signature format's default types are used",
                 );
+            }
+            for file in compilation
+                .account
+                .files_holding_only_programs_that_never_run()
+            {
+                say(&format!("{NEVER_RUN_LINE_PREFIX}{file}"));
             }
             ExitCode::SUCCESS
         }

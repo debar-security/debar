@@ -13,6 +13,7 @@ const COMPILER_LINE_PREFIX: &str = "debar-compiler: ";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 const INDICATORS_LINE_PREFIX: &str = "debar-compiler: indicators: ";
 const WARNING_LINE_PREFIX: &str = "debar-compiler: warning: ";
+const NEVER_RUN_LINE_PREFIX: &str = "debar-compiler: only programs that never run: ";
 const OUTPUTS_LEFT_LINE_PREFIX: &str =
     "debar-compiler: its unfinished outputs are left for whoever ran it to remove: ";
 const CONFINEMENT_REFUSED: i32 = 3;
@@ -30,6 +31,7 @@ pub(crate) struct CompilerReport {
     pub(crate) confinement: CompileConfinement,
     pub(crate) indicators_not_read: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    pub(crate) only_programs_that_never_run: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -167,6 +169,10 @@ fn judged(
                 confinement,
                 indicators_not_read: lines_after(INDICATORS_LINE_PREFIX, &error_output),
                 warnings: lines_after(WARNING_LINE_PREFIX, &error_output),
+                only_programs_that_never_run: whole_lines_after(
+                    NEVER_RUN_LINE_PREFIX,
+                    &error_output,
+                ),
             }),
         },
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
@@ -191,6 +197,14 @@ fn lines_after(prefix: &str, error_output: &str) -> Vec<String> {
     error_output
         .lines()
         .filter_map(|line| line.strip_prefix(prefix))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn whole_lines_after(prefix: &str, error_output: &str) -> Vec<String> {
+    error_output
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n')?.strip_prefix(prefix))
         .map(str::to_owned)
         .collect()
 }
@@ -320,7 +334,7 @@ mod tests {
     #[test]
     fn what_the_compiler_warns_of_and_the_indicators_it_did_not_read_are_passed_on_in_its_words() {
         let said = format!(
-            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\ndebar-compiler: warning: not obeyed: own.cbc\n",
+            "{}debar-compiler: only programs that never run: own.cbc\ndebar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\ndebar-compiler: warning: not obeyed: own.cbc\ndebar-compiler: only programs that never run: cut.cb",
             reporting(CONFINED)
         );
         assert_eq!(
@@ -332,6 +346,7 @@ mod tests {
                     "no hash of a file is read from b.ioc".to_owned(),
                 ],
                 warnings: vec!["not obeyed: own.cbc".to_owned()],
+                only_programs_that_never_run: vec!["own.cbc".to_owned()],
             }
         );
     }

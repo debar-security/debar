@@ -1026,6 +1026,38 @@ fn assert_the_account_names_both_as_never_run(
     assert_eq!(listed, expected.iter().collect::<Vec<_>>(), "{case}");
 }
 
+fn assert_what_the_compiler_says(
+    compiled: &std::process::Output,
+    (form, obeyed_warning): (&str, bool),
+    case: &str,
+) {
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    let (named, holding_only_them) = if form == "files" {
+        ("first.cbc, second.cbc", vec!["first.cbc", "second.cbc"])
+    } else {
+        (
+            "first.cbc in own.cud, second.cbc in own.cud",
+            vec!["own.cud"],
+        )
+    };
+    assert_eq!(
+        said.contains(&format!("not obeyed: {named};")),
+        obeyed_warning,
+        "{case}: {said}"
+    );
+    assert_eq!(
+        said.lines()
+            .filter_map(|line| line.strip_prefix("debar-compiler: only programs that never run: "))
+            .collect::<Vec<_>>(),
+        holding_only_them,
+        "{case}: {said}"
+    );
+    assert!(
+        !said.contains("compiled without") && !said.contains("not built"),
+        "{case}: {said}"
+    );
+}
+
 #[test]
 fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_from_a_scan() {
     const REQUIREMENT: &str =
@@ -1086,20 +1118,10 @@ fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_f
                     compiled.status.success(),
                     "{REQUIREMENT}: {case}: {compiled:?}"
                 );
-                let said = String::from_utf8_lossy(&compiled.stderr);
-                let named = if form == "files" {
-                    "first.cbc, second.cbc"
-                } else {
-                    "first.cbc in own.cud, second.cbc in own.cud"
-                };
-                assert_eq!(
-                    said.contains(&format!("not obeyed: {named};")),
-                    obeyed_warning,
-                    "{REQUIREMENT}: {case}: {said}"
-                );
-                assert!(
-                    !said.contains("compiled without") && !said.contains("not built"),
-                    "{REQUIREMENT}: {case}: {said}"
+                assert_what_the_compiler_says(
+                    &compiled,
+                    (form, obeyed_warning),
+                    &format!("{REQUIREMENT}: {case}"),
                 );
                 let account: Value = serde_json::from_slice(
                     &std::fs::read(directory.join(format!("{case}.account.json"))).unwrap(),
@@ -1128,6 +1150,26 @@ fn a_signature_program_of_a_kind_that_never_runs_is_accepted_and_takes_nothing_f
             "{REQUIREMENT}: {refused}"
         );
     }
+    assert_the_warning_names_ten_and_counts_the_rest(&directory, good, REQUIREMENT);
+}
+
+fn assert_the_warning_names_ten_and_counts_the_rest(
+    directory: &std::path::Path,
+    good: (&str, &[u8]),
+    requirement: &str,
+) {
+    let program = that_turns_every_program_off(START_UP, "");
+    let names: Vec<String> = (10..22).map(|number| format!("{number}.cbc")).collect();
+    let mut files = vec![good];
+    files.extend(names.iter().map(|name| (name.as_str(), program.as_bytes())));
+    let case = "twelve-start-up-programs";
+    let databases = folder_of(directory, case, &files);
+
+    let compiled = compiled_with(&[], &databases, directory, case);
+
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    let warned = format!("not obeyed: {} and 2 more;", names[..10].join(", "));
+    assert!(said.contains(&warned), "{requirement}: {said}");
 }
 
 #[test]

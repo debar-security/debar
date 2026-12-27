@@ -376,7 +376,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("zmd", FileKind::ArchiveEntries(ObjectKind::Zip)),
 ];
 
-const NOT_SIGNATURES: &str = "not signatures";
+pub(crate) const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
 const INDICATORS_IN_ANOTHER_ENCODING: &str =
     "indicators of compromise in an encoding Debar does not read";

@@ -14,6 +14,7 @@ use debar_platform::filesystem::{
     read_file_or_pipe_within, remove_file, remove_folder_and_contents, rename, sync_folder,
     write_new_read_only_file,
 };
+use debar_platform::process::MOST_ERROR_OUTPUT_KEPT;
 
 use crate::certificate_dates::databases_allowed_out_of_date;
 use crate::compiler_child::{
@@ -33,6 +34,7 @@ const COMPILED_FOLDER: &str = "compiled";
 const IMAGE_FILE: &str = "image";
 const ACCOUNT_FILE: &str = "account.json";
 const RECORD_FILE: &str = "databases.list";
+const NEVER_RUN_FILE: &str = "programs-that-never-run.list";
 const UNKNOWN_TIME: &str = "unknown";
 const NAME_DIGITS: usize = 20;
 const PUBLISHED_SUFFIX: &str = ".published";
@@ -364,9 +366,19 @@ impl Generation {
         &self,
         own: &OwnDatabases,
     ) -> Result<Vec<String>, UpdateError> {
+        let never_run = read_file_of_at_most(
+            &self.folder.join(NEVER_RUN_FILE),
+            u64::try_from(MOST_ERROR_OUTPUT_KEPT).unwrap_or(u64::MAX),
+        )
+        .unwrap_or_default();
         Ok(text_names_in(&self.own_databases_folder())?
             .into_iter()
             .filter(|held| named_as(held) == NamedAs::ADatabase)
+            .filter(|held| {
+                !never_run
+                    .split(|byte| *byte == b'\n')
+                    .any(|name| name == held.as_bytes())
+            })
             .filter(|held| !own.files.iter().any(|(name, _)| name == held))
             .collect())
     }
@@ -647,6 +659,11 @@ impl<'a> BuildingGeneration<'a> {
             &compiled.join(ACCOUNT_FILE),
             settings,
         )?;
+        write_new_read_only_file(
+            &self.folder.join(NEVER_RUN_FILE),
+            report.only_programs_that_never_run.join("\n").as_bytes(),
+        )
+        .map_err(UpdateError::Filesystem)?;
         let image_bytes = make_file_read_only_by_all(&image).map_err(UpdateError::Filesystem)?;
         if image_bytes > settings.image_size {
             return Err(UpdateError::Compile(

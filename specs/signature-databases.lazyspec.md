@@ -86,7 +86,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - The image is the one compiled without it. No scan result counts it in `signatures_left_out`, and no file is `incomplete` because of it.
 - Every other signature program runs as it would without it, so one attached to the loading of the databases turns none off.
 - The account counts the first kind in `never_runs` and the second in `not_obeyed`, and its entry in `programs` gives `state` `never runs` or `not obeyed`, `container`, `identifier` and `place`, `metadata` or `start-up`. Their lines are counted as never reported.
-- The compiler warns of those attached to the loading of the databases, naming each. It says nothing of the others.
+- The compiler warns of those attached to the loading of the databases, naming each, whatever it asks for. It gives no warning of the others.
+- The compiler names each file, and each container, that holds only programs that never run.
 - A folder that holds no other signature holds none.
 
 ## An Operator's Own Signature Program Is Compiled Whether It May Run Or Not, And Named Where It Is Passed Over

@@ -1,8 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use debar_clamav_update_rules::DatabaseAllowedOutOfDate;
 use debar_image::{LeftOutBecause, ProgramKind, SignaturesLeftOut, SwitchedOffByALine};
 
+use crate::database_files::NOT_SIGNATURES;
 use crate::indicator_documents::DocumentDamage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +137,28 @@ impl Account {
         self.programs
             .iter()
             .filter(|program| program.readiness == ProgramReadiness::NotObeyed)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn files_holding_only_programs_that_never_run(&self) -> BTreeSet<&str> {
+        let mut never_run = BTreeMap::new();
+        for program in &self.programs {
+            *never_run
+                .entry((program.container.as_str(), program.identifier.as_str()))
+                .or_insert(true) &= matches!(
+                program.readiness,
+                ProgramReadiness::NeverRuns | ProgramReadiness::NotObeyed
+            );
+        }
+        let mut only = BTreeMap::new();
+        for file in self.files.iter().filter(|file| file.kind != NOT_SIGNATURES) {
+            let member = file.member.as_deref().unwrap_or(&file.file);
+            *only.entry(file.file.as_str()).or_insert(true) &=
+                never_run.get(&(file.file.as_str(), member)) == Some(&true);
+        }
+        only.into_iter()
+            .filter_map(|(file, only)| only.then_some(file))
             .collect()
     }
 
