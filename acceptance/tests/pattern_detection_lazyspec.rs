@@ -110,6 +110,59 @@ fn a_file_holding_an_extended_signatures_body_where_its_offset_allows_is_detecte
     );
 }
 
+const BOUNDARY_CLASSES: &str = "\
+Test.WordEnds:0:*:414243(W)*444546
+Test.WordDoesNotEnd:0:*:474849!(W)*4a4b4c
+Test.LineStarts:0:*:4d4e4f{1-3}(L)505152
+Test.WordStarts:0:*:535455*(B)565758
+Test.TestedAndMatched:0:*:616263(W){0-1}2d646566
+Test.BesideALoneByte:0:*:676869(W)[1-2]6a
+Test.AfterALoneByte:0:*:6b[1-2](W)6c6d6e
+Test.BeginsWithALetterOrDigit:0:*:6f7071{1}!(W)727374
+";
+
+#[test]
+fn a_boundary_class_at_the_edge_of_a_part_of_a_body_is_tested_beside_that_part() {
+    const REQUIREMENT: &str =
+        "A Boundary Class At The Edge Of A Part Of A Body Is Tested Beside That Part";
+    let (directory, compiled) = loose_databases("pattern-boundary-classes", BOUNDARY_CLASSES);
+    for (body, name) in [
+        (&b"ABC-..DEF"[..], Some("Test.WordEnds.UNOFFICIAL")),
+        (b"ABCx..DEF", None),
+        (b"GHIx..JKL", Some("Test.WordDoesNotEnd.UNOFFICIAL")),
+        (b"GHI-..JKL", None),
+        (b"MNO\nPQR", Some("Test.LineStarts.UNOFFICIAL")),
+        (b"MNO..\nPQR", Some("Test.LineStarts.UNOFFICIAL")),
+        (b"MNO...\nPQR", None),
+        (b"MNO.PQR", None),
+        (b"STU..<VWX", Some("Test.WordStarts.UNOFFICIAL")),
+        (b"STU..>VWX", None),
+        (b"abc-def", Some("Test.TestedAndMatched.UNOFFICIAL")),
+        (b"abc--def", Some("Test.TestedAndMatched.UNOFFICIAL")),
+        (b"abc---def", None),
+        (b"ghi-j", Some("Test.BesideALoneByte.UNOFFICIAL")),
+        (b"ghi-xj", Some("Test.BesideALoneByte.UNOFFICIAL")),
+        (b"ghi--xj", None),
+        (b"ghixj", None),
+        (b"k-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
+        (b"kx-lmn", Some("Test.AfterALoneByte.UNOFFICIAL")),
+        (b"k-xlmn", None),
+        (
+            b"opq.xrst",
+            Some("Test.BeginsWithALetterOrDigit.UNOFFICIAL"),
+        ),
+        (b"opqxrst", None),
+        (b"opq..rst", None),
+    ] {
+        assert_eq!(
+            detected(&directory, &compiled.image, &file_with(100, 40, body)),
+            Vec::from_iter(name),
+            "{REQUIREMENT}: {}",
+            body.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn a_body_is_detected_wherever_it_lies_in_a_large_file() {
     const REQUIREMENT: &str = "A Body Is Detected Wherever It Lies In A Large File";

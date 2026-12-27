@@ -17,19 +17,24 @@ mod expression_threads;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
+mod held_lists;
 mod kept_for_links;
 mod kept_in_order;
 mod link_addresses;
 mod link_check;
 mod link_digests;
 mod logical_state;
+mod macro_turns;
 mod matching_bounds;
 mod matching_state_bound;
 mod measured_cache;
 mod part_ends;
 mod pattern_scan;
+mod places_marked;
 mod plug_in_matching;
 mod released_bytes;
+mod report_windows;
+mod room_for_finds;
 mod scan_stop;
 mod searched_work;
 mod second_pass_search;
@@ -72,8 +77,8 @@ pub use hash_lookup::{
 };
 pub use link_check::{Link, LinkCheckError, LinkFinding, LinkFoundIn, LinkRules};
 pub use logical_state::{
-    LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
-    SubsignatureFacts, UnwantedCategories,
+    LogicalEvent, LogicalFindings, ONE_RESCAN_OF_EACH_KIND_BYTES, ObjectContext, ProgramTrigger,
+    SignatureOnIcons, SignatureOutcome, SubsignatureFacts, UnwantedCategories,
 };
 pub use matching_bounds::{
     BYTES_FOR_A_WAITING_CANDIDATE, DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES,
@@ -89,7 +94,9 @@ pub use pattern_scan::{
     TypeFound, WholeObjectEnd, scan_object, scan_object_within,
     selection_tests_picture_fingerprints,
 };
+pub use places_marked::{Marking, PlacesMarked};
 pub use released_bytes::ObjectSource;
+pub use room_for_finds::DetectionsLeftUnlisted;
 pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};

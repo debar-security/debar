@@ -55,7 +55,6 @@ pub const FORMATS: &[Format] = &[
     crate::hangul3_documents::FORMAT,
     crate::cryptff::FORMAT,
     crate::encoded_scripts::FORMAT,
-    crate::utf_16_pages::FORMAT,
     crate::uuencoded_files::FORMAT,
     crate::pdf::FORMAT,
     crate::flash::FORMAT,

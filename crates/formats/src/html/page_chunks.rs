@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{CharacterReferences, ContentBeingScanned};
+use crate::decoder_history::RoomLent;
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
@@ -136,6 +138,7 @@ pub struct PageReading {
     pub content: ContentBeingScanned,
     pub scripts: ScriptsOfThePage,
     pub script_tags: ScriptTagMemory,
+    pub _room_lent_to_scripts: Option<Rc<RoomLent>>,
 }
 
 impl PageReading {
@@ -148,6 +151,7 @@ impl PageReading {
             references,
             content,
             scripts: ScriptsOfThePage::PassedOver,
+            _room_lent_to_scripts: None,
         }
     }
 }

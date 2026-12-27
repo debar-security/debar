@@ -8,6 +8,9 @@ use num_bigint::BigUint;
 use sha2::{Digest as _, Sha256, Sha512};
 use x509_cert::Certificate;
 
+use crate::certificate_chains::{
+    CarriedCertificate, CarriedCertificates, CertificateAgainstItsLimit, Link,
+};
 use crate::certificate_dates::{DatabaseValidityMoment, OutOfDateCertificate};
 use crate::detached_signature_file::DetachedSignatureFile;
 use crate::header::level_of_signatures;
@@ -32,7 +35,6 @@ const DETACHED_SIGNATURE_LEVEL: u32 = 230;
 const DETACHED_FORMAT_LINE: &str = "#clamsign";
 const DETACHED_FORMAT_VERSION: &str = "1.0";
 const DETACHED_SIGNATURE_FORMAT: &str = "pkcs7-pem";
-const DEEPEST_CHAIN: usize = 8;
 const MOST_MEMBERS_OF_A_SET: usize = 16;
 const MOST_VALUES: usize = 2_048;
 const TRUSTED_ROOT_FINGERPRINT: [u8; 32] = [
@@ -48,7 +50,6 @@ const SHA256_ALGORITHM: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.84
 const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const SHA256_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 const SHA512_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
-const BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
 const SHA256_DIGEST_INFO: [u8; 19] = [
     0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20,
@@ -70,11 +71,12 @@ pub enum DetachedVerification {
     CannotVerify,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetachedSignatureInvalid {
     DigestDiffers,
     SignatureDoesNotVerify,
     ChainDoesNotReachTheTrustedRoot,
+    CertificateAgainstItsLimit(CertificateAgainstItsLimit),
     SignatureOrCertificateDateUnreadable,
     MoreMembersOfASetThan {
         most: usize,
@@ -283,26 +285,26 @@ fn signed_data_for(
 }
 
 fn signed_data(base64: &str) -> Result<SignedData, DetachedSignatureInvalid> {
-    let unreadable = DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable;
-    let signature = Base64::decode_vec(base64).map_err(|_| unreadable)?;
+    let unreadable = || DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable;
+    let signature = Base64::decode_vec(base64).map_err(|_| unreadable())?;
     let most = MostToDecode {
         members_of_a_set: MOST_MEMBERS_OF_A_SET,
         values: MOST_VALUES,
     };
     refuse_more_than(most, &signature).map_err(|beyond| match beyond {
-        BeyondTheMost::Unreadable => unreadable,
+        BeyondTheMost::Unreadable => unreadable(),
         BeyondTheMost::MembersOfASet => DetachedSignatureInvalid::MoreMembersOfASetThan {
             most: MOST_MEMBERS_OF_A_SET,
         },
         BeyondTheMost::Values => DetachedSignatureInvalid::MoreValuesThan { most: MOST_VALUES },
     })?;
-    let info = ContentInfo::from_der(&signature).map_err(|_| unreadable)?;
+    let info = ContentInfo::from_der(&signature).map_err(|_| unreadable())?;
     if info.content_type != SIGNED_DATA {
-        return Err(unreadable);
+        return Err(unreadable());
     }
     info.content
         .decode_as::<SignedData>()
-        .map_err(|_| unreadable)
+        .map_err(|_| unreadable())
 }
 
 fn verify_signed_data(
@@ -311,15 +313,15 @@ fn verify_signed_data(
     trusted_root: &[u8; 32],
     moment: DatabaseValidityMoment,
 ) -> Result<Option<OutOfDateCertificate>, DetachedSignatureInvalid> {
-    let certificates: Vec<&Certificate> = signed
+    let certificates = signed
         .certificates
         .iter()
         .flat_map(|set| set.0.iter())
         .filter_map(|choice| match choice {
             CertificateChoices::Certificate(certificate) => Some(certificate),
             CertificateChoices::Other(_) => None,
-        })
-        .collect();
+        });
+    let mut certificates = CarriedCertificates::read_from(certificates);
     if signed.signer_infos.0.is_empty() {
         return Err(DetachedSignatureInvalid::SignatureDoesNotVerify);
     }
@@ -328,7 +330,7 @@ fn verify_signed_data(
     for signer in signed.signer_infos.0.iter() {
         let out_of_date = verify_signer(
             signer,
-            &certificates,
+            &mut certificates,
             &container_digest,
             trusted_root,
             moment,
@@ -340,7 +342,7 @@ fn verify_signed_data(
 
 fn verify_signer(
     signer_information: &SignerInfo,
-    certificates: &[&Certificate],
+    certificates: &mut CarriedCertificates<'_>,
     container_digest: &[u8],
     trusted_root: &[u8; 32],
     moment: DatabaseValidityMoment,
@@ -351,9 +353,7 @@ fn verify_signer(
     let SignerIdentifier::IssuerAndSerialNumber(identifier) = &signer_information.sid else {
         return Err(DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot);
     };
-    let signer_certificate = certificates
-        .iter()
-        .copied()
+    let (signer, signer_certificate) = certificates
         .find(|certificate| {
             certificate.tbs_certificate.issuer == identifier.issuer
                 && certificate.tbs_certificate.serial_number == identifier.serial_number
@@ -404,80 +404,44 @@ fn verify_signer(
     ) {
         return Err(DetachedSignatureInvalid::SignatureDoesNotVerify);
     }
-    let out_of_date =
-        |certificate: &Certificate| OutOfDateCertificate::found_in(certificate, moment);
-    let in_date = |certificate: &Certificate| out_of_date(certificate).is_none();
-    if chain_to_the_trusted_root(signer_certificate, certificates, trusted_root, &in_date).is_some()
+    judge_the_chain_from(signer, certificates, trusted_root, moment)
+}
+
+fn judge_the_chain_from(
+    signer: usize,
+    certificates: &mut CarriedCertificates<'_>,
+    trusted_root: &[u8; 32],
+    moment: DatabaseValidityMoment,
+) -> Result<Option<OutOfDateCertificate>, DetachedSignatureInvalid> {
+    let out_of_date = |carried: &CarriedCertificate<'_>| {
+        OutOfDateCertificate::found_in(carried.certificate, moment)
+    };
+    let within_its_limits =
+        |carried: &CarriedCertificate<'_>, place| carried.allowed(place).is_ok();
+    let within_its_limits_and_dates = |carried: &CarriedCertificate<'_>, place| {
+        within_its_limits(carried, place) && out_of_date(carried).is_none()
+    };
+    if certificates
+        .chain_to_the_trusted_root(signer, trusted_root, &within_its_limits_and_dates)
+        .is_some()
     {
         return Ok(None);
     }
-    chain_to_the_trusted_root(signer_certificate, certificates, trusted_root, &|_| true)
-        .map(|chain| chain.into_iter().find_map(out_of_date))
-        .ok_or(DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot)
-}
-
-fn chain_to_the_trusted_root<'c>(
-    signer: &'c Certificate,
-    certificates: &[&'c Certificate],
-    trusted_root: &[u8; 32],
-    may_stand_in_the_chain: &dyn Fn(&Certificate) -> bool,
-) -> Option<Vec<&'c Certificate>> {
-    let mut not_reached: Vec<&Certificate> = certificates
-        .iter()
-        .copied()
-        .filter(|candidate| {
-            !std::ptr::eq(*candidate, signer)
-                && is_authority(candidate)
-                && may_stand_in_the_chain(candidate)
-        })
-        .collect();
-    let mut chains: Vec<Vec<&Certificate>> = Vec::new();
-    if may_stand_in_the_chain(signer) {
-        chains.push(vec![signer]);
+    if let Some(chain) =
+        certificates.chain_to_the_trusted_root(signer, trusted_root, &within_its_limits)
+    {
+        return Ok(chain.iter().find_map(|link| out_of_date(link.carried)));
     }
-    for _ in 0..DEEPEST_CHAIN {
-        let mut longer = Vec::new();
-        for chain in chains {
-            let last = *chain.last()?;
-            if has_the_fingerprint(last, trusted_root) {
-                return Some(chain);
-            }
-            let (issuers, others) = not_reached.into_iter().partition(|candidate| {
-                candidate.tbs_certificate.subject == last.tbs_certificate.issuer
-                    && certificate_signed_by(last, candidate)
-            });
-            not_reached = others;
-            longer.extend(issuers.into_iter().map(|issuer| {
-                let mut chain = chain.clone();
-                chain.push(issuer);
-                chain
-            }));
-        }
-        chains = longer;
-    }
-    None
+    let against_its_limit = certificates
+        .chain_to_the_trusted_root(signer, trusted_root, &|_, _| true)
+        .and_then(|chain| chain.iter().find_map(Link::against_its_limit));
+    Err(against_its_limit.map_or(
+        DetachedSignatureInvalid::ChainDoesNotReachTheTrustedRoot,
+        DetachedSignatureInvalid::CertificateAgainstItsLimit,
+    ))
 }
 
-fn has_the_fingerprint(certificate: &Certificate, fingerprint: &[u8; 32]) -> bool {
-    certificate
-        .to_der()
-        .is_ok_and(|encoded| Sha256::digest(&encoded).as_slice() == fingerprint)
-}
-
-fn is_authority(certificate: &Certificate) -> bool {
-    certificate
-        .tbs_certificate
-        .extensions
-        .iter()
-        .flatten()
-        .find(|extension| extension.extn_id == BASIC_CONSTRAINTS)
-        .is_some_and(|extension| {
-            let value = extension.extn_value.as_bytes();
-            matches!(value, [0x30, _, 0x01, 0x01, flag, ..] if *flag != 0)
-        })
-}
-
-fn certificate_signed_by(certificate: &Certificate, issuer: &Certificate) -> bool {
+pub(crate) fn certificate_signed_by(certificate: &Certificate, issuer: &Certificate) -> bool {
     let Ok(signed) = certificate.tbs_certificate.to_der() else {
         return false;
     };

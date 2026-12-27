@@ -179,6 +179,48 @@ pub fn version_resources(address: u32, resources: &[VersionResource<'_>]) -> Vec
     bytes
 }
 
+pub const VERSIONS_ADDRESS: u32 = 0x2000;
+pub const VERSIONS_AT: usize = 0x600;
+const SECTION_ALIGNMENT: usize = 0x1000;
+
+#[must_use]
+pub fn program_with_versions(resources: &[VersionResource<'_>]) -> Vec<u8> {
+    let tree = version_resources(VERSIONS_ADDRESS, resources);
+    let raw_size = tree.len().next_multiple_of(SECTION_ALIGNMENT);
+    let section_size = u32::try_from(raw_size).unwrap_or(0);
+    let mut bytes = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x400,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: VERSIONS_ADDRESS,
+                virtual_size: section_size,
+                raw_pointer: 0x600,
+                raw_size: section_size,
+            },
+        ],
+        length: VERSIONS_AT.saturating_add(raw_size),
+    }
+    .bytes();
+    if let Some(place) = bytes.get_mut(VERSIONS_AT..VERSIONS_AT.saturating_add(tree.len())) {
+        place.copy_from_slice(&tree);
+    }
+    with_resource_directory(
+        &mut bytes,
+        VERSIONS_ADDRESS,
+        u32::try_from(tree.len()).unwrap_or(0),
+    );
+    bytes
+}
+
 const fn placed(first: usize, stride: usize, index: usize) -> usize {
     first.saturating_add(stride.saturating_mul(index))
 }
