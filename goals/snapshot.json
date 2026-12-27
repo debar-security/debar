@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T06:04:54Z",
+ "generatedAt": "2026-12-27T06:08:00Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -429,7 +429,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1971,7 +1971,7 @@
      "title": "Match a VBA module's source whole, however it is compressed",
      "url": "https://github.com/debar-security/debar/pull/1106",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -3439,7 +3439,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 152,
+    "open": 153,
     "closed14d": 0,
     "active": 4,
     "waiting": 0
@@ -4983,6 +4983,16 @@
      "number": 1140,
      "title": "Ordinary workbooks encrypted with the default password stay incomplete although they are scanned",
      "url": "https://github.com/debar-security/debar/issues/1140",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1159,
+     "title": "Some NSIS installers read in full are named damaged",
+     "url": "https://github.com/debar-security/debar/issues/1159",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
