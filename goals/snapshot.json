@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T22:27:54Z",
+ "generatedAt": "2026-12-27T23:00:31Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -58,7 +58,7 @@
       "title": "Decode what Microsoft's Script Encoder wrote, in files and web pages",
       "url": "https://github.com/debar-security/debar/pull/1156",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -110,7 +110,7 @@
    "label": "goal: Detection: mail",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 2,
     "active": 1,
     "waiting": 0
@@ -137,6 +137,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1244,
+     "title": "Translation catalogues are called damaged, and with them most starting disks of older Linux installers",
+     "url": "https://github.com/debar-security/debar/issues/1244",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 781,
@@ -408,13 +418,23 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 8,
     "closed14d": 21,
     "active": 2,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 1005,
+     "title": "A sound HFS+ volume in a disk image is never clean",
+     "url": "https://github.com/debar-security/debar/issues/1005",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 1038,
      "title": "Uuencoded files outside mail, and CryptFF files, are not opened",
@@ -461,6 +481,46 @@
      "number": 1228,
      "title": "An installer whose cabinet is not stored in order loses a detection the reference makes",
      "url": "https://github.com/debar-security/debar/issues/1228",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1240,
+     "title": "A disk image with an ordinary partition table is never clean",
+     "url": "https://github.com/debar-security/debar/issues/1240",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1241,
+     "title": "Bytes already scanned are left out when a partition holds them again, and the file is named for it",
+     "url": "https://github.com/debar-security/debar/issues/1241",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1242,
+     "title": "An ISO image whose descriptors are written twice is called not accounted for",
+     "url": "https://github.com/debar-security/debar/issues/1242",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1243,
+     "title": "Programs that hold the mark of a RAR or ARJ archive as data are called damaged",
+     "url": "https://github.com/debar-security/debar/issues/1243",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -888,7 +948,7 @@
      "draft": true,
      "conflicts": true,
      "gates": {
-      "ci": "pending",
+      "ci": "none",
       "review": "none",
       "harness": "pending"
      }
@@ -925,7 +985,7 @@
    "counts": {
     "open": 16,
     "closed14d": 20,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -1056,9 +1116,20 @@
      "url": "https://github.com/debar-security/debar/issues/1233",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1239,
+      "title": "Read an empty branch of a body's choice as no bytes",
+      "url": "https://github.com/debar-security/debar/pull/1239",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1234,
@@ -4565,16 +4636,6 @@
      "pr": null
     },
     {
-     "number": 1005,
-     "title": "A sound HFS+ volume in a disk image is never clean",
-     "url": "https://github.com/debar-security/debar/issues/1005",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 1015,
      "title": "A change to one format is built and checked at the cost of that format",
      "url": "https://github.com/debar-security/debar/issues/1015",
@@ -5224,6 +5285,16 @@
      "number": 1236,
      "title": "Rare forms of signature files that are read otherwise than by the reference",
      "url": "https://github.com/debar-security/debar/issues/1236",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1245,
+     "title": "A 32-bit DLL packed by UPX is not unpacked when its entry code starts with a test",
+     "url": "https://github.com/debar-security/debar/issues/1245",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
