@@ -41,6 +41,7 @@ use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::shard::Shard;
 use xtask::start;
 use xtask::task_outcome::{TaskError, TaskReport};
+use xtask::test_shares::{ListedTests, TEST_SECONDS, TestSeconds, TestShare};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
 };
@@ -127,6 +128,22 @@ const EVERY_CHANGE_BUT_TESTS: [Check; 13] = [
 const WITHOUT_TESTS: &str = "--without-tests";
 const MUST_AUDIT: &str = "--must-audit";
 const SHARD_OPTION: &str = "--shard";
+const BUILT_BEFORE: &str = "--built-before";
+const BUILT: &str = "target/built";
+const BUILT_TESTS: &str = "target/built/tests.tar.zst";
+const PROGRAMS: &str = "programs";
+const BUILT_PROGRAMS: &str = "target/built/programs";
+const PACKED_PROGRAMS: &str = "target/built/programs.tar";
+const BUILT_PROGRAMS_SETTING: &str = "DEBAR_BUILT_PROGRAMS";
+const BUILT_UPDATER_TESTS_SETTING: &str = "DEBAR_BUILT_UPDATER_TESTS";
+const WITHOUT_WHAT_NO_TEST_READS: [(&str, &str); 2] =
+    [("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_INCREMENTAL", "0")];
+const UPDATER: &str = "debar-updater";
+const RELEASE_DIRECTORY: &str = "target/release";
+const EXAMPLES: &str = "examples";
+const FOLDER_CARGO_GIVES_TESTS: &str = "target/tmp";
+const WHAT_NEXTEST_RAN: &str = "target/nextest/default/junit.xml";
+const TESTS_OF_THE_SHARE: &str = "target/tests-of-the-share";
 const RELEASE_ARCHIVE: &str = "release-archive";
 
 impl Check {
@@ -283,11 +300,21 @@ fn main() -> ExitCode {
             let shard = Shard::parse(shard)?;
             run_tests(&root, Some(shard))
         }
-        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET),
-        [task, seconds] if task == "fuzz" => seconds
-            .parse()
-            .map_err(|_| usage())
-            .and_then(|seconds| run_fuzz_targets(&root, seconds)),
+        [task, option, shard, built]
+            if task == "tests" && option == SHARD_OPTION && built == BUILT_BEFORE =>
+        {
+            run_tests_built_before(&root, Shard::parse(shard)?)
+        }
+        [task] if task == "build-tests" => build_tests(&root),
+        [task] if task == "build-programs" => build_programs(&root),
+        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, None),
+        [task, seconds] if task == "fuzz" => {
+            run_fuzz_targets(&root, seconds.parse().map_err(|_| usage())?, None)
+        }
+        [task, seconds, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
+            let seconds = seconds.parse().map_err(|_| usage())?;
+            run_fuzz_targets(&root, seconds, Some(Shard::parse(shard)?))
+        }
         [task, options @ ..] if task == "cost-search" => {
             let asked = CostSearch::from_arguments(options, std::env::var_os("CI").is_some())?;
             Ok(cost_search::run(&root, &asked, &pinned_databases(&root)?)?)
@@ -331,7 +358,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS]  run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT [{BUILT_BEFORE}]  run one share of the tests, each share taking as long by {TEST_SECONDS}; {BUILT_BEFORE} runs what the next two built, here or on another machine, and builds nothing\n  build-tests    build every test program into {BUILT_TESTS}\n  build-programs  build the release programs the tests start into {PACKED_PROGRAMS}\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS [{SHARD_OPTION} NUMBER/COUNT]]  run every fuzz target, or one share of them, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -359,33 +386,174 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
     report_findings(&findings)
 }
 
-fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
-    let every_test = ["nextest", "run", "--workspace", "--locked"];
-    build_the_tests_and_what_they_measure(root, &every_test)?;
-    let partition = shard.map(Shard::nextest_partition);
-    let mut arguments = every_test.to_vec();
-    if let Some(partition) = &partition {
-        arguments.extend(["--partition", partition]);
-    }
-    run_command(root, "cargo", &arguments)
+fn build_tests(root: &Path) -> Result<(), Failure> {
+    std::fs::create_dir_all(root.join(BUILT))?;
+    run_command_with_environment(
+        root,
+        "cargo",
+        &[
+            "nextest",
+            "archive",
+            "--workspace",
+            "--locked",
+            "--archive-file",
+            BUILT_TESTS,
+        ],
+        &WITHOUT_WHAT_NO_TEST_READS,
+    )
 }
 
-fn build_the_tests_and_what_they_measure(root: &Path, every_test: &[&str]) -> Result<(), Failure> {
-    let tests_alone = [every_test, &["--no-run"]].concat();
+fn build_programs(root: &Path) -> Result<(), Failure> {
+    run_command(root, "cargo", &["release-binaries"])?;
+    let built = root.join(BUILT_PROGRAMS);
+    if built.exists() {
+        std::fs::remove_dir_all(&built)?;
+    }
+    copy_programs(&root.join(RELEASE_DIRECTORY), &built)?;
+    copy_programs(
+        &root.join(RELEASE_DIRECTORY).join(EXAMPLES),
+        &built.join(EXAMPLES),
+    )?;
+    run_command(
+        root,
+        "tar",
+        &[
+            "--create",
+            "--file",
+            PACKED_PROGRAMS,
+            "--directory",
+            BUILT,
+            PROGRAMS,
+        ],
+    )
+}
+
+fn copy_programs(from: &Path, to: &Path) -> Result<(), Failure> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
+    build_the_tests_and_what_they_measure(root)?;
+    run_built_tests(
+        root,
+        shard,
+        &["--workspace", "--locked"],
+        &["--workspace", "--locked"],
+        RELEASE_DIRECTORY,
+    )
+}
+
+fn run_tests_built_before(root: &Path, shard: Shard) -> Result<(), Failure> {
+    let here = root
+        .to_str()
+        .ok_or_else(|| Failure(format!("{} is not UTF-8", root.display())))?;
+    let target = format!("{here}/target");
+    std::fs::create_dir_all(root.join(FOLDER_CARGO_GIVES_TESTS))?;
+    run_command(root, "cargo", &["fetch", "--locked"])?;
+    run_command(
+        root,
+        "tar",
+        &["--extract", "--file", PACKED_PROGRAMS, "--directory", BUILT],
+    )?;
+    run_built_tests(
+        root,
+        Some(shard),
+        &[
+            "--archive-file",
+            BUILT_TESTS,
+            "--extract-to",
+            here,
+            "--extract-overwrite",
+        ],
+        &[
+            "--binaries-metadata",
+            "target/nextest/binaries-metadata.json",
+            "--cargo-metadata",
+            "target/nextest/cargo-metadata.json",
+            "--workspace-remap",
+            here,
+            "--target-dir-remap",
+            &target,
+        ],
+        BUILT_PROGRAMS,
+    )?;
+    std::fs::copy(
+        root.join(WHAT_NEXTEST_RAN),
+        root.join(TESTS_OF_THE_SHARE).join("junit.xml"),
+    )?;
+    Ok(())
+}
+
+fn run_built_tests(
+    root: &Path,
+    shard: Option<Shard>,
+    listed_from: &[&str],
+    run_from: &[&str],
+    programs: &str,
+) -> Result<(), Failure> {
+    let list = [
+        &["nextest", "list", "--message-format", "json"],
+        listed_from,
+    ]
+    .concat();
+    let listing = command_output(root, "cargo", &list)?;
+    let reported = root.join(TESTS_OF_THE_SHARE);
+    std::fs::create_dir_all(&reported)?;
+    std::fs::write(reported.join("listed.json"), &listing)?;
+    let listed = ListedTests::parse(&listing)?;
+    let updater_tests = listed
+        .path_of(UPDATER)
+        .ok_or_else(|| Failure(format!("nextest lists no test program of {UPDATER}")))?;
+
+    let mut arguments: Vec<&str> = [&["nextest", "run"], run_from].concat();
+    let measured = TestSeconds::parse(&read_text(root, TEST_SECONDS)?)?;
+    let own = shard.map(|shard| TestShare::of(&listed, &measured, shard));
+    let filter = own.as_ref().map(TestShare::filter);
+    let settings = reported.join("longest-first.toml");
+    let longest_first = format!("xtask:{}", settings.display());
+    if let (Some(own), Some(filter)) = (&own, &filter) {
+        std::fs::write(&settings, own.longest_first())?;
+        arguments.extend(["--tool-config-file", &longest_first, "--filterset", filter]);
+    }
+    run_command_with_environment(
+        root,
+        "cargo",
+        &arguments,
+        &[
+            (
+                BUILT_PROGRAMS_SETTING,
+                &root.join(programs).display().to_string(),
+            ),
+            (BUILT_UPDATER_TESTS_SETTING, updater_tests),
+        ],
+    )
+    .map_err(|_| Failure("tests failed".to_owned()))
+}
+
+fn build_the_tests_and_what_they_measure(root: &Path) -> Result<(), Failure> {
     std::thread::scope(|scope| {
         let release_binaries = scope.spawn(|| run_command(root, "cargo", &["release-binaries"]));
-        let tests = run_command(root, "cargo", &tests_alone);
+        let tests = run_command(
+            root,
+            "cargo",
+            &["nextest", "run", "--workspace", "--locked", "--no-run"],
+        );
         let release_binaries = release_binaries.join().unwrap_or_else(|_| {
             Err(Failure(
                 "building the release binaries was cut short".to_owned(),
             ))
         });
-        match (tests, release_binaries) {
-            (Err(Failure(tests)), Err(Failure(release_binaries))) => {
-                Err(Failure(format!("{tests}\n{release_binaries}")))
-            }
-            (tests, release_binaries) => tests.and(release_binaries),
-        }
+        every_failure([tests, release_binaries])
     })
 }
 
@@ -435,7 +603,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
     )
 }
 
-fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
+fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(), Failure> {
     let corpus_directory = shared_fuzz_corpus(root)?;
     let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
@@ -470,7 +638,8 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
         corpus_directory: &corpus_directory,
         seconds,
     };
-    let failed = run.failures(&targets, std::thread::available_parallelism()?);
+    let own = shard.map_or_else(|| targets.clone(), |shard| run.part_of(&targets, shard));
+    let failed = run.failures(&own, std::thread::available_parallelism()?);
     if failed.is_empty() {
         Ok(())
     } else {
