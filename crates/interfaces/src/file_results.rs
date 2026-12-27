@@ -1052,7 +1052,11 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     if let Some(left_out) = &provenance.signatures_left_out {
         record.insert("signatures_left_out".to_owned(), left_out.record());
     }
-    Value::Object(record)
+    json_text_safe_for_a_terminal(&Value::Object(record))
+}
+
+pub(crate) fn json_text_safe_for_a_terminal(document: &Value) -> String {
+    document
         .to_string()
         .chars()
         .fold(String::new(), |mut line, character| {

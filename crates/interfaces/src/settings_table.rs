@@ -22,8 +22,9 @@ use debar_image::DEFAULT_PROGRAM_PROOF_DATABASE_STEPS;
 
 use crate::following::Taken;
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
+use crate::settings_guidance::{Guidance, guidance};
 
-const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-work` with the rest of the document; disk: none";
+const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-work` with the rest of the document; disk: none";
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
@@ -246,6 +247,11 @@ impl Setting {
     }
 
     #[must_use]
+    pub const fn guidance(&self) -> Guidance {
+        guidance(self.id)
+    }
+
+    #[must_use]
     pub const fn changes_results(&self) -> bool {
         (self.scope.changes_results() && !self.sizes_the_process()) || self.refuses_kept_content()
     }
@@ -407,15 +413,15 @@ const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps a
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
-const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 4 to 10 s of processor there, and nine eighths of `limits.all-programs-work` bound all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
+const PROGRAM_WORK_SIZING: &str = "processor: the default allows one run some seconds of processor on a current server core, and nine eighths of `limits.all-programs-work` bound all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
 
-const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none";
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.all-programs-work` bound it; disk: none";
 
 const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.all-programs-work` at its measured cost";
 
 const ALL_PROGRAMS_WORK_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's programs do at most nine eighths of this, its reserve included, 180 s at the default, and its processor work is at most the sum of that, `limits.scan-work` and `limits.certificate-trust-work`, 490 s at the defaults, and of `limits.extra-content-work` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
 
-const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows took 3.3 s to scan through every view and held at most 23 MiB of memory of its own, and pages built to be slow stopped at `limits.scan-work` after 13 to 15 s, measured on one arm64 machine with the official databases; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture-or-script`";
+const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows takes a few seconds to scan through every view and holds some tens of MiB of memory of its own, and pages built to be slow stop at `limits.scan-work`; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture-or-script`";
 const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, 1MiB for the accounts of which bytes of each object were scanned, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 16KiB and 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.container-reading`, `memory.certificate-trust`, `memory.program-state`, `memory.picture-or-script` and `memory.extra-content`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
@@ -616,7 +622,7 @@ pub fn settings_table() -> [Setting; 87] {
             does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.extra-content-work` and `memory.extra-content` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
-                sizing: "a log of 100 MiB took 1.5 s to scan, 0.9 s without its normalised text, and text built to be slow 3.0 s; the scan held at most 22 MiB of memory of its own, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-work` bounds the work",
+                sizing: "a log of 100 MiB takes a second or two to scan and some tens of MiB of memory of its own; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-work` bounds the work",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -680,7 +686,7 @@ pub fn settings_table() -> [Setting; 87] {
             does: "How many entries of a Windows program's first icon group are measured for icon signatures; the icons of later entries are not compared, and `icon-group-entries` is named among the limits reached when an entry is left unmeasured, with no limit alert.",
             bound: Bound::Ceiling {
                 bounds: "the icons measured for one Windows program",
-                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-work`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
+                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-work`; processor: the cost is linear in the entries measured, a few milliseconds an entry on a current core; memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; disk: none",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -775,7 +781,7 @@ pub fn settings_table() -> [Setting; 87] {
             does: "The most programs the second pass over an object searches through an index of its own, built for the signatures the first pass armed; with more armed, it searches every signature of the second pass instead, which costs time, not detections.",
             bound: Bound::Ceiling {
                 bounds: "the memory of the second pass's index",
-                sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
+                sizing: "the index grows in proportion to the programs it holds; a lower value costs processor time on objects whose first pass arms many signatures",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -853,7 +859,7 @@ pub fn settings_table() -> [Setting; 87] {
             does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified. What a judgement leaves free remembers which signatures the scan has already verified, so that one shared by many executables is verified once; these give way to a judgement that needs their room, and forgetting them never names the limit. A signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to judge a Windows executable's signature",
-                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the signatures remembered as verified, 99 bytes each, are held until the scan ends; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the signatures remembered as verified, 99 bytes each, are held until the scan ends; the largest certificate tables of signed Windows executables in use need a few KiB to be judged, so the default of 256 KiB leaves ample room",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1111,7 +1117,7 @@ pub fn settings_table() -> [Setting; 87] {
             does: "The most matching state the image's signatures may need one scan to hold: the record of which signatures and parts of signatures an object's matching has seen and counted, and the candidates one position of one matching pass can bring, which grow with the signatures the image holds. A scan whose record grows past what the image declares it needs fails as a malformed image. An image that needs more is refused: at start, which then does not scan, and when a newer image is published, which is then not used and the image in use is kept. It never changes what a scan sees.",
             bound: Bound::Ceiling {
                 bounds: "the matching state one scan holds for the image's signatures",
-                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 61,474,729 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow, or for about 80,000 container signatures (`.cdb`) of your own beside them, at 912 bytes each; processor and disk: none",
+                sizing: "peak memory per scan grows by up to this amount; the official databases need about 61 MB, so the default of 128 MiB leaves room for them to grow, or for about 80,000 container signatures (`.cdb`) of your own beside them, at 912 bytes each; processor and disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
