@@ -42,7 +42,11 @@ impl Held {
     fn within(room: Option<u64>, work: u64) -> Self {
         let accounts =
             Accounts::kept_apart(BoundedMemory::bounded_by(room), WorkMeter::allowing(work));
-        let mut names = NamesHeldBack::kept_in(&accounts, &BoundedMemory::bounded_by(Some(0)));
+        let mut names = NamesHeldBack::kept_in(
+            &accounts,
+            &BoundedMemory::bounded_by(Some(0)),
+            &BoundedMemory::default(),
+        );
         let message = names.texts.message_within(None, &accounts).unwrap();
         Self {
             names,
@@ -503,7 +507,8 @@ fn a_text_refused_for_want_of_room_is_missing_in_what_holds_it() {
             WorkMeter::unlimited(),
         );
         let extra_content = BoundedMemory::bounded_by(Some(ROOM_FOR_A_NAME));
-        let mut names = NamesHeldBack::kept_in(&accounts, &extra_content);
+        let mut names =
+            NamesHeldBack::kept_in(&accounts, &extra_content, &BoundedMemory::default());
         let message = names.texts.message_within(None, &accounts).unwrap();
         let mut held = Held {
             names,
@@ -634,7 +639,11 @@ fn a_name_takes_the_room_of_its_text_too() {
             BoundedMemory::bounded_by(Some(room - short_by)),
             WorkMeter::unlimited(),
         );
-        let mut names = NamesHeldBack::kept_in(&accounts, &BoundedMemory::bounded_by(Some(0)));
+        let mut names = NamesHeldBack::kept_in(
+            &accounts,
+            &BoundedMemory::bounded_by(Some(0)),
+            &BoundedMemory::default(),
+        );
         assert_eq!(
             names
                 .hold_back(

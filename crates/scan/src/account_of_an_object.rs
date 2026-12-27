@@ -19,6 +19,7 @@ const SMALLEST_SECTOR_BYTES: u64 = 512;
 pub(crate) struct AccountOfAnObject {
     pub(crate) accounts: Accounts,
     its_parts_are_checked: bool,
+    pub(crate) its_parts_lie_in_sectors: bool,
     a_part_was_not_read_whole: bool,
     a_part_did_not_say_where_it_was_read: bool,
 }
@@ -56,8 +57,21 @@ impl AccountOfAnObject {
                 | AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
                 | AccountsForItself::ByItsPartsAndItsBytesInUse(_) => true,
             },
+            its_parts_lie_in_sectors: matches!(
+                module,
+                AccountsForItself::ByItsPartsAndItsBytesInUse(_)
+            ),
             a_part_was_not_read_whole: false,
             a_part_did_not_say_where_it_was_read: false,
+        }
+    }
+
+    pub(crate) fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<u64> {
+        match &part.from {
+            Some(ReadFrom::TheObject(lies)) if self.its_parts_lie_in_sectors => {
+                lies.in_the_order_read().first().map(|first| first.offset)
+            }
+            _ => None,
         }
     }
 

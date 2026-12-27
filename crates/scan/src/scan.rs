@@ -88,7 +88,7 @@ use crate::opened_stretches::{FirstFind, ItsEnd, OpenedInOrder, OpenedStretches}
 use crate::own_bytes::{DigestsWhileRead, MatchingAllowance, OwnBytesEnd, match_own_bytes};
 use crate::peak_memory::{ROOM_A_GROWN_LIST_TAKES, widened};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
-use crate::readings_of_other_parts::PlaceInAContainer;
+use crate::readings_of_other_parts::{ObjectBegun, PlaceInAContainer, ReadingId, WhereAPartBegins};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, ScanFailure, ScanReport, Verdict,
@@ -311,6 +311,7 @@ fn scan_stopped_by(
         names_held_back: NamesHeldBack::kept_in(
             &accounts,
             &extra_content_memory(settings, &held_beyond_the_reference),
+            &regenerated_reading,
         ),
         bytes_holding_nothing: BytesHoldingNothing::default(),
         damage_in_the_lines_at: None,
@@ -327,6 +328,7 @@ fn scan_stopped_by(
         extra_work: &extra_work,
         scanned_for,
         content: Content::Required,
+        required_content: RequiredContent::BeingScanned,
         waiting: VecDeque::new(),
         layers,
         scanned: object,
@@ -568,7 +570,7 @@ enum EventsSettled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastPopped {
     NotScanned,
-    ScannedOrTrusted,
+    ScannedOrTrusted { kind: Option<ObjectKind> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,6 +867,18 @@ enum Content {
     Extra,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequiredContent {
+    BeingScanned,
+    Scanned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreInUse {
+    OfTheScan,
+    BesideRequiredContent,
+}
+
 impl Content {
     const fn being_scanned(self) -> ContentBeingScanned {
         match self {
@@ -874,9 +888,15 @@ impl Content {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ReadFromAContainer {
+    place: Option<PlaceInAContainer>,
+    begins: Option<WhereAPartBegins>,
+}
+
 #[derive(Clone, Default)]
 struct PlacesOfAPart {
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     begins: Begins,
 }
 
@@ -886,7 +906,7 @@ struct FoundBeyondTheReference<'o> {
     bytes: WaitingBytes<'o>,
     held: Option<ChargedRoom>,
     begins: Begins,
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     lies_in: ObjectWindows,
 }
 
@@ -897,7 +917,7 @@ struct WaitingObject<'o> {
     room: Option<ChargedRoom>,
     tables_read: TablesRead,
     place: Rc<PlaceInTheTree>,
-    read_from: Option<PlaceInAContainer>,
+    read_from: ReadFromAContainer,
     text: Option<TextId>,
 }
 
@@ -923,6 +943,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     extra_work: &'b ExtraWork,
     scanned_for: ScannedFor,
     content: Content,
+    required_content: RequiredContent,
     waiting: VecDeque<WaitingObject<'o>>,
     layers: Layers<'o>,
     scanned: &'o dyn ObjectBytes,
@@ -1028,7 +1049,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.waiting.is_empty() {
             return Ok(Flow::Continue);
         }
+        self.required_content = RequiredContent::Scanned;
+        let the_scans_work = self.kept.charge_to(self.extra_work.meter());
         let flow = self.as_extra_content(Self::each_waiting_object_scanned);
+        self.kept.charge_to(the_scans_work);
         self.waiting.clear();
         flow
     }
@@ -1069,6 +1093,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     return Ok(Flow::Abort);
                 }
                 Ok(Flow::Continue) => {}
+                Err(failure) if failure.leaves_out_only_what_was_to_be_kept() => {
+                    drop(self.kept.take_fault());
+                    self.record_the_limit_at(Limit::ExtraContentFailed, parent);
+                }
                 Err(failure) if failure.ends_only_the_object_it_came_from() => {
                     self.record_the_limit_at(Limit::ExtraContentFailed, parent);
                 }
@@ -1127,16 +1155,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn note_scanned_by_itself(
-        &mut self,
-        read_from: Option<PlaceInAContainer>,
-        text: Option<TextId>,
-    ) {
-        if self.last_popped != LastPopped::ScannedOrTrusted {
+    fn note_scanned_by_itself(&mut self, read_from: ReadFromAContainer, text: Option<TextId>) {
+        let LastPopped::ScannedOrTrusted { kind } = self.last_popped else {
             return;
-        }
-        if let Some(place) = read_from {
+        };
+        if let Some(place) = read_from.place {
             self.names_held_back.readings.scanned_by_itself(place);
+        }
+        if let (Some(begins), Some(kind)) = (read_from.begins, kind) {
+            self.names_held_back
+                .readings
+                .begun_and_scanned_by_itself(ObjectBegun { begins, kind }, &self.accounts);
         }
         if let Some(text) = text {
             self.names_held_back.texts.was_scanned(text);
@@ -1572,13 +1601,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
         let popped = self.layer_popped();
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
-        self.last_popped = if popped
-            .as_ref()
-            .is_some_and(|popped| popped.trusted || popped.own_bytes_pass.is_over())
-        {
-            LastPopped::ScannedOrTrusted
-        } else {
-            LastPopped::NotScanned
+        self.last_popped = match &popped {
+            Some(popped) if popped.trusted || popped.own_bytes_pass.is_over() => {
+                LastPopped::ScannedOrTrusted { kind: popped.kind }
+            }
+            Some(_) | None => LastPopped::NotScanned,
         };
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (matches!(
@@ -1631,7 +1658,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     bytes: WaitingBytes::Found(bytes),
                     held,
                     begins,
-                    read_from: None,
+                    read_from: ReadFromAContainer::default(),
                     lies_in: ObjectWindows::none(),
                 })
             }
@@ -1950,7 +1977,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     bytes,
                     held: None,
                     begins: Begins::default(),
-                    read_from: None,
+                    read_from: ReadFromAContainer::default(),
                     lies_in: ObjectWindows::none(),
                 })?;
                 Ok(Flow::Continue)
@@ -3255,7 +3282,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     work: self.ledger_of_what_is_matched_alone().shared_work(),
                     store: self.kept_to_match_alone,
                 })
-                .keeping_bytes_beyond_the_reference_in(self.extra_kept)
+                .keeping_bytes_beyond_the_reference_in(self.store_beyond_the_reference())
                 .metering_work_beyond_the_reference_by(self.extra_work)
                 .reading_beyond_the_reference_within(BoundedMemory::sharing(
                     &self.held_beyond_the_reference,
@@ -3294,17 +3321,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(context)
     }
 
+    const fn store_in_use(&self) -> StoreInUse {
+        match (self.content, self.required_content) {
+            (Content::Required, _) | (Content::Extra, RequiredContent::Scanned) => {
+                StoreInUse::OfTheScan
+            }
+            (Content::Extra, RequiredContent::BeingScanned) => StoreInUse::BesideRequiredContent,
+        }
+    }
+
     fn store(&self) -> &'b KeptBytes {
-        match self.content {
-            Content::Required => self.kept,
-            Content::Extra => self.extra_kept,
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => self.kept,
+            StoreInUse::BesideRequiredContent => self.extra_kept,
+        }
+    }
+
+    const fn store_beyond_the_reference(&self) -> &'b KeptBytes {
+        match self.required_content {
+            RequiredContent::BeingScanned => self.extra_kept,
+            RequiredContent::Scanned => self.kept,
         }
     }
 
     const fn held(&self) -> &ProducedBytesHeld {
-        match self.content {
-            Content::Required => &self.held_by_modules,
-            Content::Extra => &self.held_beyond_the_reference,
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => &self.held_by_modules,
+            StoreInUse::BesideRequiredContent => &self.held_beyond_the_reference,
         }
     }
 
@@ -3350,13 +3393,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn room_beside_what_modules_hold(&self) -> u64 {
-        match self.content {
-            Content::Required => self
+        match self.store_in_use() {
+            StoreInUse::OfTheScan => self
                 .settings
                 .limits
                 .most_produced_bytes_held
                 .unwrap_or(u64::MAX),
-            Content::Extra => self.settings.limits.extra_content.most_bytes_held,
+            StoreInUse::BesideRequiredContent => self.settings.limits.extra_content.most_bytes_held,
         }
     }
 
@@ -3489,6 +3532,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         places.begins.text = self.text_read_in(&part);
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
+        if matches!(part.role, PartRole::Child { .. }) {
+            places.read_from.begins = self.where_a_part_begins(&in_the_account);
+        }
         self.last_part_scanned = None;
         let read_from = places.read_from;
         let text = places.begins.text;
@@ -3548,7 +3594,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         match part.role {
             PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
-                places.read_from = PlaceInAContainer::read_from(container, windows);
+                places.read_from.place = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
                 let inside = self.current().reading_of_other_parts;
@@ -5031,21 +5077,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         cause: NotScannedCause,
         may_be_opened: Option<MayBeOpened>,
     ) {
-        if self.ledger.charges_signature_trust() {
-            self.end_signature_trusts_work();
+        let Some(left) = self.content_not_scanned(what, cause) else {
             return;
-        }
-        if !self.content_left_unscanned_matters() {
-            return;
-        }
-        self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        if self.results.tell_of_content_not_scanned(&what, cause) {
-            return;
-        }
-        let left = ContentNotScanned {
-            first: self.layers.nearest_object_and_its_parent().0,
-            what,
-            cause,
         };
         let (left, place) = match may_be_opened {
             Some(MayBeOpened::AsABinHexFileAt(at)) => (Name::ABinHexFileNotOpened(left), Some(at)),
@@ -5060,6 +5093,40 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         .map(|text| self.name_met_in(text, place));
         self.named_unless_held_back(met_in, left);
+    }
+
+    fn record_left_unscanned_in(&mut self, reading: ReadingId, left: LeftUnscanned) {
+        if let Some(left) =
+            self.content_not_scanned(WhatWasNotScanned::Content(left.what), left.cause)
+        {
+            self.named_unless_held_back(
+                Some(MetIn::AReadingOfOtherParts(reading)),
+                Name::NotScanned(left),
+            );
+        }
+    }
+
+    fn content_not_scanned(
+        &mut self,
+        what: WhatWasNotScanned,
+        cause: NotScannedCause,
+    ) -> Option<ContentNotScanned> {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return None;
+        }
+        if !self.content_left_unscanned_matters() {
+            return None;
+        }
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        if self.results.tell_of_content_not_scanned(&what, cause) {
+            return None;
+        }
+        Some(ContentNotScanned {
+            first: self.layers.nearest_object_and_its_parent().0,
+            what,
+            cause,
+        })
     }
 
     fn record_fact(&mut self, fact: Fact) {
@@ -5519,8 +5586,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         if found.offset > last_taken
                             && self.would_act_on_a_find(action, &description, found.kind, passed_as)
                         {
-                            self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-                            opened.everything_is_named_from(found.offset);
+                            match self.reading_of_a_find(found.offset, action) {
+                                Some(reading) => self.record_left_unscanned_in(
+                                    reading,
+                                    OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
+                                ),
+                                None => {
+                                    self.record_left_unscanned(
+                                        OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
+                                    );
+                                    opened.everything_is_named_from(found.offset);
+                                }
+                            }
                         }
                         continue;
                     }
@@ -5585,6 +5662,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn reading_of_a_find(&mut self, offset: u64, action: OffsetAction) -> Option<ReadingId> {
+        let OffsetAction::Embedded(embedded) = action else {
+            return None;
+        };
+        let starts_at = offset.checked_sub(u64::from(embedded.starts_before_the_match))?;
+        self.reading_of_what_begins_at(starts_at, embedded.scanned_as)
     }
 
     fn name_a_find_cut_by_the_one_before(
@@ -5733,7 +5818,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .push((find.starts_at, left_out));
             return Flow::Continue;
         }
-        self.name_what_was_left_out(left_out)
+        let reading = self.reading_of_what_begins_at(find.starts_at, find.scanned_as);
+        self.as_met_in_a_reading(reading, |scan| scan.name_what_was_left_out(left_out))
+    }
+
+    fn as_met_in_a_reading<T>(
+        &mut self,
+        reading: Option<ReadingId>,
+        naming: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let around = self.current().reading_of_other_parts;
+        self.current_mut().reading_of_other_parts = reading.or(around);
+        let named = naming(self);
+        self.current_mut().reading_of_other_parts = around;
+        named
     }
 
     fn name_what_was_left_out(&mut self, left_out: LeftOutOfAFind) -> Flow {
@@ -5808,12 +5906,41 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
-        let child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
+        let mut child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
+        child.begins.reading_of_other_parts = self.reading_of_what_begins_at(find.starts_at, kind);
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {
             self.note_a_member_scanned_where_it_starts(find.starts_at);
         }
         Ok(outcome)
+    }
+
+    fn where_a_part_begins(&self, part: &PartInTheAccount) -> Option<WhereAPartBegins> {
+        let current = self.current();
+        let offset = current.account.as_ref()?.where_a_part_begins(part)?;
+        Some(WhereAPartBegins {
+            container: current.id,
+            offset,
+        })
+    }
+
+    fn reading_of_what_begins_at(&mut self, offset: u64, kind: ObjectKind) -> Option<ReadingId> {
+        let current = self.current();
+        if !current.account.as_ref()?.its_parts_lie_in_sectors {
+            return None;
+        }
+        let begins = WhereAPartBegins {
+            container: current.id,
+            offset,
+        };
+        let inside = current.reading_of_other_parts;
+        self.names_held_back
+            .readings
+            .one_of_an_object_found_where_it_begins(
+                ObjectBegun { begins, kind },
+                inside,
+                &self.accounts,
+            )
     }
 
     fn within_its_proved_extent(

@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use debar_formats::{Accounts, GrowingRoom, ObjectWindow};
+use debar_formats::{Accounts, BoundedMemory, GrowingRoom, ObjectWindow};
+use debar_image::ObjectKind;
 
 use crate::report::LayerId;
 
@@ -30,23 +31,44 @@ impl PlaceInAContainer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct WhereAPartBegins {
+    pub(crate) container: LayerId,
+    pub(crate) offset: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ObjectBegun {
+    pub(crate) begins: WhereAPartBegins,
+    pub(crate) kind: ObjectKind,
+}
+
 struct Reading {
     inside: Option<ReadingId>,
-    places_not_scanned: usize,
+    of: ReadingOf,
+}
+
+enum ReadingOf {
+    PlacesNotAllScanned(usize),
+    AnObjectReadPastItsPart(ObjectBegun),
 }
 
 pub(crate) struct ReadingsOfOtherParts {
     readings: Vec<Reading>,
     places_not_scanned: BTreeMap<PlaceInAContainer, ReadingId>,
+    begun_and_scanned: BTreeSet<ObjectBegun>,
     room: GrowingRoom,
+    room_for_those_begun: GrowingRoom,
 }
 
 impl ReadingsOfOtherParts {
-    pub(crate) fn kept_in(accounts: &Accounts) -> Self {
+    pub(crate) fn kept_in(accounts: &Accounts, containers: &BoundedMemory) -> Self {
         Self {
             readings: Vec::new(),
             places_not_scanned: BTreeMap::new(),
+            begun_and_scanned: BTreeSet::new(),
             room: accounts.memory().growing_room(),
+            room_for_those_begun: containers.growing_room(),
         }
     }
 
@@ -80,7 +102,7 @@ impl ReadingsOfOtherParts {
         }
         self.readings.push(Reading {
             inside,
-            places_not_scanned: windows.len(),
+            of: ReadingOf::PlacesNotAllScanned(windows.len()),
         });
         each_place_is_named_once.then_some(reading)
     }
@@ -88,8 +110,41 @@ impl ReadingsOfOtherParts {
     pub(crate) fn scanned_by_itself(&mut self, place: PlaceInAContainer) {
         if let Some(ReadingId(reading)) = self.places_not_scanned.remove(&place)
             && let Some(reading) = self.readings.get_mut(reading)
+            && let ReadingOf::PlacesNotAllScanned(left) = &mut reading.of
         {
-            reading.places_not_scanned = reading.places_not_scanned.saturating_sub(1);
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    pub(crate) fn one_of_an_object_found_where_it_begins(
+        &mut self,
+        object: ObjectBegun,
+        inside: Option<ReadingId>,
+        accounts: &Accounts,
+    ) -> Option<ReadingId> {
+        accounts
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_PLACE)
+            .ok()?;
+        if !self.room.grown_by(ROOM_FOR_A_PLACE) {
+            return None;
+        }
+        let reading = ReadingId(self.readings.len());
+        self.readings.push(Reading {
+            inside,
+            of: ReadingOf::AnObjectReadPastItsPart(object),
+        });
+        Some(reading)
+    }
+
+    pub(crate) fn begun_and_scanned_by_itself(&mut self, object: ObjectBegun, accounts: &Accounts) {
+        if accounts
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_PLACE)
+            .is_ok()
+            && self.room_for_those_begun.grown_by(ROOM_FOR_A_PLACE)
+        {
+            self.begun_and_scanned.insert(object);
         }
     }
 
@@ -99,7 +154,13 @@ impl ReadingsOfOtherParts {
             let Some(reading) = self.readings.get(at) else {
                 return false;
             };
-            if reading.places_not_scanned == 0 {
+            let is_answered = match &reading.of {
+                ReadingOf::PlacesNotAllScanned(left) => *left == 0,
+                ReadingOf::AnObjectReadPastItsPart(object) => {
+                    self.begun_and_scanned.contains(object)
+                }
+            };
+            if is_answered {
                 return true;
             }
             around = reading.inside;

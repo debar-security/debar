@@ -48,9 +48,13 @@ pub(crate) struct NamesHeldBack {
 }
 
 impl NamesHeldBack {
-    pub(crate) fn kept_in(accounts: &Accounts, extra_content: &BoundedMemory) -> Self {
+    pub(crate) fn kept_in(
+        accounts: &Accounts,
+        extra_content: &BoundedMemory,
+        containers: &BoundedMemory,
+    ) -> Self {
         Self {
-            readings: ReadingsOfOtherParts::kept_in(accounts),
+            readings: ReadingsOfOtherParts::kept_in(accounts, containers),
             texts: TextsRead::kept_in(RoomForNames::within(accounts, extra_content)),
             names: Vec::new(),
             room: RoomForNames::within(accounts, extra_content),
@@ -63,6 +67,14 @@ impl NamesHeldBack {
         name: Name,
         accounts: &Accounts,
     ) -> Result<(), Name> {
+        if let (MetIn::AReadingOfOtherParts(_), Name::LeftOut(event)) = (met_in, &name)
+            && self.names.last().is_some_and(|held| {
+                held.met_in == met_in
+                    && matches!(&held.name, Name::LeftOut(before) if before == event)
+            })
+        {
+            return Ok(());
+        }
         let nothing_can_answer = match met_in {
             MetIn::AReadingOfOtherParts(_) => false,
             MetIn::ATextOfAMessage(name) => !self.texts.may_answer(name),

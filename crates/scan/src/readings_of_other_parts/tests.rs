@@ -22,7 +22,7 @@ fn is_a_reading(room: u64, work: u64) -> bool {
         BoundedMemory::bounded_by(Some(room)),
         WorkMeter::allowing(work),
     );
-    ReadingsOfOtherParts::kept_in(&accounts)
+    ReadingsOfOtherParts::kept_in(&accounts, &BoundedMemory::default())
         .one_read_from(LayerId(0), &PLACES, None, &accounts)
         .is_some()
 }
