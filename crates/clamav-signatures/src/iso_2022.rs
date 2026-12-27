@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_character_of_every_other_set_is_read() {
+    fn a_character_of_every_other_set_is_read() {
         for (encoding, written, character) in [
             ("ISO-2022-JP", b"\x1b(J\\".as_slice(), '¥'),
             ("ISO-2022-JP", b"\x1b(J~", '‾'),
@@ -324,6 +324,15 @@ mod tests {
             ("ISO-2022-CN", b"\x1b$*H\x1bN!!", '乂'),
             ("ISO-2022-CN", b"\x1bN!!", '乂'),
             ("ISO-2022-CN-EXT", b"\x1b$+I\x1bO!!", '丨'),
+            ("ISO-2022-CN-EXT", b"\x1b$+I\x1bOg*", '銰'),
+            ("ISO-2022-CN-EXT", b"\x1b$+J\x1bO!\"", '乀'),
+            ("ISO-2022-CN-EXT", b"\x1b$+J\x1bOn[", '䲜'),
+            ("ISO-2022-CN-EXT", b"\x1b$+K\x1bO!A", '㕚'),
+            ("ISO-2022-CN-EXT", b"\x1b$+K\x1bO|>", '䖇'),
+            ("ISO-2022-CN-EXT", b"\x1b$+L\x1bO!#", '㐅'),
+            ("ISO-2022-CN-EXT", b"\x1b$+L\x1bOd^", '䯯'),
+            ("ISO-2022-CN-EXT", b"\x1b$+M\x1bO!N", '㗶'),
+            ("ISO-2022-CN-EXT", b"\x1b$+M\x1bOe]", '䉹'),
         ] {
             assert_eq!(
                 read(encoding, &[written]),

@@ -1510,7 +1510,7 @@ fn detects_own_text(directory: &std::path::Path, case: &str, document: &[u8]) ->
     !names_found_by(directory, case, &[("own.ioc", document)], OWN_TEXT).is_empty()
 }
 
-fn in_code_page_037(character: &u8) -> u8 {
+fn in_code_page_037(character: u8) -> u8 {
     const RUNS: [(&[u8], u8); 15] = [
         (b"abcdefghi", 0x81),
         (b"jklmnopqr", 0x91),
@@ -1530,7 +1530,7 @@ fn in_code_page_037(character: &u8) -> u8 {
     ];
     RUNS.iter()
         .find_map(|(run, first)| {
-            let place = run.iter().position(|held| held == character)?;
+            let place = run.iter().position(|held| *held == character)?;
             Some(first + u8::try_from(place).unwrap())
         })
         .unwrap()
@@ -1573,7 +1573,7 @@ fn an_ioc_file_is_read_in_every_encoding_such_a_file_may_declare() {
         );
     }
     let in_ebcdic: Vec<u8> = declaring("IBM037", b"")
-        .iter()
+        .into_iter()
         .map(in_code_page_037)
         .collect();
     assert!(
