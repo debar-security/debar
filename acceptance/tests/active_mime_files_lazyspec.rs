@@ -9,9 +9,9 @@ use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::active_mime_file::{
-    MACROS, WHERE_EXCEL_STARTS_THE_DATA, WHERE_WORD_STARTS_THE_DATA, active_mime_file,
-    active_mime_file_of, active_mime_file_starting_its_data_at, keys_and_commands, macros, record,
-    zlib,
+    MACROS, MACROS_OF_EXCEL, WHERE_EXCEL_STARTS_THE_DATA, WHERE_WORD_STARTS_THE_DATA,
+    active_mime_file, active_mime_file_of, active_mime_file_starting_its_data_at,
+    keys_and_commands, macros, record, zlib,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
@@ -22,7 +22,7 @@ use acceptance::{
     scratch_directory, write_file,
 };
 use flate2::Compression;
-use flate2::write::GzEncoder;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use serde_json::Value;
 
 const FILE_TYPES: &str = "\
@@ -36,6 +36,7 @@ Test.Body:0:*:4d41524b2d424f4459
 Test.OwnBytes:0:0:4163746976654d696d65
 Test.Macro:0:*:48696464656e204d6163726f
 ";
+const BYTES_BEFORE_STORED_DATA: usize = 7;
 const MARK: &[u8] = b"MARK-BODY";
 const BODY: &[u8] = b"MARK-BODY and the words that follow it in what the file packs, and the words that follow it in what the file packs, and the words that follow it in what the file packs, and the words that follow it in what the file packs";
 const FOUND: &str = "Test.Body.UNOFFICIAL";
@@ -140,11 +141,32 @@ fn signed(signature: &[u8]) -> Vec<u8> {
     active_mime_file_of(&[packed, keys_and_commands().unwrap()]).unwrap()
 }
 
+fn of_a_kind_not_known(contents: &[u8]) -> Vec<u8> {
+    record(0xf0ff, contents).unwrap()
+}
+
+fn covered_where_excel_starts_the_data() -> Vec<u8> {
+    let starts_at = 0x100;
+    let before = WHERE_EXCEL_STARTS_THE_DATA - starts_at - BYTES_BEFORE_STORED_DATA;
+    let stored = [
+        &vec![b'x'; before],
+        zlib(BODY).unwrap().as_slice(),
+        &[b'y'; 100],
+    ]
+    .concat();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(&stored).unwrap();
+    let signature = vec![0x30; starts_at - WHERE_WORD_STARTS_THE_DATA];
+    let packed = macros(b"", &signature, &encoder.finish().unwrap()).unwrap();
+    active_mime_file_of(&[packed]).unwrap()
+}
+
 fn files_packing_the_body() -> Vec<(&'static str, Vec<u8>)> {
     let alone = active_mime_file(BODY).unwrap();
     let data = zlib(BODY).unwrap();
     let harmless = zlib(b"harmless words").unwrap();
     let certificate = certificate();
+    let harmless_macros = macros(b"", b"", &harmless).unwrap();
     vec![
         ("alone", alone.clone()),
         ("a part of a page archive", page_archive_holding(&alone)),
@@ -182,8 +204,16 @@ fn files_packing_the_body() -> Vec<(&'static str, Vec<u8>)> {
             "packing it behind keys and commands and other macros",
             active_mime_file_of(&[
                 keys_and_commands().unwrap(),
-                macros(b"", b"", &harmless).unwrap(),
+                harmless_macros.clone(),
                 macros(b"", b"", &data).unwrap(),
+            ])
+            .unwrap(),
+        ),
+        (
+            "in a record of a kind that is not known",
+            active_mime_file_of(&[
+                harmless_macros,
+                of_a_kind_not_known(&[&[7; 9], data.as_slice()].concat()),
             ])
             .unwrap(),
         ),
@@ -251,6 +281,11 @@ fn what_an_active_mime_file_packs_is_scanned_in_native_mode_wherever_the_file_li
             "behind a signature, elsewhere than its header says",
             signed_and_elsewhere,
             &[DAMAGED],
+        ),
+        (
+            "in what the data where its header says holds, where Excel starts it",
+            covered_where_excel_starts_the_data(),
+            &[],
         ),
         (
             "both where its header says and where Word starts it",
@@ -331,7 +366,13 @@ fn damaged_files(words: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         ])
         .unwrap();
     hidden_by_other_data[0x26] ^= 1;
-    let of_another_kind = active_mime_file_of(&[record(0xf002, b"other data").unwrap()]).unwrap();
+    let mut keys_cut = active_mime_file_of(&[
+        macros(b"", b"", &harmless).unwrap(),
+        keys_and_commands().unwrap(),
+    ])
+    .unwrap();
+    keys_cut.truncate(keys_cut.len() - 20);
+    let excels = active_mime_file_of(&[record(MACROS_OF_EXCEL, &[7; 40]).unwrap()]).unwrap();
     vec![
         ("damaged", damaged.clone()),
         ("damaged in a page archive", page_archive_holding(&damaged)),
@@ -349,7 +390,10 @@ fn damaged_files(words: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             "signed with another length and holding other data",
             hidden_by_other_data,
         ),
-        ("holding a record of another kind", of_another_kind),
+        ("holding no data in a record of Excel's macros", excels),
+        ("cut in the keys behind its data", keys_cut),
+        ("cut behind its data", whole[..whole.len() - 12].to_vec()),
+        ("cut in its last record", whole[..whole.len() - 1].to_vec()),
     ]
 }
 
@@ -409,6 +453,11 @@ fn an_active_mime_file_that_is_damaged_or_packed_in_another_way_is_incomplete() 
     let only_keys = active_mime_file_of(&[keys_and_commands().unwrap()]).unwrap();
     let looks_like_data =
         active_mime_file_of(&[record(0xf00d, b"\x78\x01\xff\xff").unwrap()]).unwrap();
+    let looks_like_data_behind_zeros =
+        active_mime_file_of(&[
+            record(0xf00d, &[[0; 16].as_slice(), b"\x78\x01\xff\xff"].concat()).unwrap(),
+        ])
+        .unwrap();
     let text = "ActiveMime files hold what hC and x and hb pack, as a text may say. ".repeat(100);
     for (case, file) in [
         ("whole", whole.clone()),
@@ -427,6 +476,23 @@ fn an_active_mime_file_that_is_damaged_or_packed_in_another_way_is_incomplete() 
             [&only_keys, b"\0".as_slice()].concat(),
         ),
         ("keys that look like packed data", looks_like_data),
+        (
+            "keys that look like packed data behind zero bytes",
+            looks_like_data_behind_zeros,
+        ),
+        (
+            "a record of a kind that is not known",
+            active_mime_file_of(&[of_a_kind_not_known(&[7; 3_000])]).unwrap(),
+        ),
+        (
+            "records of kinds that are not known beside its data",
+            active_mime_file_of(&[
+                of_a_kind_not_known(b"names"),
+                macros(b"", b"", &zlib(b"harmless words").unwrap()).unwrap(),
+                of_a_kind_not_known(b"more"),
+            ])
+            .unwrap(),
+        ),
     ] {
         let seen = scanned(&directory, &compiled.image, &file);
         assert_eq!(

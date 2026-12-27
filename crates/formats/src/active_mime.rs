@@ -142,7 +142,7 @@ impl WhatAFilePacks<'_> {
                 production.as_mut(),
             )?;
             let is_sound = packed.ended == UnpackingEnd::AsTheFormatEndsIt;
-            places.unpacked(place, packed.lies, is_sound);
+            places.unpacked(packed.lies, is_sound);
             if place.is_said_by_a_record || packed.ended == UnpackingEnd::PastTheMostWritten {
                 name_the_end(packed.ended, beyond);
             } else if production.length() == 0 {

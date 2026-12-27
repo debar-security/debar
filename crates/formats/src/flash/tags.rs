@@ -20,11 +20,12 @@ const BYTES_BEFORE_THE_TAGS_OF_A_SPRITE: u64 = 4;
 const BYTES_BEFORE_BINARY_DATA: u64 = 6;
 const READ_AT_ONCE: u64 = 4 * 1024;
 const UNITS_FOR_A_TAG: u64 = 3;
+const MOST_OPEN_SPRITES: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Carried {
     pub lies: ObjectWindow,
-    pub is_cut_short: bool,
+    pub names_damage: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -33,17 +34,11 @@ struct Tag {
     contents: ObjectWindow,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct OpenSprites {
-    count: u64,
-    end_of_the_first: u64,
-}
-
 pub struct Tags<'o> {
     ahead: ReadAhead<'o>,
     file_length: u64,
     at: u64,
-    sprites: Option<OpenSprites>,
+    ends_of_open_sprites: Vec<u64>,
     ended: bool,
 }
 
@@ -67,21 +62,20 @@ impl<'o> Tags<'o> {
             at: FRAME_SIZE_AT
                 .saturating_add(frame_size_bytes)
                 .saturating_add(FRAME_RATE_AND_COUNT_BYTES),
-            sprites: None,
+            ends_of_open_sprites: Vec::new(),
             ended: false,
         }))
     }
 
     pub fn next_carried(&mut self) -> Result<Option<Carried>, InputError> {
         while !self.ended {
-            if self
-                .sprites
-                .is_some_and(|sprites| self.at >= sprites.end_of_the_first)
-            {
-                self.leave_every_sprite_or_end();
+            let sprite_ends_at = self.ends_of_open_sprites.last().copied();
+            if sprite_ends_at.is_some_and(|end| self.at >= end) {
+                self.leave_a_sprite_or_end();
+                continue;
             }
             let Some(tag) = self.tag()? else {
-                self.leave_every_sprite_or_end();
+                self.leave_a_sprite_or_end();
                 continue;
             };
             self.at = tag.contents.end();
@@ -93,24 +87,22 @@ impl<'o> Tags<'o> {
                             .contents
                             .up_to(self.file_length)
                             .behind(BYTES_BEFORE_BINARY_DATA),
-                        is_cut_short: tag.contents.end() > self.file_length,
+                        names_damage: tag.contents.end() > self.file_length,
                     }));
                 }
-                DEFINE_SPRITE => {
+                DEFINE_SPRITE if self.ends_of_open_sprites.len() < MOST_OPEN_SPRITES => {
+                    let end = sprite_ends_at.map_or(self.at, |outer| outer.min(self.at));
+                    self.ends_of_open_sprites.push(end);
                     self.at = tag
                         .contents
                         .offset
                         .saturating_add(BYTES_BEFORE_THE_TAGS_OF_A_SPRITE);
-                    self.sprites = Some(self.sprites.map_or(
-                        OpenSprites {
-                            count: 1,
-                            end_of_the_first: tag.contents.end(),
-                        },
-                        |outer| OpenSprites {
-                            count: outer.count.saturating_add(1),
-                            ..outer
-                        },
-                    ));
+                }
+                DEFINE_SPRITE => {
+                    return Ok(Some(Carried {
+                        lies: tag.contents.up_to(self.file_length),
+                        names_damage: true,
+                    }));
                 }
                 _ => {}
             }
@@ -118,18 +110,9 @@ impl<'o> Tags<'o> {
         Ok(None)
     }
 
-    const fn leave_a_sprite_or_end(&mut self) {
-        match &mut self.sprites {
-            Some(sprites) if sprites.count > 1 => {
-                sprites.count = sprites.count.saturating_sub(1);
-            }
-            _ => self.leave_every_sprite_or_end(),
-        }
-    }
-
-    const fn leave_every_sprite_or_end(&mut self) {
-        match self.sprites.take() {
-            Some(sprites) => self.at = sprites.end_of_the_first,
+    fn leave_a_sprite_or_end(&mut self) {
+        match self.ends_of_open_sprites.pop() {
+            Some(end) => self.at = end,
             None => self.ended = true,
         }
     }

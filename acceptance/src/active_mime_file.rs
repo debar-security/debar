@@ -9,6 +9,7 @@ pub const WHERE_WORD_STARTS_THE_DATA: usize = 0x32;
 pub const WHERE_EXCEL_STARTS_THE_DATA: usize = 0x22a;
 pub const MARK: &[u8] = b"ActiveMime";
 pub const MACROS: u16 = 0xf007;
+pub const MACROS_OF_EXCEL: u16 = 0xf006;
 
 const START_OF_THE_FILE: u16 = 0xf001;
 const END_OF_THE_FILE: u16 = 0xf00b;

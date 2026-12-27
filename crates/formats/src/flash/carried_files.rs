@@ -49,7 +49,7 @@ impl<'o> PartSource<'o> for CarriedFiles<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let read = self.next_carried();
         let carried = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?.flatten();
-        if carried.is_some_and(|carried| carried.is_cut_short) {
+        if carried.is_some_and(|carried| carried.names_damage) {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
         Ok(carried.map(|carried| part_in_place(carried.lies)))

@@ -78,7 +78,7 @@ fn reading_the_records_of_an_active_mime_file_is_paid_for_beyond_the_references_
         )
     };
     let searched = of(vec![0xff; SEARCHED])?;
-    assert_eq!(searched.parts, 0);
+    assert_eq!(searched.parts, 1);
     assert!(searched.beyond >= units(SEARCHED) / 16);
     assert!(searched.of_the_reference < 10);
 

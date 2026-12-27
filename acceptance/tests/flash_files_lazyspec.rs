@@ -1961,6 +1961,18 @@ fn databases_of(
     (directory, compiled)
 }
 
+fn in_sprites(deep: usize, tags: &[u8], behind_each_end: &[u8]) -> Vec<u8> {
+    let sprite = |tags: &[u8]| {
+        tag(
+            DEFINE_SPRITE,
+            &[&[2, 0, 1, 0], tags, &[0, 0], behind_each_end].concat(),
+        )
+    };
+    (0..deep).fold(tags.to_vec(), |tags, _| {
+        sprite(&[tag(SHOW_FRAME, b""), sprite(&[]), tags].concat())
+    })
+}
+
 #[test]
 fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_native_mode() {
     const REQUIREMENT: &str =
@@ -1970,26 +1982,9 @@ fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_nativ
     let native = |file: &[u8]| natively(&directory, &compiled.image, file, &[]);
     let code = tag(DO_ABC, &[7; 100]);
     let inner = cws_of(&[tag(DO_ABC, &body_of(400))]);
-    let sprite = tag(
-        DEFINE_SPRITE,
-        &[
-            vec![2, 0, 1, 0],
-            tag(SHOW_FRAME, b""),
-            carrying(&inner),
-            vec![0, 0],
-        ]
-        .concat(),
-    );
-    let sprite_in_a_sprite = tag(
-        DEFINE_SPRITE,
-        &[
-            vec![2, 0, 1, 0],
-            tag(DEFINE_SPRITE, &[3, 0, 1, 0, 0, 0]),
-            sprite.clone(),
-            vec![0, 0],
-        ]
-        .concat(),
-    );
+    let sprite = in_sprites(1, &carrying(&inner), &[]);
+    let sprite_in_a_sprite = in_sprites(2, &carrying(&inner), &[]);
+    let three_deep = in_sprites(3, &carrying(&inner), &[0xff; 4]);
     let broken_sprite = tag(
         DEFINE_SPRITE,
         &[2, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
@@ -2022,6 +2017,10 @@ fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_nativ
         (
             "in a sprite within a sprite",
             uncompressed_of(&[sprite_in_a_sprite]),
+        ),
+        (
+            "in sprites that hold bytes behind their ends",
+            uncompressed_of(&[three_deep]),
         ),
         (
             "behind a sprite whose tags reach past it",
@@ -2073,6 +2072,7 @@ fn what_is_left_of_carried_files_is_named(requirement: &str, nested: &[u8], carr
         .concat();
         uncompressed(declared_for(&body), &body)
     };
+    let sprites = |deep| uncompressed_of(&[in_sprites(deep, &[], &[])]);
     for (case, file, settings, limits) in [
         ("whole", harmless.clone(), &[][..], vec![]),
         ("nested", nested.to_vec(), &[], vec![]),
@@ -2114,6 +2114,13 @@ fn what_is_left_of_carried_files_is_named(requirement: &str, nested: &[u8], carr
             vec!["damaged-structure"],
         ),
         ("an empty tag", without_a_file(0), &[], vec![]),
+        ("sprites 64 deep", sprites(63), &[], vec![]),
+        (
+            "sprites 65 deep",
+            sprites(65),
+            &[],
+            vec!["damaged-structure"],
+        ),
         ("a tag of five bytes", without_a_file(5), &[], vec![]),
         ("a tag of six bytes", without_a_file(6), &[], vec![]),
         (
