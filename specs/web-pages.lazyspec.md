@@ -129,6 +129,13 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Each message is matched as an object of its own after the page's scripts, or before them where the scripts take long to unpack, so its base64 data is decoded and matched as the message's part.
 - Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
 
+## A Container Signature For Web Pages Is Tested On The Files In A Page's Data URIs
+
+- One that names `CL_TYPE_HTML`, and one for any container, is tested on what a `data:` URI of a web page holds, with the name, sizes, position and encryption a part of a mail message has: the media type is that part's content type. So data without `;base64`, as an unencoded message, is not tested. Where the page's own type is `CL_TYPE_HTML_UTF16`, one that names that type is tested instead of one for `CL_TYPE_HTML`.
+- The container size is the length of the page, for each of its `data:` URIs.
+- One that names `CL_TYPE_MAIL` is not tested there, nor where the page lies in a mail message. On that message's own parts it is, and the page is then one of them.
+- What lies in a file so found is tested under that file's own type: an entry of a ZIP under `CL_TYPE_ZIP`, a file in the `data:` URI of a page found there under that page.
+
 ## An Image In A Web Page's Style Is Matched As An Object Of Its Own
 
 - The base64 data of each `url(data:…;base64,…)` in the text of a page's `<style>` elements is decoded and matched as an object of its own, before the page's views.

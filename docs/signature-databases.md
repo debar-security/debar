@@ -14,7 +14,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
 | `.sdb` | extended signatures, which also change how every web page is matched, below |
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |
-| `.cdb` | signatures on the entries of archives and other containers, and on the attachments of mail, [below](#container-signatures-for-mail) |
+| `.cdb` | signatures on the entries of archives and other containers, on the attachments of mail, [below](#container-signatures-for-mail), and on the files in the addresses of web pages, [below](#container-signatures-for-web-pages) |
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
 | `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
@@ -103,13 +103,22 @@ An attachment that states neither is `attachment`.
 
 A name whose bytes hold 80 in hexadecimal is cut there, since that byte loses its only bit and nothing behind it is read. In UTF-8 this byte is in the Cyrillic `р`, in `À`, in dashes and curved quotation marks, among others: `name="Rechnung – 2024.exe"` is `Rechnung_b`. In `Content-Disposition` such a name also keeps its opening quotation mark, as `_`: `filename="Договор.exe"` is `_P_P_P3P_P2P_Q`. So an expression that starts with `^` or ends with `$` can miss such an attachment. A percent-encoded name is not cut.
 
-The names are held in the memory `memory.container-reading` allows, and only while a loaded signature has a name to test on mail. When that memory runs short the names are left out and the attachments still scanned; the result then says that this limit was reached.
+The names are held in the memory `memory.container-reading` allows, and only while a loaded signature has a name to test on mail or on web pages. When that memory runs short the names are left out and the attachments still scanned; the result then says that this limit was reached.
 
 Not tested, since the scanner the format was written for does not test them: the content of a message without parts sent as 7bit or without a stated encoding, a uuencoded block, and a message attached without an encoding. What a message attached without an encoding holds is tested as its own attachments: the container size is the length of the attached message, and what matches is reported on it.
 
 The parts of an attached message that Debar scans as extra content are not tested either. That scanner does not test them in most messages, but in one malformed kind of message it does: there a container signature on such a part matches in that scanner and not in Debar. The part itself is still scanned with every other signature.
 
 A line for `CL_TYPE_MAIL` or `CL_TYPE_MHTML` that asks for an encrypted attachment, a position other than 0, or a compressed and a real size that cannot be equal can match nothing. It does not fail the compile, as it does not there: the account counts it under `never_reports` and lists its line.
+
+## Container signatures for web pages
+
+A web page can hold a file inside an address, `<img src="data:application/zip;name=a.zip;base64,…">`. A line of a `.cdb` file whose container is `CL_TYPE_HTML` or `*` is tested on each such file, and one whose container is `CL_TYPE_MAIL` is not, also where the page came in a mail. Each field is tested as for an attachment of mail, above, but for two:
+
+- the container size is the length of the whole page, or of the page attached where it came in a mail;
+- the name is the `filename=a.zip` the address states between its type and its data, or else its `name=a.zip`. Without a `filename` it is `textportion` for a text, a picture, a sound, a film and an address without a type, even where that states a `name`. For any other type it is `attachment` when the address states neither.
+
+A page in UTF-16 can be of the type `CL_TYPE_HTML_UTF16` instead. Only a line for that type or for `*` is then tested. A file whose data is not in base64 is not tested, since the scanner the format was written for does not test it; but where the address holds a mail message or a body of several parts written so, its attachments are tested as files of the page.
 
 ## A database signed with an expired certificate
 

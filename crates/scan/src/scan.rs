@@ -725,6 +725,12 @@ fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const SHORTEST_MARK: u64 = 4;
 const MAIL_MESSAGE_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
+const KINDS_HOLDING_PARTS_READ_AS_MAIL: [ObjectKind; 4] = [
+    ObjectKind::Mail,
+    ObjectKind::Mhtml,
+    ObjectKind::Html,
+    ObjectKind::HtmlUtf16,
+];
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -2643,9 +2649,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     self.module_fact(fact)?
                 }
             },
-            Ok(Some(ModuleOutput::Entry(entry))) => {
-                self.container_entry(self.current_kind(), &entry)?
-            }
+            Ok(Some(ModuleOutput::Entry(entry))) => self.container_entry(&entry)?,
             Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
             Ok(Some(ModuleOutput::SwitchedOff(unopened))) => {
                 self.note_content_a_switch_leaves_unopened(unopened);
@@ -3173,7 +3177,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let tested = self.observer.records_sightings()
             || self
                 .container_signature_tests
-                .test_a_name_in(&MAIL_MESSAGE_KINDS, &work)?;
+                .test_a_name_in(&KINDS_HOLDING_PARTS_READ_AS_MAIL, &work)?;
         self.names_of_mail_parts = Some(if tested {
             NamesOfMailParts::Tested
         } else {
@@ -3990,14 +3994,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current().kind.unwrap_or(ObjectKind::Untyped)
     }
 
-    fn container_entry(
-        &mut self,
-        container: ObjectKind,
-        entry: &ContainerEntry,
-    ) -> Result<Flow, ScanFailure> {
+    fn container_entry(&mut self, entry: &ContainerEntry) -> Result<Flow, ScanFailure> {
+        let container = self.layers.nearest_not_made_from_another();
         let tested = debar_matching::ContainerEntry {
-            container,
-            container_size: self.current().bytes.length(),
+            container: container.kind.unwrap_or(ObjectKind::Untyped),
+            container_size: container.bytes.length(),
             name: entry.name.as_deref(),
             compressed_size: entry.compressed_size,
             real_size: entry.real_size,
@@ -5635,11 +5636,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.work_of_content_found_by(find.found_by)
             .charge_setup(SetupWork::EmbeddedFindChecked);
-        let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
         let check = modules.header_check(find.scanned_as, &from, &mut |entry| {
-            self.entry_tested_while(host_kind, &entry, &mut tested)
+            self.entry_tested_while(&entry, &mut tested)
         });
         if tested? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -6025,12 +6025,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         marked: ObjectKind,
     ) -> Result<Stepped<ObjectKind>, ScanFailure> {
-        let host_kind = self.current_kind();
         let bytes = self.current().bytes.clone();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
-        let mut each_entry =
-            |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
+        let mut each_entry = |entry: ContainerEntry| self.entry_tested_while(&entry, &mut tested);
         let checked = modules.header_check(marked, &bytes, &mut each_entry);
         let refined = match checked {
             Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) | Err(_) => Ok(None),
@@ -7145,7 +7143,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
         let refined = modules.refined_kind(typed, &bytes, &mut |entry| {
-            self.entry_tested_while(ObjectKind::Untyped, &entry, &mut tested)
+            self.entry_tested_while(&entry, &mut tested)
         });
         tested?;
         match refined {
@@ -7167,12 +7165,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn entry_tested_while(
         &mut self,
-        container: ObjectKind,
         entry: &ContainerEntry,
         tested: &mut Result<Flow, ScanFailure>,
     ) -> AfterTheEntry {
         if matches!(tested, Ok(Flow::Continue)) {
-            *tested = self.container_entry(container, entry);
+            *tested = self.container_entry(entry);
         }
         match tested {
             Ok(Flow::Continue) => AfterTheEntry::GoOn,
