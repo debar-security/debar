@@ -10,7 +10,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.hdb`, `.hsb`, `.hdu`, `.hsu` | hashes of whole files |
 | `.mdb`, `.msb`, `.mdu`, `.msu` | hashes of the sections of executables |
 | `.imp` | hashes of what 32-bit Windows programs import: the MD5, SHA-1 or SHA-256 of the text of their import tables, its length or `*`, and a name |
-| `.ndb`, `.ndu` | extended signatures |
+| `.ndb`, `.ndu` | extended signatures. A body of plain bytes is three bytes or more, or two in a line for one kind of file; in one for Windows executables, two only with the offset `*`, a range or `VI` |
 | `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
 | `.sdb` | extended signatures, which also change how every web page is matched, below |
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |

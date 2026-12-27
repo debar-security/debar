@@ -1287,6 +1287,63 @@ fn a_malformed_extended_signature_line_fails_the_compile() {
     }
 }
 
+#[test]
+fn an_extended_signature_for_one_kind_of_file_may_be_two_plain_bytes() {
+    const REQUIREMENT: &str = "An Extended Signature For One Kind Of File May Be Two Plain Bytes";
+    let directory = scratch_directory("extended-of-two-bytes").unwrap();
+    let page = b"<html><body>words</body></html>\n";
+    for (case, file, line) in [
+        ("anywhere", "own.ndb", "Own.Short:3:*:3c68\n"),
+        ("start", "own.ndb", "Own.Short:3:0:3c68\n"),
+        ("range", "own.sdb", "Own.Short:3:0,5:3c68\n"),
+    ] {
+        let databases: [(&str, &[u8]); 1] = [(file, line.as_bytes())];
+        assert_eq!(
+            names_found_by(&directory, case, &databases, page),
+            ["Own.Short.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(
+            names_found_by(
+                &directory,
+                &format!("{case}-elsewhere"),
+                &databases,
+                b"no page, but <h all the same"
+            ),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for (case, offset) in [("anywhere", "*"), ("range", "0,5"), ("version", "VI")] {
+        let databases = folder_of(
+            &directory,
+            &format!("executable-{case}"),
+            &[("own.ndb", format!("Own.Short:1:{offset}:4d5a\n").as_bytes())],
+        );
+        compile(&databases, &directory, &format!("executable-{case}")).unwrap();
+    }
+    for (case, target, offset) in [
+        ("any-target", 0, "*"),
+        ("any-target-range", 0, "0,5"),
+        ("executable-start", 1, "0"),
+        ("executable-entry", 1, "EP+0"),
+    ] {
+        let databases = folder_of(
+            &directory,
+            case,
+            &[(
+                "own.ndb",
+                format!("Own.Good:0:*:41424344\nOwn.Short:{target}:{offset}:4d5a\n").as_bytes(),
+            )],
+        );
+        let message = refused(&databases, &directory, case);
+        assert!(
+            message.contains("own.ndb line 2"),
+            "{REQUIREMENT}: {case}: {message}"
+        );
+    }
+}
+
 const LOGICAL_LINE_OUTCOMES: [&str; 6] = [
     "compiled",
     "outside_functionality_level",
@@ -2358,6 +2415,7 @@ fn a_line_of_an_import_table_hash_file_holds_a_hash_a_length_and_a_name() {
     let refused = compile(&databases, &directory, "empty").err().unwrap().0;
     assert!(refused.contains("own.imp"), "{REQUIREMENT}: {refused}");
 }
+
 
 fn files_of_kind<'a>(account: &'a Value, kind: &str) -> Vec<&'a Value> {
     account["files"]

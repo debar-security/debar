@@ -100,6 +100,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A line with too few or too many fields, an empty name, a malformed level, target, offset or body fails the compile, naming the file and line.
 - No image is written.
 
+## An Extended Signature For One Kind Of File May Be Two Plain Bytes
+
+- A body of two plain bytes loads and detects in a line for any target but 0.
+- For Windows executables it loads only anywhere in the file, at an offset with a range, or in the version information. At one position it fails the compile, as it does at every offset for target 0.
+
 ## Every Logical Signature Line In The Pinned Databases Is Accounted For In The Image
 
 - Every logical signature line has one outcome: compiled, outside the functionality level, ignored, a comment, its target not loaded, or not loaded for an unknown attribute or type.

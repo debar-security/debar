@@ -173,7 +173,7 @@ fn a_malformed_line_fails_the_whole_compile() {
 #[test]
 fn bodies_the_format_rejects_fail_the_compile() {
     for (body, reason) in [
-        ("4142", MalformedBody::PlainBodyTooShort),
+        ("4142", MalformedBody::PlainBodyTooShort { shortest: 3 }),
         ("41??42", MalformedBody::NoFixedPairInPart),
         ("????", MalformedBody::NoFixedPairInPart),
         ("4142*43", MalformedBody::PartTooShort),
@@ -199,6 +199,65 @@ fn bodies_the_format_rejects_fail_the_compile() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn two_plain_bytes_are_a_body_for_one_kind_of_file_but_not_at_one_position_in_a_windows_executable()
+{
+    let offsets = ["*", "0", "0,5", "1", "EOF-5", "EOF-5,5"];
+    let in_an_executable = [
+        "EP+0",
+        "EP-4096,4096",
+        "S0+0",
+        "S0+0,9",
+        "SL+0",
+        "SE0",
+        "SE0,4",
+        "VI",
+    ];
+    let loads = |file: &str, target: u32, offset: &str, body: &str| {
+        let line = format!("Test.Short:{target}:{offset}:{body}\n");
+        match compile_ndb(file, &line) {
+            Ok(_) => true,
+            Err(DatabaseError::MalformedExtendedLine {
+                reason: MalformedExtendedLine::Body(MalformedBody::PlainBodyTooShort { .. }),
+                ..
+            }) => false,
+            Err(other) => panic!("{line}: {other:?}"),
+        }
+    };
+    for file in ["test.ndb", "test.ndu", "test.sdb"] {
+        for target in 0..15 {
+            let executable = [1, 6, 9].contains(&target);
+            for offset in offsets
+                .iter()
+                .chain(in_an_executable.iter().filter(|_| executable))
+            {
+                let expected = match target {
+                    0 => false,
+                    1 => *offset == "*" || *offset == "VI" || offset.contains(','),
+                    _ => true,
+                };
+                assert_eq!(
+                    loads(file, target, offset, "4142"),
+                    expected,
+                    "{file}: {target}:{offset}"
+                );
+                assert!(
+                    !loads(file, target, offset, "41"),
+                    "{file}: {target}:{offset}"
+                );
+                assert!(
+                    loads(file, target, offset, "414243"),
+                    "{file}: {target}:{offset}"
+                );
+            }
+        }
+    }
+    assert!(matches!(
+        compile_ndb("test.db", "Test.Short=4142\n"),
+        Err(DatabaseError::MalformedExtendedLine { .. })
+    ));
 }
 
 #[test]

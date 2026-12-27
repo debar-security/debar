@@ -11,9 +11,6 @@ const LARGEST_EXPANDED_GAP: u32 = 127;
 const LARGEST_LONE_BYTE_DISTANCE: u32 = 32;
 const DEEPEST_ALTERNATIVES: usize = 16;
 const MOST_EXPANDED_ALTERNATIVES: usize = 4096;
-const SHORTEST_PLAIN_EXTENDED_BODY: usize = 3;
-const SHORTEST_PLAIN_TYPE_RECOGNITION_BODY: usize = 2;
-const SHORTEST_PLAIN_SUBSIGNATURE_BODY: usize = 2;
 const PREFILTERED_TARGETS: [u32; 4] = [0, 1, 4, 7];
 const ELEMENTS_A_PREFILTER_NEEDS: usize = 2;
 const SHORTEST_PART: usize = 2;
@@ -30,7 +27,7 @@ pub enum MalformedBody {
     EmptyPart,
     PartTooShort,
     NoFixedPairInPart,
-    PlainBodyTooShort,
+    PlainBodyTooShort { shortest: usize },
     MisplacedLoneByteDistance { at: usize },
     NestedTooDeep { at: usize },
     NegatedGenericAlternatives { at: usize },
@@ -61,8 +58,11 @@ impl fmt::Display for MalformedBody {
                     "a part of the body has no two fixed bytes in a row"
                 )
             }
-            Self::PlainBodyTooShort => {
-                write!(formatter, "a body of plain bytes is shorter than three")
+            Self::PlainBodyTooShort { shortest } => {
+                write!(
+                    formatter,
+                    "a body of plain bytes is shorter than {shortest} bytes"
+                )
             }
             Self::MisplacedLoneByteDistance { at } => write!(
                 formatter,
@@ -148,11 +148,30 @@ impl Token {
     }
 }
 
-pub fn read_body(text: &[u8], target: u32) -> Result<ReadBody, MalformedBody> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortestPlainBody {
+    OfTwoBytes,
+    OfThreeBytes,
+}
+
+impl ShortestPlainBody {
+    const fn length(self) -> usize {
+        match self {
+            Self::OfTwoBytes => 2,
+            Self::OfThreeBytes => 3,
+        }
+    }
+}
+
+pub fn read_body(
+    text: &[u8],
+    target: u32,
+    shortest: ShortestPlainBody,
+) -> Result<ReadBody, MalformedBody> {
     read_body_at_least(
         text,
         ByteWidth::Narrow,
-        SHORTEST_PLAIN_EXTENDED_BODY,
+        shortest,
         PREFILTERED_TARGETS.contains(&target),
     )
 }
@@ -165,7 +184,7 @@ pub fn read_subsignature_body(
     read_body_at_least(
         text,
         width,
-        SHORTEST_PLAIN_SUBSIGNATURE_BODY,
+        ShortestPlainBody::OfTwoBytes,
         PREFILTERED_TARGETS.contains(&target),
     )
 }
@@ -174,7 +193,7 @@ pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody
     read_body_at_least(
         text,
         ByteWidth::Narrow,
-        SHORTEST_PLAIN_TYPE_RECOGNITION_BODY,
+        ShortestPlainBody::OfTwoBytes,
         false,
     )
 }
@@ -182,7 +201,7 @@ pub fn read_type_recognition_body(text: &[u8]) -> Result<ReadBody, MalformedBody
 fn read_body_at_least(
     text: &[u8],
     width: ByteWidth,
-    shortest_plain_body: usize,
+    shortest_plain_body: ShortestPlainBody,
     prefiltered: bool,
 ) -> Result<ReadBody, MalformedBody> {
     let mut reader = Reader::over(text);
@@ -194,8 +213,9 @@ fn read_body_at_least(
         return Err(MalformedBody::Empty);
     }
     let plain_bytes = text.iter().all(u8::is_ascii_hexdigit);
-    if plain_bytes && tokens.len() < shortest_plain_body {
-        return Err(MalformedBody::PlainBodyTooShort);
+    let shortest = shortest_plain_body.length();
+    if plain_bytes && tokens.len() < shortest {
+        return Err(MalformedBody::PlainBodyTooShort { shortest });
     }
     let longest_part = longest_part_as_the_reference_counts(&tokens, ByteWidth::Narrow);
     let mut elements = Vec::new();
