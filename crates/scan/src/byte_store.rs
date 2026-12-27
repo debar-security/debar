@@ -122,6 +122,7 @@ impl KeptBytes {
                     residence: Residence::HeldWhileThereIsRoom,
                     held: self.held.clone(),
                     work: self.work.borrow().clone(),
+                    work_of_the_unit_produced: None,
                     pages_opened_from_the_spill: Cell::new(0),
                     settings: self.settings,
                     fault: None,
@@ -196,11 +197,12 @@ impl Drop for KeptBytes {
 
 impl ByteStore for KeptBytes {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        self.stack().produce(Residence::HeldWhileThereIsRoom)
+        self.stack().produce(Residence::HeldWhileThereIsRoom, None)
     }
 
     fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
-        self.stack().produce(Residence::OutOfMemoryOnceSettled)
+        self.stack()
+            .produce(Residence::OutOfMemoryOnceSettled, None)
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
@@ -213,6 +215,33 @@ impl ByteStore for KeptBytes {
         if let Some(stack) = self.stack.get() {
             stack.give_back_memory(bytes);
         }
+    }
+}
+
+pub struct KeptBytesMeteredBy<'k> {
+    pub kept: &'k KeptBytes,
+    pub work: WorkMeter,
+}
+
+impl ByteStore for KeptBytesMeteredBy<'_> {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.kept
+            .stack()
+            .produce(Residence::HeldWhileThereIsRoom, Some(self.work.clone()))
+    }
+
+    fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.kept
+            .stack()
+            .produce(Residence::OutOfMemoryOnceSettled, Some(self.work.clone()))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        self.kept.memory_it_can_give_back()
+    }
+
+    fn give_back_memory(&self, bytes: u64) {
+        self.kept.give_back_memory(bytes);
     }
 }
 
@@ -243,11 +272,18 @@ impl ProgramBuffers for KeptBytes {
 }
 
 impl SharedStack {
-    fn produce(&self, residence: Residence) -> Result<Box<dyn Production>, StoreError> {
+    fn produce(
+        &self,
+        residence: Residence,
+        metered_by: Option<WorkMeter>,
+    ) -> Result<Box<dyn Production>, StoreError> {
         let Some(stack) = self.itself.upgrade() else {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         };
-        let unit = self.stack.borrow_mut().begin_a_unit(residence)?;
+        let unit = self
+            .stack
+            .borrow_mut()
+            .begin_a_unit(residence, metered_by)?;
         Ok(Box::new(UnitBeingProduced {
             stack,
             unit,
@@ -278,6 +314,7 @@ struct Stack {
     residence: Residence,
     held: ProducedBytesHeld,
     work: WorkMeter,
+    work_of_the_unit_produced: Option<WorkMeter>,
     pages_opened_from_the_spill: Cell<u64>,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
@@ -324,12 +361,17 @@ enum Residence {
 }
 
 impl Stack {
-    fn begin_a_unit(&mut self, residence: Residence) -> Result<UnitIndex, StoreError> {
+    fn begin_a_unit(
+        &mut self,
+        residence: Residence,
+        metered_by: Option<WorkMeter>,
+    ) -> Result<UnitIndex, StoreError> {
         if self.producing {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         }
         self.producing = true;
         self.residence = residence;
+        self.work_of_the_unit_produced = metered_by;
         self.units.push(UnitPlace {
             start: self.extent,
             length: 0,
@@ -354,7 +396,7 @@ impl Stack {
         {
             return Err(StoreError::Refused(Limit::SpillSpace));
         }
-        self.work
+        self.work_of_producing()
             .charge_decoding(DecodingWork::Kept { bytes: written });
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -377,6 +419,12 @@ impl Stack {
             place.length = place.length.saturating_add(written);
         }
         Ok(())
+    }
+
+    fn work_of_producing(&self) -> &WorkMeter {
+        self.work_of_the_unit_produced
+            .as_ref()
+            .unwrap_or(&self.work)
     }
 
     fn settle_the_chunk_that_left_the_top(&mut self) -> Result<(), StoreError> {
@@ -565,7 +613,9 @@ impl Stack {
                 let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut() {
                     opened_from_the_spill(
-                        &self.work,
+                        self.work_of_the_unit_produced
+                            .as_ref()
+                            .unwrap_or(&self.work),
                         &self.pages_opened_from_the_spill,
                         PAGES_IN_A_CHUNK,
                         || {
@@ -589,6 +639,7 @@ impl Stack {
     fn finish(&mut self) {
         self.producing = false;
         self.residence = Residence::HeldWhileThereIsRoom;
+        self.work_of_the_unit_produced = None;
     }
 
     fn free(&mut self, unit: UnitIndex) {

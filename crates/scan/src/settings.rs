@@ -423,6 +423,7 @@ impl<'s> ScanSettings<'s> {
         let views_alive_at_once = u64::from(limits.deepest_level.level())
             .checked_div(2)?
             .checked_add(1)?;
+        let one_matched_alone = limits.largest_file?;
         let views = views_alive_at_once.checked_mul(limits.largest_file?)?;
         let written_past_limits = levels.checked_mul(LARGEST_WRITE_PAST_A_LIMIT)?;
         let program_buffers = limits
@@ -432,6 +433,7 @@ impl<'s> ScanSettings<'s> {
         limits
             .largest_scan?
             .checked_add(views)?
+            .checked_add(one_matched_alone)?
             .checked_add(auxiliary_content)?
             .checked_add(program_buffers)?
             .checked_add(written_past_limits)?

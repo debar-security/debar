@@ -58,7 +58,7 @@ use crate::archives_ending_the_object::{
     admitting_only_kinds_acting_in, holds_encoded_data,
 };
 use crate::behind_the_end::Recognised;
-use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
+use crate::byte_store::{KeptBytes, KeptBytesMeteredBy, KeptBytesSettings, WhenMemoryIsFull};
 use crate::bytes_holding_nothing::{
     AsASignatureSeesThem, BytesHoldingNothing, UNITS_TO_LOOK_UP, UNITS_TO_PASS_OVER,
 };
@@ -285,17 +285,17 @@ fn scan_stopped_by(
         BoundedMemory::bounded_by(settings.limits.most_regenerated_reading_memory);
     let messages_opened = MessagesOpened::within(&regenerated_reading);
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
-    let spilling = |ledger: &Ledger| {
-        KeptBytes::new(
-            WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
-            settings.kept_bytes_settings(),
-            &held_by_modules,
-            ledger.shared_work(),
-        )
-    };
-    let kept = spilling(&ledger);
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
+        settings.kept_bytes_settings(),
+        &held_by_modules,
+        ledger.shared_work(),
+    );
     let matched_alone = Ledger::for_what_is_matched_alone(&settings.limits, stop);
-    let kept_to_match_alone = spilling(&matched_alone);
+    let kept_to_match_alone = KeptBytesMeteredBy {
+        kept: &kept,
+        work: matched_alone.shared_work(),
+    };
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
         stop.cloned(),
@@ -916,7 +916,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     modules: FormatModules<'r>,
     ledger: Ledger,
     matched_alone: Ledger,
-    kept_to_match_alone: &'b KeptBytes,
+    kept_to_match_alone: &'b KeptBytesMeteredBy<'b>,
     extra_ledger: Option<Ledger>,
     extra_work: &'b ExtraWork,
     scanned_for: ScannedFor,
@@ -981,7 +981,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let not_kept = self
             .kept
             .take_fault()
-            .or_else(|| self.kept_to_match_alone.take_fault())
             .or_else(|| self.extra_kept.take_fault());
         let flow = match not_kept {
             Some(not_kept) => Err(ScanFailure::Store(not_kept)),
@@ -1435,7 +1434,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         scanned: impl FnOnce(&mut Self) -> Result<Child, ScanFailure>,
     ) -> Result<Child, ScanFailure> {
         std::mem::swap(&mut self.ledger, &mut self.matched_alone);
+        let the_scans_work = self.kept.charge_to(self.ledger.shared_work());
         let child = scanned(self);
+        self.kept.charge_to(the_scans_work);
         let only_its_own_work_ended_it = self.ledger.scan_time_spent()
             && !self.ledger.asked_to_stop()
             && !self.a_first_match_was_made();
@@ -3344,11 +3345,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         mut context: ModuleContext,
     ) -> Result<Flow, ScanFailure> {
-        if let Some(fault) = self
-            .store()
-            .take_fault()
-            .or_else(|| self.kept_to_match_alone.take_fault())
-        {
+        if let Some(fault) = self.store().take_fault().or_else(|| self.kept.take_fault()) {
             return Err(ScanFailure::Store(fault));
         }
         self.note_what_was_already_read(context.take_already_read());
