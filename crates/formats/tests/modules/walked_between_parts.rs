@@ -8,8 +8,8 @@ use cap::Cap;
 use debar_formats::{
     Accounts, BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
     DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit, ModuleContext,
-    ModuleOutput, Object, ObjectWindow, PartBytes, PartOutcome, ProducedBytesHeld, Production,
-    Reached, ReadFrom, Regenerable, Room, Settlement, StoreError, StoreFault,
+    ModuleOutput, Object, ObjectWindow, OpenedAs, PartBytes, PartOutcome, ProducedBytesHeld,
+    Production, Reached, ReadFrom, Regenerable, Room, Settlement, StoreError, StoreFault,
     WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
@@ -138,6 +138,18 @@ pub struct Walked {
 }
 
 impl Walked {
+    fn nothing_yet() -> Self {
+        Self {
+            most_uncharged: 0,
+            most_charged_to_the_reading: 0,
+            most_charged_to_the_extra: 0,
+            parts: Vec::with_capacity(MOST_PARTS),
+            limits: Vec::with_capacity(MOST_LIMITS),
+            most_state_beyond_what_was_stated: 0,
+            times_the_module_went_back: 0,
+        }
+    }
+
     fn named(&mut self, refusals: Vec<Reached>) {
         for refusal in refusals {
             let limit = match refusal {
@@ -249,10 +261,41 @@ pub fn walked_within(module: Module, file: Vec<u8>, most: Option<u64>) -> Walked
             Object::held,
             &Cell::new(0),
             [most; 2],
-            ContentBeingScanned::Required,
             None,
+            Opened {
+                as_a: OpenedAs::TheKindItIsTypedAs,
+                being_scanned: ContentBeingScanned::Required,
+            },
         )
     })
+}
+
+pub fn walked_as_its_beginning_shows_within(
+    module: Module,
+    file: Vec<u8>,
+    most: Option<u64>,
+) -> Walked {
+    let file = file.into_boxed_slice();
+    held_by_the_walk_alone(|| {
+        walked(
+            module,
+            &file,
+            Object::held,
+            &Cell::new(0),
+            [most; 2],
+            None,
+            Opened {
+                as_a: OpenedAs::AKindItsBeginningShows,
+                being_scanned: ContentBeingScanned::Required,
+            },
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Opened {
+    as_a: OpenedAs,
+    being_scanned: ContentBeingScanned,
 }
 
 struct ReadsCounted {
@@ -289,8 +332,11 @@ pub fn walked_counting_the_times_it_goes_back(module: Module, file: Vec<u8>) -> 
         |_, work| Object::kept(Rc::new(counted), work),
         &times_gone_back,
         [None; 2],
-        ContentBeingScanned::Required,
         None,
+        Opened {
+            as_a: OpenedAs::TheKindItIsTypedAs,
+            being_scanned: ContentBeingScanned::Required,
+        },
     )
 }
 
@@ -318,8 +364,11 @@ pub fn walked_with_its_accounts_within_each(
             Object::held,
             &Cell::new(0),
             most,
-            being_scanned,
             Some(&accounts),
+            Opened {
+                as_a: OpenedAs::TheKindItIsTypedAs,
+                being_scanned,
+            },
         )
     })
 }
@@ -330,8 +379,8 @@ fn walked(
     as_an_object: impl FnOnce(Vec<u8>, WorkMeter) -> Object<'static>,
     times_gone_back: &Cell<u64>,
     [most_reading, most_extra]: [Option<u64>; 2],
-    being_scanned: ContentBeingScanned,
     accounts: Option<&Accounts>,
+    opened: Opened,
 ) -> Walked {
     let work = WorkMeter::unlimited();
     let beyond = Beyond(WorkMeter::unlimited());
@@ -342,7 +391,7 @@ fn walked(
     let extra = BoundedMemory::bounded_by(most_extra);
     let held = ProducedBytesHeld::default();
     let context = |last_part: Option<PartOutcome>| {
-        ModuleContext::new(
+        let mut context = ModuleContext::new(
             opened_alone(kind),
             last_part,
             work.clone(),
@@ -355,19 +404,15 @@ fn walked(
         .reading_beyond_the_reference_within(extra.clone())
         .metering_work_beyond_the_reference_by(&beyond)
         .keeping_accounts(accounts.cloned())
-        .scanning(being_scanned)
+        .scanning(opened.being_scanned);
+        if opened.as_a == OpenedAs::AKindItsBeginningShows {
+            context.opens_it_as_its_beginning_shows();
+        }
+        context
     };
     let mut object = as_an_object(file.to_vec(), work.clone());
     object.note_the_mark_it_was_recognised_by(mark);
-    let mut walked = Walked {
-        most_uncharged: 0,
-        most_charged_to_the_reading: 0,
-        most_charged_to_the_extra: 0,
-        parts: Vec::with_capacity(MOST_PARTS),
-        limits: Vec::with_capacity(MOST_LIMITS),
-        most_state_beyond_what_was_stated: 0,
-        times_the_module_went_back: 0,
-    };
+    let mut walked = Walked::nothing_yet();
     let accounted_for = || accounts.map_or(0, |accounts| accounts.memory().held());
     let before = ALLOCATOR.allocated();
     let mut opening = context(None);

@@ -31,7 +31,10 @@ mod sightings;
 mod texts_read;
 mod typing;
 
-pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault, UnprovedExtraContent};
+pub use debar_formats::{
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_MOST_EXECUTABLE_IMPORTS, Limit, StoreFault,
+    UnprovedExtraContent,
+};
 pub use debar_matching::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;

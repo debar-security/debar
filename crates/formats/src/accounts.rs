@@ -212,7 +212,7 @@ impl Accounts {
         self.one_more_is_open();
         DecodedRun(Some(Rc::new(AccountOfOneRun {
             accounts: self.clone(),
-            length,
+            length: Cell::new(length),
             scanned_or_free: RefCell::new(Covered::within(&self.0.memory)),
             decoded_from: RefCell::new(None),
         })))
@@ -391,12 +391,18 @@ pub struct DecodedRun(Option<Rc<AccountOfOneRun>>);
 
 struct AccountOfOneRun {
     accounts: Accounts,
-    length: u64,
+    length: Cell<u64>,
     scanned_or_free: RefCell<Covered>,
     decoded_from: RefCell<Option<WhereItLies>>,
 }
 
 impl DecodedRun {
+    pub fn turned_out_to_hold(&self, length: u64) {
+        if let Some(run) = &self.0 {
+            run.length.set(length);
+        }
+    }
+
     pub fn is_free(&self, window: ObjectWindow, _because: &'static str) {
         self.was_scanned(window);
     }
@@ -423,7 +429,7 @@ impl AccountOfOneRun {
     fn holds_a_gap(&self) -> Result<bool, InputError> {
         let whole = ObjectWindow {
             offset: 0,
-            length: self.length,
+            length: self.length.get(),
         };
         self.accounts
             .work()
