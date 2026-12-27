@@ -1,7 +1,7 @@
 use debar_formats::{
-    AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
-    FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
-    OpenedByAMarkAlone, ReadByAProgram, Settled, Stage, StoreError,
+    AfterTheEntry, AroundAMark, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry,
+    EndTold, ExtentFound, FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError,
+    Object, OpenedByAMarkAlone, ReadByAProgram, Settled, Stage, StoreError,
 };
 use debar_image::ObjectKind;
 
@@ -85,15 +85,44 @@ impl<'r> FormatModules<'r> {
         self,
         kind: ObjectKind,
         from: &Object<'_>,
-        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+        around: &mut dyn AroundAMark,
     ) -> Result<ReadByAProgram, ModuleError> {
         for module in self.claiming(kind) {
-            let read = module.read_by_a_program(from, has_room_to_read)?;
+            let read = module.read_by_a_program(from, around)?;
             if read != ReadByAProgram::NotToldInOneWay {
                 return Ok(read);
             }
         }
         Ok(ReadByAProgram::NotToldInOneWay)
+    }
+
+    pub(crate) fn end_told_by_a_header(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+        header_at: u64,
+    ) -> Result<EndTold, ModuleError> {
+        for module in self.claiming(kind) {
+            let told = module.end_told_by_a_header(object, header_at)?;
+            if told != EndTold::Nowhere {
+                return Ok(told);
+            }
+        }
+        Ok(EndTold::Nowhere)
+    }
+
+    pub(crate) fn what_follows_a_member_ends_at(
+        self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+        at: u64,
+    ) -> Result<bool, ModuleError> {
+        for module in self.claiming(kind) {
+            if module.what_follows_a_member_ends_at(object, at)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {

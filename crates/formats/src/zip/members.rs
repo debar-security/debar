@@ -12,21 +12,19 @@ use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{
     IfItFails, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
-    ReadAs, ToldByItsListing,
+    ReadAs, StandsWhere, ToldByItsListing,
 };
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
 use crate::zip::headers::{
-    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ItsStartHeld, LocalParse, Record,
-    STORED, SizesTold, local_record_at, no_program_reads, reads_as_a_local_header,
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, IMPLODED, ItsStartHeld, LocalParse,
+    Record, STORED, SizesTold, local_record_at, no_program_reads, reads_as_a_local_header,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
-use crate::zip::passed_over::is_passed_over_and_tells_of_no_member;
 
-const IMPLODED: u16 = 6;
 const LARGE_IMPLODE_WINDOW: u16 = 0x0002;
 const IMPLODED_LITERAL_CODE: u16 = 0x0004;
 const POSITION_INSIDE_ANOTHER: u64 = 0;
@@ -266,7 +264,8 @@ impl<'o> Members<'o> {
         };
         let start = ItsStartHeld::read_from(&object)?;
         Ok(!reads_as_a_local_header(&start)
-            && (no_program_reads(&start) || is_passed_over_and_tells_of_no_member(&object, 0)?))
+            && (context.stands_where() == StandsWhere::NoProgramReachesIt
+                || no_program_reads(&start)))
     }
 
     fn is_read_as_it_is_stored(&self, record: &Record) -> bool {

@@ -19,7 +19,6 @@ mod passed_over;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
-mod shrunk;
 mod zip64_records;
 
 use debar_image::ObjectKind;
@@ -30,19 +29,22 @@ use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, S
 use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ListedMember,
-    MembersReadInside, ModuleError, ObjectWindow, PartSource, ReadByAProgram, Settled, Stage,
+    AfterTheEntry, AroundAMark, ContainerEntry, EndTold, FormatModule, HeaderCheck, LeftOutOfAFind,
+    ListedMember, MembersReadInside, ModuleError, ObjectWindow, PartSource, ReadByAProgram,
+    Settled, Stage,
 };
 use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
 use crate::zip::headers::{
     ItsStartHeld, LocalParse, Rejection, SizesTold, holds_nothing, local_record_at,
     read_by_a_program_that_checks_few_fields, reads_as_a_local_header,
-    record_told_by_its_zip64_field,
+    record_told_by_its_zip64_field, tells_of_a_member_debar_only_names,
 };
 use crate::zip::members::Members;
 use crate::zip::members_left_out::left_out_of_a_find;
-use crate::zip::passed_over::is_passed_over_and_tells_of_no_member;
+use crate::zip::passed_over::{
+    a_descriptor_ends_at, end_told_by_a_local_header, is_reached_only_behind_a_member,
+};
 
 const POSITION_OF_A_CHECKED_HEADER: u64 = 0;
 
@@ -148,7 +150,7 @@ impl FormatModule for ZipArchives {
     fn read_by_a_program(
         &self,
         from: &Object<'_>,
-        has_room_to_read: &mut dyn FnMut(u64) -> bool,
+        around: &mut dyn AroundAMark,
     ) -> Result<ReadByAProgram, ModuleError> {
         let start = &ItsStartHeld::read_from(from)?;
         if let LocalParse::Rejected {
@@ -156,7 +158,9 @@ impl FormatModule for ZipArchives {
             ..
         } = local_record_at(start, 0, SizesTold::Nowhere, POSITION_OF_A_CHECKED_HEADER)?
         {
-            let told = record_told_by_its_zip64_field(from, 0, has_room_to_read)?;
+            let told = record_told_by_its_zip64_field(from, 0, &mut |bytes| {
+                around.has_room_to_read(bytes)
+            })?;
             return Ok(match told.map(|record| record.read_apart()) {
                 Some(Some(member)) => ReadByAProgram::AMember(member),
                 Some(None) => ReadByAProgram::NothingIsHeld,
@@ -166,11 +170,30 @@ impl FormatModule for ZipArchives {
         let Some(member) = read_by_a_program_that_checks_few_fields(start) else {
             return Ok(ReadByAProgram::NotToldInOneWay);
         };
-        Ok(if is_passed_over_and_tells_of_no_member(from, 0)? {
+        let is_not_reached = tells_of_a_member_debar_only_names(start)
+            && is_reached_only_behind_a_member(from, 0)?
+            && !around.stands_right_behind_a_member()?;
+        Ok(if is_not_reached {
             ReadByAProgram::NothingIsHeld
         } else {
             ReadByAProgram::AMember(member)
         })
+    }
+
+    fn end_told_by_a_header(
+        &self,
+        object: &Object<'_>,
+        header_at: u64,
+    ) -> Result<EndTold, ModuleError> {
+        Ok(end_told_by_a_local_header(object, header_at)?)
+    }
+
+    fn what_follows_a_member_ends_at(
+        &self,
+        object: &Object<'_>,
+        at: u64,
+    ) -> Result<bool, ModuleError> {
+        Ok(a_descriptor_ends_at(object, at)?)
     }
 
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {

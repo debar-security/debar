@@ -10,13 +10,13 @@ use crate::zip::listed_sizes::{sizes_however_its_zip64_field_is_read, told_by_a_
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
 const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
-const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
+pub const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
 pub const CENTRAL_HEADER_LENGTH: u64 = 46;
 const LONGEST_NAME_TESTED: u64 = 255;
 pub const ENCRYPTED: u16 = 0x0001;
-const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
+pub const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
 const FLAGS_OF_NO_MEANING: u16 = 0xd780;
 const VERSION_MASK: u16 = 0x00ff;
@@ -25,11 +25,12 @@ const METHODS_DEFINED: [(u16, u16); 2] = [(0, 20), (93, 99)];
 const METHOD_ENDS_AT: usize = 10;
 const PATH_LENGTHS: RangeInclusive<usize> = 1..=4096;
 const METHODS_READ_WITHOUT_A_DIRECTORY: [u16; 12] = [0, 1, 6, 8, 9, 12, 14, 20, 93, 95, 98, 99];
+const METHODS_DECODED: [u16; 5] = [STORED, IMPLODED, DEFLATED, DEFLATED_64, BZIP2];
 const FIELDS_THAT_TELL_A_HEADER: usize = 2;
 const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
 const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
 pub const STORED: u16 = 0;
-pub const SHRUNK: u16 = 1;
+pub const IMPLODED: u16 = 6;
 pub const DEFLATED: u16 = 8;
 pub const DEFLATED_64: u16 = 9;
 pub const BZIP2: u16 = 12;
@@ -414,6 +415,11 @@ pub fn no_program_reads(object: &ItsStartHeld<'_>) -> bool {
 fn is_of_a_method_read_without_a_directory(object: &ItsStartHeld<'_>) -> bool {
     object.start.len() >= METHOD_ENDS_AT
         && METHODS_READ_WITHOUT_A_DIRECTORY.contains(&Fields::of(&object.start).u16_at(8))
+}
+
+pub fn tells_of_a_member_debar_only_names(object: &ItsStartHeld<'_>) -> bool {
+    let fields = Fields::of(&object.start);
+    fields.u16_at(6) & ENCRYPTED != 0 || !METHODS_DECODED.contains(&fields.u16_at(8))
 }
 
 pub fn read_by_a_program_that_checks_few_fields(object: &ItsStartHeld<'_>) -> Option<ListedMember> {

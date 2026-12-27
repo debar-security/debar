@@ -82,8 +82,3 @@ security = "7-Zip passes over a first member whose name is longer than 16,384 by
 path = "crates/formats/src/zip/listed_sizes.rs"
 name = "LONGEST_ZIP64_FIELD_LENGTH"
 format = "a ZIP64 extra field holds at most three values of eight bytes and a disk number of four, 28 bytes"
-
-[[bound]]
-path = "crates/formats/src/zip/shrunk.rs"
-name = "MOST_BITS_OF_A_CODE"
-format = "A code of Shrink data is 9 to 13 bits long, as the ZIP format's specification states."

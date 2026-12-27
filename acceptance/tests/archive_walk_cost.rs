@@ -308,8 +308,23 @@ fn zip_marks_whose_extra_fields_run_over_each_other(marks: usize) -> Vec<u8> {
     .concat()
 }
 
-fn walks_of_zip_marks() -> Vec<(&'static str, Vec<u8>)> {
+fn zip_marks_with_many_fields(of: &[u8], marks: usize) -> Vec<u8> {
+    const EXTRA_BYTES: usize = 0xfffc;
+    let extra_length = u16::try_from(EXTRA_BYTES).unwrap().to_le_bytes();
     [
+        b"bytes of a program ".to_vec(),
+        [of, &[1, 0], &extra_length, b"n"].concat().repeat(marks),
+        b"uu\0\0".repeat(EXTRA_BYTES / 4 + 1_000),
+    ]
+    .concat()
+}
+
+fn walks_of_zip_marks() -> Vec<(&'static str, Vec<u8>)> {
+    const TOLD_IN_A_ZIP64_FIELD: &[u8] =
+        b"PK\x03\x04\x2d\0\0\0\x08\0\0\0\x21\0\x01\x02\x03\x04\xff\xff\xff\xff\xff\xff\xff\xff";
+    const ENCRYPTED: &[u8] =
+        b"PK\x03\x04\xff\0\x81\x05\x08\0\0\0\x21\0\x01\x02\x03\x04\xff\xff\xff\x7f\x3c\0\0\0";
+    let mut walks: Vec<_> = [
         ("500 ZIP marks", 500),
         ("1,000 ZIP marks", 1_000),
         ("2,000 ZIP marks", 2_000),
@@ -320,7 +335,28 @@ fn walks_of_zip_marks() -> Vec<(&'static str, Vec<u8>)> {
             zip_marks_whose_extra_fields_run_over_each_other(marks),
         )
     })
-    .into()
+    .into();
+    for (named, header, marks) in [
+        (
+            "100 ZIP marks with many other fields",
+            TOLD_IN_A_ZIP64_FIELD,
+            100,
+        ),
+        (
+            "200 ZIP marks with many other fields",
+            TOLD_IN_A_ZIP64_FIELD,
+            200,
+        ),
+        ("500 encrypted ZIP marks with many fields", ENCRYPTED, 500),
+        (
+            "1,000 encrypted ZIP marks with many fields",
+            ENCRYPTED,
+            1_000,
+        ),
+    ] {
+        walks.push((named, zip_marks_with_many_fields(header, marks)));
+    }
+    walks
 }
 
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {

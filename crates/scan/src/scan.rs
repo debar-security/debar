@@ -1,9 +1,9 @@
 use debar_formats::{
-    Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
+    Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead, AroundAMark,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, EndTold, ExecutableFacts, ExtentFound,
+    Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
     JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
     ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
     ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
@@ -2734,6 +2734,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
             .read_as_told_by(self.current().arrival.listing())
+            .standing_where(self.current().arrival.stands_where())
             .holding_a_script_within(self.settings.limits.most_held_for_a_script)
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
@@ -3151,6 +3152,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .is_some()
         {
             Embedding::InBytesAPartWasScannedFrom
+        } else if self
+            .current()
+            .headers_no_program_reaches_at
+            .contains(&find.starts_at)
+        {
+            Embedding::MemberNoProgramReaches
         } else {
             Embedding::ObjectOfItsOwn
         }
@@ -4569,7 +4576,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 sought,
                 &mut OpenedStretches::default(),
                 &mut 0,
-                &mut BehindHeadersPassedOver::within(self.current().bytes.length()),
+                &mut BehindHeadersPassedOver::among(&[], &self.current().bytes),
             )? == Flow::Abort
             {
                 return Ok(Flow::Abort);
@@ -4713,7 +4720,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         let mut last_taken = 0u64;
         let mut last_checked_end = 0u64;
-        let mut passed_over = BehindHeadersPassedOver::within(self.current().bytes.length());
+        let mut passed_over = BehindHeadersPassedOver::among(types_found, &self.current().bytes);
         for found in types_found {
             let description = self.description(found.kind)?;
             let Some(action) = description.offset_action else {
@@ -4845,7 +4852,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         sought: TypesSought,
         opened: &mut OpenedStretches,
         last_taken: &mut u64,
-        passed_over: &mut BehindHeadersPassedOver,
+        passed_over: &mut BehindHeadersPassedOver<'_>,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
         if find.starts_at <= starts_before_the_match
@@ -4877,17 +4884,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if tested? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        let found_at = find.starts_at;
+        let find = EmbeddedFind { starts_at, ..find };
         let (bytes, its_end) = match check {
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => (from, ItsEnd::NotStated),
             Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) => {
                 return Ok(Flow::Continue);
             }
             Ok(HeaderCheck::LeavesOut(left_out)) => {
-                let find = EmbeddedFind { starts_at, ..find };
                 return Ok(self.name_a_find_left_out(&find, left_out));
             }
             Err(ModuleError::Damaged { .. }) => {
-                let find = EmbeddedFind { starts_at, ..find };
                 return Ok(self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage));
             }
             Err(ModuleError::Input(error)) => return Err(error.into()),
@@ -4899,27 +4906,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(HeaderCheck::Holds { length }) => {
                 if !beyond_the_reference {
-                    *last_taken = end_of_checked_header(find.starts_at, length);
+                    *last_taken = end_of_checked_header(found_at, length);
                 }
                 checked_extent(from, length)
             }
             Ok(HeaderCheck::HoldsWhatAProgramMayPassOver { length }) => {
                 if !beyond_the_reference {
-                    *last_taken = end_of_checked_header(find.starts_at, length);
+                    *last_taken = end_of_checked_header(found_at, length);
                 }
                 if self
                     .scanned_for
                     .content_the_reference_passes_over_is_scanned()
                 {
-                    passed_over.one_spans(starts_at, length);
-                    self.current_mut().headers_passed_over_at.insert(starts_at);
+                    if self.note_a_header_passed_over(&find, (&from, length), passed_over)?
+                        == Flow::Abort
+                    {
+                        return Ok(Flow::Abort);
+                    }
                     (checked_extent(from, length).0, ItsEnd::NotStated)
                 } else {
                     checked_extent(from, length)
                 }
             }
             Ok(HeaderCheck::LeavesOutWhatAProgramMayRead { else_left_out }) => {
-                let find = EmbeddedFind { starts_at, ..find };
                 return self.read_as_a_program_reads_it(&find, from, else_left_out, passed_over);
             }
         };
@@ -4932,7 +4941,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
         }
-        let find = EmbeddedFind { starts_at, ..find };
         Ok(
             match self.embedded_find_scanned(find, sought, (bytes, its_end), opened)? {
                 Child::Aborted => Flow::Abort,
@@ -4952,7 +4960,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         found: &TypeFound,
         passed_as: ObjectKind,
         opened: &mut OpenedStretches,
-        passed_over: &mut BehindHeadersPassedOver,
+        passed_over: &mut BehindHeadersPassedOver<'_>,
     ) -> Result<Flow, ScanFailure> {
         if !passed_over.leave_unread(found.offset)
             || !self.would_act_on_a_find(
@@ -5003,8 +5011,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 length
             }
             Ok(HeaderCheck::HoldsWhatAProgramMayPassOver { length }) => {
-                passed_over.one_spans(starts_at, length);
-                self.current_mut().headers_passed_over_at.insert(starts_at);
+                if self.note_a_header_passed_over(&find, (&from, length), passed_over)?
+                    == Flow::Abort
+                {
+                    return Ok(Flow::Abort);
+                }
                 length
             }
             Ok(HeaderCheck::Holds { .. } | HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd)
@@ -5035,7 +5046,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         find: &EmbeddedFind,
         from: Object<'o>,
         else_left_out: Option<LeftOutOfAFind>,
-        passed_over: &mut BehindHeadersPassedOver,
+        passed_over: &mut BehindHeadersPassedOver<'_>,
     ) -> Result<Flow, ScanFailure> {
         if !self
             .scanned_for
@@ -5051,13 +5062,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         let else_left_out = else_left_out.unwrap_or(LeftOutOfAFind::ForItsDamage);
-        let from = from.read_again_and_metered_by(self.work_beyond_the_reference());
-        let read = self
-            .modules
-            .read_by_a_program(find.scanned_as, &from, &mut |bytes| {
-                passed_over.have_room_to_read(bytes)
-            });
-        let read_as = match read {
+        let read_as = match self.read_where_it_stands(find, from, passed_over) {
             Ok(ReadByAProgram::AMember(read_as)) => read_as,
             Ok(ReadByAProgram::NothingIsHeld) => return Ok(Flow::Continue),
             Ok(ReadByAProgram::NotToldInOneWay)
@@ -5076,6 +5081,52 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             starts_at: find.starts_at.saturating_add(read_as.starts_at),
             ..read_as
         })
+    }
+
+    fn note_a_header_passed_over(
+        &mut self,
+        find: &EmbeddedFind,
+        (from, length): (&Object<'o>, u64),
+        passed_over: &mut BehindHeadersPassedOver<'_>,
+    ) -> Result<Flow, ScanFailure> {
+        passed_over.one_spans(find.starts_at, length);
+        self.current_mut()
+            .headers_passed_over_at
+            .insert(find.starts_at);
+        match self.read_where_it_stands(find, from.clone(), passed_over) {
+            Ok(ReadByAProgram::NothingIsHeld) => {
+                self.current_mut()
+                    .headers_no_program_reaches_at
+                    .insert(find.starts_at);
+                Ok(Flow::Continue)
+            }
+            Ok(ReadByAProgram::AMember(_) | ReadByAProgram::NotToldInOneWay)
+            | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
+                Ok(Flow::Continue)
+            }
+            Err(ModuleError::Input(error)) => self.left_out_of_extra_content_by(error),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+        }
+    }
+
+    fn read_where_it_stands(
+        &self,
+        find: &EmbeddedFind,
+        from: Object<'o>,
+        passed_over: &mut BehindHeadersPassedOver<'_>,
+    ) -> Result<ReadByAProgram, ModuleError> {
+        let from = from.read_again_and_metered_by(self.work_beyond_the_reference());
+        let object = self.current().bytes.clone();
+        self.modules.read_by_a_program(
+            find.scanned_as,
+            &from,
+            &mut AroundAFind {
+                find,
+                object: object.read_again_and_metered_by(self.work_beyond_the_reference()),
+                modules: self.modules,
+                passed_over,
+            },
+        )
     }
 
     fn left_out_of_extra_content_by(&mut self, error: InputError) -> Result<Flow, ScanFailure> {
@@ -6637,21 +6688,77 @@ pub(crate) fn left_unopened_by_its_own_marks(
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
 }
 
-struct BehindHeadersPassedOver {
+struct AroundAFind<'f, 'o, 'r, 't> {
+    find: &'f EmbeddedFind,
+    object: Object<'o>,
+    modules: FormatModules<'r>,
+    passed_over: &'f mut BehindHeadersPassedOver<'t>,
+}
+
+impl AroundAMark for AroundAFind<'_, '_, '_, '_> {
+    fn has_room_to_read(&mut self, bytes: u64) -> bool {
+        self.passed_over.have_room_to_read(bytes)
+    }
+
+    fn stands_right_behind_a_member(&mut self) -> Result<bool, ModuleError> {
+        Ok(self
+            .passed_over
+            .one_is_told_to_end_at(self.find, &self.object, self.modules)?
+            || self.modules.what_follows_a_member_ends_at(
+                self.find.scanned_as,
+                &self.object,
+                self.find.starts_at,
+            )?)
+    }
+}
+
+struct BehindHeadersPassedOver<'t> {
+    marks_not_looked_at: &'t [TypeFound],
+    ends_told: BTreeSet<u64>,
+    one_may_end_anywhere: bool,
     ends_at: u64,
     read_up_to: Option<u64>,
     left_to_read: u64,
 }
 
-impl BehindHeadersPassedOver {
-    const fn within(length: u64) -> Self {
+impl<'t> BehindHeadersPassedOver<'t> {
+    fn among(marks: &'t [TypeFound], object: &Object<'_>) -> Self {
         Self {
+            marks_not_looked_at: marks,
+            ends_told: BTreeSet::new(),
+            one_may_end_anywhere: false,
             ends_at: 0,
             read_up_to: None,
-            left_to_read: length
+            left_to_read: object
+                .length()
                 .saturating_mul(BYTES_READ_BEHIND_HEADERS_FOR_EACH_BYTE)
                 .saturating_add(READ_BEHIND_HEADERS_HOWEVER_SHORT_THE_OBJECT),
         }
+    }
+
+    fn one_is_told_to_end_at(
+        &mut self,
+        find: &EmbeddedFind,
+        object: &Object<'_>,
+        modules: FormatModules<'_>,
+    ) -> Result<bool, ModuleError> {
+        while let Some((mark, behind_it)) = self.marks_not_looked_at.split_first() {
+            if mark.offset >= find.starts_at {
+                break;
+            }
+            self.marks_not_looked_at = behind_it;
+            if mark.kind != find.found_kind {
+                continue;
+            }
+            match modules.end_told_by_a_header(find.scanned_as, object, mark.offset)? {
+                EndTold::Nowhere => {}
+                EndTold::At(end) => {
+                    self.ends_told.insert(end);
+                }
+                EndTold::InMoreThanOneWay => self.one_may_end_anywhere = true,
+            }
+        }
+        Ok(self.one_may_end_anywhere || self.ends_told.contains(&find.starts_at))
     }
 
     fn one_spans(&mut self, starts_at: u64, length: u64) {

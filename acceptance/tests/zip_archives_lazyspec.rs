@@ -2280,6 +2280,7 @@ fn what_a_program_reads_at_a_zip_mark_inside_another_file_is_scanned_in_native_m
     }
 
     names_only_what_is_told_at_a_mark(REQUIREMENT, &named, &constants_of_a_program);
+    names_what_is_told_behind_a_long_name(REQUIREMENT, &named);
     names_what_is_past_a_bound_at_marks(REQUIREMENT, &named, &behind_constants);
 }
 
@@ -2296,58 +2297,165 @@ fn names_only_what_is_told_at_a_mark(
 ) {
     const SHRUNK: u16 = 1;
     const LZMA: u16 = 14;
-    const PAST_THE_CONSTANTS: usize = 39;
-    let clean = ("clean".to_owned(), Vec::new());
-    let of_a_method = |method: u16, flags: u16, data: &[u8]| {
+    const DATA_AT: usize = 39;
+    const IS_ENCRYPTED: &str = "encrypted-archive-member";
+    const IS_NOT_READ: &str = "zip-member-compression-method";
+    let code_said_to_be = |method: u16, flags: u16, compressed: u32, name: &[u8; 3]| {
         let mut code = constants_of_a_program(method);
         code[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&(NO_MEANING | flags).to_le_bytes());
-        code[HEADER_TO_ITS_NAME..HEADER_TO_ITS_NAME + 3].copy_from_slice(b"a\0b");
-        code[PAST_THE_CONSTANTS..PAST_THE_CONSTANTS + data.len()].copy_from_slice(data);
-        [HOST, &code, HOST].concat()
+        code[COMPRESSED_SIZE_AT..COMPRESSED_SIZE_AT + 4].copy_from_slice(&compressed.to_le_bytes());
+        code[HEADER_TO_ITS_NAME..HEADER_TO_ITS_NAME + 3].copy_from_slice(name);
+        code
     };
-    let shrunk: Vec<u8> = b"what is shrunk is not read".iter().enumerate().fold(
-        vec![0u8; 30],
-        |mut codes, (at, byte)| {
-            let from = at * 9;
-            let code = u16::from(*byte) << (from % 8);
-            for (byte, part) in codes[from / 8..].iter_mut().zip(code.to_le_bytes()) {
-                *byte |= part;
-            }
-            codes
-        },
-    );
-    let encrypted = of_a_method(STORED, ENCRYPTED, b"");
-    let mut encrypted_past_the_file = encrypted.clone();
-    encrypted_past_the_file[HOST.len() + COMPRESSED_SIZE_AT..][..4]
-        .copy_from_slice(&100_000u32.to_le_bytes());
-    for (which, contents, wanted) in [
+    let member = AnyMember::stored("other.txt", b"another member");
+    let sizes_follow = |length: usize| {
+        let mut follows = b"PK\x07\x08".to_vec();
+        follows.resize(length, 0);
+        [member.local_record(), follows].concat()
+    };
+    let read_by_none = |name: &[u8; 3]| {
+        let code = code_said_to_be(3, 0, 500, name);
+        code[..DATA_AT + 500].to_vec()
+    };
+    let mut told_in_a_zip64_field = member.clone();
+    told_in_a_zip64_field.local.extra =
+        sizes_in_a_zip64_field(member.data.len(), member.data.len());
+    (
+        told_in_a_zip64_field.local.compressed,
+        told_in_a_zip64_field.local.real,
+    ) = (u32::MAX, u32::MAX);
+
+    for (which, method, flags, compressed, names) in [
+        ("encrypted", STORED, ENCRYPTED, 500, &[IS_ENCRYPTED][..]),
         (
-            "code behind a mark, said to be encrypted",
-            encrypted_past_the_file,
-            clean.clone(),
+            "encrypted and longer than the file",
+            STORED,
+            ENCRYPTED,
+            100_000,
+            &[IS_ENCRYPTED][..],
         ),
         (
-            "code behind a mark, said to be shrunk",
-            of_a_method(SHRUNK, 0, &[0xff; 30]),
-            clean,
+            "encrypted, of a method that is not read",
+            LZMA,
+            ENCRYPTED,
+            100_000,
+            &[IS_ENCRYPTED, IS_NOT_READ][..],
+        ),
+        ("shrunk", SHRUNK, 0, 500, &[IS_NOT_READ][..]),
+        (
+            "shrunk and longer than the file",
+            SHRUNK,
+            0,
+            100_000,
+            &[IS_NOT_READ][..],
         ),
         (
-            "shrunk data",
-            of_a_method(SHRUNK, 0, &shrunk),
-            incomplete("zip-member-compression-method"),
+            "of another method that is not read",
+            LZMA,
+            0,
+            500,
+            &[IS_NOT_READ][..],
         ),
+    ] {
+        let passed_over = code_said_to_be(method, flags, compressed, b"a\0b");
+        let first = |code: &[u8]| named(&[HOST, code, HOST].concat());
+        assert_eq!(
+            first(&code_said_to_be(method, flags, compressed, b"a.b")).1,
+            names,
+            "{requirement}: data said to be {which}, behind a header programs begin with"
+        );
+        for (before, bytes) in [
+            ("no header", Vec::new()),
+            (
+                "a byte more than a member",
+                [&member.local_record()[..], b"-"].concat(),
+            ),
+            (
+                "a member and sizes with no mark before them",
+                [&member.local_record()[..], &[0; 12]].concat(),
+            ),
+        ] {
+            assert_eq!(
+                first(&[&bytes[..], &passed_over].concat()),
+                ("clean".to_owned(), Vec::new()),
+                "{requirement}: data said to be {which}, behind {before}"
+            );
+        }
+        for (before, bytes) in [
+            ("a member", member.local_record()),
+            (
+                "a member told in a ZIP64 field",
+                told_in_a_zip64_field.local_record(),
+            ),
+            ("the sizes of a member", sizes_follow(16)),
+            ("the sizes of a member in eight bytes", sizes_follow(24)),
+            ("a member no program reads", read_by_none(b"o.b")),
+            (
+                "a member programs do not begin with, behind another",
+                [member.local_record(), read_by_none(b"o\0b")].concat(),
+            ),
+        ] {
+            assert_eq!(
+                first(&[&bytes[..], &passed_over].concat()),
+                (
+                    "incomplete".to_owned(),
+                    names.iter().map(ToString::to_string).collect()
+                ),
+                "{requirement}: data said to be {which}, right behind {before}"
+            );
+        }
+    }
+}
+
+fn names_what_is_told_behind_a_long_name(requirement: &str, named: &dyn Fn(&[u8]) -> Told) {
+    const SIZES_FOLLOW: u16 = 0x0008;
+    const LONGEST_NAME_TAKEN: usize = 16_384;
+    let clean = ("clean".to_owned(), Vec::new());
+    let encrypted = |name: usize, flags: u16| {
+        AnyMember::stored(&"n".repeat(name), b"what is said to be encrypted")
+            .whose(|member| {
+                (member.local.version, member.local.flags) = (0xff, NO_MEANING | ENCRYPTED | flags);
+            })
+            .local_record()
+    };
+    let next = AnyMember::stored("next.txt", b"another member");
+    for (which, record, behind, wanted) in [
         (
-            "encrypted data, all of it in the file",
-            encrypted,
+            "as long as programs take",
+            encrypted(LONGEST_NAME_TAKEN, 0),
+            Vec::new(),
             incomplete("encrypted-archive-member"),
         ),
         (
-            "data of another method that is not read",
-            of_a_method(LZMA, 0, b""),
-            incomplete("zip-member-compression-method"),
+            "longer, with no record behind its member",
+            encrypted(LONGEST_NAME_TAKEN + 1, 0),
+            Vec::new(),
+            clean,
+        ),
+        (
+            "longer, before another member",
+            encrypted(LONGEST_NAME_TAKEN + 1, 0),
+            next.local_record(),
+            incomplete("encrypted-archive-member"),
+        ),
+        (
+            "longer, before a directory",
+            encrypted(LONGEST_NAME_TAKEN + 1, 0),
+            next.central_record(0),
+            incomplete("encrypted-archive-member"),
+        ),
+        (
+            "longer, with sizes said to follow its data",
+            encrypted(LONGEST_NAME_TAKEN + 1, SIZES_FOLLOW),
+            Vec::new(),
+            incomplete("encrypted-archive-member"),
         ),
     ] {
-        assert_eq!(named(&contents), wanted, "{requirement}: {which}");
+        assert_eq!(
+            named(&[HOST, &record, &behind, HOST].concat()),
+            wanted,
+            "{requirement}: a name {which}"
+        );
     }
 }
 
