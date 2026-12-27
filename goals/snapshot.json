@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T17:35:01Z",
+ "generatedAt": "2026-12-27T18:21:57Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -323,7 +323,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -936,9 +936,9 @@
       "title": "Test container signatures on the attachments of a mail message",
       "url": "https://github.com/debar-security/debar/pull/1191",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -2561,10 +2561,10 @@
      "title": "Publish the documentation, with its reference generated from the program",
      "url": "https://github.com/debar-security/debar/pull/1212",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass",
+      "review": "pass-merges",
       "harness": "none"
      }
     }
@@ -2612,7 +2612,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass-merges",
        "harness": "none"
       }
      }
@@ -2633,7 +2633,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass-merges",
        "harness": "none"
       }
      }
@@ -2745,10 +2745,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 13,
     "active": 0,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2888,6 +2888,18 @@
      "number": 631,
      "title": "Bump oss-fuzz-base/base-builder-rust from `b68760c` to `6072f42` in /.clusterfuzzlite",
      "url": "https://github.com/debar-security/debar/pull/631",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pass",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1216,
+     "title": "Ask for fewer machines at once in a pull request's checks",
+     "url": "https://github.com/debar-security/debar/pull/1216",
      "draft": false,
      "conflicts": false,
      "gates": {
