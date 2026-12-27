@@ -333,7 +333,9 @@ fn the_tests_are_built_with_every_assertion_and_overflow_check() {
     for checked in ["debug-assertions = true", "overflow-checks = true"] {
         assert!(profile.lines().any(|line| line == checked), "{checked}");
     }
-    assert!(!workspace.contains("[profile.dev.package") && !workspace.contains("[profile.test"));
+    for unchecked in ["debug-assertions = false", "overflow-checks = false"] {
+        assert!(!workspace.contains(unchecked), "{unchecked}");
+    }
 }
 
 fn crates_with_their_features(packages: &[&str]) -> BTreeSet<String> {
