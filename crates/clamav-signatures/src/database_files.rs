@@ -692,6 +692,10 @@ impl<'i> Loader<'i> {
         name_engine_alerts(self.image).map_err(DatabaseError::Image)?;
         self.image.set_engine_features(&enabled);
         self.account_for_what_is_switched_off(&enabled);
+        if !self.switches.runs_programs() {
+            self.image.run_no_signature_program();
+            self.account.programs.clear();
+        }
         self.image
             .record_switched_off(self.account.switched_off.clone());
         for rule in self.certificate_rules.into_rules().into_iter().rev() {
@@ -700,7 +704,11 @@ impl<'i> Loader<'i> {
         if let Some(groups) = self.icon_groups.take() {
             self.image.set_icon_groups(groups);
         }
-        let url_rules = self.url_rules.into_rules();
+        let url_rules = if self.switches.is_on(PHISHING_ENGINE) {
+            self.url_rules.into_rules()
+        } else {
+            Vec::new()
+        };
         if !url_rules.is_empty() {
             self.image
                 .set_top_level_domains(&top_level_domains())
@@ -1404,18 +1412,49 @@ impl<'i> Loader<'i> {
                 })
             })
             .collect();
-        for (feature, kinds) in [
-            (EngineFeature::ExecutableSectionHashes, &SECTION_HASHES[..]),
-            (EngineFeature::ExecutableImportHashes, &[IMPORT_HASHES][..]),
+        let addresses_are_checked = self.switches.is_on(PHISHING_ENGINE);
+        let described = |kind| [kind_description(kind)];
+        for (is_on, kinds, left_as) in [
+            (
+                enabled.contains(&EngineFeature::ExecutableSectionHashes),
+                &SECTION_HASHES[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                enabled.contains(&EngineFeature::ExecutableImportHashes),
+                &[IMPORT_HASHES][..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                self.switches.is_on(CERTIFICATES),
+                &described(FileKind::CertificateRules)[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                addresses_are_checked,
+                &described(FileKind::UrlRules(UrlFile::Monitored))[..],
+                LineOutcome::SwitchedOff,
+            ),
+            (
+                addresses_are_checked,
+                &described(FileKind::UrlRules(UrlFile::Allowed))[..],
+                LineOutcome::NotLoaded,
+            ),
+            (
+                self.switches.runs_programs(),
+                &described(FileKind::Programs)[..],
+                LineOutcome::SwitchedOff,
+            ),
         ] {
-            if enabled.contains(&feature) {
+            if is_on {
                 continue;
             }
             for file in &mut self.account.files {
                 if kinds.contains(&file.kind) {
+                    file.needs.clear();
                     for line in &mut file.lines {
-                        if *line == LineOutcome::Compiled {
-                            *line = LineOutcome::SwitchedOff;
+                        if matches!(line, LineOutcome::Compiled | LineOutcome::NotYetCompiled) {
+                            *line = left_as;
                         }
                     }
                 }

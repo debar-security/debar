@@ -126,7 +126,7 @@ The publisher's certificates of today keep every limit they state.
 
 ## Switches
 
-A line of a `.cfg` file turns parts of a scan on or off, for every database in the folder. Debar does with each switch what the scanner the format was written for does, wherever it has the thing switched. The publisher's own file holds 21 such lines; none applies at Debar's functionality level, so with the publisher's databases alone every switch stands at its default.
+A line of a `.cfg` file turns parts of a scan on or off, for every database in the folder. Debar does with each switch what the scanner the format was written for does, wherever it has the thing switched. Which file is read first does not matter: a line that turns off all checks of links (`PHISHING:0x0`) or all signature programs (`BYTECODE:0x0`) turns off those read before it too. One thing does: a list of addresses, a certificate rule or a signature program read while its switch is off stays out, even when a later line turns the switch on again. The publisher's own file holds 21 such lines; none applies at Debar's functionality level, so with the publisher's databases alone every switch stands at its default.
 
 **A switch that changes what Debar finds is never silent.** `debar-compiler` and the `debar update` that publishes print one line for each, such as `own.cfg line 3 turns off archive-rar, so Debar scans less` or `own.cfg line 4 turns off regular-expression-options, so Debar matches differently`, and the account lists them in `switched_off`. A scan names what it left because of one in a `not-scanned` finding with `cause` `database-switch` and the switch in `switch`, so a file with nothing detected is `incomplete`, not `clean`.
 
