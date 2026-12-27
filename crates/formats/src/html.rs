@@ -25,6 +25,7 @@ mod script_writer;
 mod style_images;
 mod style_text;
 mod tag_arguments;
+mod text_in_mail;
 mod view_work;
 
 use std::rc::Rc;
@@ -56,7 +57,8 @@ use crate::module::{
 };
 use crate::object::Object;
 
-pub use crate::html::links::{LinksInAText, links_in};
+pub use crate::html::links::{LinksInAText, SoughtInAText, TextRead, text_read_as_a_page};
+pub use crate::html::text_in_mail::TextInMail;
 use crate::where_it_ends::WhereItEnds;
 
 pub struct HtmlPages;

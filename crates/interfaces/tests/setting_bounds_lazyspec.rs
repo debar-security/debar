@@ -83,11 +83,12 @@ use debar_image::{
     Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
     ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
     LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
-    MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup,
-    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
-    TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
+    MatchingCounts, NameClasses, NormalisedTextTrusted, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering,
+    ProgramKind, ProgramRules, RecognitionRank, RegularExpressionSubsignature, SectionKind,
+    SectionRecord, SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature,
+    TextNormalisation, TreeRepetition, TypeFinding, TypingRules, ValueComparison,
+    WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -222,6 +223,7 @@ fn text_image_of(mut builder: ImageBuilder) -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.describe_object_kind(
         ObjectKind::Text,
@@ -8614,6 +8616,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: 131_072,
         of_texts_found_to_be_pages: false,
+        trusted: NormalisedTextTrusted::ByItsOwnHashToo,
     });
     builder.match_group_against_normalised_text(NORMALISED);
     add_body(

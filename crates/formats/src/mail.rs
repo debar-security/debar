@@ -60,7 +60,7 @@ use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
-const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
+const LARGEST_TEXT_READ_AS_A_PAGE: usize = 100 * 1024;
 
 pub struct MailMessages;
 
@@ -175,10 +175,10 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     finding,
                     limit,
                 } => {
-                    if let Some(text) = outputs.texts_with_links.next() {
-                        let most = LARGEST_TEXT_CHECKED_FOR_LINKS;
+                    if let Some(text) = outputs.texts_read_as_pages.next() {
+                        let most = LARGEST_TEXT_READ_AS_A_PAGE;
                         match produced_whole(&self.object, text, most)? {
-                            Some(text) => return Ok(Some(ModuleOutput::TextWithLinks(text))),
+                            Some(text) => return Ok(Some(ModuleOutput::TextReadAsAPage(text))),
                             None => continue,
                         }
                     }
@@ -262,7 +262,7 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
     let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
         outputs: Box::new(PlannedOutputs {
-            texts_with_links: plan.texts_with_links,
+            texts_read_as_pages: plan.texts_read_as_pages,
             resumed: None,
             at_once: plan.at_once,
             folder,
@@ -273,7 +273,7 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
 }
 
 struct PlannedOutputs {
-    texts_with_links: ChargedItems<Output>,
+    texts_read_as_pages: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
     at_once: ChargedItems<Output>,
     folder: Option<ChargedItems<Planned>>,
@@ -419,7 +419,7 @@ impl<'o> MessageParts<'o> {
             line_typing,
             context.most_files(),
             deepest_mime_nesting(context),
-            context.links_in_mail(),
+            context.texts_in_mail(),
             context.regenerated_reading(),
         )
     }

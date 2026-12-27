@@ -90,6 +90,8 @@ pub enum ReadExtendedLine<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadedBody {
     pub target: u32,
+    pub category: Category,
+    pub placement: Placement,
     pub longest_part: u32,
 }
 
@@ -224,6 +226,8 @@ fn signature_of<'a>(
     let Some(name) = name else {
         return Ok(ReadExtendedLine::NeverReports(LoadedBody {
             target,
+            category,
+            placement: offset,
             longest_part,
         }));
     };

@@ -1,7 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::LinksInMail;
+use crate::context::TextsInMail;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
@@ -118,7 +118,7 @@ pub struct Plan {
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
     pub limits_reached_silently: Vec<Limit>,
-    pub texts_with_links: ChargedItems<Output>,
+    pub texts_read_as_pages: ChargedItems<Output>,
 }
 
 #[derive(Clone)]
@@ -145,12 +145,12 @@ pub struct Walker<'r, 'o> {
     line_typing: Option<LineTyping<'r>>,
     most_files: Option<u64>,
     deepest_level: u32,
-    links: LinksInMail,
+    texts_in_mail: TextsInMail,
     files: u64,
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
-    texts_with_links: ChargedList<Output>,
+    texts_read_as_pages: ChargedList<Output>,
     memory: BoundedMemory,
     notable: NotableLines,
 }
@@ -161,7 +161,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         line_typing: Option<LineTyping<'r>>,
         most_files: Option<u64>,
         deepest_level: u32,
-        links: LinksInMail,
+        texts_in_mail: TextsInMail,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -169,12 +169,12 @@ impl<'r, 'o> Walker<'r, 'o> {
             line_typing,
             most_files,
             deepest_level,
-            links,
+            texts_in_mail,
             files: 0,
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
-            texts_with_links: ChargedList::within(memory),
+            texts_read_as_pages: ChargedList::within(memory),
             memory: memory.clone(),
             notable: NotableLines::none_read_yet(),
         }
@@ -309,7 +309,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             folder_scanned,
             limit,
             limits_reached_silently: self.limits_reached,
-            texts_with_links: self.texts_with_links.into_items(),
+            texts_read_as_pages: self.texts_read_as_pages.into_items(),
         }
     }
 
@@ -362,9 +362,9 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Unstated => {
                 let segment = self.text_of(&main)?;
                 active_text(&mut inherited, &mut own_text, segment);
-                self.check_links_in(&mut main)?;
+                self.read_as_a_page(&mut main)?;
             }
-            MediaType::Text => self.check_links_in(&mut main)?,
+            MediaType::Text => self.read_as_a_page(&mut main)?,
             MediaType::Multipart => {
                 match self.multipart(&mut main, inherited, &mut own_text, text_given, level)? {
                     Some(status) => return Ok(status),
@@ -843,7 +843,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                     if plain && part.message.headers.encoding() == TransferEncoding::AsWritten {
                         adds_to_text = !part.message.headers.has_filename();
                     } else {
-                        self.check_links_in(&mut part)?;
+                        self.read_as_a_page(&mut part)?;
                         part.headers().add_parameter(b"filename=mixedtextportion");
                     }
                 }
@@ -882,7 +882,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(())
     }
 
-    fn check_links_in(&mut self, part: &mut Part) -> Result<(), InputError> {
+    fn read_as_a_page(&mut self, part: &mut Part) -> Result<(), InputError> {
         let Some(body) = part.message.body else {
             return Ok(());
         };
@@ -896,7 +896,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
         }
-        if self.links == LinksInMail::Checked
+        if self.texts_in_mail != TextsInMail::NotReadAsPages
             && exports.completed
             && let Some((_, decoding, from)) = exports.outputs.last()
         {
@@ -907,7 +907,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 },
                 decoding: *decoding,
             };
-            if !self.texts_with_links.pushed(text) {
+            if !self.texts_read_as_pages.pushed(text) {
                 self.reached(Limit::RegeneratedReadingMemory);
             }
         }
@@ -1161,7 +1161,7 @@ mod tests {
             None,
             None,
             64,
-            LinksInMail::NotChecked,
+            TextsInMail::NotReadAsPages,
             &BoundedMemory::bounded_by(None),
         );
         walker
