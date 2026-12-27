@@ -20,12 +20,12 @@ use debar_platform::filesystem::{
 
 pub use account_report::account_report;
 pub use debar_clamav_signatures::{
-    CertificateDatesRule, DatabaseValidityMoment, ExpiredCertificates,
+    CertificateDatesRule, CompileBounds, DatabaseValidityMoment, ExpiredCertificates,
 };
-pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 pub const INDICATORS_LINE_PREFIX: &str = "indicators: ";
+pub const CATALOGUES_LINE_PREFIX: &str = "security catalogue: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
 pub const MOST_FILES_NAMED: usize = 10;
 
@@ -167,7 +167,7 @@ pub enum UnsupportedSignatures {
 
 #[derive(Debug, Clone, Copy)]
 pub struct CompileRules {
-    pub proof_bounds: ProgramProofBounds,
+    pub bounds: CompileBounds,
     pub unsupported: UnsupportedSignatures,
     pub dates: CertificateDatesRule,
 }
@@ -203,7 +203,7 @@ pub fn compile_directories(
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    let account = compile_within(&files, &mut builder, rules.proof_bounds, rules.dates)
+    let account = compile_within(&files, &mut builder, rules.bounds, rules.dates)
         .map_err(CompileError::Database)?;
     if rules.unsupported == UnsupportedSignatures::Refuse {
         refuse_the_operators_unsupported_signatures(&account)?;

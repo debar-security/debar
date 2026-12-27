@@ -2,12 +2,13 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
+use debar_certificates::TrustMemory;
 use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
-use debar_matching::{TrustingRules, WorkMeter};
+use debar_matching::{DigestNeed, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::memory_bounds::{BoundedMemory, ChargedRoom, GrowingRoom, ProducedBytesHeld};
 
 use crate::accounts::Accounts;
-use crate::authenticode::TrustMemory;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -15,9 +16,7 @@ use crate::decoder_history::{
     DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomAsked, RoomLent,
 };
 use crate::executable_layout::ImportsWanted;
-use crate::held_bytes::{
-    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
-};
+use crate::held_bytes::{HeldBytes, HeldPieces, Pieces};
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
 use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
@@ -342,6 +341,7 @@ impl fmt::Debug for ModuleContext<'_> {
 #[derive(Debug, Clone)]
 pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
+    pub catalogued_programs: DigestNeed,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
     pub memory: TrustMemory,

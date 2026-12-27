@@ -34,9 +34,10 @@ use debar_matching::{
     ObjectContext, ObjectDigests, PatternDetection, PatternOutcomes, PatternRequest,
     PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason,
     Trust, TrustingRules, TypeFindsHeld, TypeFound, WholeObjectDigestNeeds, WorkMeter,
-    executable_import_detections, executable_import_digest_need, executable_section_detections,
-    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    catalogued_program_digest_need, catalogued_program_trust, executable_import_detections,
+    executable_import_digest_need, executable_section_detections, executable_section_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::borrow::Cow;
@@ -1789,12 +1790,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: &WorkMeter,
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
+        let catalogued = self.settings.catalogued_files();
         for layer in self.layers.each_from_the_current_up() {
             if layer.trusted {
                 return Ok(true);
             }
             let length = layer.bytes.length();
-            let need = whole_object_trust_digest_need(image, length);
+            let need = whole_object_trust_digest_need(image, length, catalogued);
             let known = layer
                 .digests
                 .joined_with(layer.digests_paid_beyond_the_reference);
@@ -1808,7 +1810,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let known = layer
                 .digests
                 .joined_with(layer.digests_paid_beyond_the_reference);
-            if !need.is_empty() && whole_object_trust(image, length, &known)? == Trust::Trusted {
+            if !need.is_empty()
+                && whole_object_trust(image, length, &known, catalogued)? == Trust::Trusted
+            {
                 return Ok(true);
             }
         }
@@ -2917,8 +2921,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             TrustJudged::Trusted { certificate_table } => {
                 self.trusted_if_its_certificate_table_is_clean(certificate_table)
             }
+            TrustJudged::TrustedIfCatalogued {
+                digests,
+                certificate_table,
+            } => self.trusted_if_a_catalogue_lists_it(&digests, certificate_table),
             TrustJudged::NotTrusted => Ok(Flow::Continue),
         }
+    }
+
+    fn trusted_if_a_catalogue_lists_it(
+        &mut self,
+        digests: &ObjectDigests,
+        certificate_table: Option<Part<'o>>,
+    ) -> Result<Flow, ScanFailure> {
+        let length = self.current().bytes.length();
+        if catalogued_program_trust(self.image, length, digests)? == Trust::NotTrusted {
+            return Ok(Flow::Continue);
+        }
+        let Some(certificate_table) = certificate_table else {
+            if !self.ledger.signature_trusts_work_ended() && self.signature_trust_still_offered() {
+                self.trust_the_current_by_its_signature()?;
+            }
+            return Ok(Flow::Continue);
+        };
+        self.trusted_if_its_certificate_table_is_clean(certificate_table)
     }
 
     fn trusts_own_step(
@@ -4160,7 +4186,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(None);
         }
         let rules = TrustingRules::of(self.image)?;
-        if rules.is_empty() {
+        let catalogued_programs = catalogued_program_digest_need(self.image);
+        if rules.is_empty() && catalogued_programs.is_empty() {
             return Ok(None);
         }
         let moment = match self.settings.validity_moment {
@@ -4172,6 +4199,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         Ok(Some(SignatureTrust {
             rules: Rc::new(rules),
+            catalogued_programs,
             moment,
             memory: TrustMemory::bounded_by(self.settings.limits.most_signature_trust_memory),
             work: self
@@ -6808,6 +6836,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: TrustWork,
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
+        let catalogued = self.settings.catalogued_files();
         let mut trusted_from = None;
         let mut levels_up = 0;
         loop {
@@ -6816,7 +6845,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     break;
                 };
                 let length = layer.bytes.length();
-                let need = whole_object_trust_digest_need(image, length);
+                let need = whole_object_trust_digest_need(image, length, catalogued);
                 if need.is_empty() {
                     None
                 } else {
@@ -6837,7 +6866,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         .sighting_from(levels_up, Sight::TrustTested(digests));
                     self.observer.sighted(sighting);
                 }
-                if whole_object_trust(image, length, &digests)? == Trust::Trusted {
+                if whole_object_trust(image, length, &digests, catalogued)? == Trust::Trusted {
                     trusted_from = Some(id);
                     break;
                 }
@@ -6855,6 +6884,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn remember_the_hash_trust_granted_at(&mut self, levels_up: usize) {
         let image = self.image;
+        let catalogued = self.settings.catalogued_files();
         let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
             return;
         };
@@ -6866,7 +6896,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return;
         }
-        let need = whole_object_trust_digest_need(image, layer.bytes.length());
+        let need = whole_object_trust_digest_need(image, layer.bytes.length(), catalogued);
         let granted = HashTrustGranted {
             layer: layer.id,
             bytes: layer.bytes.clone(),

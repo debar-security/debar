@@ -6,7 +6,7 @@ use debar_formats::{
 };
 use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{
-    DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
+    CataloguedFiles, DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
     UnwantedCategories,
 };
 use debar_platform::spill::{PAGE_BYTES, SLOTS_PER_STEP, STEP_BYTES};
@@ -443,7 +443,15 @@ impl<'s> ScanSettings<'s> {
     pub(crate) fn hashes(&self) -> HashSettings<'s> {
         HashSettings {
             potentially_unwanted: self.potentially_unwanted,
+            catalogued_files: self.catalogued_files(),
             unwanted_categories: self.unwanted_categories,
+        }
+    }
+
+    pub(crate) const fn catalogued_files(&self) -> CataloguedFiles {
+        match self.certificate_trust {
+            CertificateTrust::ByTrustingRules => CataloguedFiles::Trusted,
+            CertificateTrust::Never => CataloguedFiles::NotTrusted,
         }
     }
 }

@@ -119,6 +119,7 @@ A setting is named `<scope>.<setting>` and is given on the command line as `--<s
 - [`update.keep-previous`](./update/#update-keep-previous)
 - [`update.keep-replaced-images-for`](./update/#update-keep-replaced-images-for)
 - [`update.program-proof-database-steps`](./update/#update-program-proof-database-steps)
+- [`update.security-catalogue-steps`](./update/#update-security-catalogue-steps)
 - [`update.skip-unsupported-signatures`](./update/#update-skip-unsupported-signatures)
 - [`update.allow-expired-database-certificates`](./update/#update-allow-expired-database-certificates)
 

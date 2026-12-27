@@ -7,7 +7,7 @@ use debar_formats::{
     TrustJudged, TrustMemory, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
-use debar_matching::{TrustingRule, TrustingRules, WorkMeter};
+use debar_matching::{DigestNeed, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 const JUDGED_AT: SecondsSinceTheEpoch = SecondsSinceTheEpoch(1_780_272_000);
@@ -72,6 +72,7 @@ pub fn trust_through(
     memory: TrustMemory,
 ) -> SignatureTrust {
     SignatureTrust {
+        catalogued_programs: DigestNeed::default(),
         rules: Rc::new(TrustingRules::listed_newest_first(rules)),
         moment: Some(JUDGED_AT),
         work: work.clone(),

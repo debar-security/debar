@@ -2,9 +2,10 @@
 #![no_main]
 
 use debar_clamav_signatures::{
-    CertificateDatesRule, DatabaseFile, DatabaseValidityMoment, ExpiredCertificates, compile_within,
+    CertificateDatesRule, CompileBounds, DatabaseFile, DatabaseValidityMoment, ExpiredCertificates,
+    compile_within,
 };
-use debar_image::{ImageBuilder, ProgramProofBounds};
+use debar_image::ImageBuilder;
 use md5::{Digest, Md5};
 
 const DATES: CertificateDatesRule = CertificateDatesRule {
@@ -56,7 +57,7 @@ fn fuzzed(data: &[u8]) {
             },
         ];
         let mut builder = ImageBuilder::new();
-        if compile_within(&files, &mut builder, ProgramProofBounds::DEFAULT, DATES).is_ok() {
+        if compile_within(&files, &mut builder, CompileBounds::DEFAULT, DATES).is_ok() {
             let _ = builder.finish();
         }
     }

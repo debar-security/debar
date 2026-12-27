@@ -15,7 +15,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
-use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_matching::{CertificateUses, DigestNeed, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 const SIGNED_BY_THE_LEAF: &[u8] =
@@ -137,6 +137,7 @@ fn context() -> ModuleContext<'static> {
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(Some(SignatureTrust {
+        catalogued_programs: DigestNeed::default(),
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
         work: WorkMeter::unlimited(),

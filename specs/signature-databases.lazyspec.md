@@ -199,6 +199,38 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A line of a `.imp` file is a hash, a length and a name, then the lowest and the highest functionality level where they are given. `*` stands for any length, at every level.
 - A line with fewer than 3 or more than 5 fields, a hash that is not 32, 40 or 64 hexadecimal digits, a length that is not a number from 1 to 4294967294, or no name fails the compile, naming the file and line, and so does an empty file. No image is written.
 
+## A Security Catalogue Makes The Programs And Files It Lists Trusted
+
+- A `.cat` file is a Windows security catalogue: a signed list of digests. When its signer is trusted to sign programs by the certificate rules of the folder, as the signer of an executable is, each Windows executable it lists by the SHA-1 or SHA-256 that an executable's own signature would cover is trusted, and so is each file it lists, as a cabinet is, by the SHA-1 or SHA-256 of all its bytes.
+- A trusted executable is not scanned. The detections of a trusted file, and of what is inside it, are not reported.
+- An executable that carries a signature of its own which trusts it to nobody is trusted by a catalogue all the same.
+- The certificate rules of the whole folder count, whatever the names of the files.
+- The certificates inside a catalogue trust nothing beyond the catalogue: neither an executable signed with one of them nor another catalogue.
+- A folder that holds nothing but a catalogue and its rules holds no signature, and fails the compile.
+
+## An Executable A Security Catalogue Lists Is Trusted Within The Limits Of Trust By Signature
+
+- An executable whose certificate table holds more than its signature, or something a signature detects, is scanned as any other, and so is one whose own signature embeds a certificate a rule blocks.
+- With `matching.certificate-trust` off no catalogue trusts anything.
+- With `limits.certificate-trust-work` too low to digest an executable, it is scanned as any other.
+
+## A Security Catalogue That Does Not Verify Trusts Nothing And Is Named
+
+- A catalogue that is no catalogue, is cut short, was changed after it was signed, whose signer no rule trusts to sign programs, that holds a certificate a rule blocks, or that lies in a container, trusts nothing.
+- So does one whose signer's certificate has expired, or is not valid yet, when the databases are compiled, unless a countersignature by a stamper the rules trust says it was signed while the certificate was valid. No setting allows it, `--allow-expired-database-certificates` neither.
+- The compile goes on. The compiler names the file and the reason, and the account lists both in `security_catalogues_not_trusted`.
+- No scan result counts it among the signatures left out, since nothing goes undetected without it.
+
+## An Entry A Security Catalogue Lists In A Form Debar Does Not Read Ends What It Trusts
+
+- An entry for something other than an executable or a cabinet, such as an installer package, one with a digest other than SHA-1 or SHA-256, or a damaged one, ends the reading. What the catalogue lists before it is trusted, and nothing from there on.
+- The compiler names the file, the number of the entry and the reason, and the account lists them in `security_catalogues_not_trusted`.
+
+## Verifying A Security Catalogue Is Bounded By update.security-catalogue-steps
+
+- Verifying and reading one catalogue takes at most `update.security-catalogue-steps` steps, 67,108,864 by default. One that would take more trusts nothing and is named as one that does not verify is.
+- `debar-compiler` takes them as `--security-catalogue-steps`, the setting's default when not given.
+
 ## Every Certificate Rule, Icon Signature And URL Rule In The Pinned Databases Is Compiled Into The Image
 
 - All 30 certificate rules compile, 8 trusting and 22 blocking a certificate.

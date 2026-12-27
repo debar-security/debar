@@ -3,8 +3,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
-use debar_matching::{EmbeddedCertificate, ExecutableSection};
+use debar_matching::{EmbeddedCertificate, ExecutableSection, ObjectDigests};
 use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::memory_bounds::BoundedMemory;
 
 use crate::accounts::AfterTheWindow;
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
@@ -12,7 +13,6 @@ use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::executable_layout::ImportsDigested;
 use crate::facts::{Fact, LeftByASwitch};
-use crate::held_bytes::BoundedMemory;
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
 use crate::object_windows::ObjectWindows;
@@ -286,7 +286,13 @@ pub trait TrustJudgement<'o> {
 }
 
 pub enum TrustJudged<'o> {
-    Trusted { certificate_table: Part<'o> },
+    Trusted {
+        certificate_table: Part<'o>,
+    },
+    TrustedIfCatalogued {
+        digests: ObjectDigests,
+        certificate_table: Option<Part<'o>>,
+    },
     NotTrusted,
 }
 

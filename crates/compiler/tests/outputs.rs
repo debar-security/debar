@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use debar_compiler::{
-    CertificateDatesRule, CompileRules, DatabaseValidityMoment, ExpiredCertificates, Outputs,
-    ProgramProofBounds, UnsupportedSignatures, WhenUnfinished, compile_to_files,
+    CertificateDatesRule, CompileBounds, CompileRules, DatabaseValidityMoment, ExpiredCertificates,
+    Outputs, UnsupportedSignatures, WhenUnfinished, compile_to_files,
 };
 use debar_platform::filesystem::{
     folders_in, make_private_folder, names_in, read_file, remove_file, remove_folder_and_contents,
@@ -13,7 +13,7 @@ use debar_platform::filesystem::{
 };
 
 const RULES: CompileRules = CompileRules {
-    proof_bounds: ProgramProofBounds::DEFAULT,
+    bounds: CompileBounds::DEFAULT,
     unsupported: UnsupportedSignatures::Refuse,
     dates: CertificateDatesRule {
         moment: DatabaseValidityMoment {

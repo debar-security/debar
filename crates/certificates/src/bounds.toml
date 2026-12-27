@@ -1,0 +1,39 @@
+[[bound]]
+path = "crates/certificates/src/digests.rs"
+name = "LONGEST_DIGEST"
+format = "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes"
+
+[[bound]]
+path = "crates/certificates/src/certificates.rs"
+name = "LONGEST_KEY_USAGE"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/certificates/src/certificates.rs"
+name = "LONGEST_MODULUS"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/certificates/src/rsa.rs"
+name = "LONGEST_EXPONENT"
+security = "the public exponent of a key read from a scanned file sets the work of one modular exponentiation, so a setting past 32 bits would let one signature in a scanned file spend the whole trust allowance in a single step"
+
+[[bound]]
+path = "crates/certificates/src/certificates.rs"
+name = "LONGEST_SIGNATURE"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/certificates/src/certificates.rs"
+name = "MOST_UNUSED_BITS"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/certificates/src/encoded_elements.rs"
+name = "LONGEST_HEADER"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/certificates/src/encoded_elements.rs"
+name = "LONGEST_FIELD_READ"
+observed = "knowledge/authenticode.md"

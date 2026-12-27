@@ -11,7 +11,7 @@ use debar_formats::{
     TrustJudged, TrustMemory, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
-use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_matching::{CertificateUses, DigestNeed, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{SpillReadError, SpillSetupError};
 
@@ -252,6 +252,7 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
     )
     .keeping_produced_bytes_in(&store)
     .with_signature_trust(Some(SignatureTrust {
+        catalogued_programs: DigestNeed::default(),
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
         work: WorkMeter::unlimited(),
@@ -285,7 +286,8 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
                 judged.every_one_read = true;
                 match trust_judgement.map(|judgement| judgement.judged(&mut context)) {
                     Some(Ok(TrustJudged::Trusted { .. })) => judged.trusted = true,
-                    Some(Ok(TrustJudged::NotTrusted)) | None => {}
+                    Some(Ok(TrustJudged::NotTrusted | TrustJudged::TrustedIfCatalogued { .. }))
+                    | None => {}
                     Some(Err(fault)) => judged.failed = Some(fault.into()),
                 }
             }

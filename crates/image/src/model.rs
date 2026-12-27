@@ -59,14 +59,18 @@ pub enum HashPurpose {
     ExecutableSectionDetection,
     ExecutableImportDetection,
     WholeObjectTrust,
+    CataloguedObjectTrust,
+    CataloguedProgramTrust,
 }
 
 impl HashPurpose {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::WholeObjectDetection,
         Self::ExecutableSectionDetection,
         Self::ExecutableImportDetection,
         Self::WholeObjectTrust,
+        Self::CataloguedObjectTrust,
+        Self::CataloguedProgramTrust,
     ];
 }
 

@@ -12,6 +12,7 @@ const COMPILER_PROGRAM: &str = "debar-compiler";
 const COMPILER_LINE_PREFIX: &str = "debar-compiler: ";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 const INDICATORS_LINE_PREFIX: &str = "debar-compiler: indicators: ";
+const CATALOGUES_LINE_PREFIX: &str = "debar-compiler: security catalogue: ";
 const OUTPUTS_LEFT_LINE_PREFIX: &str =
     "debar-compiler: its unfinished outputs are left for whoever ran it to remove: ";
 const CONFINEMENT_REFUSED: i32 = 3;
@@ -28,6 +29,7 @@ pub enum CompileConfinement {
 pub(crate) struct CompilerReport {
     pub(crate) confinement: CompileConfinement,
     pub(crate) indicators_not_read: Vec<String>,
+    pub(crate) catalogues_not_trusted: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -126,7 +128,7 @@ fn run_compiler(
         settings.image_size.to_string().into(),
         "--confine".into(),
     ]);
-    arguments.extend(program_proof_arguments(settings));
+    arguments.extend(work_bounds(settings));
     if settings.skip_unsupported_signatures {
         arguments.push("--skip-unsupported-signatures".into());
     }
@@ -142,10 +144,12 @@ fn run_compiler(
     judged(end.how, error_output, settings)
 }
 
-fn program_proof_arguments(settings: &UpdateSettings) -> [OsString; 2] {
+fn work_bounds(settings: &UpdateSettings) -> [OsString; 4] {
     [
         "--program-proof-database-steps".into(),
         settings.program_proof_database_steps.to_string().into(),
+        "--security-catalogue-steps".into(),
+        settings.security_catalogue_steps.to_string().into(),
     ]
 }
 
@@ -163,7 +167,8 @@ fn judged(
             }
             confinement => Ok(CompilerReport {
                 confinement,
-                indicators_not_read: indicators_not_read_reported(&error_output),
+                indicators_not_read: lines_said_after(INDICATORS_LINE_PREFIX, &error_output),
+                catalogues_not_trusted: lines_said_after(CATALOGUES_LINE_PREFIX, &error_output),
             }),
         },
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
@@ -184,10 +189,10 @@ fn judged(
     }
 }
 
-fn indicators_not_read_reported(error_output: &str) -> Vec<String> {
+fn lines_said_after(prefix: &str, error_output: &str) -> Vec<String> {
     error_output
         .lines()
-        .filter_map(|line| line.strip_prefix(INDICATORS_LINE_PREFIX))
+        .filter_map(|line| line.strip_prefix(prefix))
         .map(str::to_owned)
         .collect()
 }
@@ -235,6 +240,7 @@ mod tests {
             skip_unsupported_signatures: false,
             expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
+            security_catalogue_steps: 1,
         }
     }
 
@@ -243,16 +249,25 @@ mod tests {
     }
 
     #[test]
-    fn the_compiler_is_given_the_program_proof_bound_by_its_setting() {
+    fn the_compiler_is_given_each_bound_on_its_work_by_its_setting() {
         let settings = UpdateSettings {
             program_proof_database_steps: 13,
+            security_catalogue_steps: 17,
             ..settings(true)
         };
-        let given: Vec<String> = program_proof_arguments(&settings)
+        let given: Vec<String> = work_bounds(&settings)
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(given, ["--program-proof-database-steps", "13"]);
+        assert_eq!(
+            given,
+            [
+                "--program-proof-database-steps",
+                "13",
+                "--security-catalogue-steps",
+                "17",
+            ]
+        );
     }
 
     #[test]
@@ -315,9 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn what_the_compiler_says_of_indicators_it_did_not_read_is_passed_on_in_its_words() {
+    fn what_the_compiler_says_of_indicators_and_catalogues_it_did_not_use_is_passed_on_in_its_words()
+     {
         let said = format!(
-            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\n",
+            "{}debar-compiler: own.txt is not read\ndebar-compiler: indicators: own.ioc line 4: a wrong end tag\ndebar-compiler: indicators: no hash of a file is read from b.ioc\ndebar-compiler: security catalogue: own.cat trusts nothing\n",
             reporting(CONFINED)
         );
         assert_eq!(
@@ -328,6 +344,7 @@ mod tests {
                     "own.ioc line 4: a wrong end tag".to_owned(),
                     "no hash of a file is read from b.ioc".to_owned(),
                 ],
+                catalogues_not_trusted: vec!["own.cat trusts nothing".to_owned()],
             }
         );
     }

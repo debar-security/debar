@@ -159,7 +159,6 @@ pub use accounts::{
 };
 pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
-pub use authenticode::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
@@ -169,6 +168,7 @@ pub use context::{
     TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
     WorkBeyondTheReference,
 };
+pub use debar_certificates::{HELD_CERTIFICATE_BYTES, TrustMemory};
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{

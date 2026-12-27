@@ -536,6 +536,10 @@ impl FinishedGeneration {
         &self.compiled.report.indicators_not_read
     }
 
+    pub(crate) fn catalogues_not_trusted(&self) -> &[String] {
+        &self.compiled.report.catalogues_not_trusted
+    }
+
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
         &self.compiled.checked.signatures_left_out
     }
@@ -780,6 +784,7 @@ mod tests {
             skip_unsupported_signatures: false,
             expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
+            security_catalogue_steps: 1,
         }
     }
 

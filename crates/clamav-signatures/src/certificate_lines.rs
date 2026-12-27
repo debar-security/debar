@@ -238,6 +238,10 @@ impl CertificateRulesInForce {
         true
     }
 
+    pub fn rules(&self) -> &[CertificateRule] {
+        &self.rules
+    }
+
     pub fn into_rules(self) -> Vec<CertificateRule> {
         self.rules
     }

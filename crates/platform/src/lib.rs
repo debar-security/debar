@@ -15,6 +15,7 @@ pub mod listener;
 #[cfg(target_os = "linux")]
 pub mod local_client;
 pub mod mapped_file;
+pub mod memory_bounds;
 pub mod network;
 pub mod process;
 #[cfg(feature = "processor-work")]

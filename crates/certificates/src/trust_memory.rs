@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
+use debar_platform::memory_bounds::{BoundedMemory, ChargedRoom, GrowingRoom};
 
 const CHECK_IDENTITY_LENGTH: usize = 32;
 const LEAST_SHARE_OF_A_TREE_NODE_IN_USE: usize = 3;
@@ -50,7 +50,8 @@ impl TrustMemory {
         self.judgements.held()
     }
 
-    pub(crate) fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+    #[must_use]
+    pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
         self.judgements.room_for(bytes).or_else(|| {
             self.checks.borrow_mut().forget();
             self.judgements.room_for(bytes)

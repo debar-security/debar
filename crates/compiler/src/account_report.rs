@@ -103,6 +103,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         "switched_off": switched_off,
         "damaged": damaged(account),
         "without_a_hash": account.without_a_hash,
+        "security_catalogues_not_trusted": catalogues_not_trusted(account),
         "allowed_with_an_expired_certificate": allowed_out_of_date(account),
         "not_databases": account.not_databases,
     }))
@@ -118,6 +119,20 @@ fn damaged(account: &Account) -> Vec<Value> {
                 "member": document.member,
                 "line": document.line,
                 "damage": document.damage.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn catalogues_not_trusted(account: &Account) -> Vec<Value> {
+    account
+        .catalogues_not_trusted
+        .iter()
+        .map(|catalogue| {
+            json!({
+                "file": catalogue.file,
+                "member": catalogue.member,
+                "why": catalogue.because.to_string(),
             })
         })
         .collect()
@@ -433,6 +448,7 @@ fn outcome_name(outcome: LineOutcome) -> &'static str {
         LineOutcome::NotYetCompiled => "not_yet_compiled",
         LineOutcome::SwitchedOff => "switched_off",
         LineOutcome::PastDamage => "past_damage",
+        LineOutcome::NotTrusted => "not_trusted",
     }
 }
 

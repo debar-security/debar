@@ -55,6 +55,7 @@ pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
 pub use byte_rarity::rarity_of_any_byte;
 pub use certificate_rules::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateRules, CertificateTrust,
+    DEFAULT_SECURITY_CATALOGUE_STEPS,
 };
 pub use container_signatures::{
     ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed,

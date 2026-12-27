@@ -1,4 +1,4 @@
-use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
+use crate::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const SEQUENCE: u8 = 0x30;
 const OBJECT_ID: u8 = 0x06;

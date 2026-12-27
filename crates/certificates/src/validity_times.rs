@@ -1,7 +1,7 @@
 use debar_image::{CivilTime, SecondsSinceTheEpoch};
 
-use crate::authenticode::certificates::ValidityReadings;
-use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
+use crate::certificates::ValidityReadings;
+use crate::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const UTC_TIME: u8 = 0x17;
 const GENERALIZED_TIME: u8 = 0x18;

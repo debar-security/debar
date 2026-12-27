@@ -268,9 +268,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "debar-certificates"
+version = "0.0.0"
+dependencies = [
+ "debar-image",
+ "debar-matching",
+ "debar-platform",
+ "md-5",
+ "num-bigint",
+ "num-traits",
+ "sha1",
+ "sha2",
+]
+
+[[package]]
 name = "debar-clamav-signatures"
 version = "0.0.0"
 dependencies = [
+ "debar-certificates",
  "debar-clamav-update-rules",
  "debar-image",
  "flate2",
@@ -320,6 +335,7 @@ dependencies = [
  "base64",
  "cap",
  "cbc",
+ "debar-certificates",
  "debar-image",
  "debar-image-decoding",
  "debar-matching",
@@ -329,8 +345,6 @@ dependencies = [
  "md-5",
  "memchr",
  "miniz_oxide 0.9.1",
- "num-bigint",
- "num-traits",
  "ppmd-rust",
  "rc4",
  "sha1",

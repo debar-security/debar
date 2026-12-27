@@ -1,15 +1,15 @@
 use debar_image::SecondsSinceTheEpoch;
 
-use crate::authenticode::algorithms::{
+use crate::algorithms::{
     DigestAlgorithm, RSA_ENCRYPTION, SignatureAlgorithm, expect_algorithm, known_digest_algorithm,
     signature_algorithm,
 };
-use crate::authenticode::encoded_elements::{
+use crate::encoded_elements::{
     Cursor, Element, Encoded, LONGEST_FIELD_READ, Reading, SHA1_LENGTH, Span, Unread,
 };
-use crate::authenticode::signed_data::{INDIRECT_DATA, SignedData};
-use crate::authenticode::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
-use crate::authenticode::validity_times::{SigningTime, signing_time};
+use crate::signed_data::SignedData;
+use crate::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
+use crate::validity_times::{SigningTime, signing_time};
 
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -38,6 +38,7 @@ const SET_OF: [u8; 1] = [SET];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignerJudgement {
     Verified,
+    OutOfDate,
     NotVerified,
 }
 
@@ -64,13 +65,13 @@ pub fn signer_verifies(
     }
     let held_attributes = encoded.held(whole_element(attributes_at, attributes))?;
     let in_the_attributes = encoded.reading_only(&held_attributes);
-    let message_digest = signed_attributes(&in_the_attributes, attributes, algorithm)?;
+    let message_digest = signed_attributes(&in_the_attributes, attributes, algorithm, signed_data)?;
     expect_algorithm(encoded, &mut signer_info, &RSA_ENCRYPTION)?;
     let encrypted_digest = encoded.expect(&mut signer_info, OCTET_STRING)?;
     if encrypted_digest.contents.length > LONGEST_FIELD_READ {
         return Err(Unread::Structure);
     }
-    let content_digest = content.digest_of(algorithm, &[], &[signed_data.indirect_data])?;
+    let content_digest = content.digest_of(algorithm, &[], &[signed_data.content])?;
     if in_the_attributes.bytes(message_digest.at, message_digest.length)?
         != content_digest.as_slice()
     {
@@ -114,7 +115,7 @@ pub fn signer_verifies(
     Ok(if in_date {
         SignerJudgement::Verified
     } else {
-        SignerJudgement::NotVerified
+        SignerJudgement::OutOfDate
     })
 }
 
@@ -212,6 +213,7 @@ fn signed_attributes(
     encoded: &Encoded<'_>,
     attributes: Element,
     algorithm: DigestAlgorithm,
+    signed_data: &SignedData,
 ) -> Reading<Span> {
     let mut content_type_seen = false;
     let mut message_digest = None;
@@ -230,7 +232,7 @@ fn signed_attributes(
                 return Err(Unread::Structure);
             }
             content_type_seen = true;
-            encoded.expect_exactly(&mut values, OBJECT_ID, &INDIRECT_DATA)?;
+            encoded.expect_exactly(&mut values, OBJECT_ID, signed_data.content_is.identifier())?;
         } else {
             if message_digest.is_some() {
                 return Err(Unread::Structure);

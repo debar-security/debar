@@ -7,13 +7,14 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
-    DatabaseValidityMoment, ExpiredCertificates, INDICATORS_LINE_PREFIX, MOST_FILES_NAMED,
-    OUTPUTS_LEFT, Outputs, UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
-    unfinished_list,
+    CATALOGUES_LINE_PREFIX, CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileBounds,
+    CompileError, CompileRules, DatabaseValidityMoment, ExpiredCertificates,
+    INDICATORS_LINE_PREFIX, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs, UnsupportedSignatures,
+    WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
 };
 use debar_image::{
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_SECURITY_CATALOGUE_STEPS, ProgramProofBounds,
+    first_and_how_many_more,
 };
 use debar_platform::clock::seconds_since_the_epoch_now;
 use debar_platform::command_line::arguments;
@@ -26,7 +27,7 @@ use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
-                     [--program-proof-database-steps COUNT]\n\
+                     [--program-proof-database-steps COUNT] [--security-catalogue-steps COUNT]\n\
                      [--skip-unsupported-signatures] [--allow-expired-database-certificates]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
@@ -45,7 +46,9 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.\n\
   --program-proof-database-steps bounds the proofs that signature programs are inert, as\n\
-  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.";
+  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.\n\
+  --security-catalogue-steps bounds the work that verifies and reads one security catalogue, as\n\
+  update.security-catalogue-steps does; a catalogue that would take more trusts nothing.";
 
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
@@ -178,6 +181,9 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     "{INDICATORS_LINE_PREFIX}no hash of a file is read from {}, so nothing there detects",
                     first_and_how_many_more(without_a_hash, MOST_FILES_NAMED)
                 ));
+            }
+            for catalogue in &compilation.account.catalogues_not_trusted {
+                say(&format!("{CATALOGUES_LINE_PREFIX}{catalogue}"));
             }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {
@@ -313,6 +319,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut most_memory = None;
     let mut most_file_bytes = None;
     let mut proof_database_steps = None;
+    let mut catalogue_steps = None;
     let mut confinement = ConfinementAsked::None;
     let mut unsupported = UnsupportedSignatures::Refuse;
     let mut expired = ExpiredCertificates::Refuse;
@@ -351,6 +358,9 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             "--program-proof-database-steps" if proof_database_steps.is_none() => {
                 proof_database_steps = Some(value.to_str()?.parse().ok()?);
             }
+            "--security-catalogue-steps" if catalogue_steps.is_none() => {
+                catalogue_steps = Some(value.to_str()?.parse().ok()?);
+            }
             _ => return None,
         }
     }
@@ -364,9 +374,12 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         most_memory,
         most_file_bytes,
         rules: CompileRules {
-            proof_bounds: ProgramProofBounds {
-                steps_per_database: proof_database_steps
-                    .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+            bounds: CompileBounds {
+                program_proofs: ProgramProofBounds {
+                    steps_per_database: proof_database_steps
+                        .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+                },
+                steps_per_catalogue: catalogue_steps.unwrap_or(DEFAULT_SECURITY_CATALOGUE_STEPS),
             },
             unsupported,
             dates: CertificateDatesRule {

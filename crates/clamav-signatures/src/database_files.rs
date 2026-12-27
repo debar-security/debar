@@ -2,21 +2,26 @@ use std::fmt;
 
 use std::collections::BTreeMap;
 
+use debar_certificates::{
+    BlockingRules, CatalogueDigests, CatalogueRules, TrustingRules, WorkMeter, digests_listed_in,
+    list_a_trusted_signer_signed,
+};
 use debar_clamav_update_rules::{
     CertificateDatesRule, DatabaseAllowedOutOfDate, DetachedSignatureFile,
     DetachedSignatureFileTooLong, detached_signature_beside, is_a_detached_signature_file,
 };
 use debar_image::{
-    BuildError, Category, ContainerSignature, DatabaseRecord, EngineFeature, HashEntryId,
-    HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder, LogicalOutcome,
-    LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
+    BuildError, Category, ContainerSignature, DEFAULT_SECURITY_CATALOGUE_STEPS, DatabaseRecord,
+    EngineFeature, HashEntryId, HashPurpose, HashSignature, HashedSize, IconGroups, ImageBuilder,
+    LogicalOutcome, LogicalSignature, MagicTable, ObjectKind, PartMemory, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
     TextNormalisation, TypeFinding, UnwantedCategory,
 };
 
 use crate::account::{
-    Account, DamagedDocument, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness,
+    Account, CatalogueNotTrusted, DamagedDocument, FileAccount, LineOutcome,
+    NamedCatalogueNotTrusted, ProgramAccount, ProgramReadiness,
 };
 use crate::archive_entry_lines::{self, MalformedArchiveEntryLine};
 use crate::certificate_lines::{
@@ -27,7 +32,7 @@ use crate::container_lines::{self, MalformedContainerLine, ReadContainerLine};
 use crate::default_file_types::default_file_types;
 use crate::engine_alert_names::name_engine_alerts;
 use crate::engine_switches::{
-    CERTIFICATES, EngineSwitches, MalformedSwitchLine, PHISHING_ENGINE, ReadSwitchLine,
+    CATALOGUES, CERTIFICATES, EngineSwitches, MalformedSwitchLine, PHISHING_ENGINE, ReadSwitchLine,
     SwitchModule,
 };
 use crate::extended_lines::{self, MalformedExtendedLine, ReadExtendedLine};
@@ -274,6 +279,7 @@ enum FileKind {
     IgnoreList,
     Switches,
     CertificateRules,
+    SecurityCatalogue,
     Icons,
     UrlRules(UrlFile),
     Programs,
@@ -350,7 +356,7 @@ const FILE_KINDS: [(&str, FileKind); 38] = [
     ("msu", SECTION_UNWANTED),
     ("fp", TRUST),
     ("sfp", TRUST),
-    ("cat", FileKind::NotYetCompiled("security catalogues")),
+    ("cat", FileKind::SecurityCatalogue),
     ("cbc", FileKind::Programs),
     ("cdb", FileKind::ContainerSignatures),
     ("cfg", FileKind::Switches),
@@ -404,6 +410,7 @@ fn kind_description(kind: FileKind) -> &'static str {
         FileKind::IgnoreList => "ignore list",
         FileKind::Switches => "engine switches",
         FileKind::CertificateRules => "certificate rules",
+        FileKind::SecurityCatalogue => "security catalogue",
         FileKind::Icons => "icon signatures",
         FileKind::UrlRules(UrlFile::Monitored) => "monitored URL rules",
         FileKind::UrlRules(UrlFile::Allowed) => "allowed URL rules",
@@ -419,6 +426,9 @@ fn kind_description(kind: FileKind) -> &'static str {
             }
             (HashPurpose::ExecutableImportDetection, _) => IMPORT_HASHES,
             (HashPurpose::WholeObjectTrust, _) => "false-positive hashes",
+            (HashPurpose::CataloguedObjectTrust | HashPurpose::CataloguedProgramTrust, _) => {
+                "security catalogue"
+            }
         },
         FileKind::Basic => "basic signatures",
         FileKind::Extended(Category::Malware) => "extended signatures",
@@ -456,6 +466,9 @@ fn load_priority(name: &str, kind: FileKind) -> usize {
     {
         return LOADED_EARLY.len().saturating_add(1);
     }
+    if kind == FileKind::SecurityCatalogue {
+        return LOADED_EARLY.len().saturating_add(3);
+    }
     LOADED_EARLY.len().saturating_add(2)
 }
 
@@ -466,15 +479,28 @@ pub fn compile(
     compile_within(
         files,
         image,
-        ProgramProofBounds::DEFAULT,
+        CompileBounds::DEFAULT,
         CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompileBounds {
+    pub program_proofs: ProgramProofBounds,
+    pub steps_per_catalogue: u64,
+}
+
+impl CompileBounds {
+    pub const DEFAULT: Self = Self {
+        program_proofs: ProgramProofBounds::DEFAULT,
+        steps_per_catalogue: DEFAULT_SECURITY_CATALOGUE_STEPS,
+    };
 }
 
 pub fn compile_within(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
-    proof_bounds: ProgramProofBounds,
+    bounds: CompileBounds,
     dates: CertificateDatesRule,
 ) -> Result<Account, DatabaseError> {
     for group in GROUPS_MATCHED_AGAINST_NORMALISED_TEXT {
@@ -497,7 +523,7 @@ pub fn compile_within(
         (load_priority(left.name, *left_kind), left.name)
             .cmp(&(load_priority(right.name, *right_kind), right.name))
     });
-    let mut loader = Loader::new(image, account, proof_bounds, dates);
+    let mut loader = Loader::new(image, account, bounds, dates);
     for (file, kind) in databases {
         match kind {
             FileKind::Container(container_kind) => {
@@ -585,7 +611,7 @@ struct Loader<'i> {
     url_rules: UrlRulesInForce,
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
-    proof_bounds: ProgramProofBounds,
+    bounds: CompileBounds,
     dates: CertificateDatesRule,
 }
 
@@ -611,7 +637,7 @@ impl<'i> Loader<'i> {
     fn new(
         image: &'i mut ImageBuilder,
         account: Account,
-        proof_bounds: ProgramProofBounds,
+        bounds: CompileBounds,
         dates: CertificateDatesRule,
     ) -> Self {
         Self {
@@ -630,7 +656,7 @@ impl<'i> Loader<'i> {
             url_rules: UrlRulesInForce::default(),
             startup_program_loaded: false,
             proof_steps: BTreeMap::new(),
-            proof_bounds,
+            bounds,
             dates,
         }
     }
@@ -838,6 +864,7 @@ impl<'i> Loader<'i> {
             }
             FileKind::Switches => self.load_switches(source, kind, contents),
             FileKind::CertificateRules => self.load_certificate_rules(source, kind, contents),
+            FileKind::SecurityCatalogue => self.load_catalogue(source, kind, contents),
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
@@ -1473,6 +1500,94 @@ impl<'i> Loader<'i> {
         Ok(())
     }
 
+    fn load_catalogue(
+        &mut self,
+        source: &Source<'_>,
+        kind: FileKind,
+        contents: &[u8],
+    ) -> Result<(), DatabaseError> {
+        if !self.switches.is_on(CATALOGUES) || !self.switches.is_on(CERTIFICATES) {
+            self.record(source, Some(kind), vec![LineOutcome::SwitchedOff]);
+            return Ok(());
+        }
+        let digests = match self.digests_vouched_for(source, contents) {
+            Ok(digests) => digests,
+            Err(refused) => {
+                self.name_a_catalogue_not_trusted(source, refused);
+                self.record(source, Some(kind), vec![LineOutcome::NotTrusted]);
+                return Ok(());
+            }
+        };
+        let file = self.account.files.len();
+        let name = source.member.unwrap_or(source.file);
+        let mut outcomes = Vec::new();
+        for (purpose, vouched_for) in [
+            (HashPurpose::CataloguedProgramTrust, &digests.programs),
+            (HashPurpose::CataloguedObjectTrust, &digests.cabinets),
+        ] {
+            for digest in vouched_for {
+                let id = self
+                    .image
+                    .add_hash_signature(&HashSignature {
+                        purpose,
+                        category: Category::Malware,
+                        size: HashedSize::Any,
+                        digest: *digest,
+                        name,
+                        indicator: indicator_named(name),
+                    })
+                    .map_err(DatabaseError::Image)?;
+                if usize::try_from(id.0).ok() != Some(self.hash_lines.len()) {
+                    return Err(DatabaseError::Image(BuildError::TooManySignatures));
+                }
+                self.hash_lines.push(LinePlace {
+                    file,
+                    line: outcomes.len(),
+                });
+                outcomes.push(LineOutcome::Compiled);
+            }
+        }
+        if let Some(unread) = digests.not_read_from {
+            self.name_a_catalogue_not_trusted(source, CatalogueNotTrusted::From(unread));
+            outcomes.push(LineOutcome::NotTrusted);
+        }
+        self.record(source, Some(kind), outcomes);
+        Ok(())
+    }
+
+    fn digests_vouched_for(
+        &self,
+        source: &Source<'_>,
+        contents: &[u8],
+    ) -> Result<CatalogueDigests, CatalogueNotTrusted> {
+        if source.member.is_some() {
+            return Err(CatalogueNotTrusted::InsideAContainer);
+        }
+        let newest_first = || self.certificate_rules.rules().iter().rev().cloned();
+        let work = WorkMeter::allowing(self.bounds.steps_per_catalogue);
+        list_a_trusted_signer_signed(
+            contents,
+            CatalogueRules {
+                trusting: &TrustingRules::among_newest_first(newest_first()),
+                blocking: &BlockingRules::among_newest_first(newest_first()),
+                moment: SecondsSinceTheEpoch(self.dates.moment.seconds_since_the_epoch),
+                work: &work,
+            },
+        )
+        .and_then(|list| digests_listed_in(list, &work))
+        .map_err(CatalogueNotTrusted::Whole)
+    }
+
+    fn name_a_catalogue_not_trusted(&mut self, source: &Source<'_>, because: CatalogueNotTrusted) {
+        self.account
+            .catalogues_not_trusted
+            .push(NamedCatalogueNotTrusted {
+                file: source.file_name(),
+                member: source.member_name(),
+                because,
+            });
+    }
+
     fn load_icons(
         &mut self,
         source: &Source<'_>,
@@ -1604,9 +1719,9 @@ impl<'i> Loader<'i> {
         let database_steps = self
             .proof_steps
             .entry(source.file_name())
-            .or_insert_with(|| DatabaseProofSteps::for_one_database(self.proof_bounds));
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(self.bounds.program_proofs));
         let proven_inert =
-            program_inertness::proven_inert(parsed, self.proof_bounds, database_steps);
+            program_inertness::proven_inert(parsed, self.bounds.program_proofs, database_steps);
         let (body, readiness) = if proven_inert {
             (None, ProgramReadiness::Inert)
         } else {
@@ -1904,7 +2019,7 @@ mod tests {
             Loader::new(
                 &mut image,
                 Account::default(),
-                ProgramProofBounds::DEFAULT,
+                CompileBounds::DEFAULT,
                 CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
             )
             .load_indicators(&source, FileKind::Indicators, document.as_bytes())

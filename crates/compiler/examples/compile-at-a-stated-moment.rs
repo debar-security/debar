@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use debar_compiler::{
-    CertificateDatesRule, CompileRules, DatabaseValidityMoment, ExpiredCertificates,
-    ProgramProofBounds, UnsupportedSignatures, account_report, compile_directories,
+    CertificateDatesRule, CompileBounds, CompileRules, DatabaseValidityMoment, ExpiredCertificates,
+    UnsupportedSignatures, account_report, compile_directories,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::standard_streams::{say_if_anyone_listens, standard_output};
@@ -42,7 +42,7 @@ fn compile() -> Result<String, String> {
         _ => return Err(USAGE.to_owned()),
     };
     let rules = CompileRules {
-        proof_bounds: ProgramProofBounds::DEFAULT,
+        bounds: CompileBounds::DEFAULT,
         unsupported: UnsupportedSignatures::Refuse,
         dates: CertificateDatesRule {
             moment: DatabaseValidityMoment {

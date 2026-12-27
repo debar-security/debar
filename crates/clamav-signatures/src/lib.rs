@@ -74,7 +74,7 @@ pub use byte_comparison_subsignatures::MalformedByteComparison;
 pub use certificate_lines::MalformedCertificateLine;
 pub use container::ContainerError;
 pub use container_lines::MalformedContainerLine;
-pub use database_files::{DatabaseError, DatabaseFile, compile, compile_within};
+pub use database_files::{CompileBounds, DatabaseError, DatabaseFile, compile, compile_within};
 pub use debar_clamav_update_rules::{
     CertificateDatesRule, DatabaseAllowedOutOfDate, DatabaseValidityMoment,
     DetachedSignatureFileTooLong, DetachedSignatureInvalid, ExpiredCertificates,

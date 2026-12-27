@@ -76,7 +76,11 @@ pub struct SignatureFormatPart {
 pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 2] = [
     SignatureFormatPart {
         name: "debar-clamav-signatures",
-        may_use: &["debar-clamav-update-rules", "debar-image"],
+        may_use: &[
+            "debar-certificates",
+            "debar-clamav-update-rules",
+            "debar-image",
+        ],
     },
     SignatureFormatPart {
         name: "debar-clamav-update-rules",
@@ -90,11 +94,18 @@ pub struct CrateInsideALayer {
     pub may_use: &'static [&'static str],
 }
 
-pub const CRATES_INSIDE_A_LAYER: [CrateInsideALayer; 1] = [CrateInsideALayer {
-    name: "debar-image-decoding",
-    used_only_by: &["debar-formats"],
-    may_use: &[],
-}];
+pub const CRATES_INSIDE_A_LAYER: [CrateInsideALayer; 2] = [
+    CrateInsideALayer {
+        name: "debar-certificates",
+        used_only_by: &["debar-clamav-signatures", "debar-formats", "debar-fuzz"],
+        may_use: &["debar-image", "debar-matching", "debar-platform"],
+    },
+    CrateInsideALayer {
+        name: "debar-image-decoding",
+        used_only_by: &["debar-formats"],
+        may_use: &[],
+    },
+];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
 

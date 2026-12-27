@@ -15,8 +15,21 @@ mod signature_program_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
+use acceptance::authenticode_signing::{
+    CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
+    LEAF_KEY, ROOT_KEY, STAMPING_KEY, Signing, TIME_STAMPING, TestKey, basic_constraints,
+    extended_key_usage, key_usage, signed_certificate,
+};
 use acceptance::database_container::unsigned_container;
 use acceptance::result_schema::result_lines;
+use acceptance::security_catalogue::{
+    certificate_rule_line, entry_with_a_longer_digest, file_entry, installer_entry, program_entry,
+    security_catalogue,
+};
+use acceptance::signed_executable::{
+    Certificate, CertificateTableHeader, SignedData, UTC_TIME, certificate_table,
+    executable_signed_by, unsigned_executable, with_certificate_table,
+};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     comparison_report, comparison_report_objects, comparison_report_with, compile, detections,
@@ -3141,4 +3154,531 @@ fn an_image_someone_else_could_change_while_debar_uses_it_is_refused() {
         "{REQUIREMENT}"
     );
     assert!(!directory.join("report.jsonl").exists(), "{REQUIREMENT}");
+}
+
+const CATALOGUE_ROOT: &str = "Debar Test Catalogue Root";
+const STRANGER: &str = "Debar Test Stranger";
+const PROGRAM_MARKER: &[u8] = b"Test.Marker:0:*:50450000\n";
+const FILE_MARKER: &[u8] = b"4f574e2d4d41524b4552";
+
+struct CatalogueSigners {
+    root: Certificate,
+    leaf: Certificate,
+    stranger: Certificate,
+}
+
+impl CatalogueSigners {
+    fn new() -> Self {
+        Self {
+            root: signed_certificate(
+                CATALOGUE_ROOT,
+                CATALOGUE_ROOT,
+                ROOT_KEY,
+                ROOT_KEY,
+                vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)],
+            ),
+            leaf: signer_named("Debar Test Catalogue Signer", CATALOGUE_ROOT, ROOT_KEY),
+            stranger: signer_named(STRANGER, STRANGER, INTERMEDIATE_KEY),
+        }
+    }
+
+    fn rule(&self) -> String {
+        certificate_rule_line("Test.Trust.Root", true, &self.root)
+    }
+
+    fn catalogue(&self, entries: &[Vec<u8>]) -> Vec<u8> {
+        security_catalogue(entries, &[&self.leaf], &Signing::by(&self.leaf, LEAF_KEY))
+    }
+}
+
+fn signer_named(name: &str, issuer: &str, issuer_key: TestKey) -> Certificate {
+    signed_certificate(
+        name,
+        issuer,
+        if issuer == name { issuer_key } else { LEAF_KEY },
+        issuer_key,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    )
+}
+
+fn executable_of_a_stranger(stranger: &Certificate) -> Vec<u8> {
+    executable_signed_by(
+        SignedData::embedding(&[stranger]),
+        &Signing::by(stranger, INTERMEDIATE_KEY),
+        unsigned_executable(),
+    )
+}
+
+struct WithCatalogues {
+    directory: acceptance::ScratchDirectory,
+}
+
+impl WithCatalogues {
+    fn compiled(
+        &self,
+        case: &str,
+        options: &[&str],
+        files: &[(&str, &[u8])],
+    ) -> std::process::Output {
+        let marker = [b"Own.File=".as_slice(), FILE_MARKER, b"\n"].concat();
+        let mut whole: Vec<(&str, &[u8])> = vec![
+            ("types.ftm", b"0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+            ("local.ndb", PROGRAM_MARKER),
+            ("local.db", &marker),
+        ];
+        whole.extend_from_slice(files);
+        let databases = folder_of(&self.directory, case, &whole);
+        let output = compiled_with(options, &databases, &self.directory, case);
+        assert!(output.status.success(), "{case}: {output:?}");
+        output
+    }
+
+    fn verdict(&self, case: &str, options: &[&str], scanned: &[u8]) -> String {
+        self.record(case, options, scanned)["verdict"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn record(&self, case: &str, options: &[&str], scanned: &[u8]) -> Value {
+        let file = self.directory.join(format!("{case}.scanned"));
+        write_file(&file, scanned).unwrap();
+        let output = std::process::Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(self.directory.join(format!("{case}.image")))
+            .args(options)
+            .arg(&file)
+            .output()
+            .unwrap();
+        result_lines(&output.stdout).unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn not_trusted(&self, case: &str) -> Value {
+        let account = self.directory.join(format!("{case}.account.json"));
+        let account: Value = serde_json::from_slice(&std::fs::read(account).unwrap()).unwrap();
+        account["security_catalogues_not_trusted"].clone()
+    }
+}
+
+#[test]
+fn a_security_catalogue_makes_the_programs_and_files_it_lists_trusted() {
+    const REQUIREMENT: &str = "A Security Catalogue Makes The Programs And Files It Lists Trusted";
+    let run = WithCatalogues {
+        directory: scratch_directory("catalogues-trusting").unwrap(),
+    };
+    let signers = CatalogueSigners::new();
+    let program = unsigned_executable();
+    let signed_by_a_stranger = executable_of_a_stranger(&signers.stranger);
+    let signed_with_the_catalogues_own = executable_signed_by(
+        SignedData::embedding(&[]),
+        &Signing::by(&signers.leaf, LEAF_KEY),
+        [unsigned_executable(), vec![7; 8]].concat(),
+    );
+    let archive = zip_archive(&[Member::stored("inner.txt", b"OWN-MARKER inside")]);
+    let rule = signers.rule();
+    let catalogue = signers.catalogue(&[program_entry(&program), file_entry(&archive)]);
+    for (case, files, trusted) in [
+        ("none", &[("a.crb", rule.as_bytes())][..], false),
+        (
+            "after its rule",
+            &[("a.crb", rule.as_bytes()), ("b.cat", &catalogue)],
+            true,
+        ),
+        (
+            "before its rule",
+            &[("a.CAT", catalogue.as_slice()), ("b.crb", rule.as_bytes())],
+            true,
+        ),
+        ("without a rule", &[("a.cat", &catalogue)], false),
+    ] {
+        run.compiled(case, &[], files);
+        let expected = if trusted { "clean" } else { "detected" };
+        for (what, scanned) in [
+            ("an executable", &program),
+            ("an executable signed by a stranger", &signed_by_a_stranger),
+            ("a file", &archive),
+        ] {
+            assert_eq!(
+                run.verdict(case, &[], scanned),
+                expected,
+                "{REQUIREMENT}: {case}: {what}"
+            );
+        }
+        for (what, scanned) in [
+            ("another executable", [program.clone(), vec![0]].concat()),
+            (
+                "an executable signed with the catalogue's certificate alone",
+                signed_with_the_catalogues_own.clone(),
+            ),
+            ("another file", b"OWN-MARKER".to_vec()),
+        ] {
+            assert_eq!(
+                run.verdict(case, &[], &scanned),
+                "detected",
+                "{REQUIREMENT}: {case}: {what}"
+            );
+        }
+    }
+
+    let alone = folder_of(
+        &run.directory,
+        "alone",
+        &[("a.crb", rule.as_bytes()), ("b.cat", &catalogue)],
+    );
+    assert!(
+        refused(&alone, &run.directory, "alone").contains("holds no signature"),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_executable_a_security_catalogue_lists_is_trusted_within_the_limits_of_trust_by_signature() {
+    const REQUIREMENT: &str = "An Executable A Security Catalogue Lists Is Trusted Within The Limits Of Trust By Signature";
+    let run = WithCatalogues {
+        directory: scratch_directory("catalogues-within-trust").unwrap(),
+    };
+    let signers = CatalogueSigners::new();
+    let program = unsigned_executable();
+    let signed_by_a_stranger = executable_of_a_stranger(&signers.stranger);
+    let archive = zip_archive(&[Member::stored("inner.txt", b"OWN-MARKER inside")]);
+    let large = unsigned_executable_of(64 << 20);
+    let catalogue = signers.catalogue(&[
+        program_entry(&program),
+        file_entry(&archive),
+        program_entry(&large),
+    ]);
+    let rule = signers.rule();
+    let blocking = certificate_rule_line("Test.Block.Stranger", false, &signers.stranger);
+    let in_the_table = format!("Test.Table:0:*:{}\n", lowercase_hex(STRANGER.as_bytes()));
+    let both: [(&str, &[u8]); 2] = [("a.crb", rule.as_bytes()), ("b.cat", &catalogue)];
+    run.compiled("trusting", &[], &both);
+    for (what, options, scanned, verdict) in [
+        ("within the limits", &[][..], &program, "clean"),
+        (
+            "within the limits, signed",
+            &[],
+            &signed_by_a_stranger,
+            "clean",
+        ),
+        (
+            "trust off",
+            &["--matching.certificate-trust=false"],
+            &program,
+            "detected",
+        ),
+        (
+            "trust off, signed",
+            &["--matching.certificate-trust=false"],
+            &signed_by_a_stranger,
+            "detected",
+        ),
+        (
+            "trust off, a file",
+            &["--matching.certificate-trust=false"],
+            &archive,
+            "detected",
+        ),
+        ("enough work", &[], &large, "clean"),
+        (
+            "too little work",
+            &["--limits.certificate-trust-work=1ms"],
+            &large,
+            "detected",
+        ),
+    ] {
+        assert_eq!(
+            run.verdict("trusting", options, scanned),
+            verdict,
+            "{REQUIREMENT}: {what}"
+        );
+    }
+    let mut more_than_the_signature = SignedData::embedding(&[&signers.stranger]).content_info();
+    more_than_the_signature.extend([1; 64]);
+    let more_than_the_signature = with_certificate_table(
+        program.clone(),
+        &certificate_table(CertificateTableHeader::default(), &more_than_the_signature),
+    );
+    assert_eq!(
+        run.verdict("trusting", &[], &more_than_the_signature),
+        "detected",
+        "{REQUIREMENT}: more than the signature in the table"
+    );
+    for (case, beside) in [
+        (
+            "a signature in the table",
+            ("c.ndb", in_the_table.as_bytes()),
+        ),
+        ("a certificate blocked", ("c.crb", blocking.as_bytes())),
+    ] {
+        run.compiled(case, &[], &[both.as_slice(), &[beside]].concat());
+        assert_eq!(
+            run.verdict(case, &[], &signed_by_a_stranger),
+            "detected",
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(
+            run.verdict(case, &[], &program),
+            "clean",
+            "{REQUIREMENT}: {case}: the same program without its signature"
+        );
+    }
+}
+
+fn unsigned_executable_of(length: usize) -> Vec<u8> {
+    let mut executable = unsigned_executable();
+    executable.resize(length, 0);
+    executable
+}
+
+#[test]
+fn a_security_catalogue_that_does_not_verify_trusts_nothing_and_is_named() {
+    const REQUIREMENT: &str =
+        "A Security Catalogue That Does Not Verify Trusts Nothing And Is Named";
+    const NOT_ONE: &str = "it is not a signed security catalogue, or is damaged";
+    const INVALID: &str = "its signature does not hold for what it lists";
+    const NOBODY: &str = "no certificate rule trusts its signer to sign programs";
+    const OUT_OF_DATE: &str = "its signer's certificate has expired or is not valid yet, and no trusted time stamp stands for it";
+    let run = WithCatalogues {
+        directory: scratch_directory("catalogues-not-verifying").unwrap(),
+    };
+    let signers = CatalogueSigners::new();
+    let program = unsigned_executable();
+    let entries = [program_entry(&program)];
+    let good = signers.catalogue(&entries);
+    let mut changed = good.clone();
+    let listed = acceptance::signed_executable::authenticode_sha256(&program);
+    let at = changed
+        .windows(listed.len())
+        .rposition(|bytes| bytes == listed)
+        .unwrap();
+    changed[at] ^= 1;
+    let mut expired = signers.leaf.clone();
+    expired.not_after = (UTC_TIME, "210101000000Z");
+    let mut not_yet = signers.leaf.clone();
+    not_yet.not_before = (UTC_TIME, "290101000000Z");
+    let stamper = signed_certificate(
+        "Debar Test Stamper",
+        CATALOGUE_ROOT,
+        STAMPING_KEY,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[TIME_STAMPING]),
+        ],
+    );
+    let signed_by = |certificate: &Certificate, stamped_at: Option<&'static str>| {
+        let countersigning =
+            stamped_at.map(|moment| Countersigning::by(&stamper, STAMPING_KEY, (UTC_TIME, moment)));
+        security_catalogue(
+            &entries,
+            &[certificate, &stamper],
+            &Signing {
+                countersigning,
+                ..Signing::by(certificate, LEAF_KEY)
+            },
+        )
+    };
+    let (rule, no_rule) = (signers.rule(), String::new());
+    let blocking = [
+        rule.as_str(),
+        &certificate_rule_line("Test.Block.Leaf", false, &signers.leaf),
+    ]
+    .concat();
+    for (case, rules, catalogue, why) in [
+        ("good", &rule, good.clone(), None),
+        ("text", &rule, b"own words\n".to_vec(), Some(NOT_ONE)),
+        ("empty", &rule, Vec::new(), Some(NOT_ONE)),
+        ("cut", &rule, good[..good.len() - 1].to_vec(), Some(NOT_ONE)),
+        ("changed", &rule, changed, Some(INVALID)),
+        ("nobody", &no_rule, good.clone(), Some(NOBODY)),
+        (
+            "blocked",
+            &blocking,
+            good.clone(),
+            Some("a certificate rule blocks a certificate inside it"),
+        ),
+        (
+            "expired",
+            &rule,
+            signed_by(&expired, None),
+            Some(OUT_OF_DATE),
+        ),
+        (
+            "not yet",
+            &rule,
+            signed_by(&not_yet, None),
+            Some(OUT_OF_DATE),
+        ),
+        (
+            "stamped",
+            &rule,
+            signed_by(&expired, Some("200601000000Z")),
+            None,
+        ),
+        (
+            "stamped late",
+            &rule,
+            signed_by(&expired, Some("220601000000Z")),
+            Some(INVALID),
+        ),
+    ] {
+        let files: [(&str, &[u8]); 2] = [("own.crb", rules.as_bytes()), ("own.cat", &catalogue)];
+        let said = run.compiled(case, &["--allow-expired-database-certificates"], &files);
+        let said = String::from_utf8_lossy(&said.stderr).into_owned();
+        let named = why.map(|why| format!("trusts nothing: {why}"));
+        match &named {
+            Some(named) => assert!(
+                said.contains(&format!(
+                    "debar-compiler: security catalogue: own.cat {named}\n"
+                )),
+                "{REQUIREMENT}: {case}: {said}"
+            ),
+            None => assert!(!said.contains("own.cat"), "{REQUIREMENT}: {case}: {said}"),
+        }
+        let listed: Vec<Value> = named
+            .iter()
+            .map(|why| serde_json::json!({"file": "own.cat", "member": null, "why": why}))
+            .collect();
+        assert_eq!(
+            run.not_trusted(case),
+            Value::Array(listed),
+            "{REQUIREMENT}: {case}"
+        );
+        let record = run.record(case, &[], &program);
+        let verdict = if why.is_some() { "detected" } else { "clean" };
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {case}");
+        assert_eq!(
+            record["signatures_left_out"]["first"],
+            Value::Null,
+            "{REQUIREMENT}: {case}: {record}"
+        );
+    }
+
+    let container = unsigned_container("own", 1, &[("own.cat", &good)], 1);
+    let said = run.compiled(
+        "container",
+        &[],
+        &[("own.crb", rule.as_bytes()), ("own.cud", &container)],
+    );
+    assert!(
+        String::from_utf8_lossy(&said.stderr).contains(
+            "own.cat in own.cud trusts nothing: a security catalogue inside a container is not read"
+        ),
+        "{REQUIREMENT}: {said:?}"
+    );
+    assert_eq!(
+        run.verdict("container", &[], &program),
+        "detected",
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_entry_a_security_catalogue_lists_in_a_form_debar_does_not_read_ends_what_it_trusts() {
+    const REQUIREMENT: &str =
+        "An Entry A Security Catalogue Lists In A Form Debar Does Not Read Ends What It Trusts";
+    let run = WithCatalogues {
+        directory: scratch_directory("catalogue-entries").unwrap(),
+    };
+    let signers = CatalogueSigners::new();
+    let program = unsigned_executable();
+    let later = unsigned_executable_of(4096);
+    let mut damaged = program_entry(&program);
+    damaged[0] ^= 1;
+    for (case, entry, why) in [
+        (
+            "installer",
+            installer_entry(b"package"),
+            "names neither a program nor a cabinet",
+        ),
+        (
+            "longer digest",
+            entry_with_a_longer_digest(b"program"),
+            "has a digest that is neither SHA-1 nor SHA-256",
+        ),
+        ("damaged", damaged, "is damaged"),
+    ] {
+        let catalogue = signers.catalogue(&[program_entry(&program), entry, program_entry(&later)]);
+        let said = run.compiled(
+            case,
+            &[],
+            &[
+                ("own.crb", signers.rule().as_bytes()),
+                ("own.cat", &catalogue),
+            ],
+        );
+        let named = format!("trusts only what it lists before entry 2, which {why}");
+        assert!(
+            String::from_utf8_lossy(&said.stderr).contains(&format!("own.cat {named}\n")),
+            "{REQUIREMENT}: {case}: {said:?}"
+        );
+        assert_eq!(
+            run.not_trusted(case),
+            serde_json::json!([{"file": "own.cat", "member": null, "why": named}]),
+            "{REQUIREMENT}: {case}"
+        );
+        for (scanned, verdict) in [(&program, "clean"), (&later, "detected")] {
+            assert_eq!(
+                run.verdict(case, &[], scanned),
+                verdict,
+                "{REQUIREMENT}: {case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn verifying_a_security_catalogue_is_bounded_by_its_setting() {
+    const REQUIREMENT: &str =
+        "Verifying A Security Catalogue Is Bounded By update.security-catalogue-steps";
+    let run = WithCatalogues {
+        directory: scratch_directory("catalogue-steps").unwrap(),
+    };
+    let settings = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(settings.stdout).unwrap();
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("update.security-catalogue-steps = 67108864 #")),
+        "{REQUIREMENT}: the default: {listing}"
+    );
+    let signers = CatalogueSigners::new();
+    let program = unsigned_executable();
+    let catalogue = signers.catalogue(&[program_entry(&program)]);
+    for (case, options, verdict) in [
+        ("within", &[][..], "clean"),
+        ("past", &["--security-catalogue-steps", "1000"], "detected"),
+    ] {
+        let said = run.compiled(
+            case,
+            options,
+            &[
+                ("own.crb", signers.rule().as_bytes()),
+                ("own.cat", &catalogue),
+            ],
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&said.stderr)
+                .contains("own.cat trusts nothing: verifying it takes more work than is allowed"),
+            verdict == "detected",
+            "{REQUIREMENT}: {case}: {said:?}"
+        );
+        assert_eq!(
+            run.verdict(case, &[], &program),
+            verdict,
+            "{REQUIREMENT}: {case}"
+        );
+    }
 }

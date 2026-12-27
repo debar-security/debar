@@ -765,7 +765,9 @@ impl<'m> Image<'m> {
             }),
             HashPurpose::ExecutableSectionDetection
             | HashPurpose::ExecutableImportDetection
-            | HashPurpose::WholeObjectTrust => None,
+            | HashPurpose::WholeObjectTrust
+            | HashPurpose::CataloguedObjectTrust
+            | HashPurpose::CataloguedProgramTrust => None,
         };
         for entry in partition.entries() {
             let (size, digest) = entry.map_err(malformed)?;

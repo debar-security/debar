@@ -3,8 +3,8 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
-use crate::authenticode::algorithms::DigestAlgorithm;
-use crate::authenticode::encoded_elements::{Encoded, Reading, Span, Unread};
+use crate::algorithms::DigestAlgorithm;
+use crate::encoded_elements::{Encoded, Reading, Span, Unread};
 
 const DIGEST_CHUNK: usize = 4096;
 const LONGEST_DIGEST: usize = 64;
@@ -23,6 +23,7 @@ impl Digest {
 }
 
 impl DigestAlgorithm {
+    #[must_use]
     pub const fn length(self) -> usize {
         match self {
             Self::Md5 => 16,

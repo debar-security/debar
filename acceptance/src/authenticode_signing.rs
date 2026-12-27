@@ -3,8 +3,9 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::signed_executable::{
-    Certificate, FIRST_CONTEXT, INTEGER, OBJECT_ID, OCTET_STRING, PE_IMAGE_DATA, RSA_ENCRYPTION,
-    SEQUENCE, SET, SHA1_WITH_RSA, SHA256, SHA512_WITH_RSA, algorithm, element, joined, name,
+    Certificate, FIRST_CONTEXT, INDIRECT_DATA, INTEGER, OBJECT_ID, OCTET_STRING, PE_IMAGE_DATA,
+    RSA_ENCRYPTION, SEQUENCE, SET, SHA1_WITH_RSA, SHA256, SHA512_WITH_RSA, algorithm, element,
+    joined, name,
 };
 
 pub const SECOND_CONTEXT: u8 = 0xa1;
@@ -29,8 +30,6 @@ pub const CODE_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03
 pub const TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
 pub const KEY_CERTIFICATE_SIGNING: u8 = 0x04;
 pub const DIGITAL_SIGNATURE: u8 = 0x80;
-const INDIRECT_DATA_CONTENT_TYPE: &[u8] =
-    &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04];
 const SHA256_DIGEST_INFO_PREFIX: &[u8] = &[
     0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20,
@@ -285,6 +284,7 @@ pub struct Signing<'c> {
     pub signer: &'c Certificate,
     pub key: TestKey,
     pub digest: SignerDigest,
+    pub content_type: &'static [u8],
     pub countersigning: Option<Countersigning<'c>>,
     pub unauthenticated: Vec<Vec<u8>>,
 }
@@ -296,6 +296,7 @@ impl<'c> Signing<'c> {
             signer,
             key,
             digest: SignerDigest::Sha256,
+            content_type: INDIRECT_DATA,
             countersigning: None,
             unauthenticated: Vec::new(),
         }
@@ -306,10 +307,7 @@ impl<'c> Signing<'c> {
         let attributes = element(
             FIRST_CONTEXT,
             &joined(&[
-                attribute(
-                    CONTENT_TYPE,
-                    &element(OBJECT_ID, INDIRECT_DATA_CONTENT_TYPE),
-                ),
+                attribute(CONTENT_TYPE, &element(OBJECT_ID, self.content_type)),
                 attribute(
                     MESSAGE_DIGEST,
                     &element(OCTET_STRING, &self.digest_of(indirect_data_contents)),

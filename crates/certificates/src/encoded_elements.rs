@@ -2,7 +2,7 @@ use debar_matching::{ByteWork, CertificateWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha1::{Digest as _, Sha1};
 
-use crate::held_bytes::ChargedRoom;
+use debar_platform::memory_bounds::ChargedRoom;
 
 const LONGEST_HEADER: u64 = 6;
 const SHORTEST_HEADER: u64 = 2;
@@ -39,6 +39,7 @@ pub struct Span {
 }
 
 impl Span {
+    #[must_use]
     pub const fn end(self) -> u64 {
         self.at.saturating_add(self.length)
     }
@@ -51,6 +52,7 @@ pub struct Cursor {
 }
 
 impl Cursor {
+    #[must_use]
     pub const fn over(span: Span) -> Self {
         Self {
             at: span.at,
@@ -58,6 +60,7 @@ impl Cursor {
         }
     }
 
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.left == 0
     }
@@ -109,10 +112,12 @@ impl<'o> Encoded<'o> {
         }
     }
 
+    #[must_use]
     pub fn length(&self) -> u64 {
         self.object.length()
     }
 
+    #[must_use]
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
         self.room.and_then(|room| room.room_for(bytes))
     }
@@ -134,6 +139,7 @@ impl<'o> Encoded<'o> {
         })
     }
 
+    #[must_use]
     pub fn reading_only<'h>(&'h self, held: &'h HeldStructure) -> Encoded<'h> {
         Encoded {
             object: self.object,
@@ -166,6 +172,7 @@ impl<'o> Encoded<'o> {
         Ok(())
     }
 
+    #[must_use]
     pub fn work(&self) -> &'o WorkMeter {
         self.work
     }
@@ -278,8 +285,8 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::{Cursor, Encoded, Reading, RoomToHold, SHA1_LENGTH, Span};
-    use crate::authenticode::algorithms::DigestAlgorithm;
-    use crate::held_bytes::{ChargedRoom, ProducedBytesHeld};
+    use crate::algorithms::DigestAlgorithm;
+    use debar_platform::memory_bounds::{ChargedRoom, ProducedBytesHeld};
 
     const OCTET_STRING: u8 = 0x04;
     const LENGTH: usize = 120;

@@ -19,7 +19,9 @@ How a format module runs a signature's program, and how the scan core drives it,
 
 ## Beside the layers
 
-Two tools produce the image. They use the image layer and the platform layer, and nothing above.
+Two tools produce the image. They use the image layer and the platform layer, and nothing above, with one exception: the crate `debar-certificates`.
+
+That crate reads the certificates of a signature and judges it by the certificate rules. The format modules use it for a program's own signature, and the signature-format part for a security catalogue, whose signature is verified once, when it is compiled. It stands inside the format modules' layer, because it charges its work and memory as they do. Trust hides detections, so one piece of code decides it, never two that could come to differ.
 
 - **Signature compiler.** Reads database files and writes an image. Each signature format is a part of it (Constitution §11): the part reads its own files and emits the engine's own compiled form.
 - **Updater.** Fetches and verifies a format's published databases, runs the compiler, and publishes the new image for running scanners to switch to. Its design, and its seam with the live swap in running scanners, is in [updater.md](./updater.md). It is the one tool a layer uses: the interfaces layer's `debar update` links the updater library, and hands it the check a scanner makes of a new image. The updater links the platform layer and a format part's update rules, with which it verifies each database's signature itself before anything inside it is read; it runs the compiler as a confined program only to compile verified input, so the `debar` program links neither the compiler nor the format part that compiles.

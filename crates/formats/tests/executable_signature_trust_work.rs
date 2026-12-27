@@ -15,7 +15,7 @@ use debar_formats::{
     TrustMemory, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
-use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_matching::{CertificateUses, DigestNeed, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 const SIGNED_WITH_TRUST: &[u8] =
@@ -134,6 +134,7 @@ fn context(
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(rules.map(|rules| SignatureTrust {
+        catalogued_programs: DigestNeed::default(),
         rules: Rc::new(rules),
         moment,
         work: trust_work,

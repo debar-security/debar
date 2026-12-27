@@ -491,6 +491,33 @@ How many steps the proofs that signature programs are inert may take together fo
 
 **What it costs.** processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all, the longest 2,601; memory: about 40 bytes for each known value held, 2.5MiB at the default for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,797; disk: none
 
+<a id="update-security-catalogue-steps"></a>
+
+## `update.security-catalogue-steps`
+
+How many steps one security catalogue (`.cat`) may take while `debar update` verifies its signature and reads what it lists. A catalogue that would take more trusts nothing, and the update names it; the rest of the databases compile as before.
+
+| | |
+| --- | --- |
+| Type | count |
+| Unit | steps |
+| Takes | a whole number |
+| Default | `67108864` |
+| Command line | `--update.security-catalogue-steps=67108864` |
+| Environment | `DEBAR_UPDATE__SECURITY_CATALOGUE_STEPS` |
+| Settings file | `security-catalogue-steps = 67108864` under `[update]` |
+| Per request | no |
+| Applies | at restart |
+| Changes results | no |
+
+**When to change it.** Raise it when an update says that verifying one of your security catalogues takes more work than is allowed and you know the catalogue is good; lower it to bound the compile more tightly. It applies at the next update.
+
+**How to size it.** Allow about 280 steps for each file the catalogue lists, and 1,000 for each kilobyte of certificates inside it; the default holds for more than 200,000 files. It costs compile processor time alone, about a quarter of a second for each catalogue that needs all of the default, within `update.compile-time`; it costs scanners nothing.
+
+**What it bounds.** the processor time one security catalogue takes, while the compile runs
+
+**What it costs.** processor: spent only while an update compiles, for each catalogue on its own, at most a quarter of a second at the default; a catalogue that lists 1,000 files takes about 310,000 steps and one that lists 128,000, a file of 15 MB, about 35 million; memory: the catalogue itself and about 40 bytes for each file it lists, within `update.compile-memory`; disk: none
+
 <a id="update-skip-unsupported-signatures"></a>
 
 ## `update.skip-unsupported-signatures`

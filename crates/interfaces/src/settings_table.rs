@@ -19,7 +19,7 @@ use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
-use debar_image::DEFAULT_PROGRAM_PROOF_DATABASE_STEPS;
+use debar_image::{DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_SECURITY_CATALOGUE_STEPS};
 
 use crate::following::Taken;
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
@@ -195,6 +195,7 @@ pub enum SettingId {
     ImageSize,
     KeepPrevious,
     ProgramProofDatabaseSteps,
+    SecurityCatalogueSteps,
     SkipUnsupportedSignatures,
     AllowExpiredDatabaseCertificates,
     ConfinementRequired,
@@ -431,7 +432,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 89] {
+pub fn settings_table() -> [Setting; 90] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1598,6 +1599,22 @@ pub fn settings_table() -> [Setting; 89] {
             bound: Bound::Ceiling {
                 bounds: "the processor time the proofs of one database file take, while the compile runs",
                 sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all, the longest 2,601; memory: about 40 bytes for each known value held, 2.5MiB at the default for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,797; disk: none",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SecurityCatalogueSteps,
+            scope: Scope::Update,
+            setting: "security-catalogue-steps",
+            kind: Kind::BoundedCount {
+                unit: "steps",
+                default: DEFAULT_SECURITY_CATALOGUE_STEPS,
+            },
+            does: "How many steps one security catalogue (`.cat`) may take while `debar update` verifies its signature and reads what it lists. A catalogue that would take more trusts nothing, and the update names it; the rest of the databases compile as before.",
+            bound: Bound::Ceiling {
+                bounds: "the processor time one security catalogue takes, while the compile runs",
+                sizing: "processor: spent only while an update compiles, for each catalogue on its own, at most a quarter of a second at the default; a catalogue that lists 1,000 files takes about 310,000 steps and one that lists 128,000, a file of 15 MB, about 35 million; memory: the catalogue itself and about 40 bytes for each file it lists, within `update.compile-memory`; disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

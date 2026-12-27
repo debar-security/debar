@@ -1,32 +1,33 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use debar_certificates::{
+    HeldCertificates, Holding, ListedCertificate, RoomToHold, TrustMemory, TrustStore,
+};
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
-use debar_matching::{ByteWork, CertificateWork, EmbeddedCertificate, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, EmbeddedCertificate, ObjectDigests, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
 use crate::accounts::AccountsForItself;
 use crate::authenticode::{
-    CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
-    ListedCertificate, ReadCertificate, RoomToHold, TrustMemory, TrustStore,
+    CertificateList, CertificateTable, Judgement, digests_of_an_unsigned_program,
 };
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::{ModuleContext, SignatureTrust};
-use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
     Stage, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 use crate::object::Object;
+use debar_platform::memory_bounds::ChargedRoom;
 
 pub struct WindowsExecutableSignatures;
 
 pub static WINDOWS_EXECUTABLE_SIGNATURES: WindowsExecutableSignatures = WindowsExecutableSignatures;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
-const FEWEST_HELD_AT_ONCE: usize = 4;
 const TABLE_COPIED_IN_PIECES_OF: usize = 4096;
 
 impl FormatModule for WindowsExecutableSignatures {
@@ -56,16 +57,20 @@ impl FormatModule for WindowsExecutableSignatures {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let trust = context.signature_trust().cloned();
         let Some(list) = CertificateList::of(&object, &object.work())? else {
-            return Ok(Box::new(EmbeddedCertificates {
-                object,
-                listing: None,
-            }));
+            return Ok(match trust {
+                Some(trust) if !trust.catalogued_programs.is_empty() => {
+                    Box::new(ProgramWithoutASignature {
+                        judged_as: Some((object, trust)),
+                    })
+                }
+                Some(_) | None => Box::new(EmbeddedCertificates {
+                    object,
+                    listing: None,
+                }),
+            });
         };
-        let trust = context
-            .signature_trust()
-            .filter(|trust| !trust.rules.is_empty())
-            .cloned();
         Ok(Box::new(EmbeddedCertificates {
             object,
             listing: Some(ListingForBlocking {
@@ -108,12 +113,6 @@ fn listed_into(listing: &mut Sha256, certificate: &EmbeddedCertificate, work: &W
         .saturating_add(8),
     );
     work.charge_bytes(ByteWork::Digested, digested);
-}
-
-struct HeldCertificates {
-    trust: SignatureTrust,
-    held: Vec<HeldCertificate>,
-    rooms: Vec<ChargedRoom>,
 }
 
 impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
@@ -165,6 +164,58 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
     }
 }
 
+struct ProgramWithoutASignature<'o> {
+    judged_as: Option<(Object<'o>, SignatureTrust)>,
+}
+
+impl<'o> PartSource<'o> for ProgramWithoutASignature<'o> {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.judged_as.take().map(|(object, trust)| {
+            ModuleOutput::EveryEmbeddedCertificateRead {
+                trust_judgement: Some(Box::new(UnsignedProgramJudgement { object, trust })),
+            }
+        }))
+    }
+}
+
+struct UnsignedProgramJudgement<'o> {
+    object: Object<'o>,
+    trust: SignatureTrust,
+}
+
+impl<'o> TrustJudgement<'o> for UnsignedProgramJudgement<'o> {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
+        let work = self.trust.work.clone();
+        let object = self.object.read_again_on(work.clone());
+        let need = self.trust.catalogued_programs;
+        Ok(match digests_of_an_unsigned_program(&object, need, &work) {
+            Ok(Some(digests)) if !work.ran_out() => TrustJudged::TrustedIfCatalogued {
+                digests,
+                certificate_table: None,
+            },
+            Err(InputError::SpillUnreadable(_)) => {
+                context.trust_declined_for(Limit::SpillSpace);
+                TrustJudged::NotTrusted
+            }
+            Ok(Some(_) | None) | Err(_) => TrustJudged::NotTrusted,
+        })
+    }
+}
+
+enum JudgedOnTheTrustMeter {
+    TrustedByItsSignature {
+        held_table: Rc<dyn ObjectBytes>,
+    },
+    TrustedIfCatalogued {
+        digests: ObjectDigests,
+        held_table: Rc<dyn ObjectBytes>,
+    },
+    NotTrusted,
+}
+
 struct SignatureTrustJudgement<'o> {
     object: Object<'o>,
     list: CertificateList,
@@ -176,9 +227,9 @@ impl<'o> TrustJudgement<'o> for SignatureTrustJudgement<'o> {
     fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
         let trust_work = self.trust.work.clone();
         let judged = self.judged_on_the_trust_meter(context);
-        let certificate_table = match judged {
+        let judged = match judged {
             Ok(_) | Err(ModuleError::Input(InputError::WorkSpent)) if trust_work.ran_out() => None,
-            Ok(certificate_table) => certificate_table,
+            Ok(judged) => Some(judged),
             Err(ModuleError::Input(InputError::SpillUnreadable(_))) => {
                 context.trust_declined_for(Limit::SpillSpace);
                 None
@@ -186,18 +237,31 @@ impl<'o> TrustJudgement<'o> for SignatureTrustJudgement<'o> {
             Err(ModuleError::Input(_) | ModuleError::Damaged { .. }) => None,
             Err(ModuleError::Store(error)) => trust_declined_by_the_store(&error, context)?,
         };
-        Ok(match certificate_table {
-            Some(held_table) => TrustJudged::Trusted {
-                certificate_table: Part {
-                    bytes: PartBytes::Kept(held_table),
-                    role: PartRole::Child {
-                        kind: None,
-                        found_by: FoundBy::TheReference,
-                    },
-                },
+        Ok(match judged {
+            Some(JudgedOnTheTrustMeter::TrustedByItsSignature { held_table }) => {
+                TrustJudged::Trusted {
+                    certificate_table: table_to_examine(held_table),
+                }
+            }
+            Some(JudgedOnTheTrustMeter::TrustedIfCatalogued {
+                digests,
+                held_table,
+            }) => TrustJudged::TrustedIfCatalogued {
+                digests,
+                certificate_table: Some(table_to_examine(held_table)),
             },
-            None => TrustJudged::NotTrusted,
+            Some(JudgedOnTheTrustMeter::NotTrusted) | None => TrustJudged::NotTrusted,
         })
+    }
+}
+
+fn table_to_examine<'o>(held_table: Rc<dyn ObjectBytes>) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Kept(held_table),
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
     }
 }
 
@@ -205,15 +269,16 @@ impl SignatureTrustJudgement<'_> {
     fn judged_on_the_trust_meter(
         self,
         context: &mut ModuleContext,
-    ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
-        if !self.list.lists_a_known_digest() {
-            return Ok(None);
+    ) -> Result<JudgedOnTheTrustMeter, ModuleError> {
+        let catalogued = self.trust.catalogued_programs;
+        if !self.list.lists_a_known_digest() && catalogued.is_empty() {
+            return Ok(JudgedOnTheTrustMeter::NotTrusted);
         }
         let trust_work = self.trust.work.clone();
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
         let table = self.list.certificate_table();
         let Some(held_table) = table_held_once(&charged_to_trust, table, context)? else {
-            return Ok(None);
+            return Ok(JudgedOnTheTrustMeter::NotTrusted);
         };
         let read_through_the_held_table = Object::kept(
             Rc::new(TableHeldOnce {
@@ -226,64 +291,99 @@ impl SignatureTrustJudgement<'_> {
         let listed_from_the_held_table =
             CertificateList::of(&read_through_the_held_table, &trust_work)?;
         if listed_from_the_held_table != Some(self.list) {
-            return Ok(None);
+            return Ok(JudgedOnTheTrustMeter::NotTrusted);
         }
-        let trusted = judged(
+        let judgement = judged(
             &read_through_the_held_table,
             self.list,
-            self.trust,
+            &self.trust,
             self.listed_for_blocking,
             context,
         )?;
-        Ok(trusted.then_some(held_table))
+        Ok(match judgement {
+            EmbeddedSignature::Trusted => {
+                JudgedOnTheTrustMeter::TrustedByItsSignature { held_table }
+            }
+            EmbeddedSignature::ReadWholeAndNotTrusted if !catalogued.is_empty() => {
+                JudgedOnTheTrustMeter::TrustedIfCatalogued {
+                    digests: self.list.digests_outside_the_table(
+                        &read_through_the_held_table,
+                        catalogued,
+                        &trust_work,
+                    )?,
+                    held_table,
+                }
+            }
+            EmbeddedSignature::ReadWholeAndNotTrusted | EmbeddedSignature::NotReadWhole => {
+                JudgedOnTheTrustMeter::NotTrusted
+            }
+        })
     }
+}
+
+enum EmbeddedSignature {
+    Trusted,
+    ReadWholeAndNotTrusted,
+    NotReadWhole,
 }
 
 fn judged(
     object: &Object<'_>,
     mut list: CertificateList,
-    trust: SignatureTrust,
+    trust: &SignatureTrust,
     listed_for_blocking: CertificatesListed,
     context: &mut ModuleContext,
-) -> Result<bool, ModuleError> {
-    let mut held = HeldCertificates {
-        trust,
-        held: Vec::new(),
-        rooms: Vec::new(),
-    };
+) -> Result<EmbeddedSignature, ModuleError> {
+    let mut held = HeldCertificates::default();
     let mut listing = Sha256::new();
     loop {
         match list.next(object, &object.work())? {
             ListedCertificate::Read { certificate, at } => {
                 listed_into(&mut listing, &certificate.as_embedded(), &object.work());
-                let Some(holding) = held.holding(&certificate, at, object, context)? else {
-                    return Ok(false);
-                };
-                held = holding;
+                match held.hold(
+                    &certificate,
+                    (object, at),
+                    &trust.rules,
+                    &object.work(),
+                    &trust.memory,
+                )? {
+                    Holding::Held => {}
+                    Holding::NotHeldAsRead => return Ok(EmbeddedSignature::NotReadWhole),
+                    Holding::NoRoom => {
+                        context.trust_declined_for(Limit::SignatureTrustMemory);
+                        return Ok(EmbeddedSignature::NotReadWhole);
+                    }
+                }
             }
             ListedCertificate::EveryOneRead => {
                 if CertificatesListed(listing.finalize().into()) != listed_for_blocking {
-                    return Ok(false);
+                    return Ok(EmbeddedSignature::NotReadWhole);
                 }
                 break;
             }
-            ListedCertificate::ListUnreadable { .. } => return Ok(false),
+            ListedCertificate::ListUnreadable { .. } => {
+                return Ok(EmbeddedSignature::NotReadWhole);
+            }
         }
     }
-    let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-    let Some(_bookkeeping_room) = held.trust.memory.room_for(bookkeeping) else {
+    let bookkeeping = TrustStore::bookkeeping_bytes(trust.rules.len(), held.all().len());
+    let Some(_bookkeeping_room) = trust.memory.room_for(bookkeeping) else {
         context.trust_declined_for(Limit::SignatureTrustMemory);
-        return Ok(false);
+        return Ok(EmbeddedSignature::NotReadWhole);
     };
     let room = RoomTrustHolds {
-        memory: &held.trust.memory,
+        memory: &trust.memory,
         refused: Cell::new(false),
     };
-    let judgement = list.judge(object, &object.work(), &held.held, &held.trust, &room)?;
+    let judgement = list.judge(object, &object.work(), &held, trust, &room)?;
     if room.refused.get() {
         context.trust_declined_for(Limit::SignatureTrustMemory);
     }
-    Ok(judgement == Judgement::Trusted)
+    Ok(match judgement {
+        Judgement::Trusted => EmbeddedSignature::Trusted,
+        Judgement::NotTrusted => EmbeddedSignature::ReadWholeAndNotTrusted,
+        Judgement::MoreThanTheSignatureInTheTable => EmbeddedSignature::NotReadWhole,
+    })
 }
 
 struct RoomTrustHolds<'m> {
@@ -298,44 +398,6 @@ impl RoomToHold for RoomTrustHolds<'_> {
             self.refused.set(true);
         }
         room
-    }
-}
-
-impl HeldCertificates {
-    fn holding(
-        mut self,
-        certificate: &ReadCertificate,
-        at: u64,
-        object: &Object<'_>,
-        context: &mut ModuleContext,
-    ) -> Result<Option<Self>, ModuleError> {
-        let pairs = self.held.len().saturating_add(self.trust.rules.len());
-        object
-            .work()
-            .charge_setup_within_the_budget(SetupWork::Certificate(CertificateWork::Compared {
-                pairs,
-            }))?;
-        let Some(candidate) =
-            HeldCertificate::of(certificate, object, at, &self.trust.rules, &object.work())?
-        else {
-            return Ok(None);
-        };
-        if self.held.iter().any(|earlier| candidate.repeats(earlier)) {
-            return Ok(Some(self));
-        }
-        if self.held.len() == self.held.capacity() {
-            let more = self.held.capacity().max(FEWEST_HELD_AT_ONCE);
-            let bytes =
-                u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
-            let Some(room) = self.trust.memory.room_for(bytes) else {
-                context.trust_declined_for(Limit::SignatureTrustMemory);
-                return Ok(None);
-            };
-            self.rooms.push(room);
-            self.held.reserve_exact(more);
-        }
-        self.held.push(candidate);
-        Ok(Some(self))
     }
 }
 

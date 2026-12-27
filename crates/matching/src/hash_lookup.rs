@@ -9,7 +9,29 @@ use crate::logical_state::UnwantedCategories;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HashSettings<'s> {
     pub potentially_unwanted: bool,
+    pub catalogued_files: CataloguedFiles,
     pub unwanted_categories: UnwantedCategories<'s>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CataloguedFiles {
+    #[default]
+    Trusted,
+    NotTrusted,
+}
+
+impl CataloguedFiles {
+    fn trusting_purposes(self) -> impl Iterator<Item = HashPurpose> {
+        [
+            Some(HashPurpose::WholeObjectTrust),
+            match self {
+                Self::Trusted => Some(HashPurpose::CataloguedObjectTrust),
+                Self::NotTrusted => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +71,7 @@ pub fn whole_object_digest_needs(
     if detecting().next().is_none() {
         return WholeObjectDigestNeeds::default();
     }
-    let trust = whole_object_trust_digest_need(image, size);
+    let trust = whole_object_trust_digest_need(image, size, settings.catalogued_files);
     WholeObjectDigestNeeds {
         detection_and_trust: need_at(size, detecting()).joined_with(trust),
         trust,
@@ -57,15 +79,30 @@ pub fn whole_object_digest_needs(
 }
 
 #[must_use]
-pub fn whole_object_trust_digest_need(image: &Image<'_>, size: u64) -> DigestNeed {
+pub fn whole_object_trust_digest_need(
+    image: &Image<'_>,
+    size: u64,
+    catalogued_files: CataloguedFiles,
+) -> DigestNeed {
     need_at(
         size,
-        live_partitions(
-            image,
-            HashPurpose::WholeObjectTrust,
-            HashSettings::default(),
-        ),
+        catalogued_files
+            .trusting_purposes()
+            .flat_map(|purpose| live_partitions(image, purpose, HashSettings::default())),
     )
+}
+
+#[must_use]
+pub fn catalogued_program_digest_need(image: &Image<'_>) -> DigestNeed {
+    let mut need = DigestNeed::default();
+    for partition in live_partitions(
+        image,
+        HashPurpose::CataloguedProgramTrust,
+        HashSettings::default(),
+    ) {
+        needed_too(&mut need, partition.key.algorithm);
+    }
+    need
 }
 
 #[must_use]
@@ -140,14 +177,31 @@ pub fn whole_object_trust(
     image: &Image<'_>,
     size: u64,
     digests: &ObjectDigests,
+    catalogued_files: CataloguedFiles,
 ) -> Result<Trust, ImageError> {
-    let found = detections(
-        image,
-        HashPurpose::WholeObjectTrust,
-        size,
-        digests,
-        HashSettings::default(),
-    )?;
+    for purpose in catalogued_files.trusting_purposes() {
+        if trust_by(image, purpose, size, digests)? == Trust::Trusted {
+            return Ok(Trust::Trusted);
+        }
+    }
+    Ok(Trust::NotTrusted)
+}
+
+pub fn catalogued_program_trust(
+    image: &Image<'_>,
+    size: u64,
+    digests: &ObjectDigests,
+) -> Result<Trust, ImageError> {
+    trust_by(image, HashPurpose::CataloguedProgramTrust, size, digests)
+}
+
+fn trust_by(
+    image: &Image<'_>,
+    purpose: HashPurpose,
+    size: u64,
+    digests: &ObjectDigests,
+) -> Result<Trust, ImageError> {
+    let found = detections(image, purpose, size, digests, HashSettings::default())?;
     Ok(if found.is_empty() {
         Trust::NotTrusted
     } else {

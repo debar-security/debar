@@ -70,7 +70,8 @@ pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
-    HashDetection, HashSettings, Trust, WholeObjectDigestNeeds, executable_import_detections,
+    CataloguedFiles, HashDetection, HashSettings, Trust, WholeObjectDigestNeeds,
+    catalogued_program_digest_need, catalogued_program_trust, executable_import_detections,
     executable_import_digest_need, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,

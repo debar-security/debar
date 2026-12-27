@@ -32,6 +32,7 @@ const MODULES: [(&[u8], SwitchModule, u32); 11] = [
     (b"PCRE:", SwitchModule::RegularExpressions, 0x7),
 ];
 
+pub const CATALOGUES: (SwitchModule, u32) = (SwitchModule::Executable, 0x1_0000);
 pub const CERTIFICATES: (SwitchModule, u32) = (SwitchModule::Executable, 0x2_0000);
 pub const PHISHING_ENGINE: (SwitchModule, u32) = (SwitchModule::Phishing, 0x1);
 const PROGRAM_ENGINES: u32 = 0xF;
@@ -295,6 +296,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::UnpackMew
         | EngineFeature::UnpackUpack
         | EngineFeature::UnpackAspack
+        | EngineFeature::ExecutableCatalogs
         | EngineFeature::ExecutableCertificates
         | EngineFeature::ExecutableIcons
         | EngineFeature::MachOParsing
@@ -347,7 +349,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
             ThingSwitched::ByDebar(WhenSwitchedOff::MatchesDifferently)
         }
         EngineFeature::ExecutableSwizzorCheck
-        | EngineFeature::ExecutableCatalogs
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveNsis
         | EngineFeature::ArchiveIso9660

@@ -18,6 +18,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
 | `.cbc` | signature programs, but for what the next section lists; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
+| `.cat` | Windows security catalogues: signed lists of programs and files to trust, [below](#security-catalogues) |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
@@ -45,7 +46,6 @@ Databases free of these agreed with that scanner in every comparison made. No si
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
 | `.ioc` | a document that declares an encoding Debar does not know, below |
 | `.pwdb` | passwords to try on archives |
-| `.cat` | security catalogues |
 | in a `.ldb` or `.ldu` file | a regular expression with a recursion or subroutine call (`(?1)`, `\g<1>`), a conditional group, `\K`, `\G`, `\R`, `\X`, a Unicode property, a control verb or anything else written `(*...)`, a callout, a quantified assertion, or an inline option other than `i`, `m`, `s`, `x`, `xx` and `U` |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.cbc` file | not yet: a program that uses a call Debar does not answer yet or an operation it does not support yet; one attached to anything but a trigger or a Windows executable: a PDF, an ELF or Mach-O executable, every file before its kind is known, or the loading of the databases. A program of a format, or that declares calls or engine values, beyond those this Debar knows. Also one whose trigger holds what this table lists for a `.ldb` file. A program proven to do nothing is accepted anywhere |
@@ -138,7 +138,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
 | `unpack-upx` and the other `unpack-` switches | does not unpack executables of that packer | names the packed image, such as `upx-packed-image` |
 | `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
-| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
+| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, `executable-catalogs`, all of `BYTECODE` | the signatures that need it cannot detect, and the certificate rules or security catalogues that need it trust nothing | counts them in `signatures_left_out`, with `cause` `database-switch` |
 | `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
 | `executable-parite-check`, `executable-kriz-check`, `executable-magistr-check`, `executable-polipos-check` | does not look for the marks of that file infector in Windows executables | nothing: only the line at the compile |
 | `other-riff` | does not check the headers of animated cursors | nothing: only the line at the compile |
@@ -150,6 +150,41 @@ Four more change how something is matched, not how much: turning off `DOCUMENT` 
 A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT` bit `0x10` does: every signature in the folder is then matched against a page's own bytes too, comments and capitals included. It also has a page that starts late in a long text matched as normalised text. The account names no switch for it, since no line of a `.cfg` file turned one.
 
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
+
+## Security catalogues
+
+A `.cat` file is what Windows calls a security catalogue: a signed list of digests, as comes with drivers and updates. It makes Debar trust what it lists, so **a catalogue can only hide detections, never add one**, and Debar takes it only when a certificate rule of yours trusts its signer. A folder needs a `.crb` file beside it with a rule that trusts the signer, or the authority above it, to sign programs. The rules of the whole folder count, whatever the files are named.
+
+| A catalogue that verifies makes Debar trust | How |
+| --- | --- |
+| each Windows executable it lists | by the SHA-1 or SHA-256 a signature of its own would cover, so whether it carries a signature, and whose, changes nothing. It is not scanned |
+| each file it lists as a cabinet | by the SHA-1 or SHA-256 of all its bytes, as a line of an `.fp` file is, whatever kind of file it is. No detection in it, or in what it holds, is reported |
+
+What it does **not** make Debar trust:
+
+- **The certificates inside it.** They trust neither an executable signed with one of them nor another catalogue: for that, write a rule. The scanner the format was written for keeps them.
+- An executable whose certificate table holds more than its signature or something a signature detects, or whose own signature embeds a certificate one of your rules blocks.
+- An installer package, a script or anything else that is no executable or cabinet, and an entry with a digest other than SHA-1 and SHA-256. Such an entry, or a damaged one, ends the reading: what stands before it is trusted, and nothing from there on.
+- Anything, with `matching.certificate-trust` off.
+
+A catalogue is verified once, when the databases are compiled, by the same rules as an executable's signature. One that does not verify trusts nothing and refuses no compile. `debar-compiler` and the `debar update` that publishes name it with the reason, and the account lists it in `security_catalogues_not_trusted`:
+
+```
+debar: drivers.cat trusts nothing: no certificate rule trusts its signer to sign programs
+```
+
+| The reason says | What it means |
+| --- | --- |
+| it is not a signed security catalogue, or is damaged | another kind of file, one cut short, one with bytes behind it, or one with two signers |
+| a certificate inside it cannot be read | |
+| a certificate rule blocks a certificate inside it | a rule with trust `0`, in any file of the folder |
+| no certificate rule trusts its signer to sign programs | also when a certificate between the signer and the rule's is missing |
+| its signer's certificate has expired or is not valid yet | by the clock of the machine that compiles. A countersignature by a stamper your rules trust, made while the certificate was valid, stands for it, as for an executable; a time stamp of the newer kind (RFC 3161) does not. No setting allows it: `update.allow-expired-database-certificates` is about databases |
+| its signature does not hold for what it lists | it was changed after it was signed, or carries a countersignature that does not hold |
+| verifying it takes more work than is allowed | raise `update.security-catalogue-steps` |
+| a security catalogue inside a container is not read | put the `.cat` file into the folder itself |
+
+What was trusted when the image was compiled stays trusted while the image is in use, though the signer's certificate expires meanwhile; the next compile judges it anew.
 
 ## Indicators of compromise
 

@@ -2357,6 +2357,33 @@ fn an_update_names_what_it_did_not_read_of_an_own_ioc_file() {
 }
 
 #[test]
+fn an_update_names_an_own_security_catalogue_that_is_not_trusted() {
+    const REQUIREMENT: &str = "An Update Names An Own Security Catalogue That Is Not Trusted";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-catalogue-not-trusted",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    fs::write(own.join("drivers.cat"), "not a catalogue\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    assert_eq!(
+        said.matches(
+            "debar: drivers.cat trusts nothing: it is not a signed security catalogue, or is damaged\n"
+        )
+        .count(),
+        1,
+        "{REQUIREMENT}: {said}"
+    );
+}
+
+#[test]
 fn an_update_whose_own_databases_turn_switches_off_says_which() {
     const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
     let (deployment, own, own_setting) = deployment_with_own_databases(

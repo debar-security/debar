@@ -57,6 +57,7 @@ pub mod rtf_document;
 pub mod scan_speed;
 pub mod scan_time_envelope;
 mod scan_time_stop;
+pub mod security_catalogue;
 pub mod seven_zip_archive;
 pub mod signed_executable;
 pub mod small_object_cost;

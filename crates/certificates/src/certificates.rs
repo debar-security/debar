@@ -1,13 +1,12 @@
 use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{CertificateUses, EmbeddedCertificate};
+use debar_platform::input::InputError;
 
-use crate::authenticode::algorithms::{
+use crate::algorithms::{
     DigestAlgorithm, RSA_ENCRYPTION, SignatureAlgorithm, expect_algorithm, signature_algorithm,
 };
-use crate::authenticode::encoded_elements::{
-    Cursor, Element, Encoded, Reading, SHA1_LENGTH, Span, Unread,
-};
-use crate::authenticode::validity_times::validity_time;
+use crate::encoded_elements::{Cursor, Element, Encoded, Reading, SHA1_LENGTH, Span, Unread};
+use crate::validity_times::validity_time;
 
 const SEQUENCE: u8 = 0x30;
 const INTEGER: u8 = 0x02;
@@ -133,10 +132,12 @@ fn reached_in_the_zone_first_to_reach(time: SecondsSinceTheEpoch) -> SecondsSinc
 }
 
 impl ReadCertificate {
+    #[must_use]
     pub fn validity_readings(&self) -> Option<ValidityReadings> {
         ValidityReadings::of(self.validity, self.validity_as_written)
     }
 
+    #[must_use]
     pub fn as_embedded(&self) -> EmbeddedCertificate {
         EmbeddedCertificate {
             subject: self.subject,
@@ -144,6 +145,35 @@ impl ReadCertificate {
             modulus: self.modulus.clone(),
         }
     }
+}
+
+pub enum ListedCertificate {
+    Read {
+        certificate: ReadCertificate,
+        at: u64,
+    },
+    EveryOneRead,
+    ListUnreadable {
+        at: u64,
+    },
+}
+
+pub fn next_certificate(
+    encoded: &Encoded<'_>,
+    list: &mut Cursor,
+) -> Result<ListedCertificate, InputError> {
+    while !list.is_empty() {
+        let at = list.at;
+        match certificate(encoded, list) {
+            Ok(CertificateOutcome::Read(certificate)) => {
+                return Ok(ListedCertificate::Read { certificate, at });
+            }
+            Ok(CertificateOutcome::Skipped) => {}
+            Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable { at }),
+            Err(Unread::Input(error)) => return Err(error),
+        }
+    }
+    Ok(ListedCertificate::EveryOneRead)
 }
 
 pub fn certificate(encoded: &Encoded<'_>, list: &mut Cursor) -> Reading<CertificateOutcome> {

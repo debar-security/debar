@@ -4,9 +4,9 @@ use num_bigint::BigUint;
 use num_traits::{CheckedEuclid as _, CheckedMul as _};
 use sha2::{Digest as _, Sha256};
 
-use crate::authenticode::algorithms::DigestAlgorithm;
-use crate::authenticode::certificates::LONGEST_MODULUS;
-use crate::authenticode::trust_memory::{CheckIdentity, TrustMemory};
+use crate::algorithms::DigestAlgorithm;
+use crate::certificates::LONGEST_MODULUS;
+use crate::trust_memory::{CheckIdentity, TrustMemory};
 
 const SHORTEST_PADDED_BLOCK: usize = 11;
 const LEAST_PADDING: usize = 8;
@@ -216,8 +216,8 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::{PublicKey, check_identity, signature_verifies};
-    use crate::authenticode::algorithms::DigestAlgorithm;
-    use crate::authenticode::trust_memory::TrustMemory;
+    use crate::algorithms::DigestAlgorithm;
+    use crate::trust_memory::TrustMemory;
 
     fn work_to_verify(modulus_bytes: usize, exponent: &[u8]) -> u64 {
         let mut modulus = vec![0xff; modulus_bytes];

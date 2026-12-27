@@ -7,14 +7,14 @@ use debar_matching::{
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
-use crate::authenticode::algorithms::DigestAlgorithm;
-use crate::authenticode::certificates::{
+use crate::algorithms::DigestAlgorithm;
+use crate::certificates::{
     CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, ValidityReadings, certificate,
 };
-use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
-use crate::authenticode::rsa::{PublicKey, signature_verifies};
-use crate::authenticode::trust_memory::TrustMemory;
-use crate::held_bytes::ChargedRoom;
+use crate::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
+use crate::rsa::{PublicKey, signature_verifies};
+use crate::trust_memory::TrustMemory;
+use debar_platform::memory_bounds::ChargedRoom;
 
 const KEY_DIGEST_LENGTH: usize = 32;
 
@@ -275,6 +275,7 @@ pub struct TrustStore<'r, 'h, 'e> {
 }
 
 impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
+    #[must_use]
     pub fn bookkeeping_bytes(rules: usize, held: usize) -> u64 {
         let entries = rules
             .saturating_add(held)

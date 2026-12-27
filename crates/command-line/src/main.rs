@@ -665,6 +665,7 @@ fn update_command(options: &[OsString]) -> ExitCode {
                     publication
                         .indicators_not_read
                         .iter()
+                        .chain(&publication.catalogues_not_trusted)
                         .chain(&publication.switched_off)
                         .map(|said| format!("debar: {said}")),
                 );

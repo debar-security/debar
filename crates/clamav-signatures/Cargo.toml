@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+debar-certificates.workspace = true
 debar-clamav-update-rules.workspace = true
 debar-image.workspace = true
 flate2.workspace = true

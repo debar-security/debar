@@ -4,6 +4,7 @@ use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
 
+pub const DEFAULT_SECURITY_CATALOGUE_STEPS: u64 = 1 << 26;
 pub const CERTIFICATE_KEY_IDENTIFIER_LENGTH: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

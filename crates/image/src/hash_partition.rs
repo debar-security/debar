@@ -42,6 +42,8 @@ impl PartitionKey {
             HashPurpose::ExecutableSectionDetection => 2,
             HashPurpose::WholeObjectTrust => 3,
             HashPurpose::ExecutableImportDetection => 4,
+            HashPurpose::CataloguedObjectTrust => 5,
+            HashPurpose::CataloguedProgramTrust => 6,
         };
         let category: u32 = match self.category {
             Category::Malware => 1,

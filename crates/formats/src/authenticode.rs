@@ -1,32 +1,16 @@
-mod algorithms;
-mod certificates;
-mod digests;
-mod encoded_elements;
-mod rsa;
-mod signed_data;
-mod signer_info;
-mod trust_memory;
-mod trust_store;
-mod validity_times;
-
-use debar_matching::WorkMeter;
+use debar_certificates::{
+    Cursor, Encoded, HeldCertificates, ListedCertificate, Reading, RoomToHold, SignedContent,
+    SignedData, SignerJudgement, Span, TrustStore, Unread, a_signer_could_be_in_date,
+    known_digest_algorithm, next_certificate, signed_data, signer_verifies,
+};
+use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::authenticode::algorithms::known_digest_algorithm;
-pub use crate::authenticode::certificates::ReadCertificate;
-use crate::authenticode::certificates::{CertificateOutcome, certificate};
-pub use crate::authenticode::encoded_elements::RoomToHold;
-use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
-use crate::authenticode::signed_data::{SignedData, signed_data};
-use crate::authenticode::signer_info::{
-    SignerJudgement, a_signer_could_be_in_date, signer_verifies,
-};
-pub use crate::authenticode::trust_memory::TrustMemory;
-pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate, TrustStore};
 use crate::context::SignatureTrust;
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
 
+const DIGESTED_IN_PIECES_OF: usize = 4096;
 const TABLE_HEADER_BYTES: u64 = 8;
 const SIGNATURE_REVISION: u16 = 0x0200;
 const SIGNED_DATA_TYPE: u16 = 2;
@@ -66,21 +50,11 @@ struct SignatureInTheTable {
     declared_length: u64,
 }
 
-pub enum ListedCertificate {
-    Read {
-        certificate: ReadCertificate,
-        at: u64,
-    },
-    EveryOneRead,
-    ListUnreadable {
-        at: u64,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Judgement {
     Trusted,
     NotTrusted,
+    MoreThanTheSignatureInTheTable,
 }
 
 impl CertificateList {
@@ -88,7 +62,11 @@ impl CertificateList {
         let Some(in_the_table) = signature_in_the_table(object)? else {
             return Ok(None);
         };
-        match signed_data(&Encoded::new(object, work), in_the_table.signature) {
+        match signed_data(
+            &Encoded::new(object, work),
+            in_the_table.signature,
+            SignedContent::IndirectData,
+        ) {
             Ok(signed) => Ok(Some(Self {
                 left: Cursor::over(signed.certificates),
                 signature: Signature {
@@ -108,23 +86,20 @@ impl CertificateList {
         object: &dyn ObjectBytes,
         work: &WorkMeter,
     ) -> Result<ListedCertificate, InputError> {
-        let encoded = Encoded::new(object, work);
-        while !self.left.is_empty() {
-            let at = self.left.at;
-            match certificate(&encoded, &mut self.left) {
-                Ok(CertificateOutcome::Read(certificate)) => {
-                    return Ok(ListedCertificate::Read { certificate, at });
-                }
-                Ok(CertificateOutcome::Skipped) => {}
-                Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable { at }),
-                Err(Unread::Input(error)) => return Err(error),
-            }
-        }
-        Ok(ListedCertificate::EveryOneRead)
+        next_certificate(&Encoded::new(object, work), &mut self.left)
     }
 
     pub const fn lists_a_known_digest(&self) -> bool {
         self.signature.signed.known_digest_algorithm.is_some()
+    }
+
+    pub fn digests_outside_the_table(
+        &self,
+        object: &dyn ObjectBytes,
+        need: DigestNeed,
+        work: &WorkMeter,
+    ) -> Result<ObjectDigests, InputError> {
+        digests_of_regions(object, &self.signature.digested_regions, need, work)
     }
 
     pub const fn certificate_table(&self) -> CertificateTable {
@@ -135,7 +110,7 @@ impl CertificateList {
         &self,
         object: &dyn ObjectBytes,
         work: &WorkMeter,
-        held: &[HeldCertificate],
+        held: &HeldCertificates,
         trust: &SignatureTrust,
         room: &dyn RoomToHold,
     ) -> Result<Judgement, InputError> {
@@ -152,25 +127,26 @@ impl Signature {
     fn judged(
         &self,
         encoded: &Encoded<'_>,
-        held: &[HeldCertificate],
+        held: &HeldCertificates,
         trust: &SignatureTrust,
     ) -> Reading<Judgement> {
-        if !self.table_holds_only_the_signature(encoded)?
-            || !a_signer_could_be_in_date(encoded, &self.signed, held, trust.moment)?
-        {
+        if !self.table_holds_only_the_signature(encoded)? {
+            return Ok(Judgement::MoreThanTheSignatureInTheTable);
+        }
+        if !a_signer_could_be_in_date(encoded, &self.signed, held.all(), trust.moment)? {
             return Ok(Judgement::NotTrusted);
         }
         let store = TrustStore::built(
             &trust.rules,
-            held,
+            held.all(),
             encoded,
             self.signed.certificates,
             &trust.memory,
         )?;
-        let held_content = encoded.held(self.signed.indirect_data)?;
+        let held_content = encoded.held(self.signed.content)?;
         let content = encoded.reading_only(&held_content);
         if signer_verifies(encoded, &content, &self.signed, &store, trust.moment)?
-            == SignerJudgement::NotVerified
+            != SignerJudgement::Verified
         {
             return Ok(Judgement::NotTrusted);
         }
@@ -198,7 +174,7 @@ impl Signature {
     }
 
     fn file_digest_matches(&self, content: &Encoded<'_>, file: &Encoded<'_>) -> Reading<Judgement> {
-        let mut fields = Cursor::over(self.signed.indirect_data);
+        let mut fields = Cursor::over(self.signed.content);
         let image_data = content.expect(&mut fields, SEQUENCE)?;
         let mut image_data = Cursor::over(image_data.contents);
         content.expect_exactly(&mut image_data, OBJECT_ID, &PE_IMAGE_DATA)?;
@@ -222,6 +198,43 @@ impl Signature {
             Judgement::NotTrusted
         })
     }
+}
+
+pub fn digests_of_an_unsigned_program(
+    object: &dyn ObjectBytes,
+    need: DigestNeed,
+    work: &WorkMeter,
+) -> Result<Option<ObjectDigests>, InputError> {
+    let Some(entry) = certificate_table_entry(object)? else {
+        return Ok(None);
+    };
+    if entry.offset != 0 || entry.entry_end > u64::from(entry.aligned_header_bytes) {
+        return Ok(None);
+    }
+    let regions = digested_regions(&entry, object.length());
+    digests_of_regions(object, &regions, need, work).map(Some)
+}
+
+fn digests_of_regions(
+    object: &dyn ObjectBytes,
+    regions: &[Span],
+    need: DigestNeed,
+    work: &WorkMeter,
+) -> Result<ObjectDigests, InputError> {
+    let mut digests = DigestsInProgress::new(need, work.clone());
+    let mut chunk = [0u8; DIGESTED_IN_PIECES_OF];
+    for region in regions {
+        let mut at = region.at;
+        while at < region.end() {
+            let left = region.end().saturating_sub(at);
+            let length = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
+            let piece = chunk.get_mut(..length).unwrap_or_default();
+            object.read_at(at, piece)?;
+            digests.update(piece)?;
+            at = at.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        }
+    }
+    Ok(digests.finish())
 }
 
 fn signature_in_the_table(
@@ -250,12 +263,12 @@ fn signature_in_the_table(
             at: offset.saturating_add(TABLE_HEADER_BYTES),
             length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
         },
-        digested_regions: digested_regions(&entry),
+        digested_regions: digested_regions(&entry, offset),
         declared_length: u64::from(fields.u32_at(0)),
     }))
 }
 
-fn digested_regions(entry: &CertificateTableEntry) -> [Span; 3] {
+fn digested_regions(entry: &CertificateTableEntry, end: u64) -> [Span; 3] {
     let between = |at: u64, end: u64| Span {
         at,
         length: end.saturating_sub(at),
@@ -266,7 +279,7 @@ fn digested_regions(entry: &CertificateTableEntry) -> [Span; 3] {
             entry.checksum_at.saturating_add(CHECKSUM_BYTES),
             entry.entry_end.saturating_sub(DATA_DIRECTORY_BYTES),
         ),
-        between(entry.entry_end, u64::from(entry.offset)),
+        between(entry.entry_end, end),
     ]
 }
 

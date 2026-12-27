@@ -299,6 +299,7 @@ mod tests {
             skip_unsupported_signatures: false,
             expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
+            security_catalogue_steps: 1,
         }
     }
 

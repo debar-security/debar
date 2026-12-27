@@ -22,9 +22,21 @@ pub struct BlockingRules {
 
 impl BlockingRules {
     pub fn of(image: &Image<'_>) -> Result<Self, ImageError> {
-        Ok(Self {
-            newest_first: rules_newest_first(image, CertificateTrust::Blocked)?,
-        })
+        rules_newest_first(image).map(Self::among_newest_first)
+    }
+
+    pub fn among_newest_first(rules: impl IntoIterator<Item = CertificateRule>) -> Self {
+        Self {
+            newest_first: rules
+                .into_iter()
+                .filter(|rule| rule.trust == CertificateTrust::Blocked)
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.newest_first.len()
     }
 
     #[must_use]
@@ -105,8 +117,13 @@ pub struct TrustingRules {
 
 impl TrustingRules {
     pub fn of(image: &Image<'_>) -> Result<Self, ImageError> {
-        let newest_first = rules_newest_first(image, CertificateTrust::Trusted)?
+        rules_newest_first(image).map(Self::among_newest_first)
+    }
+
+    pub fn among_newest_first(rules: impl IntoIterator<Item = CertificateRule>) -> Self {
+        let newest_first = rules
             .into_iter()
+            .filter(|rule| rule.trust == CertificateTrust::Trusted)
             .map(|rule| TrustingRule {
                 subject: rule.subject,
                 serial: rule.compares_serial.then_some(rule.serial),
@@ -120,7 +137,7 @@ impl TrustingRules {
                 not_before: SecondsSinceTheEpoch(rule.not_before),
             })
             .collect();
-        Ok(Self { newest_first })
+        Self { newest_first }
     }
 
     #[must_use]
@@ -143,16 +160,12 @@ impl TrustingRules {
     }
 }
 
-fn rules_newest_first(
-    image: &Image<'_>,
-    trust: CertificateTrust,
-) -> Result<Vec<CertificateRule>, ImageError> {
+fn rules_newest_first(image: &Image<'_>) -> Result<Vec<CertificateRule>, ImageError> {
     let Some(rules) = image.certificate_rules()? else {
         return Ok(Vec::new());
     };
     rules
         .rules()
-        .filter(|rule| rule.as_ref().map_or(true, |rule| rule.trust == trust))
         .collect::<Result<_, _>>()
         .map_err(|_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules))
 }

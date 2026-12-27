@@ -113,7 +113,13 @@ pub fn read_line<'a>(
         return Err(MalformedLine::EmptyName);
     }
     let name = match (text_of_name(without_trailer(name_field)), file.purpose) {
-        (NameText::Whole(name), _) | (NameText::Until(name), HashPurpose::WholeObjectTrust) => name,
+        (NameText::Whole(name), _)
+        | (
+            NameText::Until(name),
+            HashPurpose::WholeObjectTrust
+            | HashPurpose::CataloguedObjectTrust
+            | HashPurpose::CataloguedProgramTrust,
+        ) => name,
         (
             NameText::Until(_),
             HashPurpose::WholeObjectDetection
@@ -152,7 +158,9 @@ const fn takes_any_size_at_every_level(purpose: HashPurpose) -> bool {
         HashPurpose::ExecutableImportDetection => true,
         HashPurpose::WholeObjectDetection
         | HashPurpose::ExecutableSectionDetection
-        | HashPurpose::WholeObjectTrust => false,
+        | HashPurpose::WholeObjectTrust
+        | HashPurpose::CataloguedObjectTrust
+        | HashPurpose::CataloguedProgramTrust => false,
     }
 }
 

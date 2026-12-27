@@ -1,0 +1,20 @@
+[package]
+name = "debar-certificates"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+debar-image.workspace = true
+debar-matching.workspace = true
+debar-platform.workspace = true
+md-5.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -13,7 +13,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
-use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_matching::{CertificateUses, DigestNeed, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[global_allocator]
@@ -136,6 +136,11 @@ fn set_memory_limit(bytes: usize) {
 
 fn trust(judging_work: WorkMeter) -> SignatureTrust {
     SignatureTrust {
+        catalogued_programs: DigestNeed {
+            sha1: true,
+            sha256: true,
+            md5: false,
+        },
         rules: Rc::new(TrustingRules::listed_newest_first(vec![TrustingRule {
             subject: TRUSTED_ROOT_SUBJECT,
             serial: None,
@@ -226,8 +231,20 @@ fn certificate_moduli(
                     panic!("a judgement of trust is offered only when trust is configured")
                 };
                 match judgement.judged(&mut context) {
-                    Ok(TrustJudged::NotTrusted) => {}
-                    Ok(TrustJudged::Trusted { certificate_table }) => {
+                    Ok(
+                        TrustJudged::NotTrusted
+                        | TrustJudged::TrustedIfCatalogued {
+                            certificate_table: None,
+                            ..
+                        },
+                    ) => {}
+                    Ok(
+                        TrustJudged::Trusted { certificate_table }
+                        | TrustJudged::TrustedIfCatalogued {
+                            certificate_table: Some(certificate_table),
+                            ..
+                        },
+                    ) => {
                         assert!(judging_work.spent() > 0);
                         match certificate_table.bytes {
                             PartBytes::Window { offset, length } => assert!(

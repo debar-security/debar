@@ -167,6 +167,10 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update that publishes with a damaged `.ioc` file in `update.own-databases` says its name, the line and the damage, in the compiler's words, and exits 0.
 - It names each such file it read no hash from in the same way.
 
+## An Update Names An Own Security Catalogue That Is Not Trusted
+
+- An update that publishes with a `.cat` file in `update.own-databases` that trusts nothing, or not all it lists, says its name and the reason, in the compiler's words, and exits 0.
+
 ## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
 
 - A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.

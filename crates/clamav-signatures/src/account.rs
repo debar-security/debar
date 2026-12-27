@@ -1,5 +1,6 @@
 use std::fmt;
 
+use debar_certificates::{CatalogueRefused, UnreadMember};
 use debar_clamav_update_rules::DatabaseAllowedOutOfDate;
 use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine};
 
@@ -19,10 +20,11 @@ pub enum LineOutcome {
     NotYetCompiled,
     SwitchedOff,
     PastDamage,
+    NotTrusted,
 }
 
 impl LineOutcome {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Compiled,
         Self::OutsideFunctionalityLevel,
         Self::Ignored,
@@ -35,6 +37,7 @@ impl LineOutcome {
         Self::NotYetCompiled,
         Self::SwitchedOff,
         Self::PastDamage,
+        Self::NotTrusted,
     ];
 }
 
@@ -97,6 +100,43 @@ pub struct Account {
     pub allowed_out_of_date: Vec<DatabaseAllowedOutOfDate>,
     pub damaged: Vec<DamagedDocument>,
     pub without_a_hash: Vec<String>,
+    pub catalogues_not_trusted: Vec<NamedCatalogueNotTrusted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedCatalogueNotTrusted {
+    pub file: String,
+    pub member: Option<String>,
+    pub because: CatalogueNotTrusted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogueNotTrusted {
+    Whole(CatalogueRefused),
+    InsideAContainer,
+    From(UnreadMember),
+}
+
+impl fmt::Display for CatalogueNotTrusted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Whole(refused) => write!(formatter, "trusts nothing: {refused}"),
+            Self::InsideAContainer => formatter
+                .write_str("trusts nothing: a security catalogue inside a container is not read"),
+            Self::From(unread) => {
+                write!(formatter, "trusts only what it lists before {unread}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for NamedCatalogueNotTrusted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(member) = &self.member {
+            write!(formatter, "{member} in ")?;
+        }
+        write!(formatter, "{} {}", self.file, self.because)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

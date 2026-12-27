@@ -330,6 +330,10 @@ pub const fn guidance(id: SettingId) -> Guidance {
             when_to_change: "Raise it when scans name signature programs as left unrun, or an update refuses one of your own, because the compiler could not prove it inert. It applies at the next update.",
             how_to_size: "It costs compile processor time, at most a few seconds a database file at the default, within `update.compile-time`, and about 40 bytes of memory for each known value held, within `update.compile-memory`; it costs scanners nothing.",
         },
+        SettingId::SecurityCatalogueSteps => Guidance {
+            when_to_change: "Raise it when an update says that verifying one of your security catalogues takes more work than is allowed and you know the catalogue is good; lower it to bound the compile more tightly. It applies at the next update.",
+            how_to_size: "Allow about 280 steps for each file the catalogue lists, and 1,000 for each kilobyte of certificates inside it; the default holds for more than 200,000 files. It costs compile processor time alone, about a quarter of a second for each catalogue that needs all of the default, within `update.compile-time`; it costs scanners nothing.",
+        },
         SettingId::SkipUnsupportedSignatures => Guidance {
             when_to_change: "Turn it on when your own databases hold signatures Debar does not support and you want the rest compiled, accepting that the unsupported ones are never matched. `docs/signature-databases.md` lists what is not supported.",
             how_to_size: "Off, an update is refused, naming each such file, and the image in use stays. On, every scan result counts the signatures left out and names the first files they were in. It costs nothing to run.",

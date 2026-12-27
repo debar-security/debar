@@ -5,9 +5,10 @@ use debar_image::{
     Category, Digest, HashPurpose, HashSignature, HashedSize, Image, ImageBuilder, Indicator,
 };
 use debar_matching::{
-    DigestNeed, HashSettings, ObjectDigests, Trust, UnwantedCategories,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust,
+    CataloguedFiles, DigestNeed, HashSettings, ObjectDigests, Trust, UnwantedCategories,
+    catalogued_program_digest_need, catalogued_program_trust, executable_section_detections,
+    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 use md5::{Digest as _, Md5};
 use sha1::Sha1;
@@ -191,6 +192,7 @@ fn potentially_unwanted_entries_count_only_when_asked_for() {
         names(
             &image,
             HashSettings {
+                catalogued_files: CataloguedFiles::Trusted,
                 potentially_unwanted: true,
                 unwanted_categories: UnwantedCategories::Every,
             }
@@ -220,6 +222,7 @@ fn an_object_listed_as_malware_and_as_potentially_unwanted_is_reported_as_the_la
             names(
                 &image,
                 HashSettings {
+                    catalogued_files: CataloguedFiles::Trusted,
                     potentially_unwanted,
                     unwanted_categories: UnwantedCategories::Every,
                 },
@@ -246,11 +249,17 @@ fn a_false_positive_entry_trusts_the_object() {
     let digests = ObjectDigests::of(OBJECT, need);
 
     assert_eq!(
-        whole_object_trust(&image, size(), &digests).unwrap(),
+        whole_object_trust(&image, size(), &digests, CataloguedFiles::Trusted).unwrap(),
         Trust::Trusted
     );
     assert_eq!(
-        whole_object_trust(&image, size(), &ObjectDigests::of(b"other", need)).unwrap(),
+        whole_object_trust(
+            &image,
+            size(),
+            &ObjectDigests::of(b"other", need),
+            CataloguedFiles::Trusted
+        )
+        .unwrap(),
         Trust::NotTrusted
     );
 }
@@ -272,4 +281,53 @@ fn section_hashes_are_looked_up_apart_from_whole_object_hashes() {
 
     assert_eq!(image.signature_name(found[0].name).unwrap().text, "Section");
     assert_eq!(names(&image, HashSettings::default()), Vec::<String>::new());
+}
+
+#[test]
+fn what_catalogues_list_is_trusted_apart_from_listed_false_positives_and_from_one_another() {
+    let any = HashedSize::Any;
+    let bytes = image_of(&[
+        listed(HashPurpose::CataloguedObjectTrust, any, md5(), "a.cat"),
+        listed(
+            HashPurpose::CataloguedProgramTrust,
+            any,
+            Digest::Sha256(Sha256::digest(b"program").into()),
+            "a.cat",
+        ),
+    ]);
+    let image = Image::open(&bytes).unwrap();
+    let everything = DigestNeed {
+        md5: true,
+        sha1: true,
+        sha256: true,
+    };
+    let object = ObjectDigests::of(OBJECT, everything);
+    let program = ObjectDigests::of(b"program", everything);
+
+    for (digests, catalogued, trust) in [
+        (&object, CataloguedFiles::Trusted, Trust::Trusted),
+        (&object, CataloguedFiles::NotTrusted, Trust::NotTrusted),
+        (&program, CataloguedFiles::Trusted, Trust::NotTrusted),
+    ] {
+        assert_eq!(
+            whole_object_trust(&image, size(), digests, catalogued).unwrap(),
+            trust
+        );
+    }
+    assert!(!whole_object_trust_digest_need(&image, size(), CataloguedFiles::Trusted).is_empty());
+    assert!(whole_object_trust_digest_need(&image, size(), CataloguedFiles::NotTrusted).is_empty());
+
+    assert_eq!(
+        catalogued_program_digest_need(&image),
+        DigestNeed {
+            sha256: true,
+            ..DigestNeed::default()
+        }
+    );
+    for (digests, trust) in [(&program, Trust::Trusted), (&object, Trust::NotTrusted)] {
+        assert_eq!(
+            catalogued_program_trust(&image, size(), digests).unwrap(),
+            trust
+        );
+    }
 }

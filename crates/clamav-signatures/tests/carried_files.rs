@@ -15,7 +15,7 @@ mod signature_program_text;
 use std::collections::BTreeSet;
 
 use debar_clamav_signatures::{
-    Account, CertificateDatesRule, DatabaseError, DatabaseFile, LineOutcome,
+    Account, CertificateDatesRule, CompileBounds, DatabaseError, DatabaseFile, LineOutcome,
     MalformedCertificateLine, MalformedIconLine, MalformedProgram, MalformedSwitchLine,
     MalformedUrlLine, ProgramReadiness, compile, compile_within,
 };
@@ -1038,7 +1038,10 @@ fn image_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> Ve
     compile_within(
         &files,
         &mut builder,
-        proof_bounds,
+        CompileBounds {
+            program_proofs: proof_bounds,
+            ..CompileBounds::DEFAULT
+        },
         CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
     )
     .unwrap();

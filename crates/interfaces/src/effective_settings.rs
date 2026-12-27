@@ -3,7 +3,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_image::{
-    DECLARED_LENGTH_PREFIX_BYTES, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, declared_image_length,
+    DECLARED_LENGTH_PREFIX_BYTES, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    DEFAULT_SECURITY_CATALOGUE_STEPS, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{FileNotTrusted, read_file_no_other_user_may_write};
@@ -243,7 +244,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageSize
             | SettingId::KeepPrevious
             | SettingId::KeepReplacedImagesFor
-            | SettingId::ProgramProofDatabaseSteps,
+            | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SecurityCatalogueSteps,
             _,
         ) => {}
     }
@@ -364,6 +366,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::KeepReplacedImagesFor
             | SettingId::SharedImageFolder
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SecurityCatalogueSteps
             | SettingId::SkipUnsupportedSignatures
             | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
@@ -415,6 +418,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::ProgramProofDatabaseSteps, Value::Count(count)) => {
             update.program_proof_database_steps = count;
         }
+        (SettingId::SecurityCatalogueSteps, Value::Count(count)) => {
+            update.security_catalogue_steps = count;
+        }
         (SettingId::ImageSize, Value::Amount(amount)) => {
             update.image_size = amount.limit().unwrap_or(LARGEST_IMAGE_SIZE);
         }
@@ -450,6 +456,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::KeepReplacedImagesFor
             | SettingId::SharedImageFolder
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SecurityCatalogueSteps
             | SettingId::SkipUnsupportedSignatures
             | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
@@ -1476,6 +1483,7 @@ impl EffectiveSettings {
             skip_unsupported_signatures: false,
             expired_database_certificates: ExpiredCertificates::Refuse,
             program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+            security_catalogue_steps: DEFAULT_SECURITY_CATALOGUE_STEPS,
         };
         for entry in &self.settings {
             apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
@@ -1857,6 +1865,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::KeepPrevious
             | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SecurityCatalogueSteps
             | SettingId::SkipUnsupportedSignatures
             | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
