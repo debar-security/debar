@@ -5,6 +5,7 @@ use debar_platform::process as gate;
 use debar_platform::spill;
 
 use crate::image_handle::Image;
+use crate::written_enum::written_enum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingFilter {
@@ -19,10 +20,12 @@ pub enum Confinement {
     Unconfined { missing: Vec<MissingFilter> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfinementInForce {
-    Confined,
-    Unconfined,
+written_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ConfinementInForce {
+        Confined => "confined",
+        Unconfined => "unconfined",
+    }
 }
 
 #[derive(Debug)]

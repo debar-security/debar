@@ -29,6 +29,7 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
@@ -376,11 +377,71 @@ Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
     );
 }
 
+const ONE_PAGE_DOCUMENT: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n";
+
+fn a_cab_archive_declaring_too_few_bytes_is_scanned_as_those(
+    directory: &Path,
+    image: &Path,
+    archive: &[u8],
+    requirement: &str,
+) {
+    for (length_without_room_for_the_header, is_scanned) in
+        [(1, false), (5, false), (6, true), (35, true)]
+    {
+        let mut too_short = archive.to_vec();
+        put_u32(
+            &mut too_short,
+            CABINET_LENGTH_AT,
+            length_without_room_for_the_header,
+        );
+        let declared = too_short[..length_without_room_for_the_header].to_vec();
+        let host = [stub(4096), too_short.clone(), stub(3000)].concat();
+        let its_case = format!(
+            "{requirement}: one that declares a length of {length_without_room_for_the_header}"
+        );
+
+        let found = objects(directory, image, &host, &[]);
+
+        let embedded = members(&found);
+        let scanned = if is_scanned {
+            vec![sha256(&declared)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(hashes(&embedded), scanned, "{its_case}");
+        for cabinet in embedded {
+            assert_eq!(cabinet["type"], "CL_TYPE_MSCAB", "{its_case}");
+            assert_eq!(children_of(&found, cabinet).len(), 0, "{its_case}");
+        }
+        let native = native_scan(directory, image, &host, &[]).unwrap();
+        assert_eq!(native.verdict, "incomplete", "{its_case}");
+        assert!(
+            native
+                .named
+                .iter()
+                .any(|named| named == "damaged-structure"),
+            "{its_case}: {:?}",
+            native.named
+        );
+
+        let behind_a_document = [ONE_PAGE_DOCUMENT, &too_short].concat();
+        let native = native_scan(directory, image, &behind_a_document, &[]).unwrap();
+        assert_eq!(
+            native.verdict, "detected",
+            "{its_case}, behind the end of a document: {:?}",
+            native.named
+        );
+    }
+}
+
 #[test]
 fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_reads() {
     const REQUIREMENT: &str =
         "A CAB Archive After Other Bytes Is Scanned From Its Header When Every Entry Reads";
-    let (directory, compiled) = databases("cab-after-other-bytes", "");
+    let (directory, compiled) = databases(
+        "cab-after-other-bytes",
+        "Test.Inside:CL_TYPE_MSCAB:*:^a\\.txt$:0:*:0:0:*:\n",
+    );
     let inside = text_holding(b"MEMBERBODY", "a file of a cabinet after a stub", 30);
     let archive = cabinet(&[Folder::of(
         Compression::Mszip,
@@ -394,6 +455,36 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
     let embedded = members(&found);
     assert_eq!(hashes(&embedded), [sha256(&archive)], "{REQUIREMENT}");
     assert_eq!(embedded[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    let files = children_of(&found, embedded[0]);
+    assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
+    assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
+
+    a_cab_archive_declaring_too_few_bytes_is_scanned_as_those(
+        &directory,
+        &compiled.image,
+        &archive,
+        REQUIREMENT,
+    );
+
+    let mut states_no_length = archive;
+    put_u32(&mut states_no_length, CABINET_LENGTH_AT, 0);
+    let to_the_end = [states_no_length, stub(3000)].concat();
+    let host = [stub(4096), to_the_end.clone()].concat();
+
+    let found = objects(&directory, &compiled.image, &host, &[]);
+
+    let embedded = members(&found);
+    assert_eq!(
+        hashes(&embedded),
+        [sha256(&to_the_end)],
+        "{REQUIREMENT}: one that declares a length of 0"
+    );
+    assert_eq!(embedded[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    assert_eq!(
+        distinct(embedded[0]),
+        ["Test.Inside.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
     let files = children_of(&found, embedded[0]);
     assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
     assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");

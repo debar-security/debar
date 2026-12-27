@@ -14,10 +14,12 @@ mod marker_lines;
 mod message;
 mod message_start;
 mod messages_opened;
+mod named_parts;
 mod notable_lines;
 mod open_sections;
 mod output;
 mod places_once_decoded;
+mod room_for_headers;
 mod similarity;
 mod stated_boundaries;
 mod stored;
@@ -34,16 +36,18 @@ use crate::charged_list::ChargedItems;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
-use crate::context::{ContentBeingScanned, ModuleContext, OpenedAs};
+use crate::context::{ContentBeingScanned, ModuleContext, NamesOfMailParts, OpenedAs};
 use crate::encoded_lines::lines::Reading;
 use crate::formats::Format;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
+use crate::lines_read::LinesRead;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
 use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
 use crate::mail::messages_opened::{OpenedBefore, StatedContent};
+use crate::mail::named_parts::{PartName, entry_of_a_part};
 use crate::mail::output::{Output, Planned, Written, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
@@ -114,6 +118,7 @@ impl FormatModule for MailMessages {
         Ok(Box::new(MessageParts {
             object,
             handed_on: context.reading_beyond_the_reference().map(HandedOn::within),
+            after_its_entry: None,
             state: State::Unread,
         }))
     }
@@ -128,6 +133,7 @@ pub use places_once_decoded::{
 struct MessageParts<'o> {
     object: Object<'o>,
     handed_on: Option<HandedOn>,
+    after_its_entry: Option<PartHandedOn<'o>>,
     state: State<'o>,
 }
 
@@ -147,25 +153,12 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(part) = self.after_its_entry.take() {
+            return Ok(Some(part.output_noted_in(context)));
+        }
         loop {
             match &mut self.state {
-                State::Unread if context.opened_as() == OpenedAs::AKindItsBeginningShows => {
-                    self.state = self.reading_generously(context);
-                }
-                State::Unread => {
-                    if self.was_opened_before(context)? {
-                        self.state = State::Finished;
-                        continue;
-                    }
-                    let plan = self.planned(context)?;
-                    for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
-                        context.reached_silently(*limit);
-                    }
-                    self.state = match plan {
-                        Some(plan) => plan_outputs(plan),
-                        None => self.reading_generously(context),
-                    };
-                }
+                State::Unread => self.state = self.once_read(context)?,
                 State::Yielding {
                     outputs,
                     finding,
@@ -185,9 +178,10 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         self.state = self.reading_generously(context);
                         continue;
                     };
-                    let output = match planned {
-                        Planned::Output(output) => output,
-                        Planned::UuencodedBlocks(blocks) => {
+                    let (output, name) = match planned {
+                        PlannedOutput::AtOnce(output, name) => (output, Some(name)),
+                        PlannedOutput::InTheFolder(Planned::Output(output)) => (output, None),
+                        PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)) => {
                             let Some(from) = next_uuencoded_block(
                                 &self.object,
                                 blocks,
@@ -200,34 +194,40 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                             if from < blocks.last {
                                 outputs.resume(blocks);
                             }
-                            Output::Uudecoded { from }
+                            (Output::Uudecoded { from }, None)
                         }
                     };
                     let made = match self.bytes_of(&output, context) {
                         Err(ModuleError::Store(StoreError::Refused(_)))
                             if self.is_left_to_the_reading_after_this_one(&output, context) =>
                         {
-                            Produced::Nothing
+                            continue;
                         }
                         made => made?,
                     };
-                    let (bytes, written) = match made {
-                        Produced::Nothing => continue,
-                        Produced::PastALimitNamed(written) => (None, written),
-                        Produced::Bytes(bytes, written) => (Some(bytes), written),
+                    let (bytes, length) = match made {
+                        Produced::Nothing => (None, 0),
+                        Produced::PastALimitNamed(written) => {
+                            self.record(&output, written);
+                            (None, written.length)
+                        }
+                        Produced::Bytes(bytes, written) => {
+                            self.record(&output, written);
+                            (Some(bytes), written.length)
+                        }
                     };
-                    if let Some(handed_on) = &mut self.handed_on {
-                        handed_on.record(&output, written.given);
+                    let part = bytes.map(|bytes| PartHandedOn {
+                        bytes,
+                        lines: output.lines_read(),
+                    });
+                    if context.content_being_scanned() == ContentBeingScanned::Required
+                        && let Some(name) = name
+                    {
+                        self.after_its_entry = part;
+                        return Ok(Some(ModuleOutput::Entry(entry_of_a_part(name, length))));
                     }
-                    if let Some(bytes) = bytes {
-                        context.hands_on_lines(output.lines_read());
-                        return Ok(Some(ModuleOutput::Part(Part {
-                            bytes,
-                            role: PartRole::Child {
-                                kind: None,
-                                found_by: FoundBy::TheReference,
-                            },
-                        })));
+                    if let Some(part) = part {
+                        return Ok(Some(part.output_noted_in(context)));
                     }
                 }
                 State::ReadingGenerously(reader) => {
@@ -248,6 +248,24 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     }
 }
 
+struct PartHandedOn<'o> {
+    bytes: PartBytes<'o>,
+    lines: Option<LinesRead>,
+}
+
+impl<'o> PartHandedOn<'o> {
+    fn output_noted_in(self, context: &mut ModuleContext) -> ModuleOutput<'o> {
+        context.hands_on_lines(self.lines);
+        ModuleOutput::Part(Part {
+            bytes: self.bytes,
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
+        })
+    }
+}
+
 enum Produced<'o> {
     Nothing,
     PastALimitNamed(Written),
@@ -261,6 +279,7 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
             texts_with_links: plan.texts_with_links,
             resumed: None,
             at_once: plan.at_once,
+            names: plan.names,
             folder,
         }),
         finding: None,
@@ -272,18 +291,25 @@ struct PlannedOutputs {
     texts_with_links: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
     at_once: ChargedItems<Output>,
+    names: Option<ChargedItems<PartName>>,
     folder: Option<ChargedItems<Planned>>,
 }
 
+enum PlannedOutput {
+    AtOnce(Output, Option<PartName>),
+    InTheFolder(Planned),
+}
+
 impl PlannedOutputs {
-    fn next(&mut self) -> Option<Planned> {
+    fn next(&mut self) -> Option<PlannedOutput> {
         if let Some(blocks) = self.resumed.take() {
-            return Some(Planned::UuencodedBlocks(blocks));
+            return Some(PlannedOutput::InTheFolder(Planned::UuencodedBlocks(blocks)));
         }
         if let Some(output) = self.at_once.next() {
-            return Some(Planned::Output(output));
+            let name = self.names.as_mut().and_then(Iterator::next);
+            return Some(PlannedOutput::AtOnce(output, name));
         }
-        self.folder.as_mut()?.next()
+        self.folder.as_mut()?.next().map(PlannedOutput::InTheFolder)
     }
 
     const fn resume(&mut self, blocks: UuencodedBlocks) {
@@ -320,6 +346,23 @@ impl<'o> MessageParts<'o> {
         let work = context.work_beyond_the_reference()?;
         let object = self.object.clone().read_again_and_metered_by(work);
         Some(StatedContent::of(&object))
+    }
+
+    fn once_read(&mut self, context: &mut ModuleContext) -> Result<State<'o>, ModuleError> {
+        if context.opened_as() == OpenedAs::AKindItsBeginningShows {
+            return Ok(self.reading_generously(context));
+        }
+        if self.was_opened_before(context)? {
+            return Ok(State::Finished);
+        }
+        let plan = self.planned(context)?;
+        for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
+            context.reached_silently(*limit);
+        }
+        Ok(match plan {
+            Some(plan) => plan_outputs(plan),
+            None => self.reading_generously(context),
+        })
     }
 
     fn was_opened_before(&self, context: &mut ModuleContext) -> Result<bool, ModuleError> {
@@ -365,6 +408,12 @@ impl<'o> MessageParts<'o> {
             deepest_mime_nesting(context),
             context,
         )))
+    }
+
+    fn record(&mut self, output: &Output, written: Written) {
+        if let Some(handed_on) = &mut self.handed_on {
+            handed_on.record(output, written.given);
+        }
     }
 
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
@@ -416,6 +465,10 @@ impl<'o> MessageParts<'o> {
             context.most_files(),
             deepest_mime_nesting(context),
             context.links_in_mail(),
+            match context.content_being_scanned() {
+                ContentBeingScanned::Required => context.names_of_mail_parts(),
+                ContentBeingScanned::Extra => NamesOfMailParts::NotTested,
+            },
             context.regenerated_reading(),
         )
     }

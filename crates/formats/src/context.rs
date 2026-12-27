@@ -87,6 +87,7 @@ pub struct ModuleContext<'s> {
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    names_of_mail_parts: NamesOfMailParts,
     opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
@@ -112,6 +113,7 @@ pub struct ContentSwitches {
     pub normalised_text: NormalisedText,
     pub texts_found_to_be_pages: TextsFoundToBePages,
     pub partition_tables: PartitionTablesOpened,
+    pub infectors: InfectorsLookedFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,53 @@ pub struct PartitionTablesOpened {
     pub boot_records: bool,
     pub guid_tables: bool,
     pub apple_maps: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfectorLookedFor {
+    Parite,
+    Kriz,
+    Magistr,
+    Polipos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InfectorsLookedFor {
+    looked_for: u8,
+}
+
+impl InfectorsLookedFor {
+    pub const EVERY_ONE: Self = Self {
+        looked_for: Self::flag(InfectorLookedFor::Parite)
+            | Self::flag(InfectorLookedFor::Kriz)
+            | Self::flag(InfectorLookedFor::Magistr)
+            | Self::flag(InfectorLookedFor::Polipos),
+    };
+
+    #[must_use]
+    pub const fn without(mut self, infector: InfectorLookedFor) -> Self {
+        self.looked_for &= !Self::flag(infector);
+        self
+    }
+
+    #[must_use]
+    pub const fn any_is_looked_for(self) -> bool {
+        self.looked_for != 0
+    }
+
+    #[must_use]
+    pub const fn looks_for(self, infector: InfectorLookedFor) -> bool {
+        self.looked_for & Self::flag(infector) != 0
+    }
+
+    const fn flag(infector: InfectorLookedFor) -> u8 {
+        match infector {
+            InfectorLookedFor::Parite => 1,
+            InfectorLookedFor::Kriz => 2,
+            InfectorLookedFor::Magistr => 4,
+            InfectorLookedFor::Polipos => 8,
+        }
+    }
 }
 
 impl ContentSwitches {
@@ -133,6 +182,7 @@ impl ContentSwitches {
             guid_tables: true,
             apple_maps: true,
         },
+        infectors: InfectorsLookedFor::EVERY_ONE,
     };
 }
 
@@ -345,6 +395,12 @@ pub enum LinksInMail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesOfMailParts {
+    Tested,
+    NotTested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Residence {
     Held,
     MadeAgain,
@@ -426,6 +482,7 @@ impl<'s> ModuleContext<'s> {
             its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            names_of_mail_parts: NamesOfMailParts::Tested,
             opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
@@ -492,8 +549,19 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn testing_the_names_of_mail_parts(mut self, names: NamesOfMailParts) -> Self {
+        self.names_of_mail_parts = names;
+        self
+    }
+
+    #[must_use]
     pub const fn accounts(&self) -> Option<&Accounts> {
         self.accounts.as_ref()
+    }
+
+    #[must_use]
+    pub const fn names_of_mail_parts(&self) -> NamesOfMailParts {
+        self.names_of_mail_parts
     }
 
     #[must_use]

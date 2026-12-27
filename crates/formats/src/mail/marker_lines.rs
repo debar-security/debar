@@ -1,11 +1,13 @@
 use debar_platform::input::InputError;
 
 use crate::encoded_lines::lines::charge_work_on;
+use crate::mail::header_text::without_trailing_unprintables;
 use crate::mail::similarity::{LONGEST_COMPARED, similarity};
 use crate::object::Object;
-use crate::text_search::{contains, starts_with_ignoring_case};
+use crate::text_search::{contains, find, starts_with_ignoring_case};
 
 const YENC_BEGIN: &[u8] = b"=ybegin line=";
+const NAME_IN_A_YENC_LINE: &[u8] = b" name=";
 const ENCODING_HEADER: &[u8] = b"Content-Transfer-Encoding";
 const BINHEX_NAME: &[u8] = b"BinHex";
 const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex 4.0)";
@@ -22,6 +24,11 @@ pub fn names_an_encoding(text: &[u8]) -> bool {
 
 pub fn starts_yenc_data(text: &[u8]) -> bool {
     text.starts_with(YENC_BEGIN)
+}
+
+pub fn name_in_a_yenc_line(text: &[u8]) -> Option<&[u8]> {
+    let name_at = find(text, NAME_IN_A_YENC_LINE)?.saturating_add(NAME_IN_A_YENC_LINE.len());
+    text.get(name_at..).map(without_trailing_unprintables)
 }
 
 pub fn names_binhex(text: &[u8]) -> bool {
