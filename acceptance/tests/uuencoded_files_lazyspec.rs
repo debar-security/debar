@@ -337,10 +337,8 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
     let small = text(uuencoded("a", &words(3)));
     let hidden = text(uuencoded("b", &words(20)));
     let (_, lines) = hidden.split_once('\n').unwrap();
-    let (_, lines_of_base64) = in_base64("b", &words(20))
-        .split_first_chunk::<21>()
-        .map(|(begin, rest)| (text(begin.to_vec()), text(rest.to_vec())))
-        .unwrap();
+    let in_base64 = text(in_base64("b", &words(20)));
+    let (_, lines_of_base64) = in_base64.split_once('\n').unwrap();
     vec![
         ("lines behind an end line", format!("{small}{lines}")),
         (
@@ -375,7 +373,7 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
         (
             "a block within a text that turns out to be a web page",
             format!(
-                "words\n{hidden}{}\n<html><body><p>x</p></body></html>\n",
+                "words\n{hidden}{}\nwords <html><body><p>x</p></body></html>\n",
                 "w ".repeat(3_000)
             ),
         ),
@@ -392,6 +390,10 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
                 "begin-base64 644 b\n{}",
                 lines_of_base64.replacen('\n', "\nQQ==\n", 1)
             ),
+        ),
+        (
+            "base64 with padding in a line as long as the others",
+            format!("begin-base64 644 b\nQQ=={}", lines_of_base64.split_at(4).1),
         ),
         (
             "a block quoted by more characters than a line is read by",
@@ -598,6 +600,12 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
         each_line_after("X", &block),
         [b"\x01\x02\n", &block[..]].concat(),
         [&b"BEGIN"[..], &block[5..]].concat(),
+        [
+            &b"\0\x01\x02\x80\xff\n".repeat(3),
+            &b"BEGIN"[..],
+            &block[5..],
+        ]
+        .concat(),
     ] {
         let message = a_message_known_by_its_header(&attached);
         let found = objects(&made.0, &made.1.image, &message, &[UNPROVED]);
