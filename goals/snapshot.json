@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T15:28:12Z",
+ "generatedAt": "2026-12-27T15:53:06Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -755,10 +755,10 @@
       "title": "Report the marks of old file infectors and misshapen animated cursors",
       "url": "https://github.com/debar-security/debar/pull/1192",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
