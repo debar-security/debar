@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Writes src/iso_2022.table: which character each pair of bytes stands for in the character sets of ISO-2022.
+
+Usage: generate-iso-2022-character-sets > src/iso_2022.table
+
+Source: the `iconv` program of the GNU C Library, version 2.39. The table is little-endian, two bytes a character:
+first the 96 characters of ISO 8859-7 beyond ASCII, then for each set below, in this order, the 94 times 94 pairs of
+bytes from 0x21 to 0x7e. Zero stands for a pair without a character, and for one whose character is beyond U+FFFF or is
+written as several: no other set of the same encoding holds those.
+"""
+import subprocess
+import sys
+
+GREEK = ("ISO-2022-JP-2", b"\x1b.F", b"\x1bN", b"")
+SETS = [
+    ("ISO-2022-JP-2", b"\x1b$B", b"", b"\x1b(B"),
+    ("ISO-2022-JP-2", b"\x1b$A", b"", b"\x1b(B"),
+    ("ISO-2022-JP-2", b"\x1b$(C", b"", b"\x1b(B"),
+    ("ISO-2022-JP-2", b"\x1b$(D", b"", b"\x1b(B"),
+    ("ISO-2022-JP-3", b"\x1b$(O", b"", b"\x1b(B"),
+    ("ISO-2022-JP-3", b"\x1b$(P", b"", b"\x1b(B"),
+    ("ISO-2022-CN-EXT", b"\x1b$)G\x0e", b"", b"\x0f"),
+    ("ISO-2022-CN-EXT", b"\x1b$)E\x0e", b"", b"\x0f"),
+    ("ISO-2022-CN-EXT", b"\x1b$*H", b"\x1bN", b""),
+    ("ISO-2022-CN-EXT", b"\x1b$+I", b"\x1bO", b""),
+    ("ISO-2022-CN-EXT", b"\x1b$+J", b"\x1bO", b""),
+    ("ISO-2022-CN-EXT", b"\x1b$+K", b"\x1bO", b""),
+    ("ISO-2022-CN-EXT", b"\x1b$+L", b"\x1bO", b""),
+    ("ISO-2022-CN-EXT", b"\x1b$+M", b"\x1bO", b""),
+]
+PLACES = range(0x21, 0x7F)
+
+
+def texts_of(encoding, before, before_each, behind, codes):
+    """The text each code stands for: a run is halved until every part converts or is one code."""
+    written = before + b"".join(before_each + code for code in codes) + behind
+    done = subprocess.run(["iconv", "-f", encoding, "-t", "UTF-32LE"], input=written, capture_output=True)
+    text = done.stdout.decode("utf-32-le") if done.returncode == 0 else None
+    if len(codes) == 1:
+        return [text or ""]
+    if text is not None and len(text) == len(codes):
+        return list(text)
+    half = len(codes) // 2
+    return [part for run in (codes[:half], codes[half:]) for part in texts_of(encoding, before, before_each, behind, run)]
+
+
+def entries(texts):
+    for text in texts:
+        value = ord(text) if len(text) == 1 and ord(text) <= 0xFFFF else 0
+        yield value.to_bytes(2, "little")
+
+
+def main():
+    table = b"".join(entries(texts_of(*GREEK, [bytes([byte]) for byte in range(0x20, 0x80)])))
+    for described in SETS:
+        for first in PLACES:
+            table += b"".join(entries(texts_of(*described, [bytes([first, second]) for second in PLACES])))
+    sys.stdout.buffer.write(table)
+
+
+main()

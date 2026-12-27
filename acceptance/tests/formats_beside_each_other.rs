@@ -20,7 +20,9 @@ use acceptance::{
 };
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 use samples::zip::PASSWORD_LISTED;
-use samples::{FORMATS, Format, Marks, Pair, Planted, WhatFollows, text_starting_with};
+use samples::{
+    FORMATS, Format, Marks, Pair, Planted, WhatFollows, named_in_a_sample_alone, text_starting_with,
+};
 
 const MARKS_OF_THE_FIRST: Marks = [
     b"FIRSTMARK",
@@ -46,6 +48,7 @@ struct Sample {
     format: &'static Format,
     planted: Planted,
     found_alone: BTreeSet<String>,
+    named_alone: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,9 +146,15 @@ fn samples_carrying(marks: &Marks, scanner: &Scanner) -> Vec<Sample> {
             assert!(!samples.is_empty(), "{} has no sample", format.name);
             samples.into_iter().map(|planted| {
                 let seen = seen_in(scanner, &planted.file);
+                let expected = named_in_a_sample_alone(&planted.name);
                 assert!(
-                    seen.named.is_empty(),
-                    "{} names something alone: {:?}",
+                    seen.named.len() == expected.len()
+                        && seen
+                            .named
+                            .iter()
+                            .zip(expected)
+                            .all(|(named, expected)| named.contains(expected)),
+                    "{} names something else alone: {:?}",
                     planted.name,
                     seen.named
                 );
@@ -159,6 +168,7 @@ fn samples_carrying(marks: &Marks, scanner: &Scanner) -> Vec<Sample> {
                     format,
                     planted,
                     found_alone: seen.detections,
+                    named_alone: seen.named,
                 }
             })
         })
@@ -275,8 +285,11 @@ fn a_format_beside_another_is_read_or_named_but_for_exactly_the_known_limits() {
         for second in &seconds {
             for placed in placings(first, second) {
                 let seen = seen_in(&scanner, &placed.file);
+                let names_nothing_more = seen.named.iter().all(|named| {
+                    first.named_alone.contains(named) || second.named_alone.contains(named)
+                });
                 let silent = |sample: &Sample| {
-                    seen.named.is_empty() && !sample.found_alone.is_subset(&seen.detections)
+                    names_nothing_more && !sample.found_alone.is_subset(&seen.detections)
                 };
                 let losses = [placed.first_is_whole && silent(first), silent(second)];
                 let known_ones = known_losses(&placed, first.format, second.format);

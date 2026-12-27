@@ -2130,6 +2130,42 @@ fn an_update_with_no_image_in_use_compares_own_databases_with_the_newest_publish
 }
 
 #[test]
+fn an_update_names_what_it_did_not_read_of_an_own_ioc_file() {
+    const REQUIREMENT: &str = "An Update Names What It Did Not Read Of An Own .ioc File";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-indicators-not-read",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let hash = "44d88612fea8a8f36de82e1278abb02f";
+    let start = format!(
+        "<ioc><Indicator><IndicatorItem><Content type=\"md5\">{hash}</Content></IndicatorItem>"
+    );
+    fs::write(own.join("cut.ioc"), format!("{start}\n")).unwrap();
+    fs::write(
+        own.join("whole.ioc"),
+        format!("{start}</Indicator></ioc>\n"),
+    )
+    .unwrap();
+    fs::write(own.join("without.ioc"), "<ioc/>\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    for line in [
+        "debar: cut.ioc line 2: the document ends within an element; what follows is not read\n",
+        "debar: no hash of a file is read from without.ioc, so nothing there detects\n",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{REQUIREMENT}: {said}");
+    }
+    assert!(!said.contains("whole.ioc"), "{REQUIREMENT}: {said}");
+}
+
+#[test]
 fn an_update_whose_own_databases_turn_switches_off_says_which() {
     const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
     let (deployment, own, own_setting) = deployment_with_own_databases(

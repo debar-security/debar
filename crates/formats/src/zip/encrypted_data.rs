@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use debar_image::ZipCipher;
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
@@ -109,7 +109,7 @@ impl<'o> EncryptedData<'o> {
     }
 
     fn tried(&self, keyed: ZipCipher, work: &WorkMeter) -> Result<(Opening, [u8; 2]), InputError> {
-        work.charge_setup_within_the_budget(SetupWork::PasswordTried)?;
+        work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::PasswordTried))?;
         let mut cipher = keyed;
         let mut header = self.header;
         cipher.decipher(&mut header);
@@ -174,7 +174,7 @@ impl Deciphered<'_> {
         let bytes = u64::try_from(into.len()).unwrap_or(u64::MAX);
         self.enciphered.read_at(next.offset, into)?;
         self.work
-            .charge_setup_within_the_budget(SetupWork::Ciphered { bytes })?;
+            .charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Ciphered { bytes }))?;
         next.cipher.decipher(into);
         next.offset = next.offset.saturating_add(bytes);
         Ok(())

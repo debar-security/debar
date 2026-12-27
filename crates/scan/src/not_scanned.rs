@@ -329,6 +329,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
             LeftByASwitch::XmlDataPackage => "xdp-package",
             LeftByASwitch::XarArchive => "xar-archive",
+            LeftByASwitch::NullsoftInstaller => "nsis-installer",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::FilesInFlashFile => "files-in-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
@@ -379,6 +380,7 @@ pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanne
             what: "dmg-image",
             cause: NotScannedCause::Encrypted,
         },
+        UnopenedFormat::AutoIt => not_built("autoit-script"),
     }
 }
 

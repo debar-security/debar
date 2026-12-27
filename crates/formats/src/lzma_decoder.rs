@@ -311,6 +311,7 @@ pub struct LzmaDecoder {
     pass_restarted_at: u64,
     pass_ends_after_the_symbol: bool,
     holding_input: bool,
+    bytes_read_behind_the_symbol_looked_at: u64,
     output_ends_at: Option<u64>,
     byte_after_an_earlier_copy: Option<EarlierByte>,
     literal_lacking_its_match_byte: Option<u64>,
@@ -411,6 +412,7 @@ impl LzmaDecoder {
             pass_restarted_at: 0,
             pass_ends_after_the_symbol: false,
             holding_input: false,
+            bytes_read_behind_the_symbol_looked_at: 0,
             output_ends_at: None,
             byte_after_an_earlier_copy: None,
             literal_lacking_its_match_byte: None,
@@ -470,6 +472,14 @@ impl LzmaDecoder {
         self.range = u32::MAX;
         self.code = 0;
         self.copy_left = None;
+    }
+
+    pub(crate) fn bytes_left_of_a_copy(&self) -> u64 {
+        self.copy_left.map_or(0, |(_, left)| u64::from(left))
+    }
+
+    pub(crate) const fn bytes_read_behind_the_symbol_looked_at(&self) -> u64 {
+        self.bytes_read_behind_the_symbol_looked_at
     }
 
     pub(crate) const fn ended_cleanly(&self) -> bool {
@@ -668,7 +678,14 @@ impl LzmaDecoder {
 
     fn symbol_fits(&mut self, unread: &[u8]) -> bool {
         let mut coder = BitCoder::<LOOKS>::new(self.range, self.code, unread);
-        self.normalised_symbol(&mut coder).is_some()
+        if self.read_symbol(&mut coder).is_none() {
+            return false;
+        }
+        let behind_the_symbol = coder.unread();
+        let fits = coder.normalised_after_the_symbol();
+        let read = behind_the_symbol.saturating_sub(coder.unread());
+        self.bytes_read_behind_the_symbol_looked_at = u64::try_from(read).unwrap_or(0);
+        fits
     }
 
     #[inline]
