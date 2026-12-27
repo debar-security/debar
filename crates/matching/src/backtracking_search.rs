@@ -4,7 +4,7 @@ use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 use debar_image::{
     Assertion, BacktrackingInstruction, BacktrackingProgram, BacktrackingProgramMalformed, ByteSet,
-    CaseFolding, Greed, LookDirection, LookInstruction, NeededByte, RepeatedByte,
+    CaseFolding, Greed, NeededByte, RepeatedByte,
 };
 
 pub const DEFAULT_STEPS_PER_START: u64 = 100_000;
@@ -44,8 +44,10 @@ const FUEL_TAKEN_AT_A_TIME: u64 = 4_096;
 const BYTES_LOOKED_THROUGH_AT_A_TIME: usize = 16 * 1024;
 const PARTS_OF_A_UNIT_IN_BYTES: usize = 1024;
 const SLOTS_PASSED_OVER_FOR_A_UNIT: usize = 32;
-const PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH: usize = 8;
-const UNITS_FOR_A_NESTED_SEARCH: u64 = 18;
+const PARTS_FOR_A_FRAME: u64 = 3 * PARTS_OF_A_UNIT;
+const PARTS_FOR_AN_ENTRY_LOOKED_AT: u64 = PARTS_OF_A_UNIT / 4;
+const NO_FRAME: u32 = u32::MAX;
+const START_SLOT: usize = 0;
 const UNITS_FOR_A_START: u64 = 3;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH: u64 = 5 * PARTS_OF_A_UNIT;
@@ -127,11 +129,6 @@ pub(crate) fn search_subject<S: SubjectBytes>(
     Machine::new(program, subject, bounds)?.search(from, anchored, work)
 }
 
-enum Run {
-    Matched(usize),
-    Failed,
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Exhaustion {
     Bound(BacktrackingBound),
@@ -153,7 +150,24 @@ const fn reached(bound: BacktrackingBound) -> Halt {
     Halt::Reached(Exhaustion::Bound(bound))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Atomic,
+    Look,
+    NegatedLook,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    kind: FrameKind,
+    outer: u32,
+    continuation: u32,
+    entered_at: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
 enum Entry {
+    Entered(Frame),
     Resume {
         pc: u32,
         at: usize,
@@ -231,7 +245,9 @@ pub(crate) struct Machine<'p, 'm, 's, S> {
     most_choices: u64,
     most_stack_entries: usize,
     searched_from: usize,
-    match_started: usize,
+    frame: u32,
+    restores_kept_for: Vec<u64>,
+    cuts: u64,
 }
 
 enum Backtrack {
@@ -242,7 +258,7 @@ enum Backtrack {
 enum Flow {
     Next(u32, usize),
     Fail,
-    Finished(Run),
+    Finished(usize),
 }
 
 impl PastTheBounds {
@@ -292,7 +308,9 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             most_choices: bounds.live_choices.unwrap_or(u64::MAX),
             most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
             searched_from: 0,
-            match_started: 0,
+            frame: NO_FRAME,
+            restores_kept_for: Vec::new(),
+            cuts: 0,
         })
     }
 
@@ -355,10 +373,9 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
                 };
                 start = next;
             }
-            self.restart(work)?;
-            self.match_started = start;
-            match self.run(work, 0, start, None) {
-                Ok(Run::Matched(end)) => return Ok(Some((start, end))),
+            self.restart(work, start)?;
+            match self.run(work, start) {
+                Ok(Some(end)) => return Ok(Some((self.start_of_the_match()?, end))),
                 Err(Halt::Reached(Exhaustion::Bound(_)))
                     if self.lacks_a_needed_byte(work, start)? =>
                 {
@@ -396,12 +413,14 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
 }
 
 impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
-    fn restart(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+    fn restart(&mut self, work: &WorkMeter, start: usize) -> Result<(), Halt> {
         Self::charge(work, UNITS_FOR_A_START.saturating_mul(PARTS_OF_A_UNIT))?;
         self.charge_passes_over_the_slots(work, 1)?;
         self.give_up_if_written_so(work)?;
         self.slots.fill(UNSET);
+        *self.start_slot()? = start;
         self.stack.clear();
+        self.frame = NO_FRAME;
         self.steps = 0;
         self.choices = 0;
         self.steps_spared = 0;
@@ -424,12 +443,17 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         )
     }
 
-    fn charge_a_nested_search(&self, work: &WorkMeter) -> Result<(), Halt> {
-        Self::charge(
-            work,
-            UNITS_FOR_A_NESTED_SEARCH.saturating_mul(PARTS_OF_A_UNIT),
-        )?;
-        self.charge_passes_over_the_slots(work, PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH)
+    fn start_slot(&mut self) -> Result<&mut usize, BacktrackingProgramMalformed> {
+        self.slots
+            .get_mut(START_SLOT)
+            .ok_or(BacktrackingProgramMalformed)
+    }
+
+    fn start_of_the_match(&self) -> Result<usize, BacktrackingProgramMalformed> {
+        self.slots
+            .get(START_SLOT)
+            .copied()
+            .ok_or(BacktrackingProgramMalformed)
     }
 
     fn step(&mut self, work: &WorkMeter) -> Result<(), Halt> {
@@ -530,7 +554,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .get_mut(slot)
             .ok_or(BacktrackingProgramMalformed)?;
         let previous = std::mem::replace(old, value);
-        if self.choices > 0 || self.choices_spared > 0 {
+        if !self.stack.is_empty() {
             self.push_within_the_stack_bound(Entry::Restore {
                 slot,
                 value: previous,
@@ -539,21 +563,139 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(())
     }
 
-    fn truncate(&mut self, base: usize) {
-        while self.stack.len() > base {
-            match self.stack.pop() {
-                None | Some(Entry::Restore { .. }) => {}
-                Some(Entry::LengthsNotTried { .. }) => {
-                    self.choices_spared = self.choices_spared.saturating_sub(1);
+    fn enter(
+        &mut self,
+        work: &WorkMeter,
+        kind: FrameKind,
+        continuation: u32,
+        at: usize,
+    ) -> Result<(), Halt> {
+        Self::charge(work, PARTS_FOR_A_FRAME)?;
+        let place = u32::try_from(self.stack.len()).unwrap_or(NO_FRAME);
+        if place == NO_FRAME {
+            return Err(reached(BacktrackingBound::Stack));
+        }
+        self.push_within_the_stack_bound(Entry::Entered(Frame {
+            kind,
+            outer: self.frame,
+            continuation,
+            entered_at: at,
+        }))?;
+        self.frame = place;
+        Ok(())
+    }
+
+    fn frame_entered_last(&self) -> Result<Option<(usize, Frame)>, BacktrackingProgramMalformed> {
+        if self.frame == NO_FRAME {
+            return Ok(None);
+        }
+        let place = usize::try_from(self.frame).map_err(|_| BacktrackingProgramMalformed)?;
+        match self.stack.get(place) {
+            Some(Entry::Entered(frame)) => Ok(Some((place, *frame))),
+            _ => Err(BacktrackingProgramMalformed),
+        }
+    }
+
+    fn matched(&mut self, work: &WorkMeter, at: usize) -> Result<Flow, Halt> {
+        let Some((place, frame)) = self.frame_entered_last()? else {
+            return Ok(Flow::Finished(at));
+        };
+        self.frame = frame.outer;
+        Ok(match frame.kind {
+            FrameKind::Atomic => {
+                self.keep_what_it_captured(work, place)?;
+                Flow::Next(frame.continuation, at)
+            }
+            FrameKind::Look => {
+                self.keep_what_it_captured(work, place)?;
+                Flow::Next(frame.continuation, frame.entered_at)
+            }
+            FrameKind::NegatedLook => {
+                self.undo_what_it_captured(work, place)?;
+                Flow::Fail
+            }
+        })
+    }
+
+    fn charge_entries_looked_at(work: &WorkMeter, entries: usize) -> Result<(), Halt> {
+        Self::charge(
+            work,
+            u64::try_from(entries)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(PARTS_FOR_AN_ENTRY_LOOKED_AT),
+        )
+    }
+
+    fn keep_what_it_captured(&mut self, work: &WorkMeter, frame: usize) -> Result<(), Halt> {
+        let above = frame.saturating_add(1);
+        let entries = self.stack.len().saturating_sub(above);
+        if entries == 0 {
+            self.stack.truncate(frame);
+            return Ok(());
+        }
+        Self::charge_entries_looked_at(work, entries)?;
+        self.make_room_to_note_the_slots_restored(work)?;
+        self.cuts = self.cuts.saturating_add(1);
+        let mut kept = frame;
+        for place in above..self.stack.len() {
+            let Some(entry) = self.stack.get(place).copied() else {
+                break;
+            };
+            self.is_no_choice_any_more(&entry);
+            if let Entry::Restore { slot, .. } = entry
+                && frame > 0
+                && let Some(kept_for) = self.restores_kept_for.get_mut(slot)
+                && *kept_for != self.cuts
+            {
+                *kept_for = self.cuts;
+                if let Some(room) = self.stack.get_mut(kept) {
+                    *room = entry;
                 }
-                Some(
-                    Entry::Resume { .. }
-                    | Entry::Greedy { .. }
-                    | Entry::Lazy { .. }
-                    | Entry::StepForward { .. },
-                ) => {
-                    self.choices = self.choices.saturating_sub(1);
-                }
+                kept = kept.saturating_add(1);
+            }
+        }
+        self.stack.truncate(kept);
+        Ok(())
+    }
+
+    fn make_room_to_note_the_slots_restored(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+        if self.restores_kept_for.is_empty() {
+            self.charge_passes_over_the_slots(work, 1)?;
+            self.restores_kept_for = vec![0; self.slots.len()];
+        }
+        Ok(())
+    }
+
+    fn undo_what_it_captured(&mut self, work: &WorkMeter, frame: usize) -> Result<(), Halt> {
+        Self::charge_entries_looked_at(work, self.stack.len().saturating_sub(frame))?;
+        while self.stack.len() > frame
+            && let Some(entry) = self.stack.pop()
+        {
+            self.is_no_choice_any_more(&entry);
+            if let Entry::Restore { slot, value } = entry {
+                self.restore(slot, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, slot: usize, value: usize) {
+        if let Some(target) = self.slots.get_mut(slot) {
+            *target = value;
+        }
+    }
+
+    const fn is_no_choice_any_more(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Entered(_) | Entry::Restore { .. } => {}
+            Entry::LengthsNotTried { .. } => {
+                self.choices_spared = self.choices_spared.saturating_sub(1);
+            }
+            Entry::Resume { .. }
+            | Entry::Greedy { .. }
+            | Entry::Lazy { .. }
+            | Entry::StepForward { .. } => {
+                self.choices = self.choices.saturating_sub(1);
             }
         }
     }
@@ -832,17 +974,10 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(found)
     }
 
-    fn run(
-        &mut self,
-        work: &WorkMeter,
-        pc: u32,
-        at: usize,
-        required_end: Option<usize>,
-    ) -> Result<Run, Halt> {
-        let base = self.stack.len();
+    fn run(&mut self, work: &WorkMeter, start: usize) -> Result<Option<usize>, Halt> {
         let reserved = work.reserved();
-        let mut pc = pc;
-        let mut at = at;
+        let mut pc = 0;
+        let mut at = start;
         loop {
             self.fuel = self.fuel.saturating_add(1);
             if self.fuel > self.most_fuel {
@@ -864,13 +999,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 Flow::Fail
             } else {
                 match self.program.instruction(pc)? {
-                    BacktrackingInstruction::Match => {
-                        if required_end.is_none_or(|end| end == at) {
-                            Flow::Finished(Run::Matched(at))
-                        } else {
-                            Flow::Fail
-                        }
-                    }
+                    BacktrackingInstruction::Match => self.matched(work, at)?,
                     instruction => {
                         Self::charge(work, PARTS_FOR_MORE_THAN_A_BYTE_TEST)?;
                         self.execute(work, instruction, pc, at)?
@@ -882,17 +1011,13 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     pc = next_pc;
                     at = next_at;
                 }
-                Flow::Finished(Run::Matched(end)) => return Ok(Run::Matched(end)),
-                Flow::Finished(Run::Failed) => {
-                    self.truncate(base);
-                    return Ok(Run::Failed);
-                }
-                Flow::Fail => match self.backtrack(work, base)? {
+                Flow::Finished(end) => return Ok(Some(end)),
+                Flow::Fail => match self.backtrack(work)? {
                     Backtrack::Resume(next_pc, next_at) => {
                         pc = next_pc;
                         at = next_at;
                     }
-                    Backtrack::Failed => return Ok(Run::Failed),
+                    Backtrack::Failed => return Ok(None),
                 },
             }
         }
@@ -944,19 +1069,27 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             BacktrackingInstruction::RepeatByte(repeated) => {
                 self.repeat_byte(work, next, at, repeated)?
             }
-            BacktrackingInstruction::Look(look) => self.look(work, next, at, look)?,
-            BacktrackingInstruction::Atomic { continuation } => {
-                self.charge_a_nested_search(work)?;
-                let before = self.slots.clone();
-                let base = self.stack.len();
-                match self.run(work, next, at, None)? {
-                    Run::Matched(end) => {
-                        self.keep_captures(&before, base)?;
-                        Flow::Next(continuation, end)
-                    }
-                    Run::Failed => Flow::Fail,
-                }
+            BacktrackingInstruction::Look {
+                negated,
+                continuation,
+            } => {
+                let kind = if negated {
+                    FrameKind::NegatedLook
+                } else {
+                    FrameKind::Look
+                };
+                self.enter(work, kind, continuation, at)?;
+                Flow::Next(next, at)
             }
+            BacktrackingInstruction::Atomic { continuation } => {
+                self.enter(work, FrameKind::Atomic, continuation, at)?;
+                Flow::Next(next, at)
+            }
+            BacktrackingInstruction::EndsWhereItLooksFrom => match self.frame_entered_last()? {
+                Some((_, frame)) if frame.entered_at == at => Flow::Next(next, at),
+                Some(_) => Flow::Fail,
+                None => return Err(Halt::Malformed),
+            },
             BacktrackingInstruction::Mark { register } => {
                 let slot = self.register_slot(register)?;
                 self.set_slot(slot, at)?;
@@ -1053,55 +1186,6 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .ok_or(BacktrackingProgramMalformed)
     }
 
-    fn keep_captures(&mut self, before: &[usize], sub_run_base: usize) -> Result<(), Halt> {
-        let after = self.slots.clone();
-        self.truncate(sub_run_base);
-        self.slots.copy_from_slice(before);
-        for (slot, value) in after.iter().enumerate() {
-            if before.get(slot) != Some(value) {
-                self.set_slot(slot, *value)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn look(
-        &mut self,
-        work: &WorkMeter,
-        body: u32,
-        at: usize,
-        look: LookInstruction,
-    ) -> Result<Flow, Halt> {
-        let LookInstruction {
-            direction,
-            negated,
-            continuation,
-        } = look;
-        self.charge_a_nested_search(work)?;
-        let before = self.slots.clone();
-        let base = self.stack.len();
-        let required_end = match direction {
-            LookDirection::Ahead => None,
-            LookDirection::Behind => Some(at),
-        };
-        let run = self.run(work, body, at, required_end)?;
-        let matched = match run {
-            Run::Matched(_) => true,
-            Run::Failed => false,
-        };
-        if matched && !negated {
-            self.keep_captures(&before, base)?;
-            return Ok(Flow::Next(continuation, at));
-        }
-        self.truncate(base);
-        self.slots.copy_from_slice(&before);
-        Ok(if matched == negated {
-            Flow::Fail
-        } else {
-            Flow::Next(continuation, at)
-        })
-    }
-
     fn repeat_byte(
         &mut self,
         work: &WorkMeter,
@@ -1166,15 +1250,18 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(Flow::Next(next, reached))
     }
 
-    fn backtrack(&mut self, work: &WorkMeter, base: usize) -> Result<Backtrack, Halt> {
-        while self.stack.len() > base {
-            let Some(entry) = self.stack.pop() else {
-                break;
-            };
+    #[inline]
+    fn backtrack(&mut self, work: &WorkMeter) -> Result<Backtrack, Halt> {
+        while let Some(entry) = self.stack.pop() {
             match entry {
-                Entry::Restore { slot, value } => {
-                    if let Some(target) = self.slots.get_mut(slot) {
-                        *target = value;
+                Entry::Restore { slot, value } => self.restore(slot, value),
+                Entry::Entered(frame) => {
+                    self.frame = frame.outer;
+                    match frame.kind {
+                        FrameKind::Atomic | FrameKind::Look => {}
+                        FrameKind::NegatedLook => {
+                            return Ok(Backtrack::Resume(frame.continuation, frame.entered_at));
+                        }
                     }
                 }
                 Entry::LengthsNotTried { steps } => {
@@ -1269,7 +1356,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             Assertion::LineEnd => at == length || after == Some(NEWLINE),
             Assertion::WordBoundary => is_word(before) != is_word(after),
             Assertion::NotWordBoundary => is_word(before) == is_word(after),
-            Assertion::NotWhereTheMatchStarted => at != self.match_started,
+            Assertion::NotWhereTheMatchStarted => {
+                self.start_of_the_match().is_ok_and(|start| start != at)
+            }
             Assertion::NotWhereTheSearchStarted => at != self.searched_from,
         }
     }

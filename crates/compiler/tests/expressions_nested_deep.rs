@@ -169,6 +169,16 @@ fn an_expression_whose_text_nests_far_deeper_than_its_parentheses_loads() {
 }
 
 #[test]
+fn assertions_and_atomic_groups_nested_to_the_bound_load() {
+    on_a_small_stack(|| {
+        for opening in ["(?=", "(?!", "(?<=", "(?<!", "(?>"] {
+            let expression = format!("{}a{}", opening.repeat(DEEPEST), ")".repeat(DEEPEST));
+            assert_eq!(read(&expression), Read::Compiled, "{opening}");
+        }
+    });
+}
+
+#[test]
 fn a_lookbehind_through_a_long_chain_of_references_is_measured_on_a_small_stack() {
     let chain = |groups: u32, last: &str| {
         let links: Vec<_> = (1..groups).map(|group| format!(r"(\{group})")).collect();

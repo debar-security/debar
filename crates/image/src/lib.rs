@@ -48,8 +48,8 @@ mod x86_instruction_records;
 
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
-    DEEPEST_NESTED_ASSERTION, Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM,
-    LookInstruction, MOST_CAPTURE_GROUPS, RepeatedByte, compile_backtracking,
+    Instruction as BacktrackingInstruction, LARGEST_BACKTRACKING_PROGRAM, MOST_CAPTURE_GROUPS,
+    RepeatedByte, compile_backtracking,
 };
 pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
 pub use byte_rarity::rarity_of_any_byte;
