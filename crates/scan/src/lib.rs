@@ -4,6 +4,7 @@ mod account_of_an_object;
 mod archives_ending_the_object;
 mod behind_the_end;
 mod byte_store;
+mod bytes_holding_nothing;
 mod carried_bytes;
 mod evidence;
 mod extra_work;

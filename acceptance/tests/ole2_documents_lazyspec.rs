@@ -5543,6 +5543,56 @@ fn a_module_or_macro_past_a_limit_names_that_limit() {
         limits.contains(&"file-size".to_owned()),
         "{REQUIREMENT}: a macro: {limits:?}"
     );
+    a_module_refused_its_memory_names_it(REQUIREMENT, &scans);
+}
+
+fn a_module_refused_its_memory_names_it(requirement: &str, scans: &MacroScans) {
+    let document = modules_at_many_places();
+    let within = |memory: &str| {
+        scans.verdict_and_limits(
+            &document,
+            &[
+                &format!("--memory.container-reading={memory}"),
+                "--limits.scan-work=600000ms",
+            ],
+        )
+    };
+    assert_eq!(within("8MiB"), whole(), "{requirement}: enough memory");
+    let (verdict, limits) = within("64KiB");
+    assert_eq!(verdict, "incomplete", "{requirement}: too little memory");
+    assert!(
+        limits.contains(&"container-reading".to_owned()),
+        "{requirement}: too little to open every module: {limits:?}"
+    );
+}
+
+fn modules_at_many_places() -> Vec<u8> {
+    const STREAMS: usize = 100;
+    const PLACES: usize = 9;
+    let a_window_ending_in_the_next_ones_mark = {
+        let copied = u16::try_from(WINDOW - 2 - 3).unwrap().to_le_bytes();
+        [1, 4, 0xb0, 2, b'a', copied[0], copied[1]]
+    };
+    let modules = [
+        a_window_ending_in_the_next_ones_mark
+            .repeat(PLACES)
+            .as_slice(),
+        &compressed(b"abc"),
+    ]
+    .concat();
+    let names: Vec<String> = (0..STREAMS).map(|number| format!("M{number}")).collect();
+    let caches = (0..PLACES).map(|place| {
+        let place = u32::try_from(place * a_window_ending_in_the_next_ones_mark.len()).unwrap();
+        let named: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), place)).collect();
+        Node::stream(
+            "_VBA_PROJECT",
+            &vba_project_stream_caching(CacheNumbers::LittleEndian, &named),
+        )
+    });
+    let held = caches
+        .chain(names.iter().map(|name| Node::stream(name, &modules)))
+        .collect();
+    ole2_document(&[Node::storage("VBA", held)])
 }
 
 #[test]
@@ -5638,6 +5688,7 @@ fn a_modules_stream_is_found_by_the_name_its_cache_writes() {
             "One",
         ),
         (CacheNumbers::BigEndian, b"\x1c\x04".to_vec(), "_eamaa__4_"),
+        (CacheNumbers::BigEndian, b"\x1c\xe9".to_vec(), "_jopaa_"),
         (CacheNumbers::BigEndian, b"On\xe9".to_vec(), "On"),
     ] {
         assert_eq!(
@@ -6046,6 +6097,58 @@ fn a_word_document_in_the_sectors_of_another() -> Vec<u8> {
     inside_another
 }
 
+fn modules_each_starting_a_sector_later(storages: u32) -> Vec<u8> {
+    const SECTOR: usize = 512;
+    const SECTORS: usize = 128;
+    let chunk_header: u16 = 0xb000 | u16::try_from(SECTOR - 3).unwrap();
+    let copied = WINDOW - 451;
+    let tokens = [
+        &[2, b'a'][..],
+        &u16::try_from(copied - 3).unwrap().to_le_bytes(),
+        &[b'a'; 6],
+        &[&[0][..], &[b'a'; 8]].concat().repeat(SECTOR / 9),
+    ]
+    .concat();
+    let sector = [&[1][..], &chunk_header.to_le_bytes(), &tokens[..SECTOR - 3]].concat();
+    let module = [sector.repeat(SECTORS).as_slice(), &compressed(b"abc")].concat();
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+    let nodes: Vec<Node> = (0..storages)
+        .map(|number| {
+            let module: &[u8] = if number == 0 { &module } else { &[] };
+            let held = vec![
+                Node::stream("_VBA_PROJECT", &cache),
+                Node::stream("One", module),
+            ];
+            Node::storage(&format!("S{number}"), held)
+        })
+        .collect();
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
+    let entries = usize::try_from(3 * storages + 1).unwrap();
+    let modules = entries_named(&document, layout, entries, "One");
+    let (start, size) = modules
+        .iter()
+        .map(|entry| {
+            (
+                entry_field(&document, layout, *entry, DIRECTORY_START_FIELD),
+                entry_field(&document, layout, *entry, DIRECTORY_SIZE_FIELD),
+            )
+        })
+        .max_by_key(|(_, size)| *size)
+        .unwrap();
+    for (later, entry) in (0..).zip(modules) {
+        let shorter = size - later * u32::try_from(SECTOR).unwrap();
+        set_entry_field(
+            &mut document,
+            layout,
+            entry,
+            DIRECTORY_START_FIELD,
+            start + later,
+        );
+        set_entry_field(&mut document, layout, entry, DIRECTORY_SIZE_FIELD, shorter);
+    }
+    document
+}
+
 fn what_lies_beside_macros_is_scanned_when_their_work_ends(requirement: &str, scans: &MacroScans) {
     let input = scans.directory.join("scanned");
     let held = word_file(&word_document_of_overlapping_macros(20_000, 200_000));
@@ -6184,6 +6287,14 @@ fn streams_are_read_again_for_their_macros_in_proportion_to_their_length() {
         "{REQUIREMENT}: a Word document in the sectors of another"
     );
 
+    for (storages, expected) in [(2, whole()), (100, incomplete_for("damaged-structure"))] {
+        assert_eq!(
+            scans.verdict_and_limits(&modules_each_starting_a_sector_later(storages), &[]),
+            expected,
+            "{REQUIREMENT}: sectors that {storages} modules share count for each"
+        );
+    }
+
     what_lies_beside_macros_is_scanned_when_their_work_ends(REQUIREMENT, &scans);
 
     for (what, document) in macros_read_once() {
@@ -6193,4 +6304,54 @@ fn streams_are_read_again_for_their_macros_in_proportion_to_their_length() {
             "{REQUIREMENT}: {what} is read once"
         );
     }
+}
+
+#[test]
+fn a_module_or_macro_of_the_same_bytes_is_matched_once() {
+    const REQUIREMENT: &str = "A Module Or Macro Of The Same Bytes Is Matched Once";
+    let scans = MacroScans::of("ole2-macros-of-the-same-bytes");
+    let source = |last: u8| {
+        let mut source: Vec<u8> = (0..60_000_usize)
+            .map(|at| b'a' + u8::try_from((at * at + at / 7) % 26).unwrap())
+            .collect();
+        source.push(last);
+        source
+    };
+    let holding = |sources: &[Vec<u8>]| {
+        let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("One", 0)]);
+        let nodes: Vec<Node> = (0..)
+            .zip(sources)
+            .map(|(number, source)| {
+                let held = vec![
+                    Node::stream("_VBA_PROJECT", &cache),
+                    Node::stream("One", &compressed(source)),
+                ];
+                Node::storage(&format!("S{number}"), held)
+            })
+            .collect();
+        ole2_document(&nodes)
+    };
+    let work =
+        |sources: &[Vec<u8>]| work_on(&scans.directory, &scans.compiled.image, &holding(sources));
+    let once = work(&[source(b'0')]);
+    let for_others = work(&[source(b'0'), source(b'1'), source(b'2'), source(b'3')]) - once;
+    let for_copies = work(&vec![source(b'0'); 4]) - once;
+    assert!(
+        for_copies < for_others * 0.7,
+        "{REQUIREMENT}: copies cost {for_copies}, others {for_others}"
+    );
+
+    let copies = holding(&vec![FIRST_AS_WRITTEN.to_vec(); 3]);
+    let input = scans.directory.join("copies");
+    write_file(&input, &copies).unwrap();
+    let every = native_scan(
+        &scans.compiled.image,
+        &input,
+        &["--matching.every-match=true"],
+    );
+    assert_eq!(
+        sorted_native_detections(&every),
+        FOUND_IN_THE_FIRST,
+        "{REQUIREMENT}: copies of a module something is found in"
+    );
 }

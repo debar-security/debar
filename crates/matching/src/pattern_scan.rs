@@ -205,6 +205,35 @@ pub struct PatternOutcomes {
     pub second_pass: Option<SecondPassRoute>,
 }
 
+impl PatternOutcomes {
+    #[must_use]
+    pub fn hold_nothing(&self) -> bool {
+        let Self {
+            detections,
+            types_found,
+            logical:
+                LogicalFindings {
+                    events,
+                    do_not_cache,
+                },
+            matched_groups: _,
+            regular_expressions_skipped,
+            waiting_candidates_given_up,
+            type_finds,
+            backtracking_bounds_reached,
+            second_pass: _,
+        } = self;
+        detections.is_empty()
+            && types_found.is_empty()
+            && events.is_empty()
+            && !*do_not_cache
+            && !*regular_expressions_skipped
+            && !*waiting_candidates_given_up
+            && *type_finds == TypeFindsHeld::default()
+            && backtracking_bounds_reached.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondPassRoute {
     ThroughItsOwnIndex,

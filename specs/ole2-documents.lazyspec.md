@@ -76,6 +76,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - All the modules, macros, names and storages that read a stream share one allowance: 32 times the stream's length. What lies past it is not read and names `damaged-structure`; what lies past the allowance of work names `scan-time`.
 - The same module, macro, cache or Word document is read once, however often it is named and however many storages share it.
 
+## A Module Or Macro Of The Same Bytes Is Matched Once
+
+- A module or macro whose bytes, digested whole with SHA-256, were matched before in the same scan, inside the same kinds of object, is not matched again where the first matching ended without a detection, a signature program, a rescan or a limit. Where any of these came of it, every copy is matched and reported for itself.
+- A scan remembers at most 1,024 such modules and macros, none of them more than 32 objects deep. Past that, the same bytes are matched again.
+
 ## A Module The Performance Cache Names That Is Not Read Is Named
 
 - A module the cache names whose source does not decompress, or whose last chunk is longer than what its stream holds of it, names `damaged-structure`, and a file in which nothing is detected is `incomplete`.

@@ -55,6 +55,9 @@ use crate::archives_ending_the_object::{
 };
 use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
+use crate::bytes_holding_nothing::{
+    AsASignatureSeesThem, BytesHoldingNothing, UNITS_TO_LOOK_UP, UNITS_TO_PASS_OVER,
+};
 use crate::carried_bytes::{
     ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
     ScannedInAPart, stretches_of, where_the_carrier_holds,
@@ -301,6 +304,7 @@ fn scan_stopped_by(
             &accounts,
             &extra_content_memory(settings, &held_beyond_the_reference),
         ),
+        bytes_holding_nothing: BytesHoldingNothing::default(),
         damage_in_the_lines_at: None,
         lines_handed_on: None,
         accounts,
@@ -798,6 +802,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     examining_a_certificate_table: bool,
     accounts: Accounts,
     names_held_back: NamesHeldBack,
+    bytes_holding_nothing: BytesHoldingNothing,
     damage_in_the_lines_at: Option<u64>,
     lines_handed_on: Option<LinesRead>,
     last_part_scanned: Option<LastPart<'o>>,
@@ -1275,6 +1280,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .refused_unless(Err(limit))
                 .map(|refused| refused.unwrap_or(Child::Refused(limit)));
         }
+        let seen = self.as_a_signature_sees(&bytes, kind);
+        if seen
+            .as_ref()
+            .is_some_and(|seen| self.bytes_holding_nothing.include(seen))
+            && self
+                .ledger
+                .shared_work()
+                .charge_within_the_budget(UNITS_TO_PASS_OVER)
+                .is_ok()
+        {
+            return Ok(Child::Scanned);
+        }
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers
@@ -1292,7 +1309,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PassEnd::Aborted => Flow::Abort,
             });
         let flow = self.stopped_if_the_work_was_spent(flow);
+        if let (Ok(Flow::Continue), Some(seen)) = (&flow, seen)
+            && self.current().its_last_pass_held_nothing
+        {
+            self.bytes_holding_nothing.remember(seen);
+        }
         self.popped_after(flow)
+    }
+
+    fn as_a_signature_sees(
+        &self,
+        bytes: &Object<'_>,
+        kind: ObjectKind,
+    ) -> Option<AsASignatureSeesThem> {
+        const NEED: DigestNeed = DigestNeed {
+            md5: false,
+            sha1: false,
+            sha256: true,
+        };
+        if self.observer.records_sightings() {
+            return None;
+        }
+        let work = self.ledger.shared_work();
+        work.charge_within_the_budget(UNITS_TO_LOOK_UP).ok()?;
+        Some(AsASignatureSeesThem {
+            sha256: digests_of(bytes, NEED, work).ok()?.sha256?,
+            length: bytes.length(),
+            kind,
+            kinds_around: self.layers.kinds_around_a_part(),
+            hooks_reached_as: self.current().hooks_reached_as,
+            is_extra_content: self.content == Content::Extra,
+        })
     }
 
     fn admission(&self, length: u64) -> Result<(), Limit> {
@@ -5553,6 +5600,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<PassEnd, ScanFailure> {
         let layer = self.current().id;
         self.alerts_held_until_the_next_pass.release(layer);
+        self.current_mut().its_last_pass_held_nothing = false;
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
@@ -5631,6 +5679,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.stopped_by_the_scan_work_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
+        self.current_mut().its_last_pass_held_nothing = outcomes.hold_nothing();
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;

@@ -160,6 +160,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
+    pub(crate) its_last_pass_held_nothing: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -261,6 +262,7 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
+            its_last_pass_held_nothing: false,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
@@ -514,6 +516,10 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
         self.chain().object_kinds_up().skip(1).collect()
+    }
+
+    pub(crate) fn kinds_around_a_part(&self) -> Vec<ObjectKind> {
+        self.chain().object_kinds_up().collect()
     }
 
     pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
