@@ -8,12 +8,12 @@ use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
 use crate::pdf::ciphers::{Deciphering, Decryption};
 use crate::pdf::document::DocumentBytes;
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
 use crate::pdf::filters::EndOfTheData;
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
-use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
     object_stream_layout,
@@ -28,6 +28,7 @@ use crate::pdf::stream_length::{declared_length, stated_length};
 use crate::pulled::{Pull, PullFactory, Reading, WindowSource, pull_into};
 
 const CROSS_REFERENCE_STREAM_NAME: &[u8] = b"/XRef";
+const BYTES_PAST_ITS_LENGTH_FORGIVEN: u64 = 20;
 
 const DUMPED_FOR: [Mark; 9] = [
     Mark::Contents,
@@ -82,7 +83,9 @@ impl ExtractedAs {
             return Self::Nothing;
         }
         match (object.home, object.stream) {
-            (Home::Document, Some(stream)) if marks.has(Mark::Stream) => Self::AStream(stream),
+            (Home::Document, stream) if marks.has(Mark::Stream) => {
+                stream.map_or(Self::Nothing, Self::AStream)
+            }
             _ if marks.has(Mark::JavaScript) => Self::ItsScripts,
             _ => Self::TheWholeObject,
         }
@@ -94,7 +97,7 @@ pub struct Extraction<'d, 'o> {
     pub header: u64,
     pub table: &'d mut ObjectTable,
     pub streams: &'d mut ObjectStreams<'o>,
-    pub signs: &'d mut DocumentSigns,
+    pub flags: &'d mut DocumentFlags,
     pub decryption: Option<&'d Decryption>,
     pub still_encrypted: bool,
     pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
@@ -174,7 +177,7 @@ impl<'o> Extraction<'_, 'o> {
             object.start,
             dictionary_length,
         );
-        let length = self.stream_length(object, stream, declared);
+        let length = self.length_telling_of_a_short_one(object, stream, declared);
         if length == 0 {
             *self.read_by_the_reference = Some(ReadByTheReference::as_empty(stream.start));
             return Ok(Extracted::Nothing);
@@ -276,7 +279,8 @@ impl<'o> Extraction<'_, 'o> {
         let mut found = FoundObjects {
             holder,
             table: self.table,
-            signs: self.signs,
+            flags: self.flags,
+            document: self.document,
             work: context.work(),
         };
         if window.is_deciphered() {
@@ -313,7 +317,8 @@ impl<'o> Extraction<'_, 'o> {
         let mut found = FoundObjects {
             holder: decoded.holder,
             table: self.table,
-            signs: self.signs,
+            flags: self.flags,
+            document: self.document,
             work: context.work(),
         };
         let kept = match (measured, keeping) {
@@ -357,7 +362,7 @@ impl<'o> Extraction<'_, 'o> {
     }
 
     fn deciphered_and_measured(
-        &self,
+        &mut self,
         window: StreamWindow<'o>,
         object: &PdfObject,
         dictionary_length: u64,
@@ -372,6 +377,8 @@ impl<'o> Extraction<'_, 'o> {
                 Deciphering::Refused => return Ok((window, refused_deciphering())),
             };
         let measured = measure(&window, &filters, keeping, context)?;
+        self.flags
+            .set_every_one_of(damage_told_of(object.marks, &measured.verdict));
         Ok((window, measured))
     }
 
@@ -380,6 +387,18 @@ impl<'o> Extraction<'_, 'o> {
             .map_or(ScriptStrings::AsStored, |decryption| {
                 ScriptStrings::Decrypted(decryption.of_a_string(object.id))
             })
+    }
+
+    fn length_telling_of_a_short_one(
+        &mut self,
+        object: &PdfObject,
+        stream: StreamBounds,
+        declared: u64,
+    ) -> u64 {
+        if states_too_short_a_length(stream, declared) {
+            self.flags.set(DocumentFlag::LengthTooShort);
+        }
+        self.stream_length(object, stream, declared)
     }
 
     fn stream_length(&self, object: &PdfObject, stream: StreamBounds, declared: u64) -> u64 {
@@ -524,11 +543,26 @@ fn stored_page_text<'o>(window: &StreamWindow<'o>, wanted: bool) -> PageText<'o>
     }))
 }
 
+const fn states_too_short_a_length(stream: StreamBounds, declared: u64) -> bool {
+    declared != 0 && stream.size > declared.wrapping_add(BYTES_PAST_ITS_LENGTH_FORGIVEN)
+}
+
+fn damage_told_of(marks: Marks, verdict: &ChainVerdict) -> DocumentFlags {
+    if marks.any_of(&[Mark::Image, Mark::Truncated]) {
+        verdict.damage_met.without(DocumentFlag::AsciiDataDamaged)
+    } else {
+        verdict.damage_met
+    }
+}
+
 pub fn dumped(marks: Marks) -> bool {
     if marks.has(Mark::Uri) {
         return false;
     }
     let raw_stream = marks.has(Mark::Stream) && !marks.has(Mark::HasFilters);
+    if marks.has(Mark::ForcedExtraction) {
+        return true;
+    }
     if !raw_stream && !marks.any_of(&DUMPED_FOR) {
         return false;
     }
@@ -673,6 +707,7 @@ fn refused_deciphering() -> Measured {
             decoded_from: 0,
             refused_by: None,
             is_refused_before_a_byte: false,
+            damage_met: DocumentFlags::default(),
         },
         kept: None,
         retry_points: Vec::new(),

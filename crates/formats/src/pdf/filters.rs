@@ -14,6 +14,7 @@ use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
+use crate::pdf::document_flags::DocumentFlags;
 use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::pending_input::PendingInput;
 pub use crate::pdf::filters::predictor::Prediction;
@@ -143,6 +144,7 @@ pub struct StageReport {
     pub cut_short_by_damage: bool,
     pub ends: EndOfTheData,
     pub decoded_from: u64,
+    pub damage_met: DocumentFlags,
 }
 
 impl StageReport {
@@ -153,6 +155,7 @@ impl StageReport {
         cut_short_by_damage: false,
         ends: EndOfTheData::WhereTheInputEnds,
         decoded_from: 0,
+        damage_met: DocumentFlags::NONE,
     };
 }
 
@@ -178,6 +181,10 @@ pub trait Decoder {
 
     fn decoded_from(&self) -> u64 {
         0
+    }
+
+    fn damage_met(&self) -> DocumentFlags {
+        DocumentFlags::default()
     }
 
     fn read_again_from(&mut self) -> Option<u64> {
@@ -254,6 +261,7 @@ struct PlaceInTheChain {
     decoding: Decoding,
     report: Cell<StageReport>,
     begins_again_at: Cell<Option<u64>>,
+    damage_met_before: Cell<DocumentFlags>,
 }
 
 impl<'a> Chain<'a> {
@@ -368,6 +376,7 @@ impl FilterStage<'_> {
     fn read_again_from(&mut self, offset: u64) {
         if let Some(place) = self.chain.places.get(self.position) {
             place.begins_again_at.set(Some(offset));
+            place.damage_met_before.set(self.decoder.damage_met());
         }
         if offset >= self.input_at {
             self.let_go_of_the_retry_input();
@@ -445,6 +454,10 @@ impl FilterStage<'_> {
         self.let_go_of_the_retry_input();
         self.replayed = false;
         self.pending = PendingInput::new();
+        let mut damage_met = self.decoder.damage_met();
+        if let Some(place) = self.chain.places.get(self.position) {
+            damage_met.set_every_one_of(place.damage_met_before.get());
+        }
         let report = StageReport {
             outcome,
             produced: self.produced,
@@ -452,6 +465,7 @@ impl FilterStage<'_> {
             cut_short_by_damage: self.decoder.cut_short_by_damage(),
             ends: self.decoder.ends(),
             decoded_from: self.decoder.decoded_from(),
+            damage_met,
         };
         if let Some(place) = self.chain.places.get(self.position) {
             place.report.set(report);
@@ -576,6 +590,7 @@ pub fn pipeline<'a>(
                 decoding: *decoding,
                 report: Cell::new(StageReport::UNFINISHED),
                 begins_again_at: Cell::new(retry_point),
+                damage_met_before: Cell::new(DocumentFlags::NONE),
             })
             .collect(),
         limit,
@@ -669,6 +684,7 @@ mod tests {
         StageReport,
     };
     use crate::decoder_history::DecoderMemory;
+    use crate::pdf::document_flags::DocumentFlags;
     use crate::pdf::filter_chain::verdict;
 
     const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
@@ -853,6 +869,11 @@ mod tests {
                 cut_short_by_damage: false,
                 ends: EndOfTheData::Marked,
                 decoded_from: u64::try_from(second_line_of(layer)).unwrap(),
+                damage_met: if second_line_of(layer) > 0 {
+                    DocumentFlags::from(0x40)
+                } else {
+                    DocumentFlags::NONE
+                },
             })
             .collect();
         assert_eq!(reports, produced_once);
@@ -1093,6 +1114,31 @@ mod tests {
 
         assert!(output == layers[0]);
         assert_eq!(built.get(), 1 + u64::try_from(RETRIED_FILTERS).unwrap());
+    }
+
+    #[test]
+    fn the_damage_a_stage_met_is_kept_when_the_stages_before_it_are_rebuilt() {
+        let after_a_return = [
+            b"\r".as_slice(),
+            &stored_blocks_of(FAILED_ATTEMPT_BYTES, &zlib(b"payload")),
+        ]
+        .concat();
+        let last = stored_blocks_of(FAILED_ATTEMPT_BYTES, &zlib(&after_a_return));
+        let mut decoding = pipeline(
+            held(last),
+            &[Filter::Flate; 2],
+            None,
+            Reading::First,
+            &WorkMeter::unlimited(),
+        );
+
+        assert!(decoded_to_the_end(&mut decoding) == b"payload");
+
+        let damage: Vec<u32> = reports_of(&decoding)
+            .into_iter()
+            .map(|report| u32::from(report.damage_met))
+            .collect();
+        assert_eq!(damage, [1 << 6, 1 << 6 | 1 << 7]);
     }
 
     #[test]

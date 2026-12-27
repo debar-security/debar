@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::pdf::document_flags::{DocumentFlag, DocumentFlags};
 use crate::pdf::filters::{Decoder, EndOfTheData, PastTheMark, StageOutcome, step_full};
 use crate::pdf::tokens::{hex_pair, hex_value, is_structure_space};
 
@@ -120,6 +121,14 @@ impl Decoder for AsciiHex {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.0.finished
+    }
+
+    fn damage_met(&self) -> DocumentFlags {
+        let mut met = DocumentFlags::default();
+        if self.0.finished == Some(StageOutcome::Failed) {
+            met.set(DocumentFlag::AsciiDataDamaged);
+        }
+        met
     }
 
     fn ends(&self) -> EndOfTheData {
