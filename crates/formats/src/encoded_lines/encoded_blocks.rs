@@ -1,3 +1,4 @@
+use crate::encoded_lines::base64_groups::Base64Groups;
 use crate::encoded_lines::base64_padding::Base64Padding;
 use crate::encoded_lines::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
 use crate::encoded_lines::lines::RawLine;
@@ -29,6 +30,7 @@ pub struct EncodedBlock {
     pub decoded: Decoded,
     pub has_another_reading: bool,
     pub goes_on_after_padding: bool,
+    pub goes_on_within_a_group: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,7 @@ struct Base64Block {
     announced_at: u64,
     from: u64,
     padding: Base64Padding,
+    groups: Base64Groups,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -144,6 +147,7 @@ impl BlockSearch {
                 announced_at: line.start,
                 from: after,
                 padding: Base64Padding::default(),
+                groups: Base64Groups::default(),
             });
         } else if start.kind == Kind::Uuencoded && !only_once_decoded {
             self.uuencoded.starts(line.start, after);
@@ -183,6 +187,7 @@ impl BlockSearch {
         }
         if let Some(block) = &mut self.base64 {
             block.padding.note(&line.text);
+            block.groups.go_on_with_a_line_cut_anywhere();
         }
         if let Some(block) = &mut self.yenc {
             block.has_another_reading = true;
@@ -213,6 +218,7 @@ impl BlockSearch {
             self.base64_ended(line.start, true);
         } else {
             block.padding.note(&line.text);
+            block.groups.note(&line.text);
             return true;
         }
         false
@@ -228,6 +234,7 @@ impl BlockSearch {
                     decoded: Decoded::Base64,
                     has_another_reading: true,
                     goes_on_after_padding: block.padding.goes_on_after_it(),
+                    goes_on_within_a_group: block.groups.go_on_within_one(),
                 },
                 damaged,
             });
@@ -265,6 +272,7 @@ impl BlockSearch {
                     decoded: Decoded::YEnc,
                     has_another_reading: block.has_another_reading,
                     goes_on_after_padding: false,
+                    goes_on_within_a_group: false,
                 },
                 damaged,
             });
@@ -364,6 +372,7 @@ impl UuencodedSearch {
                     decoded: Decoded::Uuencoded,
                     has_another_reading: block.has_another_reading,
                     goes_on_after_padding: false,
+                    goes_on_within_a_group: false,
                 },
                 damaged: damaged || block.damaged,
             });
@@ -549,6 +558,7 @@ mod tests {
                 decoded,
                 has_another_reading: false,
                 goes_on_after_padding: false,
+                goes_on_within_a_group: false,
             },
             damaged,
         }

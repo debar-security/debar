@@ -1,3 +1,4 @@
+pub mod base64_groups;
 pub mod base64_padding;
 pub mod decoded_text;
 pub mod decoding;

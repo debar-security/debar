@@ -418,7 +418,8 @@ impl<'o> EveryBlock<'o> {
         if was_read && !block.has_another_reading {
             return;
         }
-        self.left.data_was_not_decoded |= block.goes_on_after_padding;
+        self.left.data_was_not_decoded |=
+            block.goes_on_after_padding || block.goes_on_within_a_group;
         self.found.push_back(Found::Lines(EncodedLines {
             from: block.from,
             to: block.to,

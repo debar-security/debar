@@ -189,6 +189,12 @@ fn texts_holding_one_block_of(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn returned(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .map(|byte| if *byte == b'\n' { b'\r' } else { *byte })
+        .collect()
+}
+
 #[test]
 fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
     const REQUIREMENT: &str = "Every Encoded Block Of A Text Is Scanned In Native Mode";
@@ -209,7 +215,18 @@ fn every_encoded_block_of_a_text_is_scanned_in_native_mode() {
         vec![sha256(&first)],
         vec![sha256(&first), sha256(&second)],
     );
-    for (case, text, proved, every) in holding_one.chain([holding_two]) {
+    let behind_returns = (
+        "a block whose lines end in returns, within the first line",
+        [
+            returned(&uuencoded("b", &second)),
+            b"\n".to_vec(),
+            uuencoded("a", &first)["begin 644 a\n".len()..].to_vec(),
+        ]
+        .concat(),
+        vec![sha256(&first)],
+        vec![sha256(&first), sha256(&second)],
+    );
+    for (case, text, proved, every) in holding_one.chain([holding_two, behind_returns]) {
         assert_eq!(
             blocks_reported(&made, &text, &[]),
             proved,
@@ -241,39 +258,162 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
     let no_end = String::from_utf8(lines_without_an_end("a", &words(40))).unwrap();
     for ahead in ["", "a line of words\n"] {
         for (case, text, named) in [
-            ("whole", whole.clone(), None),
-            ("no end", no_end.clone(), Some("damaged-structure")),
+            ("whole", whole.clone(), vec![]),
+            ("no end", no_end.clone(), vec!["damaged-structure"]),
             (
                 "a line that does not decode",
                 whole
                     .replacen("\nM", "\nsome words\nM", 2)
                     .replacen("\nsome words\nM", "\nM", 1),
-                Some("damaged-structure"),
+                vec!["uuencoded-file", "damaged-structure"],
             ),
             (
                 "a line longer than its count",
                 whole.replacen("\n`", "\n%=V]R9', and words\n`", 1),
-                Some("uuencoded-file"),
-            ),
-            (
-                "a block behind a zero byte in the line that ends another",
-                format!("{whole}{whole}").replacen("end\nbegin", "end\0begin", 1),
-                Some("damaged-structure"),
+                vec!["uuencoded-file"],
             ),
             (
                 "another alphabet",
                 "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
-                ahead.is_empty().then_some("uuencoded-file"),
+                if ahead.is_empty() {
+                    vec!["uuencoded-file"]
+                } else {
+                    vec![]
+                },
             ),
         ] {
             let record = scanned(&made, format!("{ahead}{text}").as_bytes(), &[]);
             assert_eq!(
                 named_in(&record),
-                named.into_iter().collect::<Vec<_>>(),
+                named,
                 "{REQUIREMENT}: {case} after {ahead:?}: {record}"
             );
         }
     }
+}
+
+fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)> {
+    let text = |block: Vec<u8>| String::from_utf8(block).unwrap();
+    let small = text(uuencoded("a", &words(3)));
+    let hidden = text(uuencoded("b", &words(20)));
+    let (_, lines) = hidden.split_once('\n').unwrap();
+    let (_, lines_of_base64) = in_base64("b", &words(20))
+        .split_first_chunk::<21>()
+        .map(|(begin, rest)| (text(begin.to_vec()), text(rest.to_vec())))
+        .unwrap();
+    vec![
+        ("lines behind an end line", format!("{small}{lines}")),
+        (
+            "lines behind an end line with no line of no data",
+            format!("{}{lines}", small.replacen("`\nend\n", "end\n", 1)),
+        ),
+        (
+            "a block with words among its lines, behind a whole one and with another mode",
+            format!(
+                "{small}words\nbegin 6 b\n{}",
+                lines.replacen('\n', "\nwords, words\n", 2)
+            ),
+        ),
+        (
+            "a block of short lines cut by words, behind a whole one",
+            format!("{small}words\nbegin 644 b\n#0V%T\n#0V%T\nwords, words\n#0V%T\n`\nend\n"),
+        ),
+        (
+            "a block written as HTML, behind a whole one",
+            format!(
+                "{small}words\n{}",
+                hidden
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            ),
+        ),
+        (
+            "a block behind a zero byte in the line that ends another",
+            format!("{small}{hidden}").replacen("end\nbegin", "end\0begin", 1),
+        ),
+        (
+            "base64 with a line that breaks its groups of four",
+            format!(
+                "begin-base64 644 b\n{}",
+                lines_of_base64.replacen('\n', "\nbegin b\n", 1)
+            ),
+        ),
+        (
+            "base64 that goes on behind padding",
+            format!(
+                "begin-base64 644 b\n{}",
+                lines_of_base64.replacen('\n', "\nQQ==\n", 1)
+            ),
+        ),
+        (
+            "a block quoted by more characters than a line is read by",
+            format!(
+                "{small}{0}begin 644 b\n{0}{1}",
+                ">".repeat(1_500),
+                full_line_of(&hidden)
+            ),
+        ),
+    ]
+}
+
+fn full_line_of(block: &str) -> &str {
+    block.split_inclusive('\n').nth(1).unwrap()
+}
+
+#[test]
+fn encoded_data_that_no_block_holds_is_named() {
+    const REQUIREMENT: &str = "Encoded Data That No Block Holds Is Named";
+    let made = databases("uuencoded-left");
+    for (case, text) in texts_whose_data_is_partly_out_of_every_block() {
+        let record = scanned(&made, text.as_bytes(), &[]);
+        assert!(
+            named_in(&record).contains(&"uuencoded-file".to_owned()),
+            "{REQUIREMENT}: {case}: {record}"
+        );
+    }
+    let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
+    for behind in [
+        "and other words\n",
+        "REGARDS, A. READER\n-- \n",
+        "------------------------------\n    return the_value\nend\n",
+        "\nbegin with this\nand end\n",
+    ] {
+        let record = scanned(&made, format!("{whole}{behind}").as_bytes(), &[]);
+        assert_eq!(
+            record["verdict"], "clean",
+            "{REQUIREMENT}: {behind}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_block_in_a_mail_messages_text_is_scanned_once() {
+    const REQUIREMENT: &str = "A Block In A Mail Message's Text Is Scanned Once";
+    let made = databases("uuencoded-in-mail");
+    let first = words(3);
+    let second = words(7);
+    let message = [
+        b"From: a@b.c\nTo: d@e.f\nSubject: s\nContent-Type: text/plain\n\n".to_vec(),
+        uuencoded("a", &first),
+        b"begin with this\n and end\n".to_vec(),
+        uuencoded("b", &second),
+    ]
+    .concat();
+    let found = objects(&made.0, &made.1.image, &message, &[UNPROVED]);
+    let deepest = found
+        .iter()
+        .filter_map(|object| object["depth"].as_u64())
+        .max();
+    assert_eq!(deepest, Some(1), "{REQUIREMENT}: {found:#?}");
+    for block in [&first, &second] {
+        let times = found
+            .iter()
+            .filter(|object| object["sha256"] == sha256(block));
+        assert_eq!(times.count(), 1, "{REQUIREMENT}: {found:#?}");
+    }
+    let record = scanned(&made, &message, &[]);
+    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
 }
 
 #[test]
@@ -284,6 +424,7 @@ fn encoded_blocks_a_limit_leaves_out_are_named() {
         .flat_map(|at| uuencoded("a", &words(at + 5)))
         .collect::<Vec<u8>>();
     let nested = (0..5).fold(words(5), |inner, _| uuencoded("a", &inner));
+    let large_in_base64 = in_base64("a", &in_base64("a", &words(20_000)));
     for (case, text, setting, limit) in [
         (
             "many blocks",
@@ -292,6 +433,12 @@ fn encoded_blocks_a_limit_leaves_out_are_named() {
             "extra-content-objects",
         ),
         ("nested", &nested, "--limits.depth=3", "depth"),
+        (
+            "nested in base64, too large to hold",
+            &large_in_base64,
+            "--memory.extra-content=256KiB",
+            "extra-content",
+        ),
     ] {
         let record = scanned(&made, text, &[setting]);
         assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {case}");
@@ -313,6 +460,9 @@ fn text_that_only_starts_like_uuencoding_names_nothing() {
     for text in [
         "begin transaction;\ninsert into a values (1);\ncommit;\n",
         "BEGIN 100 things\nupdate a set b = 1;\nEND\n",
+        "begin transaction;\ninsert into a values (1);\nend;\n",
+        "begin 999 records\nfrom the table of names\nend\n",
+        "begin 999 records\nx\nend\n",
         "begin\n  require 'x'\nrescue LoadError\n  puts 'no'\nend\n",
         "a list of files\nbegin 644 cat.txt\n#0V%T\n`\nend\nas an example\n",
     ] {

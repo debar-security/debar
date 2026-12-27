@@ -24,13 +24,24 @@ What a scan finds in files written out as text by `uuencode`, as a user of the s
 
 ## A Uuencoded Block Not Read To Its End Is Named
 
-- A block with a line that does not decode, or with no `end` before the text ends, names `damaged-structure`; the lines that decode are scanned.
+- In a file that shows uuencoded data, a block with a line that does not decode, or with no `end` before the text ends, names `damaged-structure`; the lines that decode are scanned.
 - Data in a form Debar recognises and does not decode, such as xxencoding, names `uuencoded-file`, and so does a line with more characters than its count and a checksum need.
+
+## Encoded Data That No Block Holds Is Named
+
+- In a file that shows uuencoded data, a line of encoded data that belongs to no block names `uuencoded-file`: one behind an inner `end`, one that bare carriage returns hide in the first line, and one of a block that Debar does not read because of its mode, its quotes or its short lines.
+- So does a block in base64 that goes on after its padding, or whose lines break its groups of four characters, since decoders read it in more than one way. One reading of it is scanned.
+- Words, rules of dashes and other lines that hold no encoded data name nothing.
+
+## A Block In A Mail Message's Text Is Scanned Once
+
+- The blocks of a message's text are scanned as `specs/mail-messages.lazyspec.md` says, and not again as a uuencoded file's.
 
 ## Encoded Blocks A Limit Leaves Out Are Named
 
+- A block within a block of base64, of a quoted block or of another block that is extra content is held while it is scanned. One that does not fit `memory.extra-content` is not scanned, and `extra-content` is named.
 - Blocks past `limits.extra-content-objects` name that limit, and a block within more blocks than `limits.depth` allows names that one.
 
 ## Text That Only Starts Like Uuencoding Names Nothing
 
-- An SQL, Ruby or other text whose first word is `begin`, and an example of uuencoding shorter than a full line within a text, are `clean`.
+- An SQL, Ruby or other text whose first word is `begin`, whatever number follows it, and an example of uuencoding shorter than a full line within a text, are `clean`.

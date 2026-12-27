@@ -41,21 +41,25 @@ fn is_uuencoded(line: &[u8]) -> bool {
         .count();
     let whole = whole_length_of_a_uuencoded_line(line);
     let behind = line.len().saturating_sub(letters.min(whole));
-    let is_whole = letters >= whole
-        && whole > 1
-        && u64::try_from(behind).is_ok_and(|behind| behind <= CHECKSUM_AND_PADDING_CHARACTERS);
+    let is_whole = letters >= whole && whole > 1 && are_few_enough_to_be_a_checksum(behind);
     let is_cut = letters == line.len() && letters >= FEWEST_CHARACTERS_OF_A_CUT_LINE;
     is_whole || is_cut || letters > CHARACTERS_THAT_SHOW_DATA
 }
 
 fn is_in_the_letters_of_base64(line: &[u8]) -> bool {
-    line.len() >= CHARACTERS_THAT_SHOW_DATA
-        && line
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+/-=".contains(byte))
+    let letters = line
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || b"+/-=".contains(byte))
+        .count();
+    letters >= CHARACTERS_THAT_SHOW_DATA
+        && are_few_enough_to_be_a_checksum(line.len().saturating_sub(letters))
         && line
             .iter()
             .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
+fn are_few_enough_to_be_a_checksum(characters: usize) -> bool {
+    u64::try_from(characters).is_ok_and(|characters| characters <= CHECKSUM_AND_PADDING_CHARACTERS)
 }
 
 fn with_its_references_read(line: &[u8]) -> Cow<'_, [u8]> {
@@ -92,6 +96,7 @@ mod tests {
             b"M96YC;V1E9\"!W;W)D<RP@ and words",
             b"&amp;4VEX:&gt;&lt;P",
             b"ZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg",
+            b"> ZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg!",
             b"hMqtjPqtoMrBjPr7dPm+kNLBdR0+aOLNZPm+iML7bN0+VR",
         ] {
             assert!(shows_encoded_data(line), "{}", line.escape_ascii());
