@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T16:52:25Z",
+ "generatedAt": "2026-12-27T16:55:05Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -350,7 +350,7 @@
       "title": "Decipher PDF streams that name their own crypt filter",
       "url": "https://github.com/debar-security/debar/pull/1166",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -455,7 +455,7 @@
       "title": "Scan what uuencoded files outside mail and CryptFF files hold",
       "url": "https://github.com/debar-security/debar/pull/1157",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -476,7 +476,7 @@
       "title": "Open ZIP members with the passwords an operator lists",
       "url": "https://github.com/debar-security/debar/pull/1158",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
