@@ -36,7 +36,8 @@ use debar_image::{
     PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
     SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
-    TextNormalisation, TypeFinding, TypingRules, Width, X86Operation, build_program_section,
+    TableCall, TextNormalisation, TypeFinding, TypingRules, Width, X86Operation,
+    build_program_section,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -2003,7 +2004,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::RecogniseNumber
         | HostCall::RecogniseNumberPair
         | HostCall::AllocateBuffer
-        | HostCall::FindInMemory => Reach::ItsOwnMemory,
+        | HostCall::FindInMemory
+        | HostCall::OnSetsAndMaps(_) => Reach::ItsOwnMemory,
         HostCall::ExecutableSection
         | HostCall::ExecutableOffsetOfAnAddress
         | HostCall::CheckIconGroupNames
@@ -2053,7 +2055,10 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::DocumentObjectBytes,
         HostCall::ChooseContentKind,
         HostCall::SwitchInput,
-    ] {
+    ]
+    .into_iter()
+    .chain(CALLS_ON_SETS_AND_MAPS.map(HostCall::OnSetsAndMaps))
+    {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
         assert!(
@@ -2124,6 +2129,25 @@ impl ObjectBytes for ReadsRecorded<'_> {
     }
 }
 
+const fn given_to_a_call_on_tables(call: TableCall) -> (u32, u32) {
+    match call {
+        TableCall::AddKey
+        | TableCall::SetValueLastAdded
+        | TableCall::RemoveKey
+        | TableCall::FindKey => (0, 3),
+        TableCall::MakeNumberSet => (0, 0),
+        TableCall::AddToNumberSet
+        | TableCall::RemoveFromNumberSet
+        | TableCall::NumberSetHolds
+        | TableCall::MakeKeyMap
+        | TableCall::ValueFound => (1, 2),
+        TableCall::NumberSetIsEmpty
+        | TableCall::FinishNumberSet
+        | TableCall::LengthOfValueFound
+        | TableCall::FinishKeyMap => (1, 1),
+    }
+}
+
 fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
     let (first, count) = match call {
         HostCall::SeekObject | HostCall::RecogniseNumberPair => (3, 2),
@@ -2149,6 +2173,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::CheckText
         | HostCall::CheckTextNotEmpty
         | HostCall::CheckTextAndRefuse => (0, 3),
+        HostCall::OnSetsAndMaps(call) => given_to_a_call_on_tables(call),
     };
     let program = body(
         globals_holding_a_name(CONFINED_NAME),
@@ -2541,6 +2566,327 @@ fn a_buffer_a_signature_program_allocates_holds_what_the_program_last_wrote_wher
     assert!(limits_of(&report).is_empty(), "{requirement}");
 }
 
+const CALLS_ON_SETS_AND_MAPS: [TableCall; 14] = [
+    TableCall::MakeNumberSet,
+    TableCall::AddToNumberSet,
+    TableCall::RemoveFromNumberSet,
+    TableCall::NumberSetHolds,
+    TableCall::NumberSetIsEmpty,
+    TableCall::FinishNumberSet,
+    TableCall::MakeKeyMap,
+    TableCall::AddKey,
+    TableCall::SetValueLastAdded,
+    TableCall::RemoveKey,
+    TableCall::FindKey,
+    TableCall::LengthOfValueFound,
+    TableCall::ValueFound,
+    TableCall::FinishKeyMap,
+];
+const TABLES_NAME: &str = "Test.Program.SetsAndMaps";
+const TABLES_MARK: &[u8] = b"SETS-AND-MAPS-MARK";
+const NUMBERS_IN_THE_SET: u64 = 3_000;
+
+enum Given {
+    Number(u64),
+    Bytes(&'static [u8]),
+}
+
+enum TableStep {
+    Asks(TableCall, Vec<Given>, u64),
+    PointsToTheValue(u64),
+    Reads(u8),
+    Writes(u8),
+}
+
+fn asks(call: TableCall, numbers: &[u64], answer: u64) -> TableStep {
+    let given = numbers.iter().map(|number| Given::Number(*number));
+    TableStep::Asks(call, given.collect(), answer)
+}
+
+fn gives(call: TableCall, bytes: &'static [u8], answer: u64) -> TableStep {
+    let length = u64::try_from(bytes.len()).unwrap();
+    let given = vec![Given::Bytes(bytes), Given::Number(length), Given::Number(0)];
+    TableStep::Asks(call, given, answer)
+}
+
+fn held_constant(function: &mut ProgramFunction, value: u64) -> Operand {
+    let constants = &mut function.constants;
+    let at = constants.iter().position(|held| *held == value);
+    let at = at.unwrap_or_else(|| {
+        constants.push(value);
+        constants.len() - 1
+    });
+    buffer_constant(u32::try_from(at).unwrap())
+}
+
+fn asking_a_table(
+    function: &mut ProgramFunction,
+    globals: &mut Vec<u8>,
+    call: TableCall,
+    given: &[Given],
+    destination: u32,
+) -> I {
+    let first = u32::try_from(function.arguments.len()).unwrap();
+    for given in given {
+        let argument = match given {
+            Given::Number(number) => passing(held_constant(function, *number), Width::Word),
+            Given::Bytes(bytes) => {
+                let at = u32::try_from(globals.len()).unwrap();
+                globals.extend_from_slice(bytes);
+                globals.push(0);
+                let pointer = pointer_into(GLOBALS_REGION, at);
+                passing(held_constant(function, pointer), Width::Double)
+            }
+        };
+        function.arguments.push(argument);
+    }
+    I::Host {
+        call: HostCall::OnSetsAndMaps(call),
+        width: Width::Double,
+        destination,
+        arguments: ArgumentRange {
+            first,
+            count: u32::try_from(given.len()).unwrap(),
+        },
+    }
+}
+
+fn naming_when_its_tables_answer(steps: &[TableStep]) -> ProgramBody {
+    let mut body = buffer_body(
+        TABLES_NAME,
+        vec![
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(TABLES_NAME.len()).unwrap(),
+        ],
+        Vec::new(),
+        vec![
+            passing(buffer_constant(0), Width::Double),
+            passing(buffer_constant(1), Width::Word),
+        ],
+    );
+    let globals = &mut body.globals.spans[0].bytes;
+    let function = &mut body.functions[0];
+    let last = u32::try_from(1 + 3 * steps.len()).unwrap();
+    for step in steps {
+        let (does, answered_at, width, expected) = match step {
+            TableStep::Asks(call, given, answer) => (
+                asking_a_table(function, globals, *call, given, LOADED_AT),
+                LOADED_AT,
+                Width::Word,
+                *answer,
+            ),
+            TableStep::PointsToTheValue(length) => {
+                let given = [Given::Number(0), Given::Number(*length)];
+                let call = TableCall::ValueFound;
+                let asks = asking_a_table(function, globals, call, &given, ADDRESS_AT);
+                (asks, HOLDS_AT, Width::Byte, 1)
+            }
+            TableStep::Reads(byte) => {
+                let load = I::Load {
+                    width: Width::Byte,
+                    destination: LOADED_AT,
+                    address: Operand::Frame(ADDRESS_AT),
+                };
+                (load, LOADED_AT, Width::Byte, u64::from(*byte))
+            }
+            TableStep::Writes(byte) => {
+                let store = I::Store {
+                    width: Width::Byte,
+                    value: held_constant(function, u64::from(*byte)),
+                    address: Operand::Frame(ADDRESS_AT),
+                };
+                (store, HOLDS_AT, Width::Byte, 1)
+            }
+        };
+        let right = held_constant(function, expected);
+        let next = u32::try_from(function.instructions.len()).unwrap() + 3;
+        function.instructions.extend([
+            does,
+            I::Compare {
+                comparison: Comparison::Equal,
+                width,
+                destination: HOLDS_AT,
+                left: Operand::Frame(answered_at),
+                right,
+            },
+            I::Branch {
+                condition: Operand::Frame(HOLDS_AT),
+                if_set: next,
+                if_clear: last,
+            },
+        ]);
+    }
+    function
+        .instructions
+        .extend([report_name_at(0), I::ReturnNothing]);
+    function.frame_bytes =
+        BUFFER_CONSTANTS_AT + 8 * u32::try_from(function.constants.len()).unwrap();
+    body.globals.length = u32::try_from(globals.len()).unwrap();
+    body
+}
+
+fn image_asking_its_tables(steps: &[TableStep]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let id = builder
+        .add_signature_program(SignatureProgram {
+            identifier: "tables.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(naming_when_its_tables_answer(steps)),
+        })
+        .unwrap();
+    add_trigger(&mut builder, LogicalOutcome::RunProgram(id), TABLES_MARK);
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn a_set_of_many_numbers(number: u64) -> Vec<TableStep> {
+    let mut steps = vec![asks(TableCall::MakeNumberSet, &[], number)];
+    steps.extend(
+        (0..NUMBERS_IN_THE_SET).map(|held| asks(TableCall::AddToNumberSet, &[number, held], 0)),
+    );
+    steps
+}
+
+fn a_map_holding(value: &'static [u8]) -> Vec<TableStep> {
+    vec![
+        asks(TableCall::MakeKeyMap, &[3, 0], 0),
+        gives(TableCall::AddKey, b"key", 1),
+        gives(TableCall::SetValueLastAdded, value, 0),
+        gives(TableCall::FindKey, b"key", 1),
+        TableStep::PointsToTheValue(u64::try_from(value.len()).unwrap()),
+        TableStep::Reads(value[0]),
+    ]
+}
+
+#[test]
+fn a_signature_programs_sets_and_maps_answer_from_what_it_put_in_them_wherever_they_are_kept() {
+    let requirement = "A Signature Program's Sets And Maps Answer From What It Put In Them, Wherever They Are Kept";
+    let file = file_holding(&[TABLES_MARK]);
+    let mut steps = a_set_of_many_numbers(0);
+    steps.extend([
+        asks(TableCall::NumberSetHolds, &[0, NUMBERS_IN_THE_SET - 1], 1),
+        asks(TableCall::NumberSetHolds, &[0, NUMBERS_IN_THE_SET], 0),
+        asks(TableCall::RemoveFromNumberSet, &[0, 7], 0),
+        asks(TableCall::NumberSetHolds, &[0, 7], 0),
+        asks(TableCall::NumberSetIsEmpty, &[0], 0),
+    ]);
+    steps.extend(a_map_holding(b"value"));
+    steps.extend([
+        gives(TableCall::SetValueLastAdded, b"VALUE", 0),
+        TableStep::Reads(b'V'),
+        TableStep::Writes(b'W'),
+        TableStep::PointsToTheValue(5),
+        TableStep::Reads(b'W'),
+        asks(TableCall::LengthOfValueFound, &[0], 5),
+        gives(TableCall::RemoveKey, b"key", 1),
+        gives(TableCall::FindKey, b"key", 0),
+        asks(TableCall::FinishKeyMap, &[0], 0),
+        asks(TableCall::FinishNumberSet, &[0], 0),
+    ]);
+    let image = image_asking_its_tables(&steps);
+    let image = Image::open(&image).unwrap();
+    for most_produced_bytes_held in [None, Some(16 << 20), Some(0)] {
+        let settings = with_limits(&Limits {
+            most_produced_bytes_held,
+            ..Limits::default()
+        });
+        let scanned = Scanned::under(&image, &file, &settings);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([TABLES_NAME]),
+            "{requirement}: memory.produced-bytes {most_produced_bytes_held:?}: {}",
+            scanned.native_line()
+        );
+    }
+
+    let after = |mut steps: Vec<TableStep>, then: Vec<TableStep>| {
+        steps.extend(then);
+        steps
+    };
+    let longer: &[u8] = &[b'v'; 400];
+    let gone = |gone: TableStep| after(a_map_holding(b"value"), vec![gone, TableStep::Reads(b'v')]);
+    for (case, steps) in [
+        (
+            "the value was removed",
+            gone(gives(TableCall::RemoveKey, b"key", 1)),
+        ),
+        (
+            "a longer value took its place",
+            gone(gives(TableCall::SetValueLastAdded, longer, 0)),
+        ),
+        (
+            "its map was finished",
+            gone(asks(TableCall::FinishKeyMap, &[0], 0)),
+        ),
+        (
+            "a finished set is asked for a number",
+            vec![
+                asks(TableCall::MakeNumberSet, &[], 0),
+                asks(TableCall::MakeNumberSet, &[], 1),
+                asks(TableCall::FinishNumberSet, &[0], 0),
+                asks(TableCall::NumberSetHolds, &[0, 7], 0),
+            ],
+        ),
+        (
+            "a map made for a negative length is used",
+            vec![
+                asks(TableCall::MakeKeyMap, &[3, 0xffff_ffff], 0),
+                gives(TableCall::AddKey, b"key", 1),
+            ],
+        ),
+    ] {
+        let image = image_asking_its_tables(&steps);
+        let scanned = Scanned::of(&Image::open(&image).unwrap(), &file);
+        let line = scanned.native_line();
+        assert_eq!(names_reported(&scanned), json!([]), "{requirement}: {case}");
+        assert_eq!(
+            line["verdict"], "incomplete",
+            "{requirement}: {case}: {line}"
+        );
+        let finding = &line["findings"][0];
+        assert_eq!(
+            (&finding["cause"], &finding["program"]),
+            (&json!("program-fault"), &json!("tables.cbc")),
+            "{requirement}: {case}: {line}"
+        );
+    }
+}
+
+fn sets_and_maps_count_against_the_programs_buffers(requirement: &str) {
+    let file = file_holding(&[TABLES_MARK]);
+    let within = |most_program_buffer_bytes: u64| {
+        with_limits(&Limits {
+            most_program_buffer_bytes,
+            ..Limits::default()
+        })
+    };
+    let one = image_asking_its_tables(&a_set_of_many_numbers(0));
+    let one = Image::open(&one).unwrap();
+    let report = report_under(&one, &file, &within(1 << 15));
+    assert_eq!(limits_of(&report), [Limit::ProgramBuffers], "{requirement}");
+    assert_eq!(
+        names_reported(&Scanned::under(&one, &file, &within(1 << 17))),
+        json!([TABLES_NAME]),
+        "{requirement}: the numbers of one set"
+    );
+    let mut in_turn = Vec::new();
+    for _ in 0..3 {
+        in_turn.extend(a_set_of_many_numbers(0));
+        in_turn.push(asks(TableCall::FinishNumberSet, &[0], 0));
+    }
+    let in_turn = image_asking_its_tables(&in_turn);
+    let in_turn = Image::open(&in_turn).unwrap();
+    assert_eq!(
+        names_reported(&Scanned::under(&in_turn, &file, &within(1 << 17))),
+        json!([TABLES_NAME]),
+        "{requirement}: the next set uses what a finished one held"
+    );
+}
+
 #[test]
 fn limits_program_buffers_bounds_the_buffers_signature_programs_hold_in_one_scan() {
     let requirement =
@@ -2628,6 +2974,7 @@ fn limits_program_buffers_bounds_the_buffers_signature_programs_hold_in_one_scan
         scanned.native_line()
     );
 
+    sets_and_maps_count_against_the_programs_buffers(requirement);
     for (given, accepted) in [("unbounded", false), ("64KiB", true)] {
         let given = GivenSettings {
             settings_file: None,

@@ -1076,7 +1076,7 @@ pub fn settings_table() -> [Setting; 89] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PROGRAM_STATE),
             },
-            does: "The most fixed state a run of a signature program holds: its globals, the facts it is given and the frames of the calls it has made. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan's runs hold at once.",
+            does: "The most fixed state a run of a signature program holds: its globals, the facts it is given, the frames of the calls it has made and what it keeps to find each set and map it made. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan's runs hold at once.",
             bound: Bound::Ceiling {
                 bounds: "the memory of one signature program's run",
                 sizing: PROGRAM_STATE_SIZING,
@@ -1092,7 +1092,7 @@ pub fn settings_table() -> [Setting; 89] {
                 default: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
                 largest: MOST_PROGRAM_BUFFER_BYTES_TAKEN,
             },
-            does: "The most memory the buffers that signature programs allocate may hold at once in one scan, each buffer counted in whole 4 KiB pages. A buffer larger than `limits.file-size`, or one that would take the scan's buffers past this, is never handed to the program: the run reports nothing, the limit is named among the limits reached, and a file with nothing detected was not wholly scanned. A buffer is freed when the run that made it ends. It takes no `unbounded`. The default holds what the official databases' programs allocate on an object as large as the default `limits.file-size`, one object's length and 5,000 bytes, with room to spare.",
+            does: "The most memory the buffers that signature programs allocate may hold at once in one scan, each buffer counted in whole 4 KiB pages, what their sets and maps hold included. A buffer larger than `limits.file-size`, or one that would take the scan's buffers past this, is never handed to the program: the run reports nothing, the limit is named among the limits reached, and a file with nothing detected was not wholly scanned. A buffer is freed when the run that made it ends. It takes no `unbounded`. The default holds what the official databases' programs allocate on an object as large as the default `limits.file-size`, one object's length and 5,000 bytes, with room to spare.",
             bound: Bound::Ceiling {
                 bounds: "the memory signature programs' buffers hold in one scan",
                 sizing: PROGRAM_BUFFERS_SIZING,

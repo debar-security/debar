@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
+use super::lent_regions::{Lent, LentRegion, LentRegions, Loan};
+use super::stored_blocks::Block;
 use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
 use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
 
@@ -167,9 +169,21 @@ struct HeldBuffer {
 }
 
 #[derive(Clone, Copy)]
+struct StoredRegion {
+    block: Block,
+    length: u32,
+}
+
+impl StoredRegion {
+    fn at(self, offset: u32) -> u32 {
+        self.block.at.saturating_add(offset)
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Place {
     Held(Span),
-    Buffer(HeldBuffer),
+    Buffer(StoredRegion),
 }
 
 impl Place {
@@ -184,6 +198,8 @@ impl Place {
 pub struct Memory<'b> {
     store: &'b dyn ProgramBuffers,
     buffers: Vec<HeldBuffer>,
+    lent: Option<Box<LentRegions>>,
+    first_taken: Option<ProgramBuffer>,
     most_visited_per_lookup: Cell<u32>,
     lookup_work_owed: Cell<u64>,
     numbering: PointerNumbering,
@@ -210,6 +226,8 @@ impl<'b> Memory<'b> {
         Self {
             store,
             buffers: Vec::new(),
+            lent: None,
+            first_taken: None,
             most_visited_per_lookup: Cell::new(0),
             lookup_work_owed: Cell::new(0),
             numbering,
@@ -446,20 +464,27 @@ impl<'b> Memory<'b> {
     }
 
     #[inline]
-    fn place(&self, region: i32) -> Option<Place> {
+    fn place(&self, region: i32) -> Result<Option<Place>, RunStop> {
         if region == self.numbering.globals {
-            return Some(Place::Held(self.globals));
+            return Ok(Some(Place::Held(self.globals)));
         }
         if let Some(span) = self.frame_holding(region) {
-            return Some(Place::Held(span));
+            return Ok(Some(Place::Held(span)));
         }
-        if let Some(held) = self.buffer_numbered(region) {
-            return Some(Place::Buffer(held));
+        if let Some(HeldBuffer { buffer, length }) = self.buffer_numbered(region) {
+            let block = Block { buffer, at: 0 };
+            return Ok(Some(Place::Buffer(StoredRegion { block, length })));
         }
-        self.facts
+        if let Some(lent) = &self.lent
+            && let Some(region) = self.lent_region(lent, region)?
+        {
+            return Ok(Some(Place::Buffer(region)));
+        }
+        Ok(self
+            .facts
             .iter()
             .find(|(number, _)| *number == region)
-            .map(|(_, span)| Place::Held(*span))
+            .map(|(_, span)| Place::Held(*span)))
     }
 
     fn buffer_numbered(&self, region: i32) -> Option<HeldBuffer> {
@@ -467,14 +492,80 @@ impl<'b> Memory<'b> {
         self.buffers.get(usize::try_from(index).ok()?).copied()
     }
 
+    #[inline(never)]
+    fn lent_region(
+        &self,
+        lent: &LentRegions,
+        region: i32,
+    ) -> Result<Option<StoredRegion>, RunStop> {
+        let index = region
+            .checked_sub(self.numbering.first_buffer)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| index.checked_sub(self.buffers.len()))
+            .and_then(|index| u32::try_from(index).ok());
+        let Some(index) = index else {
+            return Ok(None);
+        };
+        self.lookup_work_owed.set(
+            self.lookup_work_owed
+                .get()
+                .saturating_add(lent.lookup_work(index)),
+        );
+        match lent.region(self.store, index)? {
+            Lent::Known(LentRegion { block, length, .. }) => {
+                Ok(Some(StoredRegion { block, length }))
+            }
+            Lent::Withdrawn => Err(outside()),
+            Lent::NotThisNumber => Ok(None),
+        }
+    }
+
     pub fn allocate(&mut self, length: u32) -> Result<Pointer, RunStop> {
-        let number = i32::try_from(self.buffers.len())
-            .ok()
-            .and_then(|index| self.numbering.first_buffer.checked_add(index))
-            .ok_or(RunStop::Fault(ProgramFault::FrameNumbersExhausted))?;
-        let buffer = self.store.allocate(length).map_err(stopped_by_the_store)?;
+        let buffer = self.take_store_buffer(length)?;
+        if self.lent.is_some() {
+            return self.lend(LentRegion {
+                block: Block { buffer, at: 0 },
+                length,
+                loan: None,
+            });
+        }
+        let number = self.region_number(self.buffers.len())?;
         self.buffers.push(HeldBuffer { buffer, length });
         Ok(Pointer::composed(number, 0))
+    }
+
+    fn region_number(&self, index: usize) -> Result<i32, RunStop> {
+        i32::try_from(index)
+            .ok()
+            .and_then(|index| self.numbering.first_buffer.checked_add(index))
+            .ok_or(RunStop::Fault(ProgramFault::FrameNumbersExhausted))
+    }
+
+    pub fn take_store_buffer(&mut self, length: u32) -> Result<ProgramBuffer, RunStop> {
+        let buffer = self.store.allocate(length).map_err(stopped_by_the_store)?;
+        self.first_taken = self.first_taken.or(Some(buffer));
+        Ok(buffer)
+    }
+
+    pub fn lend(&mut self, region: LentRegion) -> Result<Pointer, RunStop> {
+        let mut lent = self.lent.take().unwrap_or_default();
+        if lent.needs_a_page() {
+            lent.add_page(self.take_store_buffer(LentRegions::page_bytes())?);
+        }
+        let index = usize::try_from(lent.lend(self.store, region)?).map_err(|_| malformed())?;
+        self.lent = Some(lent);
+        let number = self.region_number(self.buffers.len().saturating_add(index))?;
+        Ok(Pointer::composed(number, 0))
+    }
+
+    pub fn new_loan(&mut self) -> Result<Loan, RunStop> {
+        self.lent.get_or_insert_default().new_loan()
+    }
+
+    pub fn withdraw(&mut self, loan: Loan) {
+        if let Some(lent) = &mut self.lent {
+            lent.withdraw(loan);
+        }
     }
 
     pub fn store(&self) -> &'b dyn ProgramBuffers {
@@ -482,12 +573,12 @@ impl<'b> Memory<'b> {
     }
 
     pub fn first_buffer(&self) -> Option<ProgramBuffer> {
-        self.buffers.first().map(|held| held.buffer)
+        self.first_taken
     }
 
     #[inline]
     fn located(&self, pointer: Pointer, length: u32) -> Result<(Place, u32), RunStop> {
-        let place = self.place(pointer.region()).ok_or_else(outside)?;
+        let place = self.place(pointer.region())?.ok_or_else(outside)?;
         let size = u32::try_from(place.length()).map_err(|_| outside())?;
         let offset = pointer.offset();
         if offset < size
@@ -510,7 +601,7 @@ impl<'b> Memory<'b> {
             }
             (Place::Buffer(held), offset) => self
                 .store
-                .read(held.buffer, offset, into)
+                .read(held.block.buffer, held.at(offset), into)
                 .map_err(stopped_by_the_store),
         }
     }
@@ -529,7 +620,7 @@ impl<'b> Memory<'b> {
                     .and_then(|bytes| value.get_mut(..bytes))
                     .ok_or_else(outside)?;
                 self.store
-                    .read(held.buffer, offset, wanted)
+                    .read(held.block.buffer, held.at(offset), wanted)
                     .map_err(stopped_by_the_store)?;
                 Ok(value_of(wanted, width))
             }
@@ -549,7 +640,7 @@ impl<'b> Memory<'b> {
             }
             (Place::Buffer(held), offset) => self
                 .store
-                .write(held.buffer, offset, bytes)
+                .write(held.block.buffer, held.at(offset), bytes)
                 .map_err(stopped_by_the_store),
         }
     }
@@ -662,7 +753,7 @@ impl<'b> Memory<'b> {
     }
 
     pub fn region_length(&self, pointer: Pointer) -> Result<u32, RunStop> {
-        self.place(pointer.region())
+        self.place(pointer.region())?
             .and_then(|place| u32::try_from(place.length()).ok())
             .ok_or_else(outside)
     }
@@ -681,7 +772,7 @@ impl<'b> Memory<'b> {
 
     pub fn text_piece(&self, pointer: Pointer, into: &mut [u8]) -> Result<TextPiece, RunStop> {
         let unreadable = || RunStop::Fault(ProgramFault::NameUnreadable);
-        let place = self.place(pointer.region()).ok_or_else(unreadable)?;
+        let place = self.place(pointer.region())?.ok_or_else(unreadable)?;
         let size = u32::try_from(place.length()).map_err(|_| unreadable())?;
         let left = size
             .checked_sub(pointer.offset())
@@ -698,6 +789,10 @@ impl<'b> Memory<'b> {
 
     pub fn hold(&mut self, bytes: u64) -> Result<(), RunStop> {
         self.charge(bytes)
+    }
+
+    pub fn let_go(&mut self, bytes: u64) {
+        self.held = self.held.saturating_sub(bytes);
     }
 
     #[inline]

@@ -1,3 +1,5 @@
+mod sets_and_maps;
+
 use std::ops::Range;
 
 use debar_image::{
@@ -14,6 +16,8 @@ use super::{
     ByteWork, FactSources, ObjectOrigin, ProgramFault, ProgramInput, Run, RunStop, fill_fields,
     malformed, stopped_by_the_store,
 };
+
+pub use sets_and_maps::SetsAndMaps;
 
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
@@ -136,6 +140,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::DocumentObjectBytes => return document_object_bytes(run, arguments),
         HostCall::ChooseContentKind => choose_content_kind(run, arguments),
         HostCall::SwitchInput => switch_input(run, arguments),
+        HostCall::OnSetsAndMaps(call) => return sets_and_maps::answered(run, call, arguments),
     })
 }
 

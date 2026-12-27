@@ -1,6 +1,11 @@
 mod arithmetic;
 mod host_calls;
+mod key_map;
+mod key_places;
+mod lent_regions;
 mod memory;
+mod number_set;
+mod stored_blocks;
 
 use debar_image::{
     ArgumentRange, Fact, FactField, FunctionView, InstructionKind, InstructionRecord, Operand,
@@ -191,6 +196,9 @@ enum ByteWork {
     ObjectRead,
     ObjectSearch,
     NumberParse,
+    TableWrite,
+    PlacesLookedThrough,
+    KeyMix,
 }
 
 impl ByteWork {
@@ -202,6 +210,9 @@ impl ByteWork {
             Self::ObjectRead => 123,
             Self::ObjectSearch => 93,
             Self::NumberParse => 3,
+            Self::TableWrite => 128,
+            Self::PlacesLookedThrough => 64,
+            Self::KeyMix => 4,
         }
     }
 }
@@ -276,6 +287,7 @@ pub fn run_program_charged(
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
         bounds,
+        sets_and_maps: None,
     };
     let mut named_before_its_fault = None;
     let ended = match run.execute(facts) {
@@ -370,6 +382,7 @@ struct Run<'r> {
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
     bounds: ProgramBounds,
+    sets_and_maps: Option<Box<host_calls::SetsAndMaps>>,
 }
 
 fn malformed() -> RunStop {

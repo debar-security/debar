@@ -21,7 +21,7 @@ const INTEGER_HOST_RESULT_BYTES: u32 = 4;
 const POINTER_BYTES: u32 = 8;
 const HIGHEST_INTEGER_TYPE: u16 = 64;
 
-const PURE_OBSERVATIONS: [&str; 46] = [
+const PURE_OBSERVATIONS: [&str; 60] = [
     "read",
     "seek",
     "file_find",
@@ -68,6 +68,20 @@ const PURE_OBSERVATIONS: [&str; 46] = [
     "json_get_string",
     "json_get_boolean",
     "json_get_int",
+    "hashset_new",
+    "hashset_add",
+    "hashset_remove",
+    "hashset_contains",
+    "hashset_empty",
+    "hashset_done",
+    "map_new",
+    "map_addkey",
+    "map_setvalue",
+    "map_remove",
+    "map_find",
+    "map_getvaluesize",
+    "map_getvalue",
+    "map_done",
 ];
 
 pub struct DatabaseProofSteps {

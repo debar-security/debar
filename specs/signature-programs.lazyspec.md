@@ -115,7 +115,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 ## memory.program-state Bounds The Fixed State One Run Holds
 
-- A run whose globals, facts and frames, with those of the runs waiting for it, would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
+- A run whose globals, facts and frames, and what it keeps to find each set and map it made, with those of the runs waiting for it, would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1 MiB.
 
@@ -126,9 +126,16 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A run's result is the same whatever `memory.produced-bytes` holds.
 - A buffer lives until the run that made it ends.
 
+## A Signature Program's Sets And Maps Answer From What It Put In Them, Wherever They Are Kept
+
+- A program may make sets of 32-bit numbers, and maps from keys of one length to values, all of one length or each of a length of its own. It adds to them, asks them, removes from them and finishes them, and its result is the same whatever `memory.produced-bytes` holds.
+- A map gives the program a pointer to the value of the key it last found. While that value is held, the pointer reads what the value has become, and what the program writes through it is the value.
+- A run that uses such a pointer once its value is gone (removed from a map of values of any length, replaced by one its room does not hold, or finished with its map) ends there and reports nothing, and so does one that adds to, removes from or asks for a number in a set it has finished while a later set is still held, or uses a map made for a negative length. The program is named in a `not-scanned` finding with `cause` `program-fault`, and a file with no detection is `incomplete`, never `clean`.
+
 ## limits.program-buffers Bounds The Buffers Signature Programs Hold In One Scan
 
 - Each buffer counts against `limits.program-buffers` in whole 4 KiB pages, so many small buffers count as many pages.
+- What a program's sets and maps hold counts against it the same way, before it is held, and what a finished one held is used again by the next.
 - An allocation that would take the scan's buffers past `limits.program-buffers` ends the run, which reports nothing, and `program-buffers` is named among the limits reached; the scan carries on.
 - A buffer longer than `limits.file-size` ends the run the same way, naming `file-size`.
 - A file with no detection on which a run ends so is `incomplete`, never `clean`.

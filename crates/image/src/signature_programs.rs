@@ -170,6 +170,25 @@ pub enum HostCall {
     DocumentObjectBytes,
     ChooseContentKind,
     SwitchInput,
+    OnSetsAndMaps(TableCall),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableCall {
+    MakeNumberSet,
+    AddToNumberSet,
+    RemoveFromNumberSet,
+    NumberSetHolds,
+    NumberSetIsEmpty,
+    FinishNumberSet,
+    MakeKeyMap,
+    AddKey,
+    SetValueLastAdded,
+    RemoveKey,
+    FindKey,
+    LengthOfValueFound,
+    ValueFound,
+    FinishKeyMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -662,7 +681,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 27] = [
+const HOST_CALLS: [HostCall; 41] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -690,6 +709,20 @@ const HOST_CALLS: [HostCall; 27] = [
     HostCall::DocumentObjectBytes,
     HostCall::ChooseContentKind,
     HostCall::SwitchInput,
+    HostCall::OnSetsAndMaps(TableCall::MakeNumberSet),
+    HostCall::OnSetsAndMaps(TableCall::AddToNumberSet),
+    HostCall::OnSetsAndMaps(TableCall::RemoveFromNumberSet),
+    HostCall::OnSetsAndMaps(TableCall::NumberSetHolds),
+    HostCall::OnSetsAndMaps(TableCall::NumberSetIsEmpty),
+    HostCall::OnSetsAndMaps(TableCall::FinishNumberSet),
+    HostCall::OnSetsAndMaps(TableCall::MakeKeyMap),
+    HostCall::OnSetsAndMaps(TableCall::AddKey),
+    HostCall::OnSetsAndMaps(TableCall::SetValueLastAdded),
+    HostCall::OnSetsAndMaps(TableCall::RemoveKey),
+    HostCall::OnSetsAndMaps(TableCall::FindKey),
+    HostCall::OnSetsAndMaps(TableCall::LengthOfValueFound),
+    HostCall::OnSetsAndMaps(TableCall::ValueFound),
+    HostCall::OnSetsAndMaps(TableCall::FinishKeyMap),
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,

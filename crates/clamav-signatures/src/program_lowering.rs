@@ -5,7 +5,7 @@ use debar_image::{
     GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
     NumbersRecognised, Operand, OriginAnswers, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules, SectionRecord,
-    SettingBits, SettingInForce, SettingsAnswer, Shift, Width,
+    SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall, Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -361,7 +361,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 49] = [
+const HOST_CALLS: [(&str, CallMapping); 63] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -489,6 +489,62 @@ const HOST_CALLS: [(&str, CallMapping); 49] = [
         CallMapping::Host(HostCall::ChooseContentKind),
     ),
     ("input_switch", CallMapping::Host(HostCall::SwitchInput)),
+    (
+        "hashset_new",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::MakeNumberSet)),
+    ),
+    (
+        "hashset_add",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::AddToNumberSet)),
+    ),
+    (
+        "hashset_remove",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::RemoveFromNumberSet)),
+    ),
+    (
+        "hashset_contains",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::NumberSetHolds)),
+    ),
+    (
+        "hashset_empty",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::NumberSetIsEmpty)),
+    ),
+    (
+        "hashset_done",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::FinishNumberSet)),
+    ),
+    (
+        "map_new",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::MakeKeyMap)),
+    ),
+    (
+        "map_addkey",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::AddKey)),
+    ),
+    (
+        "map_setvalue",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::SetValueLastAdded)),
+    ),
+    (
+        "map_remove",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::RemoveKey)),
+    ),
+    (
+        "map_find",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::FindKey)),
+    ),
+    (
+        "map_getvaluesize",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::LengthOfValueFound)),
+    ),
+    (
+        "map_getvalue",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::ValueFound)),
+    ),
+    (
+        "map_done",
+        CallMapping::Host(HostCall::OnSetsAndMaps(TableCall::FinishKeyMap)),
+    ),
 ];
 
 const PDF_CALLS_OUTSIDE_A_PDF_HOOK: [(&str, CallMapping); 12] = [
@@ -1639,7 +1695,8 @@ mod tests {
     use crate::program_text::ParsedProgram;
     use debar_image::{
         ContentScannedAs, HostCall, Indicator, ObjectKind, Operand, ProgramBody,
-        ProgramInstruction as Lowered, ProgramKind, SettingInForce, SettingsAnswer, Width,
+        ProgramInstruction as Lowered, ProgramKind, SettingInForce, SettingsAnswer, TableCall,
+        Width,
     };
 
     const I8: u16 = 8;
@@ -2177,6 +2234,41 @@ mod tests {
                 entry.instructions[0]
             );
             assert_eq!(entry.arguments[0].width, Width::Word, "{host_call:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_calling_on_sets_and_maps_is_runnable() {
+        for (name, asked) in [
+            ("hashset_new", TableCall::MakeNumberSet),
+            ("hashset_add", TableCall::AddToNumberSet),
+            ("hashset_remove", TableCall::RemoveFromNumberSet),
+            ("hashset_contains", TableCall::NumberSetHolds),
+            ("hashset_empty", TableCall::NumberSetIsEmpty),
+            ("hashset_done", TableCall::FinishNumberSet),
+            ("map_new", TableCall::MakeKeyMap),
+            ("map_addkey", TableCall::AddKey),
+            ("map_setvalue", TableCall::SetValueLastAdded),
+            ("map_remove", TableCall::RemoveKey),
+            ("map_find", TableCall::FindKey),
+            ("map_getvaluesize", TableCall::LengthOfValueFound),
+            ("map_getvalue", TableCall::ValueFound),
+            ("map_done", TableCall::FinishKeyMap),
+        ] {
+            let expected = if name == "map_getvalue" {
+                Width::Double
+            } else {
+                Width::Word
+            };
+            let lowered = first_instruction(name);
+            assert!(
+                matches!(
+                    lowered,
+                    Lowered::Host { call, width, .. }
+                        if call == HostCall::OnSetsAndMaps(asked) && width == expected
+                ),
+                "{name}: {lowered:?}"
+            );
         }
     }
 
