@@ -9,7 +9,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::extracted_as::{ExtractedAs, KeptExtractedAs, PartOfAnObject};
+use crate::pdf::extracted_as::{DigestOfAPart, ExtractedAs, KeptExtractedAs, PartOfAnObject};
 use crate::pdf::extraction::{
     Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
 };
@@ -31,8 +31,22 @@ pub struct Before<'t> {
 
 pub struct ExtractedAtTheCount {
     first: usize,
-    each: ChargedList<KeptExtractedAs>,
+    each: ChargedList<KeptInBrief>,
+    digests: ChargedList<DigestOfAPart>,
     one_had_no_room: bool,
+    looked_at: usize,
+    digests_looked_at: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeptInBrief {
+    has_a_part: bool,
+    is_a_content: bool,
+}
+
+struct ExtractedBefore {
+    index: usize,
+    kept: KeptExtractedAs,
 }
 
 impl ExtractedAtTheCount {
@@ -40,17 +54,47 @@ impl ExtractedAtTheCount {
         Self {
             first,
             each: ChargedList::within(memory),
+            digests: ChargedList::within(memory),
             one_had_no_room: false,
+            looked_at: 0,
+            digests_looked_at: 0,
         }
     }
 
     pub fn keep(&mut self, extracted_as: &ExtractedAs, work: &WorkMeter) {
-        self.one_had_no_room = self.one_had_no_room || !self.each.pushed(extracted_as.kept(work));
+        if self.one_had_no_room {
+            return;
+        }
+        let KeptExtractedAs { part, is_a_content } = extracted_as.kept(work);
+        let had_room = self.each.pushed(KeptInBrief {
+            has_a_part: part.is_some(),
+            is_a_content,
+        }) && part.is_none_or(|digest| self.digests.pushed(digest));
+        self.one_had_no_room = !had_room;
     }
 
-    fn of(&self, index: usize) -> Option<KeptExtractedAs> {
-        let place = index.checked_sub(self.first)?;
-        self.each.as_slice().get(place).copied()
+    fn next(&mut self) -> Option<ExtractedBefore> {
+        let index = self.next_index();
+        let KeptInBrief {
+            has_a_part,
+            is_a_content,
+        } = *self.each.as_slice().get(self.looked_at)?;
+        self.looked_at = self.looked_at.saturating_add(1);
+        let part = if has_a_part {
+            let digest = *self.digests.as_slice().get(self.digests_looked_at)?;
+            self.digests_looked_at = self.digests_looked_at.saturating_add(1);
+            Some(digest)
+        } else {
+            None
+        };
+        Some(ExtractedBefore {
+            index,
+            kept: KeptExtractedAs { part, is_a_content },
+        })
+    }
+
+    const fn next_index(&self) -> usize {
+        self.first.saturating_add(self.looked_at)
     }
 }
 
@@ -65,7 +109,7 @@ pub struct ReadingPastTheCount<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    LookAgain { next: usize },
+    LookAgain,
     ExtractPastTheCount { next: usize },
     Ended,
 }
@@ -110,9 +154,7 @@ impl<'o> PastTheCount<'o> {
                     .fold(Marks::default(), |all, object| {
                         all.joined_with(object.marks)
                     }),
-                step: Step::LookAgain {
-                    next: before.extracted.first,
-                },
+                step: Step::LookAgain,
                 extracted_before: before.extracted,
                 page_text: PageText::NotWanted,
                 an_lzw_stream_was_left_encoded: false,
@@ -166,15 +208,14 @@ impl<'o> ReadingPastTheCount<'o> {
         loop {
             match self.step {
                 Step::Ended => return Ok(None),
-                Step::LookAgain { next } => {
-                    let Some(before) = self.extracted_before.of(next) else {
-                        self.step = Step::ExtractPastTheCount { next };
+                Step::LookAgain => {
+                    let Some(before) = self.extracted_before.next() else {
+                        self.step = Step::ExtractPastTheCount {
+                            next: self.extracted_before.next_index(),
+                        };
                         continue;
                     };
-                    self.step = Step::LookAgain {
-                        next: next.saturating_add(1),
-                    };
-                    let again = self.extracted_again(next, before, extraction, context)?;
+                    let again = self.extracted_again(&before, extraction, context)?;
                     if again.is_some() {
                         return Ok(again);
                     }
@@ -203,11 +244,14 @@ impl<'o> ReadingPastTheCount<'o> {
 
     fn extracted_again(
         &mut self,
-        index: usize,
-        before: KeptExtractedAs,
+        before: &ExtractedBefore,
         extraction: &mut Extraction<'_, 'o>,
         context: &mut ModuleContext,
     ) -> Result<Option<ToExtract>, ModuleError> {
+        let ExtractedBefore {
+            index,
+            kept: before,
+        } = *before;
         let Some(work) = context.work_beyond_the_reference() else {
             return Ok(None);
         };

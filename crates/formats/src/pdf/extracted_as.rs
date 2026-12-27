@@ -175,11 +175,11 @@ fn length_of_a_stream(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DigestOfAPart([u8; DIGEST_BYTES]);
+pub struct DigestOfAPart([u8; DIGEST_BYTES]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeptExtractedAs {
-    part: Option<DigestOfAPart>,
+    pub part: Option<DigestOfAPart>,
     pub is_a_content: bool,
 }
 
