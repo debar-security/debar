@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T06:16:59Z",
+ "generatedAt": "2026-12-27T06:25:59Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -543,7 +543,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pending",
        "harness": "pending"
       }
      }
@@ -1014,6 +1014,27 @@
      }
     },
     {
+     "number": 1118,
+     "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
+     "url": "https://github.com/debar-security/debar/issues/1118",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1136,
+      "title": "Finish the regular expression searches that cannot give a run back",
+      "url": "https://github.com/debar-security/debar/pull/1136",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
+    },
+    {
      "number": 1127,
      "title": "Four rare forms of signatures are counted or accepted differently from the reference",
      "url": "https://github.com/debar-security/debar/issues/1127",
@@ -1231,18 +1252,6 @@
      "gates": {
       "ci": "pending",
       "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1136,
-     "title": "Finish the regular expression searches that cannot give a run back",
-     "url": "https://github.com/debar-security/debar/pull/1136",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
       "harness": "pending"
      }
     },
@@ -3441,7 +3450,7 @@
    "counts": {
     "open": 154,
     "closed14d": 0,
-    "active": 4,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -4899,27 +4908,6 @@
      "pr": null
     },
     {
-     "number": 1118,
-     "title": "Debar gives up a regular-expression search the reference finishes, and misses its detection",
-     "url": "https://github.com/debar-security/debar/issues/1118",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": null,
-     "pr": {
-      "number": 1136,
-      "title": "Finish the regular expression searches that cannot give a run back",
-      "url": "https://github.com/debar-security/debar/pull/1136",
-      "draft": true,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1119,
      "title": "Ordinary files called damaged or incomplete with nothing of the reference's left out",
      "url": "https://github.com/debar-security/debar/issues/1119",
@@ -5003,6 +4991,16 @@
      "number": 1160,
      "title": "Small points left from the review of bundle 11",
      "url": "https://github.com/debar-security/debar/issues/1160",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1161,
+     "title": "Backtracking searches past their bounds share one allowance for the whole scan",
+     "url": "https://github.com/debar-security/debar/issues/1161",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
