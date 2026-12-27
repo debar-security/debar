@@ -401,21 +401,39 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
     assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
     assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
 
-    for length_without_room_for_the_header in [1, 35] {
-        let mut left_out = archive.clone();
+    for (length_without_room_for_the_header, is_scanned) in
+        [(1, false), (5, false), (6, true), (35, true)]
+    {
+        let mut too_short = archive.clone();
         put_u32(
-            &mut left_out,
+            &mut too_short,
             CABINET_LENGTH_AT,
             length_without_room_for_the_header,
         );
-        let host = [stub(4096), left_out, stub(3000)].concat();
+        let declared = too_short[..length_without_room_for_the_header as usize].to_vec();
+        let host = [stub(4096), too_short, stub(3000)].concat();
+        let its_case = format!(
+            "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
+        );
 
         let found = objects(&directory, &compiled.image, &host, &[]);
 
-        assert_eq!(
-            members(&found).len(),
-            0,
-            "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
+        let embedded = members(&found);
+        let scanned = if is_scanned {
+            vec![sha256(&declared)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(hashes(&embedded), scanned, "{its_case}");
+        for cabinet in embedded {
+            assert_eq!(cabinet["type"], "CL_TYPE_MSCAB", "{its_case}");
+            assert_eq!(children_of(&found, cabinet).len(), 0, "{its_case}");
+        }
+        assert!(
+            found
+                .iter()
+                .any(|object| limits_of(object).contains("damaged-structure")),
+            "{its_case}"
         );
     }
 
