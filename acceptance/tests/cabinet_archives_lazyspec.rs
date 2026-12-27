@@ -401,6 +401,24 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
     assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
     assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
 
+    for length_without_room_for_the_header in [1, 35] {
+        let mut left_out = archive.clone();
+        put_u32(
+            &mut left_out,
+            CABINET_LENGTH_AT,
+            length_without_room_for_the_header,
+        );
+        let host = [stub(4096), left_out, stub(3000)].concat();
+
+        let found = objects(&directory, &compiled.image, &host, &[]);
+
+        assert_eq!(
+            members(&found).len(),
+            0,
+            "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
+        );
+    }
+
     let mut states_no_length = archive;
     put_u32(&mut states_no_length, CABINET_LENGTH_AT, 0);
     let to_the_end = [states_no_length, stub(3000)].concat();
