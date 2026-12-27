@@ -78,6 +78,7 @@ pub struct Publication {
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
+    pub indicators_not_read: Vec<String>,
     pub switched_off: Vec<String>,
     pub allowed_out_of_date: Vec<String>,
 }
@@ -341,17 +342,7 @@ fn update_through(
         .iter()
         .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
     if the_rename_is_durable
-        && let Err(error) =
-            time_since_the_epoch()
-                .map_err(UpdateError::Clock)
-                .and_then(|replaced_at| {
-                    generations.remove_those_no_longer_kept(
-                        finished.name(),
-                        current.map(generations::Generation::name),
-                        settings,
-                        replaced_at,
-                    )
-                })
+        && let Err(error) = remove_earlier_generations(generations, &finished, current, settings)
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,
@@ -363,6 +354,7 @@ fn update_through(
         confinement: finished.confinement().clone(),
         replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
+        indicators_not_read: finished.indicators_not_read().to_vec(),
         switched_off: finished.lines_switching_off(),
         allowed_out_of_date: finished.allowed_out_of_date().to_vec(),
     };
@@ -406,6 +398,21 @@ fn what_to_say_of_own_databases_gone(
 fn warn_of_own_databases_gone(during: DuringTheUpdate<'_>, gone: &str) -> AfterPublishing {
     (during.warn_before_publishing)(gone);
     AfterPublishing::OwnDatabasesWarnedOfBefore
+}
+
+fn remove_earlier_generations(
+    generations: &Generations,
+    finished: &generations::FinishedGeneration,
+    current: Option<&generations::Generation>,
+    settings: &UpdateSettings,
+) -> Result<(), UpdateError> {
+    let replaced_at = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    generations.remove_those_no_longer_kept(
+        finished.name(),
+        current.map(generations::Generation::name),
+        settings,
+        replaced_at,
+    )
 }
 
 fn allowed_out_of_date_in(

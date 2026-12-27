@@ -16,8 +16,8 @@ use acceptance::signed_executable::{
     Certificate, SignedData, UTC_TIME, executable_signed_by, name_contents, unsigned_executable,
 };
 use acceptance::{
-    ScratchDirectory, instruction_counter, lowercase_hex, run, scratch_directory, target_directory,
-    workspace_root, write_file,
+    ScratchDirectory, instruction_counter, lowercase_hex, release_example, run, scratch_directory,
+    write_file,
 };
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
@@ -111,22 +111,7 @@ fn executable_embedding(certificates: &[Certificate]) -> Vec<u8> {
 }
 
 fn cost_example() -> PathBuf {
-    run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "debar-formats",
-            "--example",
-            "signature_trust_cost",
-        ])
-        .current_dir(workspace_root()))
-    .unwrap();
-    target_directory()
-        .join("release")
-        .join("examples")
-        .join("signature_trust_cost")
+    release_example("signature_trust_cost").unwrap()
 }
 
 struct Judged {

@@ -12,6 +12,7 @@ use crate::hfs_plus_volume::{
 };
 use crate::iso_9660_image::{OrderOnTheDisc, a_disc_of};
 use crate::lzfse_stream::{BlockKind, lzfse_stream};
+use crate::nullsoft_installers::{Method, solid_installer};
 use crate::udf_image::{
     Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
 };
@@ -24,6 +25,8 @@ use crate::{
 const RECOGNITION: SignatureGroup = SignatureGroup(7);
 const VOLUME_MARK: [u8; 16] = [0xda; 16];
 const MARKED: &[u8] = b"in a container MEMBER-END-MARK";
+const INSTALLER_MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
+const INSTALLER_MARK_AT: u32 = 4;
 const LZFSE_IN_A_RESOURCE: u32 = 12;
 const PLAIN: &[u8] = b"nothing to see in this one";
 
@@ -48,6 +51,12 @@ fn image() -> Vec<u8> {
     ] {
         builder.add_type_magic(MagicTable::Files, 0, magic, kind);
     }
+    builder.add_type_magic(
+        MagicTable::Files,
+        INSTALLER_MARK_AT,
+        INSTALLER_MARK,
+        ObjectKind::NullsoftInstaller,
+    );
     for kind in ObjectKind::ALL {
         let is_a_disc = matches!(kind, ObjectKind::Iso9660 | ObjectKind::Udf);
         let found_at_an_offset = if is_a_disc {
@@ -342,6 +351,11 @@ fn lines_ending(last: &[u8]) -> Vec<u8> {
     lines
 }
 
+fn installer_of_one_stream(method: Method, last: &[u8]) -> Vec<u8> {
+    let lines = lines_ending(PLAIN);
+    solid_installer(&[PLAIN, &lines, last], method).unwrap()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastContent {
     IsLeftOut,
@@ -355,7 +369,7 @@ struct Container {
     last_content: LastContent,
 }
 
-const CONTAINERS: [Container; 12] = [
+const CONTAINERS: [Container; 14] = [
     Container {
         name: "a BinHex file",
         little_reading: "2KiB",
@@ -427,6 +441,18 @@ const CONTAINERS: [Container; 12] = [
         little_reading: "9KiB",
         holding: archive_in_a_mail_behind_a_long_text,
         last_content: LastContent::IsFoundInAnotherWay,
+    },
+    Container {
+        name: "an installer whose files are packed together with LZMA",
+        little_reading: "64KiB",
+        holding: |last| installer_of_one_stream(Method::USUAL_LZMA, last),
+        last_content: LastContent::IsLeftOut,
+    },
+    Container {
+        name: "an installer whose files are packed together with bzip2",
+        little_reading: "64KiB",
+        holding: |last| installer_of_one_stream(Method::Bzip2, last),
+        last_content: LastContent::IsLeftOut,
     },
 ];
 

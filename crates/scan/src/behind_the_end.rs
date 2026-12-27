@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
     BehindTheBlanks, BoundedMemory, EndsOfAnObject, Object, ObjectWindow, WhereAVolumeIsSought,
-    behind_the_blanks, disk_layouts_of, ends_told_by_the_format_of,
-    formats_marked_away_from_the_first_byte, is_followed_behind_another,
-    starts_a_compiled_autoit_script, what_stands_behind,
+    a_program_holds_an_unopened_installer, behind_the_blanks, disk_layouts_of,
+    ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
+    is_followed_behind_another, starts_a_compiled_autoit_script, what_stands_behind,
 };
 use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
@@ -164,6 +164,28 @@ impl Recognised<'_, '_, '_, '_> {
             }
         }
         Ok(known.into_values().collect())
+    }
+
+    pub(crate) fn a_program_holds_an_unopened_installer(
+        &self,
+        object: &Object<'_>,
+        windows: &[ObjectWindow],
+        mut is_answered_for_at: impl FnMut(u64) -> bool,
+    ) -> Result<bool, ScanFailure> {
+        for window in windows {
+            let Some(rest) = object.window(window.offset, window.length) else {
+                continue;
+            };
+            if self.kind_of(&rest)?.0 != ObjectKind::WindowsExecutable {
+                continue;
+            }
+            let is_opened_at =
+                |starts_at: u64| is_answered_for_at(window.offset.saturating_add(starts_at));
+            if a_program_holds_an_unopened_installer(&rest, is_opened_at)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn ends_of_one_opened(

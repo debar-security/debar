@@ -31,7 +31,7 @@ const FORWARD: &[u8] = b"PROG";
 const BACKWARD: &[u8] = b"BACK";
 const FILE_LENGTH: usize = 64 * 1024;
 const BLOCKS: u64 = 16;
-const BLOCKS_READ_AGAIN_WITHOUT_THE_RUN: u64 = 3;
+const BLOCKS_READ_AGAIN_WITHOUT_THE_RUN: u64 = 4;
 
 struct CountedReads<'b> {
     bytes: &'b [u8],

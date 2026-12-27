@@ -63,6 +63,10 @@ impl DecoderMemory {
         self.largest
     }
 
+    pub(crate) fn held(&self) -> u64 {
+        self.held.bytes()
+    }
+
     pub(crate) fn room_left(&self) -> u64 {
         self.largest.saturating_sub(self.held.bytes())
     }

@@ -916,18 +916,11 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         "{REQUIREMENT}: {output:?}"
     );
 
-    let no_pinned_database_is_fresher_than_daily = acceptance::cargo()
+    let no_pinned_database_is_fresher_than_daily = acceptance::tests_of_the_updater()
         .args([
-            "test",
-            "--locked",
-            "--package",
-            "debar-updater",
-            "--lib",
-            "--",
             "--exact",
             "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
         ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
     assert!(
@@ -2134,6 +2127,42 @@ fn an_update_with_no_image_in_use_compares_own_databases_with_the_newest_publish
     fs::create_dir(&deployment.directory).unwrap();
     fs::set_permissions(&deployment.directory, Permissions::from_mode(0o755)).unwrap();
     assert_silent(&deployment.update(&[REPLACE]));
+}
+
+#[test]
+fn an_update_names_what_it_did_not_read_of_an_own_ioc_file() {
+    const REQUIREMENT: &str = "An Update Names What It Did Not Read Of An Own .ioc File";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-indicators-not-read",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let hash = "44d88612fea8a8f36de82e1278abb02f";
+    let start = format!(
+        "<ioc><Indicator><IndicatorItem><Content type=\"md5\">{hash}</Content></IndicatorItem>"
+    );
+    fs::write(own.join("cut.ioc"), format!("{start}\n")).unwrap();
+    fs::write(
+        own.join("whole.ioc"),
+        format!("{start}</Indicator></ioc>\n"),
+    )
+    .unwrap();
+    fs::write(own.join("without.ioc"), "<ioc/>\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    for line in [
+        "debar: cut.ioc line 2: the document ends within an element; what follows is not read\n",
+        "debar: no hash of a file is read from without.ioc, so nothing there detects\n",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{REQUIREMENT}: {said}");
+    }
+    assert!(!said.contains("whole.ioc"), "{REQUIREMENT}: {said}");
 }
 
 #[test]
