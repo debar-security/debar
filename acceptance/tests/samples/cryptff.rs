@@ -13,11 +13,18 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::Unread,
         unread_behind_another: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "cryptff",
-            second: "xdp",
-            unread: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
-        }],
+        pairs: &[
+            Pair {
+                first: "cryptff",
+                second: "nullsoft_installer",
+                unread: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
+            },
+            Pair {
+                first: "cryptff",
+                second: "xdp",
+                unread: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
+            },
+        ],
     },
 };
 

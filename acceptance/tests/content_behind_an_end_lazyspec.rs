@@ -52,9 +52,10 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "hangul",
     "uuencoded_files",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
     "autoit-ea06",
     "binhex",
+    "cryptff",
     "hangul",
     "hangul-3",
     "help-file",
@@ -68,6 +69,7 @@ const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
     "symbian-Later-Compressed",
     "symbian-of-fields-Compressed",
     "szdd",
+    "uuencoded",
     "word-2003-xml",
     "xdp",
 ];

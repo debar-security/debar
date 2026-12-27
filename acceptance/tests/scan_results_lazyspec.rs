@@ -2268,12 +2268,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_NULSFT")?),
+        Member::stored("inner", &tagged_as("CL_TYPE_HTML_UTF16")?),
     ]);
     files.push(left(
-        "nsis-installer-inside-a-zip",
+        "utf-16-web-page-inside-a-zip",
         inside,
-        "nsis-installer",
+        "utf-16-web-page",
         "not-built",
     ));
     files.push(left(
@@ -2676,7 +2676,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Checked<Vec<u8>> {
-    let mut contents = tagged_as("CL_TYPE_NULSFT")?;
+    let mut contents = tagged_as("CL_TYPE_HTML_UTF16")?;
     contents.extend_from_slice(b" and listed as a false positive");
     Ok(contents)
 }
@@ -2925,7 +2925,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "nsis-installer-listed-as-a-false-positive",
+            "utf-16-web-page-listed-as-a-false-positive",
             listed_as_a_false_positive()?,
         ),
     ];
@@ -3008,8 +3008,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-nsis-installer");
-    let mut contents = tagged_as("CL_TYPE_NULSFT")?;
+    let detected_with_unopened_content = files.join("detected-utf-16-web-page");
+    let mut contents = tagged_as("CL_TYPE_HTML_UTF16")?;
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -3025,7 +3025,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("nsis-installer".to_owned(), "not-built".to_owned())],
+            [("utf-16-web-page".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }

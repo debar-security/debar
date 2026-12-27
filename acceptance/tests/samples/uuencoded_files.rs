@@ -12,14 +12,41 @@ pub const FORMAT: Format = Format {
     holds_multiples_of: 1,
     names_what_it_holds: false,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::ReadWhereItStarts,
+        what_follows: WhatFollows::ReadOrNamed,
         unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "uuencoded_files",
-            second: "binhex",
-            unread: None,
-        }],
+        pairs: &[
+            Pair {
+                first: "cabinet",
+                second: "uuencoded_files",
+                unread: None,
+            },
+            Pair {
+                first: "help_file",
+                second: "uuencoded_files",
+                unread: None,
+            },
+            Pair {
+                first: "onenote",
+                second: "uuencoded_files",
+                unread: None,
+            },
+            Pair {
+                first: "tar",
+                second: "uuencoded_files",
+                unread: None,
+            },
+            Pair {
+                first: "xar_archive",
+                second: "uuencoded_files",
+                unread: None,
+            },
+            Pair {
+                first: "uuencoded_files",
+                second: "udf",
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
+            },
+        ],
     },
 };
 
