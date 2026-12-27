@@ -47,6 +47,7 @@ pub fn entries_not_reported(bucket: &HashBucket) -> Vec<HashEntryId> {
                 .filter(move |(_, index)| *index != reported)
         })
         .filter_map(|(_, index)| entries.get(*index).map(|(id, _)| *id))
+        .filter(|id| !bucket.looked_up_beside.contains(id))
         .collect()
 }
 

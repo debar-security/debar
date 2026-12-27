@@ -704,13 +704,6 @@ impl Loader<'_> {
         for bucket in self.image.hash_buckets_with_repeated_keys() {
             withdrawn.extend(entries_not_reported(&bucket));
         }
-        for (bucket, unwanted) in self.image.hash_buckets_shared_with_unwanted() {
-            withdrawn.extend(
-                entries_not_reported(&bucket)
-                    .into_iter()
-                    .filter(|id| unwanted.contains(id)),
-            );
-        }
         withdrawn.sort();
         withdrawn.dedup();
         for id in &withdrawn {
