@@ -684,6 +684,11 @@ impl<'m> LogicalGroup<'m> {
         })
     }
 
+    #[must_use]
+    pub fn expression_steps(signature: &LogicalSignatureRecord<'m>) -> u32 {
+        u32::from(signature.entry.step_count.get())
+    }
+
     pub fn expression_holds(
         &self,
         id: LogicalSignatureId,

@@ -508,6 +508,87 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
     assert_eq!(streams.len(), 6, "{REQUIREMENT}");
 }
 
+#[test]
+fn a_condition_on_what_holds_a_match_finds_the_ole2_document_around_its_macro_text() {
+    const REQUIREMENT: &str =
+        "A Condition On What Holds A Match Finds The OLE2 Document Around Its Macro Text";
+    const CONDITIONS: [(&str, &str); 5] = [
+        ("HeldByTheDocument", "Container:CL_TYPE_MSOLE2"),
+        ("HeldByNothing", "Container:CL_TYPE_ANY"),
+        ("HeldByAZip", "Container:CL_TYPE_ZIP"),
+        (
+            "HeldByADocumentInAZip",
+            "Intermediates:CL_TYPE_ZIP>CL_TYPE_MSOLE2",
+        ),
+        ("HeldByAZipAlone", "Intermediates:CL_TYPE_ZIP"),
+    ];
+    let (workbook, _) = workbook_and_listing(&macro_sheet_records(&[b"XLMSTRINGMARK\0".to_vec()]));
+    let project_text = b"msgbox \"Hello World\"".as_slice();
+    for (directory, document, text) in [
+        (
+            "ole2-vba-conditions",
+            ole2_document(&[project_storage(MODULE_SOURCE)]),
+            project_text,
+        ),
+        (
+            "ole2-xlm-conditions",
+            ole2_document(&[Node::stream("Workbook", &workbook)]),
+            LISTING_HEADER,
+        ),
+    ] {
+        let signatures = CONDITIONS
+            .map(|(name, condition)| {
+                format!(
+                    "Test.{name};Engine:81-255,{condition},Target:0;0;{}\n",
+                    lowercase_hex(text)
+                )
+            })
+            .concat();
+        let (directory, compiled) = databases_with(
+            directory,
+            &[
+                ("zip.ftm", "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+                ("conditions.ldb", signatures.as_str()),
+            ],
+        );
+        let in_a_zip = zip_of_one_member(&document);
+        for (file, expected) in [
+            (document, &["Test.HeldByTheDocument.UNOFFICIAL"][..]),
+            (
+                in_a_zip,
+                &[
+                    "Test.HeldByADocumentInAZip.UNOFFICIAL",
+                    "Test.HeldByTheDocument.UNOFFICIAL",
+                ],
+            ),
+        ] {
+            let found = objects(&directory, &compiled.image, &file, &[]);
+            let matched = run(Command::new(&release_binaries().unwrap().debar)
+                .arg("matched-content")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(directory.join("input")))
+            .unwrap();
+            let reported_on: std::collections::BTreeSet<String> = std::str::from_utf8(&matched)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["sight"] == "alert")
+                .map(|line| line["within"].to_string())
+                .collect();
+            assert_eq!(
+                reported_on,
+                ["\"Ole2\"".to_owned()].into(),
+                "{REQUIREMENT}: detections are reported on the document"
+            );
+            let mut names: Vec<String> = found.iter().flat_map(detections).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names, expected, "{REQUIREMENT}");
+        }
+    }
+}
+
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const EXPANDING_SPACES: usize = 8 << 20;
@@ -5583,10 +5664,10 @@ fn modules_at_many_places() -> Vec<u8> {
     let names: Vec<String> = (0..STREAMS).map(|number| format!("M{number}")).collect();
     let caches = (0..PLACES).map(|place| {
         let place = u32::try_from(place * a_window_ending_in_the_next_ones_mark.len()).unwrap();
-        let named: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), place)).collect();
+        let listed: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), place)).collect();
         Node::stream(
             "_VBA_PROJECT",
-            &vba_project_stream_caching(CacheNumbers::LittleEndian, &named),
+            &vba_project_stream_caching(CacheNumbers::LittleEndian, &listed),
         )
     });
     let held = caches

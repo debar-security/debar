@@ -12,9 +12,9 @@ use debar_formats::{
     Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomToMatchAlone,
     RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor,
     Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead,
-    TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
-    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
     fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
     links_in, office_document_in_xml, program_executable_facts, recognised_picture,
     released_unfinished, run_program_charged, stands_unopened, unopened_format,
@@ -29,11 +29,12 @@ use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
     ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, HashSettings,
     IconLikeness, LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
-    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
-    ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
-    TypeFound, WholeObjectDigestNeeds, WorkMeter, executable_section_detections,
-    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    ObjectDigests, PatternDetection, PatternOutcomes, PatternRequest, PatternSettings,
+    ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason, Trust,
+    TrustingRules, TypeFindsHeld, TypeFound, WholeObjectDigestNeeds, WorkMeter,
+    executable_section_detections, executable_section_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -68,7 +69,7 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming,
+    Arrival, Begins, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, LedTo, Naming,
     OwnBytesPass, PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
@@ -1220,6 +1221,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_view(
         &mut self,
         matched_as: ObjectKind,
+        view_of: ViewOf,
         bytes: Object<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
@@ -1231,7 +1233,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
-        self.layers.push(Arrival::View, bytes, self.ledger.work());
+        self.layers
+            .push(Arrival::View(view_of), bytes, self.ledger.work());
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
@@ -1310,7 +1313,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         let flow = self.stopped_if_the_work_was_spent(flow);
         if let (Ok(Flow::Continue), Some(seen)) = (&flow, seen)
-            && self.current().its_last_pass_held_nothing
+            && self.current().its_last_pass_led_to == LedTo::Nothing
         {
             self.bytes_holding_nothing.remember(seen);
         }
@@ -1830,11 +1833,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.may_hold_archives_to_settle() || self.ledger.charges_signature_trust() {
             return Ok(());
         }
-        let told_in_several_ways = match self.scanned_for.unproved_extra_content() {
-            UnprovedExtraContent::Scanned => ToldInSeveralWays::HandedOn,
-            UnprovedExtraContent::LeftOut => ToldInSeveralWays::LeftOut,
-        };
-        if !named && told_in_several_ways == ToldInSeveralWays::LeftOut {
+        if !named && self.scanned_for.unproved_extra_content() == UnprovedExtraContent::LeftOut {
             return Ok(());
         }
         let opened_at = self
@@ -1860,11 +1859,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
                 scanned_apart_around: &|record| {
-                    scan.borrow_mut()
-                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, record)
-                },
-                part_waiting_around: &|record| {
-                    scan.borrow().current().the_part_waiting_around(record)
+                    let mut scan = scan.borrow_mut();
+                    scan.current()
+                        .the_part_waiting_around(record)
+                        .or_else(|| scan.the_part_searched_around(FOUND_AS_ONE_MEMBER, record))
                 },
                 bytes_in_no_member: JudgedBytesInNoMember {
                     memory: &memory,
@@ -1882,7 +1880,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
                 },
             },
-            told_in_several_ways,
             &mut |member| {
                 if not_read.len() < most_files {
                     not_read.push(member);
@@ -1893,17 +1890,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         if named {
             self.name_what_the_account_shows(in_no_member.into_inner())?;
-        }
-        let is_settled = matches!(
-            settled,
-            Ok(Settled::EveryListedMemberIsAccountedFor
-                | Settled::BytesAreListedTwice { .. }
-                | Settled::ContradictedFromCarriedData { .. }
-                | Settled::ItsFirstHeaderMayBePassedOver { .. })
-        );
-        if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
-            not_read.clear();
-            more_were_not_read = false;
         }
         self.name_what_settling_shows(settled, named)?;
         if !unread_is_scanned {
@@ -1940,7 +1926,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(
                 Settled::Contradicted { .. }
                 | Settled::BytesAreListedTwice { .. }
-                | Settled::ContradictedFromCarriedData { .. }
+                | Settled::SomeReadingIsLeftOut { .. }
                 | Settled::ItsFirstHeaderMayBePassedOver { .. },
             )
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
@@ -3214,6 +3200,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current().naming == Naming::SomethingLeftOut
             || self.current().trusted_by_its_signature
             || self.layers.current_is_a_fragment()
+            || self.current().arrival.brings_data_alone()
     }
 
     fn name_what_lies_beside_every_run(&mut self) -> Result<(), ScanFailure> {
@@ -3442,8 +3429,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     },
                 },
             ),
-            PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, bytes, room);
+            PartRole::View { matched_as, of } => {
+                let child = self.scan_view(matched_as, of, bytes, room);
                 drop(held);
                 child
             }
@@ -3605,6 +3592,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             real_size: entry.real_size,
             encrypted: entry.encrypted,
             position: entry.position,
+            stated_check: entry.stated_check,
         };
         if self.observer.records_sightings() {
             self.sighted(Sight::Entry(EntrySeen::of(&tested)));
@@ -3839,6 +3827,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if self.feature_switched_off(EngineFeature::DocumentScript)? {
             switches.normalised_text = NormalisedText::LeftOut;
+        }
+        if self
+            .image
+            .object_kinds()?
+            .and_then(|kinds| kinds.text_normalisation())
+            .is_some_and(|text| text.of_texts_found_to_be_pages)
+        {
+            switches.texts_found_to_be_pages = TextsFoundToBePages::MatchedAsNormalisedTextToo;
         }
         if self.feature_switched_off(EngineFeature::OtherLzw)? {
             switches.lzw_streams = LzwStreams::LeftEncoded;
@@ -4249,19 +4245,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         code: &'i ProgramCode<'m>,
         trigger: &ProgramTrigger,
     ) -> Result<Flow, ScanFailure> {
-        if self.programs_are_out_of_time() {
+        if self.ledger.program_work().has_none_left_for(program.id) {
             return self.left_out_for_the_program_time(program);
         }
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
-        let run = self.program_run(code, facts.facts(), executable.as_deref())?;
+        let run = self.program_run(program, code, facts.facts(), executable.as_deref())?;
         self.program_run_ended(program, run).map(|ended| ended.flow)
-    }
-
-    fn programs_are_out_of_time(&self) -> bool {
-        let program_work = self.ledger.program_work();
-        program_work.ran_out() && program_work.stopped_for().is_none()
     }
 
     fn left_out_for_the_program_time(
@@ -4317,13 +4308,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut stopped_by = None;
         for (program, code) in programs {
-            if self.programs_are_out_of_time() {
+            if self.ledger.program_work().has_none_left_for(program.id) {
                 if self.left_out_for_the_program_time(program)? == Flow::Abort {
                     return Ok(HookPassed::ScanEnded);
                 }
                 continue;
             }
-            let run = self.program_run(code, NO_TRIGGER, Some(executable))?;
+            let run = self.program_run(program, code, NO_TRIGGER, Some(executable))?;
             let ended = self.program_run_ended(program, run)?;
             if ended.flow == Flow::Abort {
                 return Ok(HookPassed::ScanEnded);
@@ -4341,14 +4332,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn program_run(
         &mut self,
+        program: &IndexedProgram<'_>,
         code: &'i ProgramCode<'m>,
         facts: TriggerFacts<'_>,
         executable: Option<&ExecutableFacts>,
     ) -> Result<EndOfARun, ScanFailure> {
         let rules = self.program_rules()?;
         let program_work = self.ledger.program_work();
-        let mut allowance =
-            run_allowance(self.settings.limits.most_program_work, program_work.left());
+        let mut allowance = run_allowance(
+            self.settings.limits.most_program_work,
+            program_work.most_for_a_run_of(program.id),
+        );
         let object = self.current().bytes.clone();
         let scan_work = self.ledger.shared_work();
         let state_held_by_others = self.state_held_by_waiting_programs;
@@ -4374,7 +4368,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             state_held_by_others,
             ended: None,
         };
-        let run = scan_work.charging_instead_while(&program_work, || {
+        let run_it = || {
             run_program_charged(
                 rules,
                 code,
@@ -4382,7 +4376,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 facts,
                 bounds,
                 ScanTimeCharge {
-                    meter: &program_work,
+                    meter: program_work.meter(),
                     units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
                 },
                 ProgramHost {
@@ -4391,11 +4385,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     content: &mut content,
                 },
             )
+        };
+        let run = program_work.within_the_bound_of(program.id, || {
+            scan_work.charging_instead_while(program_work.meter(), run_it)
         });
         let end = match run {
             Ok(run) => Ok(run.end),
             Err(RunFailure::Input(InputError::WorkSpent))
-                if program_work.stopped_for().is_none() =>
+                if program_work.meter().stopped_for().is_none() =>
             {
                 allowance.ends_with = Limit::ProgramTime;
                 Ok(RunEnd::LimitReached(ProgramLimit::Work))
@@ -4403,7 +4400,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(RunFailure::Input(error)) => Err(ScanFailure::Input(error)),
             Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
         };
-        scan_work.stopped_as(&program_work);
+        scan_work.stopped_as(program_work.meter());
         let scan_ended = content.scanned_what_is_left(&end);
         Ok(EndOfARun {
             end: end?,
@@ -4463,7 +4460,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             RunEnd::LimitReached(ProgramLimit::Work) => {
                 if run.allowance.ends_with == Limit::ProgramTime {
-                    self.ledger.program_work().refuse_further_work();
                     self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
                 }
                 self.limit_reached(run.allowance.ends_with)?
@@ -5600,7 +5596,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<PassEnd, ScanFailure> {
         let layer = self.current().id;
         self.alerts_held_until_the_next_pass.release(layer);
-        self.current_mut().its_last_pass_held_nothing = false;
+        self.current_mut().its_last_pass_led_to = LedTo::Something;
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
@@ -5614,6 +5610,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
             ancestors: &ancestors,
+            depth: self.current().depth,
             retyped: self.current().arrival == Arrival::Retyped,
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
@@ -5661,16 +5658,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 failure,
             } => return self.unconfirmed_after_matching(found_before.detections, failure),
         };
-        if matched.outcomes.regular_expressions_skipped {
-            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
-        }
-        if matched.outcomes.waiting_candidates_given_up {
-            self.limit_reached_silently(Limit::WaitingCandidates);
-        }
-        self.type_finds_limits_reached(matched.outcomes.type_finds);
-        for bound in &matched.outcomes.backtracking_bounds_reached {
-            self.limit_reached_silently(limit_of_the_bound(*bound));
-        }
+        self.name_the_limits_met_in_matching(&matched.outcomes);
         if let Some(digests) = matched.digests_while_read {
             let layer = self.current_mut();
             layer.digests = layer.digests.joined_with(digests);
@@ -5679,7 +5667,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.stopped_by_the_scan_work_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
-        self.current_mut().its_last_pass_held_nothing = outcomes.hold_nothing();
+        if outcomes.hold_nothing() {
+            self.current_mut().its_last_pass_led_to = LedTo::Nothing;
+        }
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;
@@ -5700,6 +5690,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             outcomes.types_found,
         )
+    }
+
+    fn name_the_limits_met_in_matching(&mut self, outcomes: &PatternOutcomes) {
+        if outcomes.regular_expressions_skipped {
+            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
+        }
+        if outcomes.waiting_candidates_given_up {
+            self.limit_reached_silently(Limit::WaitingCandidates);
+        }
+        self.type_finds_limits_reached(outcomes.type_finds);
+        for bound in &outcomes.backtracking_bounds_reached {
+            self.limit_reached_silently(limit_of_the_bound(*bound));
+        }
     }
 
     fn whole_object_hashes_looked_up(
