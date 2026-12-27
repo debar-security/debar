@@ -1,0 +1,1195 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>update settings | Debar</title><link rel="shortcut icon" href="/debar/main/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.1"/><meta name="generator" content="Starlight v0.43.3"/><meta property="og:title" content="update settings"/><meta property="og:type" content="article"/><meta property="og:locale" content="en"/><meta property="og:description" content="Every Debar setting in the update scope: what it does, its default, when to change it and how to size it."/><meta property="og:site_name" content="Debar"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="Every Debar setting in the update scope: what it does, its default, when to change it and how to size it."/><link rel="canonical" href="https://debar-security.github.io/debar/main/settings/update/"/><meta property="og:url" content="https://debar-security.github.io/debar/main/settings/update/"/><meta name="robots" content="noindex"/><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/debar/main/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/debar/main/_astro/common.CKBGpbg7.css"><script type="module" src="/debar/main/_astro/page.cNngjUgL.js"></script></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="header" data-astro-cid-by6fddyj><div class="title-wrapper sl-flex" data-astro-cid-by6fddyj><a href="/debar/main/" class="site-title sl-flex" data-astro-cid-6rvad3va><span translate="no" data-astro-cid-6rvad3va>Debar</span></a><version-switcher class="version-switcher" data-tree="main" data-site-root="/debar" data-versions-file="/debar/versions.json"><select aria-label="Documentation version" disabled><option value="main" selected>main (unreleased)</option></select></version-switcher><script type="module">var e=class extends HTMLElement{connectedCallback(){let e=this.querySelector(`select`),t=this.dataset.tree,n=this.dataset.siteRoot;fetch(this.dataset.versionsFile,{cache:`no-cache`}).then(e=>e.ok?e.json():null).then(n=>{if(!n)return;let r=[];n.latest&&r.push([`latest`,`latest (${n.latest})`]);for(let e of n.versions)r.push([e,e===`main`?`main (unreleased)`:e]);e.replaceChildren(...r.map(([e,n])=>{let r=document.createElement(`option`);return r.value=e,r.textContent=n,r.selected=e===t,r})),e.disabled=!1}).catch(()=>{}),e.addEventListener(`change`,async()=>{let r=e.value,i=`${n}/${t}/`,a=location.pathname.startsWith(i)?location.pathname.slice(i.length):``,o=`${n}/${r}/${a}`,s=await fetch(o,{method:`HEAD`}).then(e=>e.ok,()=>!1);location.href=(s?o:`${n}/${r}/`)+(s?location.hash:``)})}};customElements.define(`version-switcher`,e);</script></div><div class="sl-flex print:hidden" data-astro-cid-by6fddyj><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/debar/main/_astro/Search.astro_astro_type_script_index_0_lang.BpffyCjB.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-by6fddyj><div class="sl-flex social-icons" data-astro-cid-by6fddyj><a href="https://github.com/debar-security/debar" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>Debar on GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e));function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}var i=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function a(e){document.querySelectorAll(`starlight-theme-select select`).forEach(t=>{t.value=e}),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)});var o=class extends HTMLElement{constructor(){super(),a(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&a(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,o);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="0liyq97" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Start here</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Debar documentation</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Guides</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/checking-a-release/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checking a release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/pods-and-units/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Kubernetes pods and systemd units</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/serverless/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Serverless: one object per invocation</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/signature-databases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature databases of your own</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/sizing-memory-and-disk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Sizing memory and disk</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>What Debar scans</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not scanned</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Overview</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not planned</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/big-endian-utf-16-web-pages-without-a-byte-order-mark/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Big-endian UTF-16 web pages without a byte-order mark</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/changes-an-hfs-plus-volumes-journal-still-holds/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Changes an HFS+ volume&#39;s journal still holds</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/compressed-rar-files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Compressed RAR files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/content-past-damage-debar-cannot-read-through/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Content past damage Debar cannot read through</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/content-the-databases-switch-off/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Content the databases switch off</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/executables-embedded-in-files-other-than-executables-and-ole2-files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Executables embedded in files other than executables and OLE2 files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of most formats behind other bytes after an end</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/files-without-a-mark-behind-a-program/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files without a mark behind a program</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/images-in-a-web-pages-style-after-data-that-does-not-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Images in a web page&#39;s style after data that does not decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/links-the-check-of-a-messages-links-passes-over/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Links the check of a message&#39;s links passes over</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/mail-messages-that-are-not-recognised/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Mail messages that are not recognised</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/parts-of-documents-that-are-xml/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of documents that are XML</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/parts-of-onenote-sections-saved-online/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of OneNote sections saved online</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdf-image-streams-that-are-not-jpeg/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF image streams that are not JPEG</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdf-streams-filtered-only-by-lzwdecode-or-runlengthdecode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF streams filtered only by LZWDecode or RunLengthDecode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdfs-encrypted-with-a-password/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDFs encrypted with a password</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-and-other-rtf-destinations-outside-object-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures and other RTF destinations outside object data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-left-unhashed-by-matching-picture-hashes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures left unhashed by matching.picture-hashes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-that-need-more-memory-than-memory-picture-or-script-to-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures that need more memory than memory.picture-or-script to decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/png-pictures-whose-decoder-needs-more-than-memory-picture-or-script-leaves/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PNG pictures whose decoder needs more than memory.picture-or-script leaves</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-2-9-to-4-x-ppmd-models-that-do-not-fit-memory-decoder/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 2.9 to 4.x PPMd models that do not fit memory.decoder</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-5-files-whose-window-does-not-fit-memory-decoder/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 5 files whose window does not fit memory.decoder</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-alternate-data-streams-and-other-service-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR alternate data streams and other service data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-archives-that-do-not-end-an-archive-not-searched-for-embedded-types/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR archives that do not end an archive not searched for embedded types</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/reserved-areas-of-a-cab-archive/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Reserved areas of a CAB archive</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/scripts-of-a-web-page-too-large-to-normalise-within-memory-picture-or-script/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Scripts of a web page too large to normalise within memory.picture-or-script</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/text-a-web-pages-scripts-unpack-to-past-the-scan-work-limit/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Text a web page&#39;s scripts unpack to past the scan work limit</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/web-pages-whose-normalising-stops-at-a-styles-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Web pages whose normalising stops at a style&#39;s end</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not yet</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/64-bit-windows-executables-packed-by-a-packer-other-than-upx-or-with-upxs-pack-header-changed/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>64-bit Windows executables packed by a packer other than UPX, or with UPX&#39;s pack header changed</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/64-bit-windows-executables-packed-by-upx/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>64-bit Windows executables packed by UPX</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/7z-folders-compressed-by-a-method-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>7z folders compressed by a method Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/a-volume-holding-only-the-middle-of-a-member-of-a-split-zip-archive/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A volume holding only the middle of a member of a split ZIP archive</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/a-zip-archive-whose-statements-disagree-beyond-what-a-scan-reads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A ZIP archive whose statements disagree beyond what a scan reads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/alz-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ALZ files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/apple-disk-images-that-are-encrypted-sparse-not-whole-or-not-known-as-one/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Apple disk images that are encrypted, sparse, not whole or not known as one</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/arj-archives-no-type-signature-recognises/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ARJ archives no type signature recognises</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/arj-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ARJ files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/autoit-scripts-with-the-mark-of-another-format-near-their-start/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>AutoIt scripts with the mark of another format near their start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/binhex-data-in-a-text/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>BinHex data in a text</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/btrfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Btrfs volumes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/cryptff/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>CryptFF files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-file-names-in-the-code-pages-of-single-countries/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG file names in the code pages of single countries</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-self-extractors-no-type-signature-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG self-extractors no type signature names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/encoded_scripts/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Encoded scripts</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/excel-4-macro-sheets-in-excel-5-and-95-workbooks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Excel 4 macro sheets in Excel 5 and 95 workbooks</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-an-hfs-plus-volume-compresses-with-lzbitmap/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files an HFS+ volume compresses with LZBITMAP</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-behind-a-zip-archive-that-stands-behind-another-file/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files behind a ZIP archive that stands behind another file</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-packed-by-compress-exe-in-its-two-rarer-formats/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files packed by COMPRESS.EXE in its two rarer formats</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/help-files-whose-pages-use-up-the-scan-work/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Help files whose pages use up the scan work</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/hfs-plus-volumes-other-readers-read-in-another-way/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>HFS+ volumes other readers read in another way</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/inno-setup-installers/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Inno Setup installers</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/installshield-3-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>InstallShield 3 archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/installshield-setups-behind-other-bytes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>InstallShield setups behind other bytes of a program</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/large-help-files-written-by-the-free-pascal-tools/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Large help files written by the Free Pascal tools</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-archives-the-file-types-do-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA archives the file types do not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-headers-damaged-in-several-places-behind-an-end-mark/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA headers damaged in several places behind an end mark</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/mailboxes-read-as-one-message/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Mailboxes read as one message</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/objects-found-in-a-file-after-ten-others/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Objects found in a file after ten others</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/ole1-native-data-of-other-classes-in-rtf/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OLE1 native data of other classes in RTF</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/onenote-sections-kept-on-a-disk-and-tables-of-contents/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OneNote sections kept on a disk and tables of contents</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/other-file-systems/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Other file systems</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/packed-data-in-flash-files-and-programs-no-scan-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Packed data in Flash files and programs no scan names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/page-text-and-objects-in-a-pdf-stream-the-reference-scanner-reads-from-the-wrong-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Page text and objects in a PDF stream the reference scanner reads from the wrong place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/pages-of-a-damaged-help-file-moved-off-their-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pages of a damaged help file moved off their place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/partition-tables-other-readers-read-in-another-way/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Partition tables other readers read in another way</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/partitions-of-a-dmg-debar-does-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Partitions of a DMG Debar does not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/parts-of-iso-9660-and-udf-images/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of ISO 9660 and UDF images</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/password-protected-zip-7z-rar-and-ole2-content/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Password-protected ZIP, 7z, RAR and OLE2 content</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/pdf-streams-filtered-by-crypt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF streams filtered by /Crypt</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-1-4-self-extracting-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 1.4 self-extracting archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-comments-the-reference-scanner-drops/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR comments the reference scanner drops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-content-beyond-the-reference-no-comparison-proves-yet/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR content beyond the reference no comparison proves yet</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-file-headers-before-the-main-header/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR file headers before the main header</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-files-continued-in-another-volume/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR files continued in another volume</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/s-mime-messages-encrypted-mail-and-fragments-of-a-mail-message/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>S/MIME messages, encrypted mail and fragments of a mail message</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/self_extracting/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Self-extracting archives of no named format</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/signature-program-hook-points-inside-a-pdf/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature-program hook points inside a PDF</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/signature-programs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature programs</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/sparse-files-in-tar-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Sparse files in tar archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/symbian-packages-behind-other-bytes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Symbian packages behind other bytes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/uuencoded_files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Uuencoded files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/vba-projects-in-a-code-page-debar-does-not-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>VBA projects in a code page Debar does not decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/vba-projects-whose-modules-have-no-unicode-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>VBA projects whose modules have no Unicode names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/web-pages-in-the-text-of-a-compiled-autoit-script/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Web pages in the text of a compiled AutoIt script</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-a-compiled-autoit-script-holds-that-debar-cannot-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a compiled AutoIt script holds that Debar cannot read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-a-symbian-9-package-does-not-let-debar-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a Symbian 9 package does not let Debar read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-damaged-deflate64-bzip2-and-implode-zip-members-held/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What damaged Deflate64, bzip2 and Implode ZIP members held</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xar-archives-whose-table-of-contents-is-written-in-another-form/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>XAR archives whose table of contents is written in another form</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xml-documents-the-file-types-do-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>XML documents the file types do not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xz-blocks-with-a-filter-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Xz blocks with a filter Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/zip-members-compressed-by-a-method-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ZIP members compressed by a method Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/zip-members-whose-sizes-are-zip64-fields/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ZIP members whose sizes are ZIP64 fields</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Beyond the reference</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Overview</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-7z-archive-holding-bytes-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A 7z archive holding bytes no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-7z-file-decoded-before-a-later-failure-in-its-folder-is-found-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A 7z file decoded before a later failure in its folder is found is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-binhex-file-is-read-as-its-format-defines-where-the-reference-scanner-leaves-content-unread/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A BinHex file is read as its format defines where the reference scanner leaves content unread</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-blocked-certificate-stays-detected-when-the-files-digest-matches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A blocked certificate stays detected when the file&#39;s digest matches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-a-macro-group-shares-is-found-for-every-line-that-gives-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body a macro group shares is found for every line that gives it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-is-detected-however-many-occurrences-of-a-part-follow-the-one-in-reach/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body is detected however many occurrences of a part follow the one in reach</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-with-alternatives-of-several-lengths-is-found-where-the-reference-scanner-fails-on-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body with alternatives of several lengths is found where the reference scanner fails on it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-cab-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A CAB archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-countersignature-counts-only-within-the-time-stamping-certificates-own-validity/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A countersignature counts only within the time-stamping certificate&#39;s own validity</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-damaged-ioc-file-still-gives-the-hashes-before-the-damage/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A damaged .ioc file still gives the hashes before the damage</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-disk-image-that-holds-what-nothing-in-it-leads-to-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A disk image that holds what nothing in it leads to is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-a-limit-left-partly-unscanned-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file a limit left partly unscanned is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-another-flash-file-carries-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file another Flash file carries is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-holding-content-debar-does-not-unpack-or-decode-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file holding content Debar does not unpack or decode is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-identical-to-one-the-scan-work-limit-cut-short-is-still-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file identical to one the scan work limit cut short is still scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-packed-by-compress-exe-is-unpacked-as-its-format-defines/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file packed by COMPRESS.EXE is unpacked as its format defines</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-hook-program-debar-does-not-run-is-named-where-the-reference-scanner-may-not-run-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A hook program Debar does not run is named where the reference scanner may not run it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-mail-message-the-databases-do-not-type-as-mail-has-its-parts-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A mail message the databases do not type as mail has its parts scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-part-of-a-mail-message-the-reference-scanner-goes-past-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A part of a mail message the reference scanner goes past is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-pdf-stream-is-scanned-as-its-decoded-data-wherever-the-reference-scanner-starts-reading-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A PDF stream is scanned as its decoded data wherever the reference scanner starts reading it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-1-4-self-extracting-archive-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR 1.4 self-extracting archive is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-5-self-extracting-archive-is-opened/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR 5 self-extracting archive is opened</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-archive-ending-a-zip-tar-or-similar-object-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR archive ending a ZIP, tar or similar object is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-marker-in-the-last-bytes-of-the-first-2-mib-is-found/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR marker in the last bytes of the first 2 MiB is found</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-is-matched-where-the-reference-scanner-passes-a-match-over/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression is matched where the reference scanner passes a match over</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-that-exhausts-the-reference-scanners-matching-limits-still-matches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression that exhausts the reference scanner&#39;s matching limits still matches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-with-the-global-flag-that-can-match-empty-text-does-not-stop-the-scan/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression with the global flag that can match empty text does not stop the scan</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-signature-naming-a-digest-or-signature-algorithm-debar-does-not-know-never-trusts/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A signature naming a digest or signature algorithm Debar does not know never trusts</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-signature-program-switched-off-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A signature program switched off is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-tar-or-cpio-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A tar or CPIO archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-trusted-executables-certificate-table-is-scanned-and-one-holding-more-than-its-signature-is-not-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A trusted executable&#39;s certificate table is scanned, and one holding more than its signature is not trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-trusting-rule-issues-no-certificate-whose-validity-starts-before-the-rule-s/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A trusting rule issues no certificate whose validity starts before the rule&#39;s</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-64-bit-executable-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed 64-bit executable is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-executable-of-the-lzma-method-as-upx-3-94-and-later-write-it-is-unpacked/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed executable of the LZMA method as UPX 3.94 and later write it is unpacked</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-executable-whose-code-names-the-wrong-decoder-is-still-unpacked/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed executable whose code names the wrong decoder is still unpacked</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-vba-projects-text-is-matched-with-its-ascii-as-written/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A VBA project&#39;s text is matched with its ASCII as written</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-web-page-is-matched-as-its-own-bytes-when-the-databases-switch-web-pages-off/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A web page is matched as its own bytes when the databases switch web pages off</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-zip-archive-holding-content-no-member-was-scanned-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A ZIP archive holding content no member was scanned from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/all-of-a-rar-archives-comments-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>All of a RAR archive&#39;s comments are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-archive-found-inside-another-file-and-not-opened-is-named/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An archive found inside another file and not opened is named</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-entry-name-is-matched-where-more-than-one-edge-is-asked-for-at-one-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An entry name is matched where more than one edge is asked for at one place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-excel-workbook-with-an-unreadable-macro-sheet-or-drawing-group-still-has-its-streams-matched/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An Excel workbook with an unreadable macro sheet or drawing group still has its streams matched</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-executable-debar-would-have-to-decode-again-is-never-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An executable Debar would have to decode again is never trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-executable-whose-signatures-judgement-does-not-fit-memory-certificate-trust-is-never-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An executable whose signature&#39;s judgement does not fit memory.certificate-trust is never trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-icon-the-reference-scanner-judges-alike-on-only-one-of-its-builds-is-detected/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An icon the reference scanner judges alike on only one of its builds is detected</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-icon-under-a-resource-directory-of-more-than-65-535-entries-is-compared/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An icon under a resource directory of more than 65,535 entries is compared</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ioc-file-in-an-unsigned-container-loads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An .ioc file in an unsigned container loads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ioc-file-the-reference-scanner-gives-up-on-is-read-to-its-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An .ioc file the reference scanner gives up on is read to its end</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-office-macro-that-is-not-read-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An Office macro that is not read is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ole2-document-whose-content-was-not-all-accounted-for-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An OLE2 document whose content was not all accounted for is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-rtf-object-refused-while-outer-objects-hold-the-scan-room-alerts-its-limit/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An RTF object refused while outer objects hold the scan room alerts its limit</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/compressed-streams-of-every-ole2-document-are-scanned-as-stored-and-inflated/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Compressed streams of every OLE2 document are scanned as stored and inflated</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-file-a-onenote-section-saved-online-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every file a OneNote section saved online holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-later-stream-of-a-bzip2-or-xz-file-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every later stream of a bzip2 or xz file is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-stream-of-an-excel-workbook-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every stream of an Excel workbook is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-a-xar-archive-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything a XAR archive holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-an-hwp-3-document-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything an HWP 3 document holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-encoded-in-a-document-that-is-xml-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything encoded in a document that is XML is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-in-a-pdf-is-read-however-many-objects-it-has/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything in a PDF is read, however many objects it has</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-in-a-tnef-file-is-scanned-not-only-the-files-attached/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything in a TNEF file is scanned, not only the files attached</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-found-inside-others-are-still-scanned-beside-an-sdb-file/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files found inside others are still scanned beside an .sdb file</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-of-a-udf-image-outside-one-plain-layout-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of a UDF image outside one plain layout are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-of-an-iso-9660-image-its-two-main-trees-do-not-give-whole-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of an ISO 9660 image its two main trees do not give whole are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/inputs-that-stop-the-reference-scanner-get-a-verdict/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Inputs that stop the reference scanner get a verdict</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/large-text-and-web-pages-are-matched-through-every-view/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Large text and web pages are matched through every view</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/members-and-words-of-a-compiled-autoit-script-the-reference-scanner-misses-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Members and words of a compiled AutoIt script the reference scanner misses are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/members-only-the-directory-of-a-zip-tells-of-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Members only the directory of a ZIP tells of are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/rar-entries-after-one-that-continues-into-a-missing-volume-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR entries after one that continues into a missing volume are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/recordings-and-databases-typed-as-never-scanned-are-matched-as-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Recordings and databases typed as never scanned are matched as data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/streams-of-an-ole2-document-the-reference-scanner-does-not-reach-or-reads-in-part-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-files-of-installshield-cabinets-and-setup-streams-are-scanned-as-their-formats-define/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The files of InstallShield cabinets and setup streams are scanned as their formats define</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-files-of-symbian-packages-are-scanned-as-their-formats-define/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The files of Symbian packages are scanned as their formats define</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-listing-and-pictures-of-a-workbook-with-bytes-behind-its-last-sheet-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The listing and pictures of a workbook with bytes behind its last sheet are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-storages-of-every-powerpoint-document-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The storages of every PowerPoint document are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/version-information-beyond-the-reference-scanners-walk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Version information beyond the reference scanner&#39;s walk</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-a-damaged-zip-member-decodes-to-before-its-damage-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a damaged ZIP member decodes to before its damage is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-a-help-file-holds-beside-its-listed-pages-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a help file holds beside its listed pages is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-an-activemime-file-packs-is-scanned-wherever-the-file-lies/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What an ActiveMime file packs is scanned, wherever the file lies</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-an-hwp-5-document-keeps-compressed-or-enciphered-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What an HWP 5 document keeps compressed or enciphered is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-any-program-extracts-from-a-zip-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What any program extracts from a ZIP is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-follows-a-tar-cpio-or-cab-archives-end-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What follows a tar, CPIO or CAB archive&#39;s end is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-is-packed-in-a-program-is-still-scanned-when-its-import-table-cannot-be-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is packed in a program is still scanned when its import table cannot be read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-stands-behind-the-end-of-an-archive-or-a-document-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What stands behind the end of an archive or a document is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-alz-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an ALZ archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-arj-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an ARJ archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-egg-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an EGG archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-lha-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an LHA archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-nsis-installer-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an NSIS installer is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-in-a-dmg-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over in a DMG is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-in-an-hfs-volume-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over in an HFS+ volume is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-on-a-disk-image-with-a-partition-table-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over on a disk image with a partition table is scanned</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Reference</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Settings</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>All settings</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/confinement/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>confinement</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/image/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>image</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/limits/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>limits</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/matching/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>matching</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/memory/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>memory</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/output/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>output</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/spill/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>spill</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/threads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>threads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/update/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>update</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/walk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>walk</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Commands</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-exit-codes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar exit-codes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-scan/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar scan</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar settings</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-update/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar update</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/exit-codes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Exit codes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/result-line/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The result line</span></a></li></ul></details></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-p4azlveh><div class="social-icons" data-astro-cid-p4azlveh><a href="https://github.com/debar-security/debar" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>Debar on GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedirectory" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.directory</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateown-databases" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.own-databases</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateminimum-versions" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.minimum-versions</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateoptional-databases" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.optional-databases</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatemax-age" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.max-age</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatecompile-memory" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.compile-memory</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatecompile-time" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.compile-time</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedownload-size" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.download-size</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedownload-time" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.download-time</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatemirrors" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.mirrors</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateproxy" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.proxy</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateattempts" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.attempts</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateconnect-timeout" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.connect-timeout</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatereceive-timeout" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.receive-timeout</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateimage-size" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.image-size</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatekeep-previous" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.keep-previous</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatekeep-replaced-images-for" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.keep-replaced-images-for</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateprogram-proof-database-steps" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.program-proof-database-steps</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateskip-unsupported-signatures" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.skip-unsupported-signatures</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateallow-expired-database-certificates" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.allow-expired-database-certificates</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/debar/main/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedirectory" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.directory</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateown-databases" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.own-databases</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateminimum-versions" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.minimum-versions</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateoptional-databases" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.optional-databases</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatemax-age" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.max-age</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatecompile-memory" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.compile-memory</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatecompile-time" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.compile-time</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedownload-size" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.download-size</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatedownload-time" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.download-time</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatemirrors" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.mirrors</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateproxy" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.proxy</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateattempts" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.attempts</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateconnect-timeout" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.connect-timeout</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatereceive-timeout" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.receive-timeout</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateimage-size" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.image-size</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatekeep-previous" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.keep-previous</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updatekeep-replaced-images-for" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.keep-replaced-images-for</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateprogram-proof-database-steps" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.program-proof-database-steps</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateskip-unsupported-signatures" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.skip-unsupported-signatures</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#updateallow-expired-database-certificates" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>update.allow-expired-database-certificates</span></a></li></ul></nav></starlight-toc><script type="module" src="/debar/main/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" data-astro-cid-bebwqqxs>update settings</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><!-- Generated by `cargo xtask docs` from the debar program; edit the program, then run it again. -->
+<p><a id="update-directory"></a></p>
+<h2 id="updatedirectory"><code>update.directory</code></h2>
+<p>Where <code>debar update</code> keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other. A generation built without a container the current image records (a database the source no longer serves, or an own container taken out of <code>update.own-databases</code>) is refused by every running scanner, and so is each later image, until the scanner is restarted.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>directory</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, an absolute path</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>an absolute path, starting with /</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>/var/lib/debar/updates</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.directory=/var/lib/debar/updates</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__DIRECTORY</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>directory = "/var/lib/debar/updates"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Change it when the default is not on the filesystem of <code>image.path</code>, or lacks room for the generations you keep. Set it where the process starts; it takes effect at restart.</p>
+<p><strong>How to size it.</strong> It must be owned by this user and writable by no other, and serves one <code>image.path</code>. Give it room for each generation kept, its image and the databases that changed (see <code>update.keep-previous</code>), plus an update’s downloads and twice <code>update.image-size</code>, without which an update refuses to start.</p>
+<p><strong>What it bounds.</strong> the filesystem holding every generation</p>
+<p><strong>What it costs.</strong> each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and for the image and account it compiles, each as large as <code>update.image-size</code></p>
+<p><a id="update-own-databases"></a></p>
+<h2 id="updateown-databases"><code>update.own-databases</code></h2>
+<p>A folder of the operator’s own unsigned signature files, copied into each generation and compiled with the publisher’s databases. They are taken from nowhere else. A folder that holds no database refuses the update, so leave this out when there are none. An update that publishes without a database of theirs the generation in use holds, or after this was left out, warns once, naming every one. A file-type database (<code>.ftm</code>) of theirs is refused when none of its entries loads; when no database lists a file magic, files are typed by the signature format’s default types. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database’s place in the comparison.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>directory</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, an absolute path or none</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>an absolute path, starting with /, or none</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.own-databases=none</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__OWN_DATABASES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>own-databases = "none"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Set it when you have signature files of your own, unsigned, to compile beside the publisher’s databases; it is the only place they are taken from.</p>
+<p><strong>How to size it.</strong> Choose a folder owned by this user and writable by no other. Each file is read whole, up to <code>update.download-size</code>, and copied into each generation. Signatures Debar does not support refuse the update unless <code>update.skip-unsupported-signatures</code> is on, and signature programs among them run only with <code>matching.unsigned-programs</code> on.</p>
+<p><strong>What it bounds.</strong> the operator’s own files compiled into each image</p>
+<p><strong>What it costs.</strong> each file is read whole, up to <code>update.download-size</code>, and copied into each generation</p>
+<p><a id="update-minimum-versions"></a></p>
+<h2 id="updateminimum-versions"><code>update.minimum-versions</code></h2>
+<p>The lowest version of each database <code>debar update</code> takes, beside the version the current generation holds and the one this release was tested with; a database below any of them is refused.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>versions</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, database:version pairs separated by commas, or none</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>database:version pairs separated by commas, such as daily:28200,main:63, for the publisher’s databases (bytecode, daily, main), or none</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.minimum-versions=none</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__MINIMUM_VERSIONS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>minimum-versions = "none"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Set it when you need <code>debar update</code> never to take a database older than a version you know, such as after a source served a bad or old release.</p>
+<p><strong>How to size it.</strong> Give the lowest version of each database you will accept; the update also refuses anything below the version the current generation holds and the one this release was tested with. It costs nothing; it only refuses.</p>
+<p><strong>What it bounds.</strong> how far back a source may take a database</p>
+<p><strong>What it costs.</strong> it costs nothing; it only refuses</p>
+<p><a id="update-optional-databases"></a></p>
+<h2 id="updateoptional-databases"><code>update.optional-databases</code></h2>
+<p>The publisher’s databases <code>debar update</code> may publish an image without. It refuses a set lacking any other, naming it: one that neither the folder or mirror it takes from offers nor the current generation holds, since every file only that database detects would scan clean. A database named here is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the current generation holds is kept.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>database names</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, database names separated by commas, or none</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>names of the publisher’s databases (bytecode, daily, main) separated by commas, or none alone</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.optional-databases=none</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__OPTIONAL_DATABASES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>optional-databases = "none"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Name a publisher’s database here only when your source does not offer it and you accept that what only it detects scans clean.</p>
+<p><strong>How to size it.</strong> List the fewest databases you can. A named database is still taken when the source used offers it, and one the current generation holds is kept; an image without it is smaller and detects less.</p>
+<p><strong>What it bounds.</strong> how many of the publisher’s databases an image may lack</p>
+<p><strong>What it costs.</strong> it costs nothing; an image without a database is smaller and detects less</p>
+<p><a id="update-max-age"></a></p>
+<h2 id="updatemax-age"><code>update.max-age</code></h2>
+<p>The oldest the newest signed database in a set, and each database its publisher moves often (daily), may be for <code>debar update</code> to take the set, by the time its publisher signed it; <code>unbounded</code> takes a frozen set on purpose.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by ms, s or min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>4320min</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.max-age=4320min</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__MAX_AGE</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>max-age = "4320min"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> When updates are refused as too old, find out why your source stopped advancing before raising it. Raise it on a host whose databases arrive at long intervals, such as an air-gapped one, and use <code>unbounded</code> only to take a frozen set on purpose.</p>
+<p><strong>How to size it.</strong> Choose the oldest set you would rather scan with than keep the one in use, judged by when its publisher signed it; allow for how often your source is refreshed. It costs nothing; it only refuses.</p>
+<p><strong>What it bounds.</strong> how stale a set of databases may be when it is taken</p>
+<p><strong>What it costs.</strong> it costs nothing; it only refuses</p>
+<p><a id="update-compile-memory"></a></p>
+<h2 id="updatecompile-memory"><code>update.compile-memory</code></h2>
+<p>The memory the compiler’s own process may reserve; it sets this limit on itself before it reads a byte, and a compile that reaches it fails the update.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>5GiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.compile-memory=5GiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__COMPILE_MEMORY</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>compile-memory = "5GiB"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when an update fails because the compile reached it, as after adding databases or sources. Lower it only on an updater host that cannot give that much, checking that the compile still succeeds. It is set where <code>debar update</code> starts.</p>
+<p><strong>How to size it.</strong> It is the memory the compiler’s own process may reserve, given back when the compile ends; the compile of the official databases reserves most of the default. Only the host running <code>debar update</code> needs it, never the scanners.</p>
+<p><strong>What it bounds.</strong> the address space of the compiler’s process</p>
+<p><strong>What it costs.</strong> the compile of the official databases reserves most of it; it is returned when the compile ends</p>
+<p><a id="update-compile-time"></a></p>
+<h2 id="updatecompile-time"><code>update.compile-time</code></h2>
+<p>How long the compiler’s process may run before <code>debar update</code> ends it and fails the update.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by ms, s or min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>10min</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.compile-time=10min</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__COMPILE_TIME</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>compile-time = "10min"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when an update fails because the compile ran out of time, as on a slow or busy updater host, or after adding databases. It is set where <code>debar update</code> starts.</p>
+<p><strong>How to size it.</strong> The compile takes processor time in proportion to the databases’ signatures; time an update by hand on the host that runs it and leave a good margin above that.</p>
+<p><strong>What it bounds.</strong> the time one compile may take</p>
+<p><strong>What it costs.</strong> the compile takes processor time in proportion to the databases’ signatures</p>
+<p><a id="update-download-size"></a></p>
+<h2 id="updatedownload-size"><code>update.download-size</code></h2>
+<p>The most bytes <code>debar update</code> reads from one source folder or mirror, every file it takes together; more fails the update. <code>update.own-databases</code> is a source of its own, and is given as much again.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>512MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.download-size=512MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__DOWNLOAD_SIZE</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>download-size = "512MiB"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when an update fails because a source folder or mirror holds more than it allows, as after adding databases. It is a safety bound against a source that serves without end.</p>
+<p><strong>How to size it.</strong> Choose a value above the total size of every file one source holds, with room for growth. Each file taken is held in memory while it is verified, and an update refuses to start without room for its downloads and twice <code>update.image-size</code>; it also bounds <code>update.own-databases</code>.</p>
+<p><strong>What it bounds.</strong> the bytes taken in from one source folder</p>
+<p><strong>What it costs.</strong> memory: each file taken is held while it is verified; disk: the private staging folder holds what every source gave until the update ends</p>
+<p><a id="update-download-time"></a></p>
+<h2 id="updatedownload-time"><code>update.download-time</code></h2>
+<p>How long <code>debar update</code> may take to list and read one source folder, or to download from one mirror, every file together; a listing, read or download still blocked then, as on a stalled shared filesystem or mirror, fails the update and releases its locks.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number of at least 1 followed by ms, s or min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>10min</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.download-time=10min</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__DOWNLOAD_TIME</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>download-time = "10min"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when updates fail for time over a slow link or a slow shared filesystem; lower it to give up sooner on a source that stalls.</p>
+<p><strong>How to size it.</strong> Allow the time one source folder takes to list and read, or one mirror to download, every file together on your slowest day. A read still blocked when it is reached keeps one thread until it returns, but the update fails and releases its locks.</p>
+<p><strong>What it bounds.</strong> the time one source folder is taken in for</p>
+<p><strong>What it costs.</strong> a read left blocked holds one thread until it returns</p>
+<p><a id="update-mirrors"></a></p>
+<h2 id="updatemirrors"><code>update.mirrors</code></h2>
+<p>The mirrors, in order, that <code>debar update</code> fetches whole databases from when it is not given <code>--from</code>: each serves the output of the publisher’s mirroring tool over HTTP or HTTPS. A mirror that fails is tried <code>update.attempts</code> times before the next; one that asks to be retried later is left alone until the time it names, at most a day. Every database is verified by its publisher’s signature, so HTTP is allowed. With none, <code>debar update</code> needs <code>--from FOLDER</code>.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>web address</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, http:// or https:// addresses separated by commas, or none</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>http:// or https:// addresses separated by commas, naming no user or password, or none</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.mirrors=none</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__MIRRORS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>mirrors = "none"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Set it when you run your own mirror serving the output of the publisher’s mirroring tool, typically one per site for many hosts. With none, <code>debar update</code> needs <code>--from FOLDER</code>.</p>
+<p><strong>How to size it.</strong> List the mirrors in the order to try them, over HTTP or HTTPS; every database is verified by its publisher’s signature, so HTTP is allowed. Each is tried <code>update.attempts</code> times, each attempt within <code>update.download-size</code> and <code>update.download-time</code>.</p>
+<p><strong>What it bounds.</strong> the places <code>debar update</code> fetches databases from, tried in order</p>
+<p><strong>What it costs.</strong> each mirror’s downloads take at most <code>update.download-size</code> and <code>update.download-time</code>, <code>update.attempts</code> times</p>
+<p><a id="update-proxy"></a></p>
+<h2 id="updateproxy"><code>update.proxy</code></h2>
+<p>The HTTP proxy <code>debar update</code> reaches every mirror through, by a CONNECT tunnel, named by its scheme, host and port. Its user and password are read only from the file <code>proxy-credentials</code> in <code>update.directory</code>, one line of user:password that no other user may read or write; with it, the proxy must be reached over https:// or on this machine, or the update is refused at start, so the password never crosses a network in clear.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>web address</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, an http:// or https:// address, or none</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>an http:// or https:// address naming no user or password, or none</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.proxy=none</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__PROXY</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>proxy = "none"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Set it when the updater can reach your mirrors only through an HTTP proxy.</p>
+<p><strong>How to size it.</strong> Name the proxy by its scheme, host and port. If it needs a user and password, put them as one <code>user:password</code> line in <code>proxy-credentials</code> in <code>update.directory</code>, readable and writable by no other user; the proxy must then be reached over https:// or on this machine, or the update is refused at start.</p>
+<p><strong>What it bounds.</strong> the one host every request to a mirror goes through</p>
+<p><strong>What it costs.</strong> it costs nothing beyond the downloads it carries</p>
+<p><a id="update-attempts"></a></p>
+<h2 id="updateattempts"><code>update.attempts</code></h2>
+<p>How many times <code>debar update</code> tries one mirror that fails before it goes to the next in <code>update.mirrors</code>.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>attempts</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number of at least 1</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>3</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.attempts=3</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__ATTEMPTS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>attempts = 3</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when a mirror fails now and then and you would rather retry it than move on; lower it to move to the next mirror sooner.</p>
+<p><strong>How to size it.</strong> Each attempt takes at most <code>update.download-time</code> and <code>update.download-size</code>, so the worst time on one mirror is this many times <code>update.download-time</code>.</p>
+<p><strong>What it bounds.</strong> the attempts on one mirror</p>
+<p><strong>What it costs.</strong> each attempt takes at most <code>update.download-time</code> and <code>update.download-size</code></p>
+<p><a id="update-connect-timeout"></a></p>
+<h2 id="updateconnect-timeout"><code>update.connect-timeout</code></h2>
+<p>How long <code>debar update</code> may take to resolve a mirror’s or proxy’s name and connect to it.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number of at least 1 followed by ms, s or min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>30s</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.connect-timeout=30s</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__CONNECT_TIMEOUT</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>connect-timeout = "30s"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when updates fail to connect over a slow network or with slow name resolution; lower it to give up sooner on a mirror or proxy that does not answer.</p>
+<p><strong>How to size it.</strong> Allow the time resolving a mirror’s or proxy’s name and connecting to it takes on your slowest day. A name still resolving when it is reached keeps one thread until it returns.</p>
+<p><strong>What it bounds.</strong> the time one connection takes to set up</p>
+<p><strong>What it costs.</strong> a name still resolving then holds one thread until it returns</p>
+<p><a id="update-receive-timeout"></a></p>
+<h2 id="updatereceive-timeout"><code>update.receive-timeout</code></h2>
+<p>How long a download from a mirror may receive less than one byte a second before <code>debar update</code> ends it, as a mirror that stalls; the attempt fails and the next is made.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number of at least 1 followed by ms, s or min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>1min</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.receive-timeout=1min</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__RECEIVE_TIMEOUT</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>receive-timeout = "1min"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when downloads over a very slow or intermittent link are ended as stalled; lower it to move on sooner from a mirror that stalls.</p>
+<p><strong>How to size it.</strong> It is how long a download may receive less than one byte a second before the attempt fails and the next is made. It costs nothing; it only ends a stalled download.</p>
+<p><strong>What it bounds.</strong> the time a download may stall</p>
+<p><strong>What it costs.</strong> it costs nothing; it only ends a stalled download</p>
+<p><a id="update-image-size"></a></p>
+<h2 id="updateimage-size"><code>update.image-size</code></h2>
+<p>The largest image <code>debar update</code> accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Where the image is copied before it is mapped, <code>image.largest-copied</code> follows it at <code>auto</code>; given a size of its own, keep it no smaller than this, or an image the update accepts could be refused at start.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>2GiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.image-size=2GiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__IMAGE_SIZE</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>image-size = "2GiB"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when an update fails because the compiled image would be larger than it, as after adding databases or sources.</p>
+<p><strong>How to size it.</strong> Choose a value above the image your databases compile to, with room for growth. An update needs room for its downloads and twice this. Where scanners copy the image before mapping it, <code>image.largest-copied</code> follows it at <code>auto</code>.</p>
+<p><strong>What it bounds.</strong> the size of each file the compile writes, the image among them</p>
+<p><strong>What it costs.</strong> the official databases compile to an image of about 493MiB; each generation holds one image</p>
+<p><a id="update-keep-previous"></a></p>
+<h2 id="updatekeep-previous"><code>update.keep-previous</code></h2>
+<p>How many earlier generations <code>debar update</code> keeps beside the current one, the newest first, so the operator’s own infrastructure can put one back at <code>image.path</code> to recover from a bad update, restarting its scanners, which never move back to older or fewer databases on their own; after each publish it removes every other generation in <code>update.directory</code>, an unpublished one left by a crash among them, unless <code>update.keep-replaced-images-for</code> still keeps it.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>generations</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>1</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.keep-previous=1</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__KEEP_PREVIOUS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>keep-previous = 1</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it to keep more earlier generations for your own recovery from a bad update; lower it to save disk.</p>
+<p><strong>How to size it.</strong> Each generation kept holds its image and the databases that changed, in <code>update.directory</code>. Going back is your infrastructure’s job: put a kept generation’s image back at <code>image.path</code> with your update timer paused.</p>
+<p><strong>What it bounds.</strong> the generations kept in <code>update.directory</code></p>
+<p><strong>What it costs.</strong> each generation holds its image, about 493MiB for the official databases, and the databases that changed</p>
+<p><a id="update-keep-replaced-images-for"></a></p>
+<h2 id="updatekeep-replaced-images-for"><code>update.keep-replaced-images-for</code></h2>
+<p>With <code>image.shared-folder-written-only-by-updater</code> on, how long <code>debar update</code> keeps a generation after a newer image replaced its image at <code>image.path</code>, whatever <code>update.keep-previous</code> says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner’s next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless <code>image.check-interval</code> is at most a tenth of it. <code>unbounded</code> removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>duration</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>time, written with ms, s or min</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by ms, s or min, of at least 15min, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>360min</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.keep-replaced-images-for=360min</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__KEEP_REPLACED_IMAGES_FOR</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>keep-replaced-images-for = "360min"</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when scanners on other hosts may keep a replaced image longer than it, through long scans or rare looks for a newer image; it has effect only with <code>image.shared-folder-written-only-by-updater</code> on. Set it where the process starts.</p>
+<p><strong>How to size it.</strong> It takes no less than 15min and must be at least ten times <code>image.check-interval</code>; give it more than a scanner’s longest scan plus its time to look for a newer image. Each generation kept for it holds its image in the shared folder, so it costs disk; <code>unbounded</code> removes nothing by time.</p>
+<p><strong>What it bounds.</strong> how long a replaced image stays in a shared folder for the scanners still using it</p>
+<p><strong>What it costs.</strong> disk: each generation kept holds its image, about 493MiB for the official databases, so where a new image is published every 2 hours the default keeps about three more images; memory and processor: none</p>
+<p><a id="update-program-proof-database-steps"></a></p>
+<h2 id="updateprogram-proof-database-steps"><code>update.program-proof-database-steps</code></h2>
+<p>How many steps the proofs that signature programs are inert may take together for all the programs of one database file. Each program’s proof is given fixed shares of it, so that one hostile program cannot take it all: 1/64 of it in all, 1/262,144 of it for each instruction of the program, and as many known values held at once as 1/1,024 of it. A program whose proof would pass its share, or what is left, is not proven inert, so where Debar cannot run it yet either, one of yours refuses the update, as update.skip-unsupported-signatures says, and any other is named by a scan where it could have run, as a program left unrun.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>steps</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>67108864</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.program-proof-database-steps=67108864</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__PROGRAM_PROOF_DATABASE_STEPS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>program-proof-database-steps = 67108864</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when scans name signature programs as left unrun, or an update refuses one of your own, because the compiler could not prove it inert. It applies at the next update.</p>
+<p><strong>How to size it.</strong> It costs compile processor time, at most a few seconds a database file at the default, within <code>update.compile-time</code>, and about 40 bytes of memory for each known value held, within <code>update.compile-memory</code>; it costs scanners nothing.</p>
+<p><strong>What it bounds.</strong> the processor time the proofs of one database file take, while the compile runs</p>
+<p><strong>What it costs.</strong> processor: at the default, at most a few seconds a database file, within <code>update.compile-time</code>; the official databases’ proofs take 14,517 steps in all, the longest 2,601; memory: about 40 bytes for each known value held, 2.5MiB at the default for one program at a time, within <code>update.compile-memory</code>; the official databases’ proofs hold at most 1,797; disk: none</p>
+<p><a id="update-skip-unsupported-signatures"></a></p>
+<h2 id="updateskip-unsupported-signatures"><code>update.skip-unsupported-signatures</code></h2>
+<p>Whether <code>debar update</code> compiles an image without those signatures in <code>update.own-databases</code> that Debar does not support, such as YARA rules or a signature program that uses a call Debar does not answer yet (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result counts them and names the first files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, naming it, and every scan result counts it.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>switch</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, true or false</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>true or false</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>false</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.skip-unsupported-signatures=false</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__SKIP_UNSUPPORTED_SIGNATURES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>skip-unsupported-signatures = false</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Turn it on when your own databases hold signatures Debar does not support and you want the rest compiled, accepting that the unsupported ones are never matched. <code>docs/signature-databases.md</code> lists what is not supported.</p>
+<p><strong>How to size it.</strong> Off, an update is refused, naming each such file, and the image in use stays. On, every scan result counts the signatures left out and names the first files they were in. It costs nothing to run.</p>
+<p><a id="update-allow-expired-database-certificates"></a></p>
+<h2 id="updateallow-expired-database-certificates"><code>update.allow-expired-database-certificates</code></h2>
+<p>Whether <code>debar update</code> uses a signature database signed with a certificate that has expired, or is not valid yet. Its publisher signs a database with a certificate, which other certificates vouch for up to the publisher’s root; each has a first and a last moment it is valid. Off, a database is refused when any of them is out of date by this machine’s clock at the moment of the update, naming the file, the dates and the clock’s time, and the image in use stays. A clock set wrong refuses a good database, so look at the clock first. On, such a database is used all the same, and every update that uses it says so. Either way the signatures themselves must verify, up to the publisher’s root. A database without a certificate, signed only in its own header, has no dates to judge. Certificates are never judged when a scan runs or opens an image, and those of <code>update.mirrors</code> and of scanned files are other matters.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>switch</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>none, true or false</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>true or false</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>false</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--update.allow-expired-database-certificates=false</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_UPDATE__ALLOW_EXPIRED_DATABASE_CERTIFICATES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>allow-expired-database-certificates = false</code> under <code>[update]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Turn it on only to keep updating from a database whose signing certificate is out of date while its publisher has not replaced it, after checking that this machine’s clock is right.</p>
+<p><strong>How to size it.</strong> Off, such a database is refused and the image in use stays. On, it is used and every update that uses it says so; its signature must still verify up to the publisher’s root. It costs nothing.</p>
+</div><footer class="sl-flex" data-astro-cid-ddtxxk7k><div class="meta sl-flex" data-astro-cid-ddtxxk7k></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-b5raizh3></div></footer></div></div></main></div></div></div></div></body></html>

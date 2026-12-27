@@ -1,0 +1,914 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>memory settings | Debar</title><link rel="shortcut icon" href="/debar/main/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.1"/><meta name="generator" content="Starlight v0.43.3"/><meta property="og:title" content="memory settings"/><meta property="og:type" content="article"/><meta property="og:locale" content="en"/><meta property="og:description" content="Every Debar setting in the memory scope: what it does, its default, when to change it and how to size it."/><meta property="og:site_name" content="Debar"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="Every Debar setting in the memory scope: what it does, its default, when to change it and how to size it."/><link rel="canonical" href="https://debar-security.github.io/debar/main/settings/memory/"/><meta property="og:url" content="https://debar-security.github.io/debar/main/settings/memory/"/><meta name="robots" content="noindex"/><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/debar/main/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/debar/main/_astro/common.CKBGpbg7.css"><script type="module" src="/debar/main/_astro/page.cNngjUgL.js"></script></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Skip to content</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="header" data-astro-cid-by6fddyj><div class="title-wrapper sl-flex" data-astro-cid-by6fddyj><a href="/debar/main/" class="site-title sl-flex" data-astro-cid-6rvad3va><span translate="no" data-astro-cid-6rvad3va>Debar</span></a><version-switcher class="version-switcher" data-tree="main" data-site-root="/debar" data-versions-file="/debar/versions.json"><select aria-label="Documentation version" disabled><option value="main" selected>main (unreleased)</option></select></version-switcher><script type="module">var e=class extends HTMLElement{connectedCallback(){let e=this.querySelector(`select`),t=this.dataset.tree,n=this.dataset.siteRoot;fetch(this.dataset.versionsFile,{cache:`no-cache`}).then(e=>e.ok?e.json():null).then(n=>{if(!n)return;let r=[];n.latest&&r.push([`latest`,`latest (${n.latest})`]);for(let e of n.versions)r.push([e,e===`main`?`main (unreleased)`:e]);e.replaceChildren(...r.map(([e,n])=>{let r=document.createElement(`option`);return r.value=e,r.textContent=n,r.selected=e===t,r})),e.disabled=!1}).catch(()=>{}),e.addEventListener(`change`,async()=>{let r=e.value,i=`${n}/${t}/`,a=location.pathname.startsWith(i)?location.pathname.slice(i.length):``,o=`${n}/${r}/${a}`,s=await fetch(o,{method:`HEAD`}).then(e=>e.ok,()=>!1);location.href=(s?o:`${n}/${r}/`)+(s?location.hash:``)})}};customElements.define(`version-switcher`,e);</script></div><div class="sl-flex print:hidden" data-astro-cid-by6fddyj><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Cancel</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/debar/main/_astro/Search.astro_astro_type_script_index_0_lang.BpffyCjB.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-by6fddyj><div class="sl-flex social-icons" data-astro-cid-by6fddyj><a href="https://github.com/debar-security/debar" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>Debar on GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e));function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}var i=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function a(e){document.querySelectorAll(`starlight-theme-select select`).forEach(t=>{t.value=e}),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)});var o=class extends HTMLElement{constructor(){super(),a(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&a(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,o);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="0liyq97" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Start here</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Debar documentation</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Guides</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/checking-a-release/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Checking a release</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/pods-and-units/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Kubernetes pods and systemd units</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/serverless/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Serverless: one object per invocation</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/signature-databases/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature databases of your own</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/sizing-memory-and-disk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Sizing memory and disk</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>What Debar scans</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not scanned</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Overview</span></a></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not planned</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/big-endian-utf-16-web-pages-without-a-byte-order-mark/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Big-endian UTF-16 web pages without a byte-order mark</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/changes-an-hfs-plus-volumes-journal-still-holds/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Changes an HFS+ volume&#39;s journal still holds</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/compressed-rar-files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Compressed RAR files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/content-past-damage-debar-cannot-read-through/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Content past damage Debar cannot read through</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/content-the-databases-switch-off/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Content the databases switch off</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/executables-embedded-in-files-other-than-executables-and-ole2-files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Executables embedded in files other than executables and OLE2 files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/files-of-most-formats-behind-other-bytes-after-an-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of most formats behind other bytes after an end</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/files-without-a-mark-behind-a-program/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files without a mark behind a program</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/images-in-a-web-pages-style-after-data-that-does-not-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Images in a web page&#39;s style after data that does not decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/links-the-check-of-a-messages-links-passes-over/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Links the check of a message&#39;s links passes over</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/mail-messages-that-are-not-recognised/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Mail messages that are not recognised</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/parts-of-documents-that-are-xml/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of documents that are XML</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/parts-of-onenote-sections-saved-online/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of OneNote sections saved online</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdf-image-streams-that-are-not-jpeg/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF image streams that are not JPEG</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdf-streams-filtered-only-by-lzwdecode-or-runlengthdecode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF streams filtered only by LZWDecode or RunLengthDecode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pdfs-encrypted-with-a-password/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDFs encrypted with a password</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-and-other-rtf-destinations-outside-object-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures and other RTF destinations outside object data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-left-unhashed-by-matching-picture-hashes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures left unhashed by matching.picture-hashes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/pictures-that-need-more-memory-than-memory-picture-or-script-to-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pictures that need more memory than memory.picture-or-script to decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/png-pictures-whose-decoder-needs-more-than-memory-picture-or-script-leaves/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PNG pictures whose decoder needs more than memory.picture-or-script leaves</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-2-9-to-4-x-ppmd-models-that-do-not-fit-memory-decoder/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 2.9 to 4.x PPMd models that do not fit memory.decoder</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-5-files-whose-window-does-not-fit-memory-decoder/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 5 files whose window does not fit memory.decoder</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-alternate-data-streams-and-other-service-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR alternate data streams and other service data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/rar-archives-that-do-not-end-an-archive-not-searched-for-embedded-types/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR archives that do not end an archive not searched for embedded types</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/reserved-areas-of-a-cab-archive/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Reserved areas of a CAB archive</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/scripts-of-a-web-page-too-large-to-normalise-within-memory-picture-or-script/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Scripts of a web page too large to normalise within memory.picture-or-script</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/text-a-web-pages-scripts-unpack-to-past-the-scan-work-limit/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Text a web page&#39;s scripts unpack to past the scan work limit</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-planned/web-pages-whose-normalising-stops-at-a-styles-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Web pages whose normalising stops at a style&#39;s end</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Not yet</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/64-bit-windows-executables-packed-by-a-packer-other-than-upx-or-with-upxs-pack-header-changed/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>64-bit Windows executables packed by a packer other than UPX, or with UPX&#39;s pack header changed</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/64-bit-windows-executables-packed-by-upx/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>64-bit Windows executables packed by UPX</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/7z-folders-compressed-by-a-method-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>7z folders compressed by a method Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/a-volume-holding-only-the-middle-of-a-member-of-a-split-zip-archive/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A volume holding only the middle of a member of a split ZIP archive</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/a-zip-archive-whose-statements-disagree-beyond-what-a-scan-reads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A ZIP archive whose statements disagree beyond what a scan reads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/alz-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ALZ files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/apple-disk-images-that-are-encrypted-sparse-not-whole-or-not-known-as-one/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Apple disk images that are encrypted, sparse, not whole or not known as one</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/arj-archives-no-type-signature-recognises/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ARJ archives no type signature recognises</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/arj-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ARJ files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/autoit-scripts-with-the-mark-of-another-format-near-their-start/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>AutoIt scripts with the mark of another format near their start</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/binhex-data-in-a-text/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>BinHex data in a text</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/btrfs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Btrfs volumes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/cryptff/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>CryptFF files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-file-names-in-the-code-pages-of-single-countries/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG file names in the code pages of single countries</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/egg-self-extractors-no-type-signature-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>EGG self-extractors no type signature names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/encoded_scripts/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Encoded scripts</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/excel-4-macro-sheets-in-excel-5-and-95-workbooks/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Excel 4 macro sheets in Excel 5 and 95 workbooks</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-an-hfs-plus-volume-compresses-with-lzbitmap/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files an HFS+ volume compresses with LZBITMAP</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-behind-a-zip-archive-that-stands-behind-another-file/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files behind a ZIP archive that stands behind another file</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/files-packed-by-compress-exe-in-its-two-rarer-formats/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files packed by COMPRESS.EXE in its two rarer formats</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/help-files-whose-pages-use-up-the-scan-work/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Help files whose pages use up the scan work</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/hfs-plus-volumes-other-readers-read-in-another-way/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>HFS+ volumes other readers read in another way</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/inno-setup-installers/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Inno Setup installers</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/installshield-3-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>InstallShield 3 archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/installshield-setups-behind-other-bytes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>InstallShield setups behind other bytes of a program</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/large-help-files-written-by-the-free-pascal-tools/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Large help files written by the Free Pascal tools</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-archives-the-file-types-do-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA archives the file types do not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-files-debar-cannot-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA files Debar cannot decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/lha-headers-damaged-in-several-places-behind-an-end-mark/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>LHA headers damaged in several places behind an end mark</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/mailboxes-read-as-one-message/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Mailboxes read as one message</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/objects-found-in-a-file-after-ten-others/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Objects found in a file after ten others</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/ole1-native-data-of-other-classes-in-rtf/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OLE1 native data of other classes in RTF</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/onenote-sections-kept-on-a-disk-and-tables-of-contents/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>OneNote sections kept on a disk and tables of contents</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/other-file-systems/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Other file systems</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/packed-data-in-flash-files-and-programs-no-scan-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Packed data in Flash files and programs no scan names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/page-text-and-objects-in-a-pdf-stream-the-reference-scanner-reads-from-the-wrong-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Page text and objects in a PDF stream the reference scanner reads from the wrong place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/pages-of-a-damaged-help-file-moved-off-their-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Pages of a damaged help file moved off their place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/partition-tables-other-readers-read-in-another-way/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Partition tables other readers read in another way</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/partitions-of-a-dmg-debar-does-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Partitions of a DMG Debar does not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/parts-of-iso-9660-and-udf-images/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Parts of ISO 9660 and UDF images</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/password-protected-zip-7z-rar-and-ole2-content/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Password-protected ZIP, 7z, RAR and OLE2 content</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/pdf-streams-filtered-by-crypt/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>PDF streams filtered by /Crypt</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-1-4-self-extracting-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR 1.4 self-extracting archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-comments-the-reference-scanner-drops/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR comments the reference scanner drops</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-content-beyond-the-reference-no-comparison-proves-yet/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR content beyond the reference no comparison proves yet</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-file-headers-before-the-main-header/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR file headers before the main header</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/rar-files-continued-in-another-volume/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR files continued in another volume</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/s-mime-messages-encrypted-mail-and-fragments-of-a-mail-message/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>S/MIME messages, encrypted mail and fragments of a mail message</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/self_extracting/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Self-extracting archives of no named format</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/signature-program-hook-points-inside-a-pdf/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature-program hook points inside a PDF</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/signature-programs/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Signature programs</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/sparse-files-in-tar-archives/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Sparse files in tar archives</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/symbian-packages-behind-other-bytes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Symbian packages behind other bytes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/uuencoded_files/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Uuencoded files</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/vba-projects-in-a-code-page-debar-does-not-decode/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>VBA projects in a code page Debar does not decode</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/vba-projects-whose-modules-have-no-unicode-names/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>VBA projects whose modules have no Unicode names</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/web-pages-in-the-text-of-a-compiled-autoit-script/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Web pages in the text of a compiled AutoIt script</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-a-compiled-autoit-script-holds-that-debar-cannot-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a compiled AutoIt script holds that Debar cannot read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-a-symbian-9-package-does-not-let-debar-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a Symbian 9 package does not let Debar read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/what-damaged-deflate64-bzip2-and-implode-zip-members-held/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What damaged Deflate64, bzip2 and Implode ZIP members held</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xar-archives-whose-table-of-contents-is-written-in-another-form/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>XAR archives whose table of contents is written in another form</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xml-documents-the-file-types-do-not-recognise/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>XML documents the file types do not recognise</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/xz-blocks-with-a-filter-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Xz blocks with a filter Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/zip-members-compressed-by-a-method-debar-does-not-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ZIP members compressed by a method Debar does not read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/not-scanned/not-yet/zip-members-whose-sizes-are-zip64-fields/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ZIP members whose sizes are ZIP64 fields</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Beyond the reference</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Overview</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-7z-archive-holding-bytes-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A 7z archive holding bytes no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-7z-file-decoded-before-a-later-failure-in-its-folder-is-found-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A 7z file decoded before a later failure in its folder is found is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-binhex-file-is-read-as-its-format-defines-where-the-reference-scanner-leaves-content-unread/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A BinHex file is read as its format defines where the reference scanner leaves content unread</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-blocked-certificate-stays-detected-when-the-files-digest-matches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A blocked certificate stays detected when the file&#39;s digest matches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-a-macro-group-shares-is-found-for-every-line-that-gives-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body a macro group shares is found for every line that gives it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-is-detected-however-many-occurrences-of-a-part-follow-the-one-in-reach/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body is detected however many occurrences of a part follow the one in reach</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-body-with-alternatives-of-several-lengths-is-found-where-the-reference-scanner-fails-on-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A body with alternatives of several lengths is found where the reference scanner fails on it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-cab-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A CAB archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-countersignature-counts-only-within-the-time-stamping-certificates-own-validity/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A countersignature counts only within the time-stamping certificate&#39;s own validity</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-damaged-ioc-file-still-gives-the-hashes-before-the-damage/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A damaged .ioc file still gives the hashes before the damage</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-disk-image-that-holds-what-nothing-in-it-leads-to-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A disk image that holds what nothing in it leads to is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-a-limit-left-partly-unscanned-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file a limit left partly unscanned is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-another-flash-file-carries-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file another Flash file carries is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-holding-content-debar-does-not-unpack-or-decode-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file holding content Debar does not unpack or decode is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-identical-to-one-the-scan-work-limit-cut-short-is-still-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file identical to one the scan work limit cut short is still scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-file-packed-by-compress-exe-is-unpacked-as-its-format-defines/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A file packed by COMPRESS.EXE is unpacked as its format defines</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-hook-program-debar-does-not-run-is-named-where-the-reference-scanner-may-not-run-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A hook program Debar does not run is named where the reference scanner may not run it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-mail-message-the-databases-do-not-type-as-mail-has-its-parts-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A mail message the databases do not type as mail has its parts scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-part-of-a-mail-message-the-reference-scanner-goes-past-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A part of a mail message the reference scanner goes past is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-pdf-stream-is-scanned-as-its-decoded-data-wherever-the-reference-scanner-starts-reading-it/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A PDF stream is scanned as its decoded data wherever the reference scanner starts reading it</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-1-4-self-extracting-archive-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR 1.4 self-extracting archive is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-5-self-extracting-archive-is-opened/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR 5 self-extracting archive is opened</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-archive-ending-a-zip-tar-or-similar-object-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR archive ending a ZIP, tar or similar object is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-rar-marker-in-the-last-bytes-of-the-first-2-mib-is-found/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A RAR marker in the last bytes of the first 2 MiB is found</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-is-matched-where-the-reference-scanner-passes-a-match-over/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression is matched where the reference scanner passes a match over</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-that-exhausts-the-reference-scanners-matching-limits-still-matches/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression that exhausts the reference scanner&#39;s matching limits still matches</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-regular-expression-with-the-global-flag-that-can-match-empty-text-does-not-stop-the-scan/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A regular expression with the global flag that can match empty text does not stop the scan</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-signature-naming-a-digest-or-signature-algorithm-debar-does-not-know-never-trusts/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A signature naming a digest or signature algorithm Debar does not know never trusts</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-signature-program-switched-off-is-reported-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A signature program switched off is reported as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-tar-or-cpio-archive-holding-data-no-file-was-read-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A tar or CPIO archive holding data no file was read from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-trusted-executables-certificate-table-is-scanned-and-one-holding-more-than-its-signature-is-not-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A trusted executable&#39;s certificate table is scanned, and one holding more than its signature is not trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-trusting-rule-issues-no-certificate-whose-validity-starts-before-the-rule-s/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A trusting rule issues no certificate whose validity starts before the rule&#39;s</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-64-bit-executable-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed 64-bit executable is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-executable-of-the-lzma-method-as-upx-3-94-and-later-write-it-is-unpacked/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed executable of the LZMA method as UPX 3.94 and later write it is unpacked</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-upx-packed-executable-whose-code-names-the-wrong-decoder-is-still-unpacked/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A UPX-packed executable whose code names the wrong decoder is still unpacked</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-vba-projects-text-is-matched-with-its-ascii-as-written/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A VBA project&#39;s text is matched with its ASCII as written</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-web-page-is-matched-as-its-own-bytes-when-the-databases-switch-web-pages-off/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A web page is matched as its own bytes when the databases switch web pages off</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/a-zip-archive-holding-content-no-member-was-scanned-from-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>A ZIP archive holding content no member was scanned from is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/all-of-a-rar-archives-comments-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>All of a RAR archive&#39;s comments are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-archive-found-inside-another-file-and-not-opened-is-named/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An archive found inside another file and not opened is named</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-entry-name-is-matched-where-more-than-one-edge-is-asked-for-at-one-place/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An entry name is matched where more than one edge is asked for at one place</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-excel-workbook-with-an-unreadable-macro-sheet-or-drawing-group-still-has-its-streams-matched/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An Excel workbook with an unreadable macro sheet or drawing group still has its streams matched</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-executable-debar-would-have-to-decode-again-is-never-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An executable Debar would have to decode again is never trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-executable-whose-signatures-judgement-does-not-fit-memory-certificate-trust-is-never-trusted/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An executable whose signature&#39;s judgement does not fit memory.certificate-trust is never trusted</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-icon-the-reference-scanner-judges-alike-on-only-one-of-its-builds-is-detected/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An icon the reference scanner judges alike on only one of its builds is detected</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-icon-under-a-resource-directory-of-more-than-65-535-entries-is-compared/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An icon under a resource directory of more than 65,535 entries is compared</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ioc-file-in-an-unsigned-container-loads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An .ioc file in an unsigned container loads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ioc-file-the-reference-scanner-gives-up-on-is-read-to-its-end/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An .ioc file the reference scanner gives up on is read to its end</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-office-macro-that-is-not-read-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An Office macro that is not read is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-ole2-document-whose-content-was-not-all-accounted-for-is-named-as-not-wholly-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An OLE2 document whose content was not all accounted for is named as not wholly scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/an-rtf-object-refused-while-outer-objects-hold-the-scan-room-alerts-its-limit/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>An RTF object refused while outer objects hold the scan room alerts its limit</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/compressed-streams-of-every-ole2-document-are-scanned-as-stored-and-inflated/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Compressed streams of every OLE2 document are scanned as stored and inflated</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-file-a-onenote-section-saved-online-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every file a OneNote section saved online holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-later-stream-of-a-bzip2-or-xz-file-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every later stream of a bzip2 or xz file is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/every-stream-of-an-excel-workbook-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Every stream of an Excel workbook is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-a-xar-archive-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything a XAR archive holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-an-hwp-3-document-holds-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything an HWP 3 document holds is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-encoded-in-a-document-that-is-xml-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything encoded in a document that is XML is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-in-a-pdf-is-read-however-many-objects-it-has/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything in a PDF is read, however many objects it has</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/everything-in-a-tnef-file-is-scanned-not-only-the-files-attached/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Everything in a TNEF file is scanned, not only the files attached</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-found-inside-others-are-still-scanned-beside-an-sdb-file/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files found inside others are still scanned beside an .sdb file</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-of-a-udf-image-outside-one-plain-layout-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of a UDF image outside one plain layout are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/files-of-an-iso-9660-image-its-two-main-trees-do-not-give-whole-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Files of an ISO 9660 image its two main trees do not give whole are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/inputs-that-stop-the-reference-scanner-get-a-verdict/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Inputs that stop the reference scanner get a verdict</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/large-text-and-web-pages-are-matched-through-every-view/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Large text and web pages are matched through every view</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/members-and-words-of-a-compiled-autoit-script-the-reference-scanner-misses-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Members and words of a compiled AutoIt script the reference scanner misses are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/members-only-the-directory-of-a-zip-tells-of-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Members only the directory of a ZIP tells of are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/rar-entries-after-one-that-continues-into-a-missing-volume-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>RAR entries after one that continues into a missing volume are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/recordings-and-databases-typed-as-never-scanned-are-matched-as-data/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Recordings and databases typed as never scanned are matched as data</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/streams-of-an-ole2-document-the-reference-scanner-does-not-reach-or-reads-in-part-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-files-of-installshield-cabinets-and-setup-streams-are-scanned-as-their-formats-define/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The files of InstallShield cabinets and setup streams are scanned as their formats define</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-files-of-symbian-packages-are-scanned-as-their-formats-define/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The files of Symbian packages are scanned as their formats define</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-listing-and-pictures-of-a-workbook-with-bytes-behind-its-last-sheet-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The listing and pictures of a workbook with bytes behind its last sheet are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/the-storages-of-every-powerpoint-document-are-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The storages of every PowerPoint document are scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/version-information-beyond-the-reference-scanners-walk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Version information beyond the reference scanner&#39;s walk</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-a-damaged-zip-member-decodes-to-before-its-damage-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a damaged ZIP member decodes to before its damage is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-a-help-file-holds-beside-its-listed-pages-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What a help file holds beside its listed pages is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-an-activemime-file-packs-is-scanned-wherever-the-file-lies/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What an ActiveMime file packs is scanned, wherever the file lies</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-an-hwp-5-document-keeps-compressed-or-enciphered-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What an HWP 5 document keeps compressed or enciphered is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-any-program-extracts-from-a-zip-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What any program extracts from a ZIP is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-follows-a-tar-cpio-or-cab-archives-end-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What follows a tar, CPIO or CAB archive&#39;s end is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-is-packed-in-a-program-is-still-scanned-when-its-import-table-cannot-be-read/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What is packed in a program is still scanned when its import table cannot be read</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-stands-behind-the-end-of-an-archive-or-a-document-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What stands behind the end of an archive or a document is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-alz-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an ALZ archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-arj-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an ARJ archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-egg-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an EGG archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-lha-archive-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an LHA archive is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-goes-past-in-an-nsis-installer-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner goes past in an NSIS installer is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-in-a-dmg-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over in a DMG is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-in-an-hfs-volume-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over in an HFS+ volume is scanned</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/beyond-the-reference/what-the-reference-scanner-passes-over-on-a-disk-image-with-a-partition-table-is-scanned/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>What the reference scanner passes over on a disk image with a partition table is scanned</span></a></li></ul></details></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Reference</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Settings</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>All settings</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/confinement/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>confinement</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/image/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>image</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/limits/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>limits</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/matching/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>matching</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/memory/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>memory</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/output/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>output</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/spill/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>spill</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/threads/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>threads</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/update/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>update</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/settings/walk/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>walk</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Commands</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-exit-codes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar exit-codes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-scan/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar scan</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar settings</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/commands/debar-update/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>debar update</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/exit-codes/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Exit codes</span></a></li><li data-astro-cid-rmhv4bp6><a href="/debar/main/result-line/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>The result line</span></a></li></ul></details></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-p4azlveh><div class="social-icons" data-astro-cid-p4azlveh><a href="https://github.com/debar-security/debar" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>Debar on GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Select theme</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Dark</option><option value="light" data-astro-cid-2z5xp7gb>Light</option><option value="auto" selected data-astro-cid-2z5xp7gb>Auto</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>On this page<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorywhole-object-bytes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.whole-object-bytes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorysecond-pass-programs" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.second-pass-programs</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorywaiting-candidates" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.waiting-candidates</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorytype-finds" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.type-finds</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryresults" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.results</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryproduced-bytes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.produced-bytes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryread-ahead" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.read-ahead</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorycertificate-trust" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.certificate-trust</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorycontainer-reading" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.container-reading</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorydecoder" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.decoder</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryextra-content" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.extra-content</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryprogram-state" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.program-state</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorypicture-or-script" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.picture-or-script</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorymatching-state" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.matching-state</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorybudget" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.budget</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/debar/main/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorywhole-object-bytes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.whole-object-bytes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorysecond-pass-programs" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.second-pass-programs</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorywaiting-candidates" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.waiting-candidates</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorytype-finds" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.type-finds</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryresults" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.results</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryproduced-bytes" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.produced-bytes</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryread-ahead" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.read-ahead</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorycertificate-trust" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.certificate-trust</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorycontainer-reading" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.container-reading</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorydecoder" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.decoder</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryextra-content" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.extra-content</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memoryprogram-state" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.program-state</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorypicture-or-script" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.picture-or-script</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorymatching-state" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.matching-state</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memorybudget" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>memory.budget</span></a></li></ul></nav></starlight-toc><script type="module" src="/debar/main/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" data-astro-cid-bebwqqxs>memory settings</h1></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><!-- Generated by `cargo xtask docs` from the debar program; edit the program, then run it again. -->
+<p><a id="memory-whole-object-bytes"></a></p>
+<h2 id="memorywhole-object-bytes"><code>memory.whole-object-bytes</code></h2>
+<p>The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. The same amount bounds the bytes held back for a signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section: past it, the candidate’s bytes are released and read again when it is verified. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against <code>limits.scan-work</code>, so a smaller value can reach the scan work limit sooner, and <code>scan-work</code> is then named among the limits reached.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>4MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.whole-object-bytes=4MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__WHOLE_OBJECT_BYTES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>whole-object-bytes = "4MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Lower it on a host short of memory; raise it when results name <code>scan-work</code> on large objects that regular expressions and byte comparisons read again and again. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory grows by up to this amount; a lower value reads larger objects again as matching needs them, which costs processor time counted by <code>limits.scan-work</code>. Detections are the same at any value in scans that reach no limit. At <code>unbounded</code> an object is held whole, up to <code>limits.file-size</code>, and <code>memory.budget</code> cannot be set.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for matching an object whole</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At <code>unbounded</code>, an object is held whole, as large as <code>limits.file-size</code> lets it be</p>
+<p><a id="memory-second-pass-programs"></a></p>
+<h2 id="memorysecond-pass-programs"><code>memory.second-pass-programs</code></h2>
+<p>The most programs the second pass over an object searches through an index of its own, built for the signatures the first pass armed; with more armed, it searches every signature of the second pass instead, which costs time, not detections.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>programs</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>8192</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.second-pass-programs=8192</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__SECOND_PASS_PROGRAMS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>second-pass-programs = 8192</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> The default suits almost everyone. Lower it to save memory on a small host, at the cost of slower scans of objects that arm many signatures; it cannot be set per request.</p>
+<p><strong>How to size it.</strong> The second pass’s index grows in proportion to this, and so does the memory one scan’s peak is computed with. Past it the second pass searches every signature instead, which costs processor time, never detections.</p>
+<p><strong>What it bounds.</strong> the memory of the second pass’s index</p>
+<p><strong>What it costs.</strong> the index grows in proportion to the programs it holds; a lower value costs processor time on objects whose first pass arms many signatures</p>
+<p><a id="memory-waiting-candidates"></a></p>
+<h2 id="memorywaiting-candidates"><code>memory.waiting-candidates</code></h2>
+<p>The most signature candidates one object’s pattern matching keeps waiting for bytes far ahead, such as a subsignature placed by a range running to the end of a section or of the object, together with the later candidates of the same signature held behind them. The count is taken position by position through the object, a candidate waiting from its anchor until the bytes it needs, so the same candidates are given up however the object’s bytes arrive. A waiting candidate holds none of the object’s bytes: when it is verified, the bytes it needs are read again. Past this count every waiting and held candidate is given up, so a signature that needed one can go undetected; <code>waiting-candidates</code> is named among the limits reached and the scan is not complete. Candidates that wait no further than 4 KiB past their anchor, and those that find a type, never count against it.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>candidates</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>32768</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.waiting-candidates=32768</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__WAITING_CANDIDATES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>waiting-candidates = 32768</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>waiting-candidates</code>, since a signature that needed a candidate given up can go undetected; lower it to save memory. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> Each waiting or held candidate takes up to about 320 bytes, so one scan’s peak memory grows by up to that many bytes times this; a lower value costs no processor time or disk. At <code>unbounded</code> as many wait as a file’s signatures produce, and <code>memory.budget</code> cannot be set.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for candidates waiting far ahead</p>
+<p><strong>What it costs.</strong> each waiting or held candidate takes up to about 320 bytes, so peak memory per scan grows by up to about 10 MiB at the default; a lower value gives up waiting signatures sooner, and costs no processor time or disk. Reading a waiting candidate’s bytes again costs processor time in proportion to the bytes it needs. At <code>unbounded</code>, as many candidates wait as a file’s signatures produce</p>
+<p><a id="memory-type-finds"></a></p>
+<h2 id="memorytype-finds"><code>memory.type-finds</code></h2>
+<p>The most finds of types acted on at an offset, such as a self-extracting archive’s mark, that one object’s pattern matching holds at once beyond those recorded within the count of found objects acted on, and that the objects open at once, each found in the one before, keep together while what they hold is scanned. Finds further back than the longest of the image’s type signatures are settled first, keeping only what the scan can act on. Finds recorded within that count never count against it while <code>limits.objects</code> is bounded; with <code>limits.objects</code> unbounded they count against it too. When it is full, settling is tried once more and only while it frees at least half of it; past that, further finds are not held, or not kept, so a mark beyond the count of found objects acted on can go unnamed; <code>type-finds</code> is named among the limits reached and the scan is not complete. Detections already found are kept, and a file listed as a false positive is still trusted.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>count</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>finds</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>131072</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.type-finds=131072</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__TYPE_FINDS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>type-finds = 131072</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>type-finds</code> on files holding many marks of embedded content, such as self-extracting archives; lower it to save memory. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> Each find takes up to about 96 bytes while its object is matched, which the memory one scan’s peak is computed with counts only where matching one object holds more than <code>memory.picture-or-script</code>, and 24 bytes while what its object holds is scanned, once for the whole scan and not for each level; it costs no processor time or disk. With <code>limits.objects</code> unbounded, finds within that count also count here; at <code>unbounded</code>, <code>memory.budget</code> cannot be set.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for types found at offsets</p>
+<p><strong>What it costs.</strong> each find takes up to about 96 bytes while its object is matched, which peak memory counts only where matching one object holds more than <code>memory.picture-or-script</code>, and 24 bytes while what its object holds is scanned, once for the whole scan and not for each level, so peak memory per scan grows by 3 MiB at the default; a lower value names the limit sooner on files holding many marks, and costs no processor time or disk. At <code>unbounded</code>, the finds held are bounded only by the settling of finds already behind the longest type signature</p>
+<p><a id="memory-results"></a></p>
+<h2 id="memoryresults"><code>memory.results</code></h2>
+<p>The most memory one scan holds for what it reports and for what its signatures still ask for: the detections listed, each name held once however often it is found, the limits reached and the content not scanned, up to the written result, and, while an object’s nested content is scanned, the rescans and programs its logical signatures asked for. What finds no room is not listed, and <code>results</code> is named among the limits reached; a detection counts for the verdict with or without the room, and the first of each limit is always named. Detections of a name already listed, and further objects reaching a limit already named, take at most half of it, and so do the detections of one object while it is matched, so the first detection of another name finds room after them. An object whose signatures ask for more rescans than fit is rescanned once as each kind asked for; a program or an icon comparison asked for that finds no room is not run, and the result names <code>what-signatures-asked-for</code> as not scanned: at very small values a file only that program or comparison would detect is <code>incomplete</code>, never <code>clean</code>.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>16MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.results=16MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__RESULTS</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>results = "16MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>results</code> on files with more detections or content not scanned than one scan lists, or <code>what-signatures-asked-for</code> where signatures asked for more rescans, programs or icon comparisons than fit; lower it to save memory. A detection counts for the verdict at any value. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory grows by this amount. The first detection of a name takes several times what each further one of that name takes, so size it by the detections of different names you want listed; finished results waiting to be written can each hold up to this as well. It costs no processor time or disk; at <code>unbounded</code>, <code>memory.budget</code> cannot be set.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for its detections and findings</p>
+<p><strong>What it costs.</strong> memory: peak memory per scan grows by this amount. A detection takes 120 bytes, and the first of its name about 410 bytes more for a name of 40 characters, held to the end of the scan and written in the result, so the default of 16 MiB lists about 31,000 detections of different names, or 69,000 of names already listed; a limit reached in a further object takes about 600 bytes. A finished result is no longer counted in <code>memory.budget</code> while it waits to be written, and where whoever reads the output is slower than the scans, two for each scan that can run at once can wait beside the one being written, each within this amount. With <code>matching.every-match</code> off, a scan lists one detection, or the latest potentially unwanted one at each level of nesting. Processor and disk: none. At <code>unbounded</code>, what is listed grows with the objects of the scanned file times the signatures each matches</p>
+<p><a id="memory-produced-bytes"></a></p>
+<h2 id="memoryproduced-bytes"><code>memory.produced-bytes</code></h2>
+<p>The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, a PDF’s decoded streams, object streams, scripts and page text, a web page’s views, normalised text, OLE2 streams’ inflated content and VBA project text is produced once and sealed into the scan’s spill in <code>spill.directory</code>, which costs no detections, but each page opened from the spill counts 136 units against <code>limits.scan-work</code>, so a scan that spills can reach that limit sooner (a VBA project’s module streams are decompressed twice, to check them and to write the text, at any value). A lower value can therefore make the scan work limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming <code>scan-work</code>. A web page’s later views that do not fit are each normalised again from the page, once, read outside that allowance and charged to <code>limits.scan-work</code> like the page’s first normalising. One known exception leaves content out and names <code>produced-bytes</code> among the limits reached: a VBA project whose <code>dir</code> stream does not fit.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>16MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.produced-bytes=16MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__PRODUCED_BYTES</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>produced-bytes = "16MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Set it for the memory your machine can give each scan: lower on a small container or host, higher where memory is plentiful and you would rather not spill. Raise it when results name <code>scan-work</code> on files that spill, since reading back from the spill counts against that limit.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory grows by up to this amount, times the scans running at once (<code>threads.scans</code>); content beyond it is sealed into the spill in <code>spill.directory</code>, within <code>spill.space</code>, which costs disk and processor time but no detections. At <code>unbounded</code> produced content stays in memory, bounded only by <code>limits.file-size</code> and <code>limits.scan-size</code>, nothing spills, and <code>memory.budget</code> cannot be set.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for produced content</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount, plus up to 384.5KiB the scan’s byte store works in once a module first produces into it (its top two 128KiB chunks and one sealed chunk), and, once it reads back from its spill, the pages <code>memory.read-ahead</code> keeps open with up to 256 bytes of bookkeeping for each 4KiB page: beside this setting, at any value of it, the store works in at most 4.63MiB at the default <code>memory.read-ahead</code> and 1,088.4MiB at 1GiB, the largest it takes. At <code>unbounded</code>, produced content is held in memory, as large as <code>limits.file-size</code> and <code>limits.scan-size</code> let it be, and without bound when both are <code>unbounded</code></p>
+<p><a id="memory-read-ahead"></a></p>
+<h2 id="memoryread-ahead"><code>memory.read-ahead</code></h2>
+<p>The most bytes of pages opened from the scan’s spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against <code>limits.scan-work</code>, so a page kept open is never charged its opening twice while the charge counts it as touched, and at most 1GiB. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against <code>limits.scan-work</code> as <code>memory.produced-bytes</code> says.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, from 4MiB to 1GiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>4MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.read-ahead=4MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__READ_AHEAD</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>read-ahead = "4MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when scans that spill read the same content back many times and reach <code>scan-work</code>; keep it low where memory is tight. It matters only for scans that spill, and cannot be set per request.</p>
+<p><strong>How to size it.</strong> It takes 4MiB to 1GiB. One scan’s peak memory grows by up to this amount, with a little bookkeeping per 4KiB page, but only once it reads back from its spill; a smaller value opens pages again, each counting against <code>limits.scan-work</code>. It never changes what a scan sees.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for pages opened from its spill</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount, and by up to 256 bytes of bookkeeping for each 4KiB page, once the scan reads back from its spill, and by nothing for a scan that spills nothing, beside <code>memory.produced-bytes</code> and the 384.5KiB the byte store works in: the store works in at most 4.63MiB at the default and 1,088.4MiB at 1GiB, beside <code>memory.produced-bytes</code>; a smaller value opens a page read again from the spill once more, 136 units of <code>limits.scan-work</code> each</p>
+<p><a id="memory-certificate-trust"></a></p>
+<h2 id="memorycertificate-trust"><code>memory.certificate-trust</code></h2>
+<p>The most memory one scan holds at once to judge whether a Windows executable’s signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified. What a judgement leaves free remembers which signatures the scan has already verified, so that one shared by many executables is verified once; these give way to a judgement that needs their room, and forgetting them never names the limit. A signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>256KiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.certificate-trust=256KiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__CERTIFICATE_TRUST</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>certificate-trust = "256KiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> The default suits almost everyone, being far above what signed Windows executables in use need to be judged. Raise it only when executables you expect to be trusted by their signatures are not, with <code>certificate-trust</code> named.</p>
+<p><strong>How to size it.</strong> It is memory held while one signature is judged, a little over 1 KiB for each distinct certificate the signature embeds; what is left of it remembers signatures already verified, so one many executables share is verified once. A signature that does not fit does not trust its executable, which is then scanned as any other.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds to judge a Windows executable’s signature</p>
+<p><strong>What it costs.</strong> memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the signatures remembered as verified, 99 bytes each, are held until the scan ends; the largest certificate tables of signed Windows executables in use need a few KiB to be judged, so the default of 256 KiB leaves ample room</p>
+<p><a id="memory-container-reading"></a></p>
+<h2 id="memorycontainer-reading"><code>memory.container-reading</code></h2>
+<p>The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document. It also holds what a container keeps to find such content in itself: an OLE2 document’s sector tables and chains, a bit for each directory entry its walk can reach, the entries and folders its walk keeps, each stream it keeps for its own findings or its VBA project, and a bit for each sector of a stream while its length is measured, a ZIP archive’s list of members, and of those its directory names that were not read, until they are extracted, a mail message’s plan of its parts until they are scanned, a header of one of its parts past 256 KiB, ten times over, while it is read, and what the headers of each part and of each message in it state past 1 KiB, until that part is planned, and a text of it, twice, with the links it shows while they are checked, up to 16 KiB of places its text is counted at, thinned out where they do not fit and nothing left out, up to 64 KiB of it read ahead, read in smaller pieces where they do not fit, and 128 bytes for each message opened as extra content, which is opened again where they do not fit, from 1 to 16 pages of 16 KiB of a PDF kept to be read again, its table of the objects it finds and list of its object streams for as long as it is scanned, an RTF document’s record of each group open inside object data and of each piece an object’s bytes are kept in, a web page’s list of the files its data URIs hold and the arguments of a script’s tag, the readings a PDF object stream decoded again keeps between its objects, a CAB archive’s catalogue of its folders and files for as long as they are scanned, what the reader of an XML document or of a XAR archive’s table keeps of the text ahead of it, the names of the elements open and of the attributes of the tag it reads, and the list of the contents in that tag’s attributes, the nodes read of an HFS+ volume’s catalog and attributes, up to 32 KiB each, the list of the files of an ISO 9660 or UDF image, 44 bytes for a file in one piece and 132 for another, and of its packed files that wait to be unpacked, a UDF image’s descriptors, partition maps and sparing tables, up to 32 KiB of the directory it reads and a block of its table of free space, where the strings of a Windows program’s version information start, 576 bytes for each 4 KiB of the file any of them lies in, while the program is matched, what is remembered of a Windows program’s resources while its version information, its icons or its installer’s data are looked for, so that each is examined once, 576 bytes for each 4 KiB that holds the start of any, and 4 bytes for each string and string table, and the icons measured, 512 bytes each, until they are compared, and the members an archive inside another file lists and no search of that file opened, until they are scanned. What is read of an ISO 9660 image or an HFS+ volume beyond what the reference reads is held within <code>memory.extra-content</code> instead. And it holds what an archive’s decoder keeps between the files it hands on, beside the history and the tables <code>memory.decoder</code> holds, until the decoder is let go: 64 KiB for each compressed CAB folder and for a Windows help file’s section decoded from one place to the next, up to about 1.6 MiB for a 7z folder, most of it the last 1 MiB an LZMA folder decoded, 208 KiB for a RAR 1.5 to 4.x archive and 32 KiB for a RAR 5 one, 112 KiB for a file an HFS+ volume or an Apple disk image holds packed with zlib, 128 KiB for one an HFS+ volume holds packed with LZVN and 1 MiB for one packed with LZFSE, the list of the pieces a decoded folder or a stored CAB file is kept in, and a help file’s listing chunk. Seventeen archives one inside another, each with the costliest of these decoders, take about 26 MiB of the default 40 MiB. Sector tables and chains that do not fit are read again from the document each time they are needed instead of being kept, and a PDF object stream’s reading that does not fit is decoded again from the stream’s start for each read; content whose reading does not fit, the streams of an OLE2 document past where its walk stops fitting, the members of a ZIP archive past those its list fits, the parts of a mail message past those its plan fits, what a header of such a part states past where it stops fitting, the objects of a PDF past those its table and list fit, or all of them when not even one of its pages does, the objects of an RTF document past where its records stop fitting, the data files of a web page past those its list fits, the files of a CAB archive past those its catalogue fits, the contents of an XML document and the members of a XAR archive past where what their reader keeps stops fitting, the files of an ISO 9660 or UDF image past those its list or its structures fit, the members an archive inside another file lists past those there is room for, the links of a mail’s text past those that fit, and the folder or file of an archive or a volume whose decoder does not fit, are not scanned, an encoded script’s tag is matched with the arguments that fit, and a signature placed at the strings of a Windows program’s version information is matched at those that fit; the limit is named and the scan is not wholly scanned</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>40MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.container-reading=40MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__CONTAINER_READING</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>container-reading = "40MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>container-reading</code> on large OLE2 documents, ZIP archives with very many members, mail messages with very many parts, PDFs, disk images or nested archives; content past what fits is not scanned. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory grows by up to this amount, beside <code>memory.produced-bytes</code>. It is one allowance for everything open at once, nested containers included, holding their lists, tables and what their decoders keep between files: size it for your largest and most deeply nested containers.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds to read content decoded again instead of kept, and what its containers and their decoders keep between their parts</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount, beside <code>memory.produced-bytes</code></p>
+<p><a id="memory-decoder"></a></p>
+<h2 id="memorydecoder"><code>memory.decoder</code></h2>
+<p>The most history the decoders of one scan hold together, at every depth: the MSZIP CAB folders being decoded hold their 32 KiB histories within it, and each 7z folder compressed with PPMd or with BCJ2, and each xz block with more than one filter, holds its history, such as its PPMd model or LZMA2 dictionary, within what the others leave of it, as each LZMA-compressed 7z folder being decoded holds its probability tables, up to 6 MiB, for as long as its files are scanned. A 7z archive holds its header within it while reading and decoding it, and four times what its parsed header is accounted to hold, at most 16 bytes for each header byte, for as long as its files are scanned; an archive whose header does not fit is not scanned, under the <code>decoder</code> limit. Any other 7z folder reads its history back from its own decoded content, bounded by <code>limits.decoded-solid-archive-size</code>, and an LZX or Quantum CAB folder holds its whole window, at most 2 MiB, outside this while it decodes and within this while the walk is between its files, a window that does not fit then being dropped and the folder decoded again from its start when its next file needs more; a Windows help file whose compressed section must be decoded from one place to the next, as where it translates calls, holds that decoder’s window within this for as long as its files are scanned, and one whose section decodes in parts holds the window of the part decoded last within this, where that part goes on, and within 1/128 of this the places where the decoders of other parts stand, whose windows are filled again from the decoded content kept; a part whose place does not fit is decoded again from its start when a file needs more; any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within <code>memory.produced-bytes</code> and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. An MSZIP CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way <code>decoder</code> is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder’s probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, <code>decoder</code> is named and the scan is not wholly scanned. A Upack-packed executable is unpacked into one working image, its three sections’ room in memory together, or for its two-section forms the second section’s address plus the first and second sections’ room, and holds beside it the file’s prefix or its second section’s raw data, whichever is larger; the two must fit within what remains of this beside the decoder memory already held, such as the histories of the MSZIP CAB folders and the windows of the RAR archives it lies in, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. An FSG-packed executable is decompressed into one working image of its first section’s room in memory, and holds its second section’s bytes in the file beside it; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. An NsPack-packed executable is decoded into one working image of its declared unpacked length, and holds its LZMA decoder’s probability table and its stream’s bytes beside it; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A MEW-packed executable is unpacked in one working buffer of its empty section’s and the next section’s rooms in memory together, into which its section’s bytes are read and inside which its LZMA probability table lies; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A PESpin-packed executable is unpacked in one working copy of the whole file, beside the 64 KiB at a time it reads to check the file, and each section it decodes, compressed or holding the resources, in a buffer of that section’s size in memory beside it; together they must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A Petite-packed executable is unpacked in one working image from its lowest section address to the highest end of a section’s raw bytes, into which its sections’ bytes are read and inside which its packer’s table and streams are decoded; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A yC-packed executable is unpacked in one working copy of the whole file, in which its layers and sections are decrypted in place and from which its unpacked image is cut; it must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. An ASPack-packed executable is unpacked in one working image from address 0 to the highest end of a section in memory, into which its sections’ bytes are read and its blocks decoded in place, and holds beside it a copy of the block being decoded with 270 bytes more; the two must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A WWPack32-packed executable is unpacked in one working image from address 0 to the highest end in memory of every section but the last, into which the file’s first bytes and its other sections’ bytes are read and its blocks decoded in place, and holds beside it its last section’s raw bytes and a copy of the block being decoded; the three must fit within what remains of this beside the decoder memory already held, and one that does not fit is not unpacked, <code>decoder</code> is named and the scan is not wholly scanned. A RAR archive’s RAR 5 decoder holds its whole window within it, the archive’s declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, <code>decoder</code> is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window. A solid file whose window is larger holds the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB, and no setting admits growing from 512 MiB to 1 GiB, which needs 1.5 GiB; a smaller window declared between them does not shrink the one held. A RAR archive’s window stays held while the files it holds are scanned, so a RAR archive inside one holds its window within what the outer archive’s window leaves: the windows of nested RAR archives, like the histories of the MSZIP CAB folders being decoded, share this one allowance, since they are one machine’s memory. Its RAR 1.5 to 4.x decoder holds within it its window, at least 256 KiB and at most 4 MiB (a compressed comment in a RAR 1.5 to 4.x service header, a RAR 2.0 one among them, holds the window its header asks for, up to 8 MiB), its filter memory of a little over 256 KiB, and the PPMd model its PPMd blocks declare, 1 MiB to 256 MiB, which carries from file to file; a file whose window does not fit is not scanned, and one whose PPMd model does not fit is scanned only as far as it decoded, as is each later file that continues that model; either way the solid files after it are not scanned, <code>decoder</code> is named and the scan is not wholly scanned. An LHA archive’s decoder holds the whole window of the file’s method within it while that file is decoded, 2 KiB to 512 KiB; a file whose window does not fit what remains is not scanned, the files after it are, <code>decoder</code> is named and the scan is not wholly scanned. A PDF stream filter whose first attempt fails holds the input that attempt read, to read it again from its second line, within what remains of this beside the decoder memory already held; input that does not fit is let go and the filters before it are decoded again from the stream’s start, charged to <code>limits.scan-work</code>, so nothing is left out and no limit is named. It takes no <code>unbounded</code>. The default holds the dictionary of every standard xz preset, the default dictionaries of the RAR 5 writers and the largest PPMd model 7-Zip declares at its levels 1 to 9 or a RAR 2.9 to 4.x archive can declare, 256 MiB.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>264MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.decoder=264MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__DECODER</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>decoder = "264MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>decoder</code>, as for a RAR archive made with a dictionary larger than the default holds, a 7z archive with a large header, or a large packed executable. The default holds every standard xz preset’s dictionary, the RAR 5 writers’ default dictionaries and the largest PPMd model 7-Zip declares at its levels 1 to 9; raising it lets a hostile archive claim more memory.</p>
+<p><strong>How to size it.</strong> It is one allowance for the whole scan, nesting included, independent of <code>memory.produced-bytes</code>. One scan’s peak memory counts up to 64 MiB of it beside <code>memory.picture-or-script</code>, from which what is held past that is taken, or the whole of it beside what matching one object holds, whichever is larger. For a RAR 5 archive raise it to at least the archive’s dictionary, and more for solid files whose window grows; it takes no <code>unbounded</code>, and a value too large is refused with the largest it takes.</p>
+<p><strong>What it bounds.</strong> the decoder history the MSZIP CAB folders being decoded hold together, the history the 7z folders compressed with PPMd or BCJ2 and the xz blocks with more than one filter hold, the probability tables of the LZMA-compressed 7z folders being decoded, the window a RAR archive’s RAR 5 decoder holds, the window, filter memory and PPMd model its RAR 1.5 to 4.x decoder holds, the working image and packed data a UPX-packed executable holds while it is unpacked, with its LZMA probability tables, and the working image and file bytes a Upack-, FSG- or NsPack-packed executable holds while it is unpacked, with NsPack’s probability table, the working buffer a MEW-packed executable is unpacked in, and the working copy of the file, the 64 KiB it reads at a time to check the file and the buffer of each section it decodes that a PESpin-packed executable holds, the working image a Petite-packed executable is unpacked in, the working copy of the file a yC-packed executable is decrypted in, the working image and block copy an ASPack-packed executable is unpacked with, and the working image, last section’s raw bytes and block copy a WWPack32-packed executable is unpacked with, alone or inside them, the window an LHA archive’s decoder holds while it decodes a file, and the input a PDF stream filter whose first attempt failed holds to read it again</p>
+<p><strong>What it costs.</strong> peak memory per scan counts up to 64 MiB of this beside <code>memory.picture-or-script</code>, from which what is held past 64 MiB is taken, or the whole of it beside what matching one object holds, whichever sum is larger; it is held for the MSZIP CAB folders, the RAR archives and the UPX-, Upack-, FSG-, NsPack-, MEW-, Petite-, PESpin-, yC-, ASPack- and WWPack32-packed executables being decoded or unpacked together, a packed executable on its own as well as one inside them, and the 7z folders compressed with PPMd or BCJ2 and the xz blocks with more than one filter, nested ones included: one allowance for the whole scan, so nesting never multiplies it, independent of <code>memory.produced-bytes</code>; the image an unpacked executable is rebuilt into is held within <code>memory.produced-bytes</code>, not this</p>
+<p><a id="memory-extra-content"></a></p>
+<h2 id="memoryextra-content"><code>memory.extra-content</code></h2>
+<p>The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format’s reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; <code>docs/beyond-the-reference/</code> lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object whose bytes are not read straight from the scanned file is held until then, one that is takes only what finds it again, such as an OLE2 stream’s place and the sector tables read to follow it, one decoded and kept with other content already takes only the list of the places it is joined from, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. What a mail message is read again with, its boundaries and a record of 16 bytes for each part already scanned, is held here too. An object or decompressed content that does not fit is not scanned, <code>extra-content</code> is named among the limits reached and the scan is not wholly scanned. It takes no <code>unbounded</code>.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>4MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.extra-content=4MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__EXTRA_CONTENT</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>extra-content = "4MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>extra-content</code> on files whose extra content, what Debar scans beyond what the format’s own scanner does (listed in <code>docs/beyond-the-reference/</code>), does not fit; lower it to save memory. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> It is memory only: one scan’s peak grows by up to this amount, beside <code>memory.produced-bytes</code>, and extra content never spills to disk. Its processor time is bounded by <code>limits.extra-content-work</code>; it takes no <code>unbounded</code>.</p>
+<p><strong>What it bounds.</strong> the memory one scan holds for extra content</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount, beside <code>memory.produced-bytes</code>; disk: none, as extra content never spills; processor: none beyond the work <code>limits.extra-content-work</code> bounds</p>
+<p><a id="memory-program-state"></a></p>
+<h2 id="memoryprogram-state"><code>memory.program-state</code></h2>
+<p>The most fixed state a run of a signature program holds: its globals, the facts it is given and the frames of the calls it has made. A run that would hold more reports nothing, and <code>program-state</code> is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan’s runs hold at once.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>1MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.program-state=1MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__PROGRAM_STATE</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>program-state = "1MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>program-state</code> and you need the signature programs that reached it to run. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory grows by up to this amount while a run holds it, and by nothing once the run ends; runs never overlap within a scan. Setting up a run’s state counts as program work, so <code>limits.program-work</code> and <code>limits.all-programs-work</code> also bound it.</p>
+<p><strong>What it bounds.</strong> the memory of one signature program’s run</p>
+<p><strong>What it costs.</strong> memory: a scan’s peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; processor: setting up a run’s state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so <code>limits.program-work</code> and <code>limits.all-programs-work</code> bound it; disk: none</p>
+<p><a id="memory-picture-or-script"></a></p>
+<h2 id="memorypicture-or-script"><code>memory.picture-or-script</code></h2>
+<p>The most memory one scan may hold to decode a picture for its fingerprint or to normalise one script of a web page, whichever needs more: it never does both at once. Decoding a picture holds the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a baseline JPEG whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time, and so is a progressive one once all its scans are read, with every component’s coefficients held, two bytes a sample. What a picture needs is computed from its header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and <code>picture</code> is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on. Normalising a script holds its tokens, names and strings, and those of what it unpacks, up to about six times their size, or fifteen where they are nearly all declarations; a script that would need more is left out of the page’s views, <code>script</code> is named, and the rest of the page is matched.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>576MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.picture-or-script=576MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__PICTURE_OR_SCRIPT</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>picture-or-script = "576MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>live</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when results name <code>picture</code> on large pictures that image fuzzy hash signatures should test, or <code>script</code> on web pages with very large scripts; lower it to cap memory. It cannot be set per request.</p>
+<p><strong>How to size it.</strong> One scan’s peak memory counts the larger of this, with up to 64 MiB of <code>memory.decoder</code>, and what matching one object holds with the whole of <code>memory.decoder</code>, so lowering it below what matching holds lowers nothing. A picture is never decoded and a script never normalised at the same time. A streamed picture needs about 60 bytes per pixel of its width, one held whole one byte per pixel, and a script up to about six times its size, or fifteen where it is nearly all declarations.</p>
+<p><strong>What it bounds.</strong> the memory one picture’s decoding, or one web page script’s normalising, holds</p>
+<p><strong>What it costs.</strong> peak memory per scan counts the larger of this amount with up to 64 MiB of <code>memory.decoder</code>, and of what matching one object holds, about 183 MiB at the defaults, with the whole of <code>memory.decoder</code>, since neither is held while the other is, so a value below about 382 MiB lowers nothing at the defaults. What the decoders around a picture or script hold past 64 MiB is taken from this amount: 384 MiB of the default are left inside a 7z archive whose PPMd model takes 256 MiB, and never less than what matching one object holds. A streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, a progressive JPEG two bytes a sample and three times its file, a JPEG of separate scans nine bytes per pixel. The default, 576MiB, holds every PNG, GIF, BMP and baseline JPEG of one scan the signatures fingerprint, a progressive JPEG of up to about 94 megapixels at 4:4:4, 141 at 4:2:2 and any at 4:2:0, a JPEG of separate scans of up to about 66, and a TIFF, unless it is one JPEG strip of more than about 49; 1GiB holds a progressive one of up to about 168 at 4:4:4, and 2GiB every picture whose file is small. An A4 page scanned at 1200 dpi, about 139 megapixels, and saved as a progressive JPEG fits the default at 4:2:0; at 4:4:4 its scan is incomplete, naming <code>picture</code>, until this is 1GiB. A script counts as up to about six times its size with what it unpacks, or fifteen where it is nearly all declarations, so the default holds any script of up to about 38 MiB and one of ordinary code of up to about 96 MiB, and 64MiB any of up to about 4 MiB; processor: a picture is charged to <code>limits.scan-work</code> before it is decoded, per pixel, per row and per term of its shrinking</p>
+<p><a id="memory-matching-state"></a></p>
+<h2 id="memorymatching-state"><code>memory.matching-state</code></h2>
+<p>The most matching state the image’s signatures may need one scan to hold: the record of which signatures and parts of signatures an object’s matching has seen and counted, and the candidates one position of one matching pass can bring, which grow with the signatures the image holds. A scan whose record grows past what the image declares it needs fails as a malformed image. An image that needs more is refused: at start, which then does not scan, and when a newer image is published, which is then not used and the image in use is kept. It never changes what a scan sees.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>128MiB</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.matching-state=128MiB</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__MATCHING_STATE</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>matching-state = "128MiB"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Raise it when <code>debar scan</code> refuses an image needing more matching state than this, or when a newly published image is not used for the same reason, as after adding signature sources. Set it where the process starts; it takes effect at restart and cannot be set per request.</p>
+<p><strong>How to size it.</strong> The refusal names what the image needs; set at least that, with room for the databases to grow. One scan’s peak memory grows by up to this amount; it never changes what a scan sees.</p>
+<p><strong>What it bounds.</strong> the matching state one scan holds for the image’s signatures</p>
+<p><strong>What it costs.</strong> peak memory per scan grows by up to this amount; the official databases need about 61 MB, so the default of 128 MiB leaves room for them to grow, or for about 78,000 container signatures (<code>.cdb</code>) of your own beside them, at 928 bytes each; processor and disk: none</p>
+<p><a id="memory-budget"></a></p>
+<h2 id="memorybudget"><code>memory.budget</code></h2>
+<p>The most memory all the scans one process runs at once may hold together. A scan is admitted, in arrival order, only once its peak memory fits what the scans already running leave of this amount; its peak is computed from its effective settings. Start refuses an amount below one scan’s peak, and refuses any amount while a setting the peak counts is <code>unbounded</code>, since such a scan’s peak is unbounded. At <code>unbounded</code>, scans are admitted by <code>threads.scans</code> alone. <code>auto</code>, the default, is resolved once at start, from the memory this process may use: the least of its control groups’ limits and the machine’s memory. It takes 7/8 of what remains of that memory after 64MiB for the ready process, and the eighth left over is for what one scan’s peak does not count, such as the image pages a scan touches and the memory that ended scans leave, which <code>debar scan</code> holds within an eighth of this amount. It is never less than one scan’s peak, so scans then run one at a time, and it is <code>unbounded</code> while that peak is. Where it is raised to one scan’s peak past 7/8 of that memory, <code>debar settings</code> and <code>debar scan</code> warn, naming the peak and the memory. <code>debar settings</code> prints the bytes it resolved to and where they came from. If that memory cannot be read, a scan refuses to start, naming why, and <code>debar settings</code> lists <code>auto</code> as unresolved, with the reason.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type</td>
+<td>size</td>
+</tr>
+<tr>
+<td>Unit</td>
+<td>bytes, written with B, KiB, MiB, GiB or TiB, or auto for 7/8 of the memory this process may use beyond 64MiB</td>
+</tr>
+<tr>
+<td>Takes</td>
+<td>a whole number followed by B, KiB, MiB, GiB or TiB, auto or unbounded</td>
+</tr>
+<tr>
+<td>Default</td>
+<td><code>auto</code></td>
+</tr>
+<tr>
+<td>Command line</td>
+<td><code>--memory.budget=auto</code></td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>DEBAR_MEMORY__BUDGET</code></td>
+</tr>
+<tr>
+<td>Settings file</td>
+<td><code>budget = "auto"</code> under <code>[memory]</code></td>
+</tr>
+<tr>
+<td>Per request</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Applies</td>
+<td>at restart</td>
+</tr>
+<tr>
+<td>Changes results</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>When to change it.</strong> Leave it at <code>auto</code> where the process has the host or its control group’s memory to itself. Give it a size where other work shares that memory, or <code>unbounded</code> to admit scans by <code>threads.scans</code> alone. Set it where the process starts; it takes effect at restart and cannot be set per request.</p>
+<p><strong>How to size it.</strong> <code>auto</code>, the default, is taken once at start from the memory this process may use, leaving room for the ready process and for what one scan’s peak does not count, and <code>debar settings</code> prints what it came to. A size must be at least one scan’s peak, which is computed from the effective settings, and is refused while a setting the peak counts is <code>unbounded</code>. A budget of a few peaks lets that many scans run at once, up to <code>threads.scans</code>.</p>
+<p><strong>What it bounds.</strong> the peak memory of all the scans one process runs at once</p>
+<p><strong>What it costs.</strong> memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan’s peak is the sum of a fixed state of 8MiB, 1MiB for the accounts of which bytes of each object were scanned, the larger of <code>memory.picture-or-script</code> and what matching one object holds, since no picture is decoded and no script normalised while an object is matched, <code>memory.produced-bytes</code>, the 384.5KiB the byte store works in, <code>memory.read-ahead</code> with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of <code>limits.program-buffers</code> and 64KiB beside them, about 19 MiB for a PDF stream’s chain of 64 filters while it decodes, for the object and each level it nests to up to <code>limits.depth</code>, 32KiB with one find and one rescan of each kind of object and 104 bytes for each of <code>limits.objects</code> and <code>limits.extra-content-objects</code>, 24 bytes for each of <code>memory.type-finds</code>, about 600 bytes at the default <code>limits.depth</code> for each of <code>limits.extra-content-objects</code> while it waits to be scanned, <code>memory.decoder</code>, <code>memory.container-reading</code>, <code>memory.certificate-trust</code>, <code>memory.program-state</code>, <code>memory.extra-content</code>, <code>memory.results</code>, and 416 bytes for each of <code>limits.objects</code> and <code>limits.extra-content-objects</code>, for an object of the scanned file a hash trusts. What matching one object holds is the sum of <code>memory.matching-state</code>, <code>memory.whole-object-bytes</code> or 128KiB if larger, 320 bytes for each of <code>memory.waiting-candidates</code>, the second pass’s index for <code>memory.second-pass-programs</code>, 352 bytes for each of the 65,536 hits one matching pass holds and of <code>memory.second-pass-programs</code>, 96 bytes for each of <code>memory.type-finds</code>, <code>limits.objects</code> and <code>limits.extra-content-objects</code>, and 32 bytes for each of <code>limits.regular-expression-stack</code>. Processor and disk: none</p>
+</div><footer class="sl-flex" data-astro-cid-ddtxxk7k><div class="meta sl-flex" data-astro-cid-ddtxxk7k></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-b5raizh3></div></footer></div></div></main></div></div></div></div></body></html>
