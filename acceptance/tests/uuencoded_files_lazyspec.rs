@@ -276,6 +276,7 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
     const REQUIREMENT: &str = "A Uuencoded Block Not Read To Its End Is Named";
     let made = databases("uuencoded-damaged");
     let whole = String::from_utf8(uuencoded("a", &words(40))).unwrap();
+    let within_the_last_line = whole.rfind("\nM").unwrap() + 2;
     let no_end = String::from_utf8(lines_without_an_end("a", &words(40))).unwrap();
     assert_eq!(
         blocks_reported(&made, no_end.as_bytes(), &[UNPROVED]),
@@ -300,7 +301,11 @@ fn a_uuencoded_block_not_read_to_its_end_is_named() {
             ),
             (
                 "a zero byte within a line",
-                whole.replacen("\nM", "\nM\0", 1),
+                format!(
+                    "{}\0{}",
+                    &whole[..within_the_last_line],
+                    &whole[within_the_last_line..]
+                ),
                 vec!["damaged-structure"],
             ),
             (
@@ -370,7 +375,10 @@ fn texts_whose_data_is_partly_out_of_every_block() -> Vec<(&'static str, String)
         ),
         (
             "a block within a text that turns out to be a web page",
-            format!("words\n{hidden}\n<html><head><title>x</title></head><body>\n"),
+            format!(
+                "words\n{hidden}{}\n<html><body><p>x</p></body></html>\n",
+                "w ".repeat(3_000)
+            ),
         ),
         (
             "base64 with a line that breaks its groups of four",

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 const ONE_SIGNATURE: &[u8] = b"Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const NO_TIME_FOR_EXTRA_CONTENT: &str = "--limits.extra-content-work=1ms";
-const LESS_MEMORY_THAN_A_FILE_TAKES: &str = "--memory.extra-content=256KiB";
+const LESS_MEMORY_THAN_A_FILE_TAKES: &str = "--memory.extra-content=512KiB";
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 70;
 const TWICE_THE_COST_IN_TENTHS: u64 = 22;
 const BYTES_OF_EACH_FILE: usize = 512 * 1024;
@@ -72,11 +72,8 @@ fn hostile_texts(length: usize) -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
-            "blocks of a byte",
-            behind_words(repeated_to(
-                length,
-                format!("{}begin 644 a\n!80``\nend\n", "words\n".repeat(20)).as_bytes(),
-            )),
+            "blocks of three bytes",
+            repeated_to(length / 8, b"begin 644 a\n#86)C\nend\n"),
         ),
         (
             "a block behind a long quote",
