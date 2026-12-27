@@ -1194,7 +1194,43 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
             .all(|record| record["skipped"]["reason"] != "other-filesystem"),
         "{REQUIREMENT}: {records:?}"
     );
+
+    let tree = scratch_directory("scan-results-one-filesystem-without-waiting")?;
+    write_file(&tree.join("file"), &clean_contents())?;
+    std::fs::create_dir(tree.join("directory"))?;
+    write_file(&tree.join("directory").join("inner"), &clean_contents())?;
+    std::os::unix::fs::symlink("file", tree.join("link-to-file"))?;
+    std::os::unix::fs::symlink(&mounted_inside[0], tree.join("link-to-mount"))?;
+    let on_the_tree = [
+        format!("OtherFilesystem {}", tree.join("link-to-mount").display()),
+        format!("file {}", tree.join("directory").join("inner").display()),
+        format!("file {}", tree.join("file").display()),
+        format!("file {}", tree.join("link-to-file").display()),
+    ];
+    let mut reached = walked_without_waiting_for_any_filesystem(&tree)?;
+    reached.sort();
+    assert_eq!(reached, on_the_tree, "{REQUIREMENT}");
+    let reached = walked_without_waiting_for_any_filesystem(named)?;
+    for mount in &mounted_inside {
+        assert!(
+            reached.contains(&format!("OtherFilesystem {}", mount.display())),
+            "{REQUIREMENT}: {}: {reached:?}",
+            mount.display()
+        );
+    }
     Ok(())
+}
+
+fn walked_without_waiting_for_any_filesystem(named: &Path) -> Checked<Vec<String>> {
+    let output = Command::new(&release_binaries()?.process_gate_probe)
+        .arg("walk-one-filesystem-without-waiting-for-any")
+        .arg(named)
+        .output()?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    Ok(String::from_utf8(output.stderr)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 #[test]

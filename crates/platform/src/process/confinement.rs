@@ -611,6 +611,19 @@ mod on_linux {
             .map_err(failed("hide the confinement filters"))
     }
 
+    pub fn refuse_this_process_to_wait_for_a_filesystem_s_answer() -> Result<(), ProcessError> {
+        let filter = SystemCallFilter::refusing_to_wait_for_a_filesystem_s_answer().ok_or(
+            ProcessError::Confinement {
+                step: "build the filter refusing to wait for a filesystem's answer",
+                reason: io::Error::from(io::ErrorKind::Unsupported),
+            },
+        )?;
+        forbid_new_privileges().map_err(failed("forbid new privileges"))?;
+        filter
+            .install_on_every_thread_of_this_process()
+            .map_err(failed("refuse to wait for a filesystem's answer"))
+    }
+
     fn failed(step: &'static str) -> impl Fn(io::Error) -> ProcessError {
         move |reason| ProcessError::Confinement { step, reason }
     }
@@ -683,6 +696,7 @@ mod on_linux {
 pub use on_linux::{
     confine_this_process, confine_this_scanner, hide_the_confinement_filters_from_this_process,
     refuse_the_system_call_filter_to_this_process,
+    refuse_this_process_to_wait_for_a_filesystem_s_answer,
 };
 
 #[cfg(not(target_os = "linux"))]
@@ -708,6 +722,11 @@ pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessErr
 
 #[cfg(not(target_os = "linux"))]
 pub fn refuse_the_system_call_filter_to_this_process() -> Result<(), ProcessError> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn refuse_this_process_to_wait_for_a_filesystem_s_answer() -> Result<(), ProcessError> {
     Ok(())
 }
 

@@ -1,12 +1,14 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::directory_listing::DirectoryListing;
+use crate::filesystem::FileIdentity;
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
@@ -15,8 +17,44 @@ pub(crate) const NOT_WAITING_ON_A_PIPE: libc::c_int = libc::O_NONBLOCK;
 #[cfg(miri)]
 pub(crate) const NOT_WAITING_ON_A_PIPE: libc::c_int = 0;
 
+#[cfg(not(miri))]
+const NOT_WAITING_FOR_THE_FILESYSTEM: libc::c_int = libc::AT_STATX_DONT_SYNC;
+#[cfg(miri)]
+const NOT_WAITING_FOR_THE_FILESYSTEM: libc::c_int = 0;
+
 pub(crate) struct DirectoryDescriptor {
     opened: File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KindAndIdentity {
+    kind: libc::mode_t,
+    identity: FileIdentity,
+}
+
+impl KindAndIdentity {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            kind: metadata.mode() & libc::S_IFMT,
+            identity: FileIdentity::of(metadata),
+        }
+    }
+
+    pub(crate) const fn is_link(self) -> bool {
+        self.kind == libc::S_IFLNK
+    }
+
+    pub(crate) const fn is_file(self) -> bool {
+        self.kind == libc::S_IFREG
+    }
+
+    pub(crate) const fn is_directory(self) -> bool {
+        self.kind == libc::S_IFDIR
+    }
+
+    pub(crate) const fn identity(self) -> FileIdentity {
+        self.identity
+    }
 }
 
 #[derive(Debug)]
@@ -55,6 +93,50 @@ impl DirectoryDescriptor {
 
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.opened.metadata()
+    }
+
+    pub(crate) fn kind_and_identity_without_waiting_for_its_filesystem(
+        &self,
+    ) -> io::Result<KindAndIdentity> {
+        const NEEDED: libc::c_uint = libc::STATX_TYPE | libc::STATX_INO;
+        let mut known = MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: the descriptor is open for as long as self, the path is a
+        // NUL-terminated constant the call only reads, and known is writable room
+        // for the one statx the call writes.
+        let outcome = unsafe {
+            libc::statx(
+                self.opened.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH | NOT_WAITING_FOR_THE_FILESYSTEM,
+                NEEDED,
+                known.as_mut_ptr(),
+            )
+        };
+        if outcome != 0 {
+            let reason = io::Error::last_os_error();
+            return match reason.raw_os_error() {
+                Some(libc::ENOSYS | libc::EPERM) => self.kind_and_identity_answered(),
+                _ => Err(reason),
+            };
+        }
+        // SAFETY: known was zeroed before the call wrote to it, and a statx is only
+        // integers, for which every byte pattern, zeroes included, is a value.
+        let known = unsafe { known.assume_init() };
+        if known.stx_mask & NEEDED != NEEDED {
+            return self.kind_and_identity_answered();
+        }
+        Ok(KindAndIdentity {
+            kind: libc::mode_t::from(known.stx_mode) & libc::S_IFMT,
+            identity: FileIdentity::new(
+                libc::makedev(known.stx_dev_major, known.stx_dev_minor),
+                known.stx_ino,
+            ),
+        })
+    }
+
+    fn kind_and_identity_answered(&self) -> io::Result<KindAndIdentity> {
+        self.metadata()
+            .map(|metadata| KindAndIdentity::of(&metadata))
     }
 
     pub(crate) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
@@ -340,6 +422,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn what_is_known_without_waiting_is_what_the_filesystem_answers() {
+        let scratch = std::env::temp_dir().join(format!(
+            "debar-known-without-waiting-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("file"), b"contents").unwrap();
+        std::os::unix::fs::symlink("file", scratch.join("link")).unwrap();
+        let mut pinned = vec![DirectoryDescriptor {
+            opened: File::open(&scratch).unwrap(),
+        }];
+        if cfg!(not(miri)) {
+            for name in ["file", "link"] {
+                pinned.push(pinned[0].pin_child(OsStr::new(name)).unwrap());
+            }
+            for elsewhere in [
+                "/",
+                "/dev",
+                "/dev/null",
+                "/dev/shm",
+                "/proc",
+                "/proc/self/stat",
+            ] {
+                pinned.push(DirectoryDescriptor::pin(Path::new(elsewhere)).unwrap());
+            }
+        }
+
+        for entry in &pinned {
+            let known = entry
+                .kind_and_identity_without_waiting_for_its_filesystem()
+                .unwrap();
+            let answered = entry.metadata().unwrap();
+            assert_eq!(known, KindAndIdentity::of(&answered), "{answered:?}");
+            assert_eq!(known.is_link(), answered.is_symlink());
+            assert_eq!(known.is_file(), answered.is_file());
+            assert_eq!(known.is_directory(), answered.is_dir());
+        }
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

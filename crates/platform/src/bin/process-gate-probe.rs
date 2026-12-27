@@ -15,9 +15,11 @@ use debar_platform::process::{
     InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
     confine_this_process, confine_this_scanner, confinement_in_force,
     hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
-    limit_this_process_memory, refuse_the_system_call_filter_to_this_process, run_to_end,
+    limit_this_process_memory, refuse_the_system_call_filter_to_this_process,
+    refuse_this_process_to_wait_for_a_filesystem_s_answer, run_to_end,
 };
 use debar_platform::spill::Spill;
+use debar_platform::walk::{WalkRules, Walked, walk};
 
 const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
@@ -254,6 +256,9 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
                 cause: failed.to_string(),
             })
         }
+        ["walk-one-filesystem-without-waiting-for-any", named] => {
+            walk_one_filesystem_without_waiting_for_any(Path::new(named))
+        }
         ["without-confinement-filters", program, arguments @ ..] => {
             hide_the_confinement_filters_from_this_process()
                 .map_err(setup("hide the confinement filters"))?;
@@ -265,6 +270,29 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
         }
         _ => Err(ProbeError::NotUnderstood),
     }
+}
+
+fn walk_one_filesystem_without_waiting_for_any(named: &Path) -> Result<ExitCode, ProbeError> {
+    let rules = WalkRules {
+        deepest_level: 1,
+        most_entries: None,
+        one_filesystem: true,
+        follow_file_links: true,
+        follow_directory_links: true,
+        excluded: None,
+    };
+    refuse_this_process_to_wait_for_a_filesystem_s_answer()
+        .map_err(setup("refuse to wait for a filesystem's answer"))?;
+    for walked in walk(vec![named.to_owned()], rules, None) {
+        report(&match walked {
+            Walked::File(file) => format!("file {}", file.path().display()),
+            Walked::Skipped { path, reason } => format!("{reason:?} {}", path.display()),
+            Walked::Unwalked(unwalked) => {
+                format!("{}: {}", unwalked.path.display(), unwalked.failure)
+            }
+        });
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn sleeper() -> Command {
