@@ -7,7 +7,7 @@ const QUARTER_TURN_BELOW_ITS_LAST_BIT: u128 = 0x9481_2704_4533_E63A;
 const QUARTER_TURNS_IN_ONE: f64 = std::f64::consts::FRAC_2_PI;
 const LOW_HALF: u128 = (1 << 64) - 1;
 const HALF_BITS: u32 = 64;
-const LARGEST_ARGUMENT: f64 = 4_294_967_296.0;
+const ONE_PAST_A_WORD: f64 = 4_294_967_296.0;
 const SIGNIFICANT_BITS: u32 = MANTISSA_BITS + 1;
 const BITS_ROUNDED_AWAY: u32 = u128::BITS - SIGNIFICANT_BITS;
 const HALF_OF_THE_LAST_PLACE: u128 = 1 << (BITS_ROUNDED_AWAY - 1);
@@ -92,7 +92,7 @@ struct Turned {
 
 impl Turned {
     fn by(angle: f64) -> Option<Self> {
-        if !(0.0..LARGEST_ARGUMENT).contains(&angle) {
+        if !(0.0..ONE_PAST_A_WORD).contains(&angle) {
             return None;
         }
         let quarters = whole_part(angle * QUARTER_TURNS_IN_ONE + 0.5)?;
