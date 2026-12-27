@@ -1,6 +1,7 @@
 mod accounts;
 mod boundaries;
 mod content_left;
+mod encodings_known;
 mod generous_headers;
 mod generous_reader;
 mod handed_on;
@@ -11,6 +12,7 @@ mod line_work;
 mod mailbox_separator;
 mod marker_lines;
 mod message;
+mod message_start;
 mod messages_opened;
 mod notable_lines;
 mod open_sections;
@@ -23,6 +25,7 @@ mod stored;
 mod text_lines;
 mod typed_bounces;
 mod walk;
+mod written_encodings;
 
 use crate::accounts::AccountsForItself;
 use crate::byte_store::StoreError;
@@ -31,7 +34,7 @@ use crate::charged_list::ChargedItems;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
-use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::context::{ContentBeingScanned, ModuleContext, OpenedAs};
 use crate::encoded_lines::lines::Reading;
 use crate::formats::Format;
 use crate::held_bytes::BoundedMemory;
@@ -39,13 +42,15 @@ use crate::limits::Limit;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
+use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
 use crate::mail::messages_opened::{OpenedBefore, StatedContent};
 use crate::mail::output::{Output, Planned, Written, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, OpenedByItsBeginning, Part, PartBytes, PartRole,
+    PartSource, ReadAgainAs, Stage,
 };
 use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
@@ -69,6 +74,24 @@ pub const FORMAT: Format = Format {
 };
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
+
+impl OpenedByItsBeginning for MailMessages {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool {
+        may_begin_a_message(first_bytes)
+    }
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError> {
+        Ok(
+            message_an_ordinary_reader_opens(object)?.map(|starts_at| ReadAgainAs {
+                kind: ObjectKind::Mail,
+                starts_at,
+            }),
+        )
+    }
+}
 
 impl FormatModule for MailMessages {
     fn kinds(&self) -> &[ObjectKind] {
@@ -126,6 +149,9 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             match &mut self.state {
+                State::Unread if context.opened_as() == OpenedAs::AKindItsBeginningShows => {
+                    self.state = self.reading_generously(context);
+                }
                 State::Unread => {
                     if self.was_opened_before(context)? {
                         self.state = State::Finished;
@@ -207,7 +233,9 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                 State::ReadingGenerously(reader) => {
                     let output = reader.next(context)?;
                     if output.is_none() {
-                        if reader.handed_any_part_on() {
+                        if reader.handed_any_part_on()
+                            && context.opened_as() == OpenedAs::TheKindItIsTypedAs
+                        {
                             self.note_that_it_was_opened(context);
                         }
                         self.state = State::Finished;

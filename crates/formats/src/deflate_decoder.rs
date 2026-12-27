@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 
+pub use crate::deflate_decoder::history::WindowLeft;
 use crate::deflate_decoder::history::{
     BeforeTheStart, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
 };
@@ -69,12 +70,19 @@ static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
 enum Inflation {
     AsZlib,
     Lenient,
+    InAnInstaller,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredLengths {
+    WithTheirComplements,
+    Alone,
 }
 
 impl Inflation {
     const fn lone_code(self) -> LoneCode {
         match self {
-            Self::AsZlib => LoneCode::MustBeOneBitLong,
+            Self::AsZlib | Self::InAnInstaller => LoneCode::MustBeOneBitLong,
             Self::Lenient => LoneCode::MayBeAnyLength,
         }
     }
@@ -82,7 +90,7 @@ impl Inflation {
     const fn bits_that_show_no_such_code(self) -> u32 {
         match self {
             Self::AsZlib => LONGEST_CODE_BITS,
-            Self::Lenient => 1,
+            Self::Lenient | Self::InAnInstaller => 1,
         }
     }
 }
@@ -95,6 +103,12 @@ pub enum DeflateStop {
     Corrupt,
     NeedsADictionary,
     WorkSpent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndOfAnInstallersData {
+    RunsDry { at: u64 },
+    IsRefused { at: u64, after_a_block: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +126,8 @@ struct Bits<'a> {
     held: &'a [u8],
     input: &'a [u8],
     at: usize,
+    looks_ahead: bool,
+    lacks_what_it_looks_at: bool,
 }
 
 impl Bits<'_> {
@@ -159,12 +175,28 @@ impl Bits<'_> {
         Some(byte)
     }
 
+    fn may_hold_next(&self, value: u16) -> bool {
+        let at = self.at / 8;
+        let [low, high] = value.to_le_bytes();
+        self.byte(at).is_none_or(|byte| byte == low)
+            && self
+                .byte(at.saturating_add(1))
+                .is_none_or(|byte| byte == high)
+    }
+
     fn touched(&self) -> usize {
         self.at.div_ceil(8)
     }
 
     fn decoded(&mut self, code: &LookupTable, inflation: Inflation) -> Option<Decoding> {
         let (value, available) = self.peeked();
+        if self.looks_ahead
+            && available < LONGEST_CODE_BITS
+            && available < code.bits_looked_at_in_an_installer(value, available)
+        {
+            self.lacks_what_it_looks_at = true;
+            return None;
+        }
         let (decoding, bits) = match code.looked_up(value) {
             Some(Looked { symbol, bits }) if bits <= available => (Decoding::Symbol(symbol), bits),
             None if available >= inflation.bits_that_show_no_such_code() => (
@@ -215,6 +247,7 @@ struct Codes {
     distances: LookupTable,
     lengths_built: usize,
     inflation: Inflation,
+    is_refused_in_an_installer: bool,
 }
 
 impl Codes {
@@ -237,6 +270,9 @@ impl Codes {
                 inflation.lone_code(),
             )?,
             lengths_built,
+            is_refused_in_an_installer: inflation == Inflation::InAnInstaller
+                && literal_lengths.len() > usize::from(END_OF_BLOCK).saturating_add(1)
+                && distance_lengths.iter().all(|length| *length == 0),
         })
     }
 }
@@ -348,6 +384,9 @@ enum Wrapping {
 pub struct DeflateDecoder {
     wrapping: Wrapping,
     inflation: Inflation,
+    stored_lengths: StoredLengths,
+    first_complement_at: Option<u64>,
+    last_coded_block_ended_at: u64,
     held: Vec<u8>,
     bit_at: usize,
     state: State,
@@ -357,6 +396,9 @@ pub struct DeflateDecoder {
     adler: (u32, u32),
     adler_from: usize,
     stopped: Option<DeflateStop>,
+    looks_ahead: bool,
+    waits_only_to_look_ahead: bool,
+    end_in_an_installer: Option<EndOfAnInstallersData>,
     work: WorkMeter,
 }
 
@@ -393,6 +435,9 @@ impl DeflateDecoder {
         Self {
             wrapping,
             inflation: Inflation::AsZlib,
+            stored_lengths: StoredLengths::WithTheirComplements,
+            first_complement_at: None,
+            last_coded_block_ended_at: 0,
             held: Vec::new(),
             bit_at: 0,
             state,
@@ -402,6 +447,9 @@ impl DeflateDecoder {
             adler: (1, 0),
             adler_from: 0,
             stopped: None,
+            looks_ahead: false,
+            waits_only_to_look_ahead: false,
+            end_in_an_installer: None,
             work,
         }
     }
@@ -421,6 +469,70 @@ impl DeflateDecoder {
         };
         decoder.history.start();
         decoder
+    }
+
+    #[must_use]
+    pub fn in_an_installer(
+        stored_lengths: StoredLengths,
+        window: &WindowLeft,
+        work: WorkMeter,
+    ) -> Self {
+        Self {
+            inflation: Inflation::InAnInstaller,
+            stored_lengths,
+            looks_ahead: true,
+            ..Self::wrapped(
+                Wrapping::Raw,
+                State::BlockHeader,
+                History::following(window),
+                work,
+            )
+        }
+    }
+
+    #[must_use]
+    pub fn window_left(self) -> WindowLeft {
+        self.history.left()
+    }
+
+    #[must_use]
+    pub const fn first_complement_at(&self) -> Option<u64> {
+        self.first_complement_at
+    }
+
+    #[must_use]
+    pub const fn last_coded_block_ended_at(&self) -> u64 {
+        self.last_coded_block_ended_at
+    }
+
+    #[must_use]
+    pub const fn end_in_an_installer(&self) -> Option<EndOfAnInstallersData> {
+        self.end_in_an_installer
+    }
+
+    pub fn goes_on_without_looking_ahead(&mut self) -> bool {
+        let goes_on = std::mem::take(&mut self.waits_only_to_look_ahead);
+        if goes_on {
+            self.looks_ahead = false;
+            self.end_in_an_installer
+                .get_or_insert(EndOfAnInstallersData::RunsDry {
+                    at: self.history.produced,
+                });
+        }
+        goes_on
+    }
+
+    fn is_refused_in_an_installer(&mut self) {
+        self.end_in_an_installer
+            .get_or_insert(EndOfAnInstallersData::IsRefused {
+                at: self.history.produced,
+                after_a_block: self.last_coded_block_ended_at,
+            });
+    }
+
+    #[must_use]
+    pub const fn stands_in_a_stored_block(&self) -> bool {
+        matches!(self.state, State::StoredData { .. })
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
@@ -492,7 +604,7 @@ impl DeflateDecoder {
         output: &[u8],
     ) -> DeflateStop {
         match self.inflation {
-            Inflation::AsZlib => self.look_ahead(input, used, output),
+            Inflation::AsZlib | Inflation::InAnInstaller => self.look_ahead(input, used, output),
             Inflation::Lenient => DeflateStop::OutputFull,
         }
     }
@@ -539,6 +651,7 @@ impl DeflateDecoder {
                 None
             }
             Unit::EndOfBlock => {
+                self.last_coded_block_ended_at = self.history.produced;
                 self.state = self.after_the_block();
                 None
             }
@@ -546,11 +659,17 @@ impl DeflateDecoder {
                 if self.block_refused(&state) {
                     return Some(self.stop(DeflateStop::WorkSpent));
                 }
+                if matches!(&state, State::Dynamic(codes) if codes.is_refused_in_an_installer) {
+                    self.is_refused_in_an_installer();
+                }
                 self.state = state;
                 None
             }
             Unit::StreamEnded => Some(self.stop(DeflateStop::StreamEnd)),
-            Unit::Corrupt => Some(self.stop(DeflateStop::Corrupt)),
+            Unit::Corrupt => {
+                self.is_refused_in_an_installer();
+                Some(self.stop(DeflateStop::Corrupt))
+            }
             Unit::NeedsADictionary => Some(self.stop(DeflateStop::NeedsADictionary)),
             Unit::WorkSpent => Some(self.stop(DeflateStop::WorkSpent)),
         }
@@ -589,6 +708,9 @@ impl DeflateDecoder {
             }
             if reader.count < MOST_BITS_A_CODED_UNIT_READS {
                 reader.refill();
+                if self.looks_ahead && reader.count < MOST_BITS_A_CODED_UNIT_READS {
+                    break;
+                }
             }
             let Some(symbol) = codes.literals_and_lengths.looked_up(reader.bits) else {
                 break;
@@ -627,6 +749,9 @@ impl DeflateDecoder {
         }
         self.history.produced =
             produced_before.saturating_add(as_count(room_at_the_start.wrapping_sub(room)));
+        if !matches!(self.state, State::Fixed | State::Dynamic(_)) {
+            self.last_coded_block_ended_at = self.history.produced;
+        }
         self.history.hand_out(output);
         self.units_taken_from(&reader, input, used);
         self.symbols_refused(symbols)
@@ -731,12 +856,19 @@ impl DeflateDecoder {
             held: &self.held,
             input: unread,
             at: self.bit_at,
+            looks_ahead: self.looks_ahead,
+            lacks_what_it_looks_at: false,
         };
+        let mut complement_follows = false;
         let unit = match &self.state {
             State::ZlibHeader => Self::zlib_header(&mut bits),
-            State::BlockHeader => {
-                Self::block_header(&mut bits, &mut self.last_block, self.inflation)
-            }
+            State::BlockHeader => Self::block_header(
+                &mut bits,
+                &mut self.last_block,
+                self.inflation,
+                self.stored_lengths,
+                &mut complement_follows,
+            ),
             State::Fixed => match FIXED_CODES.as_ref() {
                 Some(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
                 None => Some(Unit::Corrupt),
@@ -750,6 +882,7 @@ impl DeflateDecoder {
         };
         let touched = bits.touched();
         let bit_at = bits.at;
+        self.waits_only_to_look_ahead = bits.lacks_what_it_looks_at;
         if matches!(self.state, State::BlockHeader) && self.header_read_refused(bit_at) {
             return Some(Unit::WorkSpent);
         }
@@ -757,6 +890,10 @@ impl DeflateDecoder {
             self.hold_all(unread, used);
             return None;
         };
+        if complement_follows {
+            self.first_complement_at
+                .get_or_insert(self.history.produced);
+        }
         let from_input = touched.saturating_sub(self.held.len()).min(unread.len());
         self.held
             .extend_from_slice(unread.get(..from_input).unwrap_or_default());
@@ -805,6 +942,8 @@ impl DeflateDecoder {
         bits: &mut Bits<'_>,
         last_block: &mut bool,
         inflation: Inflation,
+        stored_lengths: StoredLengths,
+        complement_follows: &mut bool,
     ) -> Option<Unit> {
         let last = bits.bits(1)? == 1;
         let kind = bits.bits(2)?;
@@ -813,12 +952,13 @@ impl DeflateDecoder {
                 bits.skip_to_a_byte_boundary();
                 let low = u16::from(bits.whole_byte()?);
                 let high = u16::from(bits.whole_byte()?);
-                let complement_low = u16::from(bits.whole_byte()?);
-                let complement_high = u16::from(bits.whole_byte()?);
                 let length = low | (high << 8);
-                let complement = complement_low | (complement_high << 8);
-                if length != !complement {
-                    return Some(Unit::Corrupt);
+                *complement_follows = bits.may_hold_next(!length);
+                if stored_lengths == StoredLengths::WithTheirComplements {
+                    let _complement = (bits.whole_byte()?, bits.whole_byte()?);
+                    if !*complement_follows {
+                        return Some(Unit::Corrupt);
+                    }
                 }
                 State::StoredData { left: length }
             }
@@ -1031,6 +1171,9 @@ fn stored_data_left(left: usize) -> State {
 }
 
 #[cfg(test)]
+mod streams_of_an_installer;
+
+#[cfg(test)]
 mod tests {
     #![allow(
         clippy::unwrap_used,
@@ -1038,7 +1181,7 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
 
-    use super::{DeflateDecoder, DeflateStop};
+    use super::*;
     use debar_matching::WorkMeter;
 
     const ADLER_MODULUS: u32 = 65_521;
@@ -1226,6 +1369,119 @@ mod tests {
         assert_eq!(
             leniently_decoded(&stream),
             (b"\0\0\0A".to_vec(), DeflateStop::StreamEnd)
+        );
+    }
+
+    fn read_in_an_installer(stream: &[u8]) -> (DeflateDecoder, Vec<u8>, DeflateStop) {
+        let mut decoder = DeflateDecoder::in_an_installer(
+            StoredLengths::Alone,
+            &WindowLeft::default(),
+            WorkMeter::unlimited(),
+        );
+        let mut output = Vec::new();
+        let mut result = decoder.decode(stream, &mut output, 1_000);
+        while result.stop == DeflateStop::InputShort && decoder.goes_on_without_looking_ahead() {
+            result = decoder.decode(&[], &mut output, 1_000);
+        }
+        (decoder, output, result.stop)
+    }
+
+    fn fixed_block(letters: usize) -> LowBitsFirst {
+        let mut out = LowBitsFirst::default();
+        out.number(0b011, 3);
+        for _ in 0..letters {
+            out.code("10010001");
+        }
+        out
+    }
+
+    #[test]
+    fn a_short_code_at_the_end_of_an_installers_data_is_read_and_told_of() {
+        let mut stream = fixed_block(1);
+        for _ in 0..5 {
+            stream.code("110010000");
+        }
+        stream.code("0000000");
+        let expected = b"a\x90\x90\x90\x90\x90";
+        let (decoder, output, stop) = read_in_an_installer(&stream.bytes);
+        assert_eq!(
+            (output.as_slice(), stop),
+            (&expected[..], DeflateStop::StreamEnd)
+        );
+        let runs_dry_at = |at| Some(EndOfAnInstallersData::RunsDry { at });
+        assert_eq!(decoder.end_in_an_installer(), runs_dry_at(6));
+        stream.number(0, 8);
+        let (decoder, output, stop) = read_in_an_installer(&stream.bytes);
+        assert_eq!(
+            (output.as_slice(), stop),
+            (&expected[..], DeflateStop::StreamEnd)
+        );
+        assert_eq!(decoder.end_in_an_installer(), None);
+    }
+
+    #[test]
+    fn damage_in_an_installers_data_is_told_of_with_the_block_before_it() {
+        let mut stream = fixed_block(3);
+        stream.code("0000000");
+        stream.number(0b110, 3);
+        stream.bytes[0] &= !1;
+        stream.number(0, 16);
+        let (decoder, output, stop) = read_in_an_installer(&stream.bytes);
+        assert_eq!(
+            (output.as_slice(), stop),
+            (&b"aaa"[..], DeflateStop::Corrupt)
+        );
+        let refused =
+            |at, after_a_block| Some(EndOfAnInstallersData::IsRefused { at, after_a_block });
+        assert_eq!(decoder.end_in_an_installer(), refused(3, 3));
+        let mut stream = fixed_block(3);
+        stream.code("11000110");
+        stream.number(0, 16);
+        let (decoder, output, stop) = read_in_an_installer(&stream.bytes);
+        assert_eq!(
+            (output.as_slice(), stop),
+            (&b"aaa"[..], DeflateStop::Corrupt)
+        );
+        assert_eq!(decoder.end_in_an_installer(), refused(3, 0));
+    }
+
+    #[test]
+    fn a_block_with_codes_for_lengths_and_none_for_distances_is_refused_in_an_installer() {
+        let mut stream = LowBitsFirst::default();
+        stream.number(0b101, 3);
+        stream.number(1, 5);
+        stream.number(0, 5);
+        stream.number(14, 4);
+        for length in [0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2] {
+            stream.number(length, 3);
+        }
+        let [none, one_bit, two_bits, zeros] = ["00", "01", "10", "11"];
+        for (run, then) in [
+            (65, vec![one_bit]),
+            (138, vec![]),
+            (52, vec![two_bits, two_bits, none]),
+        ] {
+            stream.code(zeros);
+            stream.number(run - 11, 7);
+            for length in then {
+                stream.code(length);
+            }
+        }
+        for code in [LETTER_A, LETTER_A, END_OF_BLOCK] {
+            stream.code(code);
+        }
+        stream.number(0, 16);
+        let (decoder, output, stop) = read_in_an_installer(&stream.bytes);
+        assert_eq!(
+            (output.as_slice(), stop),
+            (&b"AA"[..], DeflateStop::StreamEnd)
+        );
+        assert_eq!(
+            decoder.end_in_an_installer(),
+            Some(EndOfAnInstallersData::IsRefused {
+                at: 0,
+                after_a_block: 0
+            })
         );
     }
 

@@ -1,6 +1,6 @@
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{CipherWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
@@ -302,9 +302,9 @@ fn charged_for_deciphering(work: &WorkMeter, bytes: usize) -> Result<(), InputEr
     let mut left = bytes;
     while left > 0 {
         let charged = left.min(CIPHERED_BYTES_CHARGED_TOGETHER);
-        work.charge_setup_within_the_budget(SetupWork::Ciphered {
+        work.charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Ciphered {
             bytes: u64::try_from(charged).unwrap_or(u64::MAX),
-        })?;
+        }))?;
         left = left.saturating_sub(charged);
     }
     Ok(())
@@ -337,7 +337,7 @@ impl Pull for DecipheredSource<'_> {
         }
         if self.deciphered.is_none() {
             self.work
-                .charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
+                .charge_setup_within_the_budget(SetupWork::Cipher(CipherWork::Keyed))?;
             self.deciphered = Some(self.cipher.started());
         }
         let Some(deciphered) = self.deciphered.as_mut() else {

@@ -29,6 +29,7 @@ pub mod hangul_document;
 mod held_bytes_losses;
 pub mod help_file;
 pub mod hfs_plus_volume;
+pub mod hostile_nullsoft_installers;
 pub mod hostile_onenote_files;
 pub mod hostile_pages;
 pub mod hostile_xar_archives;
@@ -41,6 +42,7 @@ pub mod largest_file;
 pub mod lzfse_stream;
 pub mod lzx_compression;
 pub mod native_scan;
+pub mod nullsoft_installers;
 pub mod ole2_document;
 pub mod onenote_file;
 pub mod partition_tables;
@@ -929,6 +931,8 @@ pub fn peak_heap_of(profile: &Path) -> Outcome<u64> {
 pub(crate) const STRING_ROUTINES_FIXED_ON_X86_64: &str = "glibc.cpu.hwcaps=-AVX,-AVX2,-AVX512F,-AVX512VL,-AVX512BW,-ERMS,-FSRM:glibc.cpu.x86_rep_movsb_threshold=0xffffffffffffffff:glibc.cpu.x86_rep_stosb_threshold=0xffffffffffffffff:glibc.cpu.x86_non_temporal_threshold=0xfffffffffffffff:glibc.cpu.x86_memset_non_temporal_threshold=0xffffffffffffffff:glibc.cpu.x86_data_cache_size=0x8000:glibc.cpu.x86_shared_cache_size=0x800000";
 
 pub(crate) const SEARCH_PATH_OF_A_COUNTED_RUN: &str = "/usr/bin:/bin";
+
+pub const THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER: bool = cfg!(target_arch = "aarch64");
 
 #[must_use]
 pub fn instruction_counter(tool: &str) -> Command {

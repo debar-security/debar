@@ -10,6 +10,7 @@
 #[allow(dead_code)]
 mod samples;
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 
@@ -46,9 +47,29 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "egg",
     "alz",
     "autoit",
+    "nullsoft_installer",
     "ole2",
     "hangul",
     "uuencoded_files",
+];
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 17] = [
+    "autoit-ea06",
+    "binhex",
+    "hangul",
+    "hangul-3",
+    "help-file",
+    "hwpml-behind-a-byte-order-mark",
+    "installshield-cabinet-FilesInRecords-InChunks",
+    "nsis",
+    "nsis-solid-bzip2",
+    "nsis-solid-lzma",
+    "ole2-under-the-default-password",
+    "solid-egg",
+    "symbian-Later-Compressed",
+    "symbian-of-fields-Compressed",
+    "szdd",
+    "word-2003-xml",
+    "xdp",
 ];
 const PAGE: &[u8] = b"<HTML><HEAD><TITLE>Read me</TITLE></HEAD><BODY>Notes</BODY></HTML>\n";
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\nstartxref\n0\n%%EOF\n";
@@ -144,7 +165,9 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     let hidden = hidden();
     for (name, file) in files_that_tell_their_end() {
         let alone = bench.scan(&file, &[]);
-        assert_eq!(alone.verdict, "clean", "{requirement}: {name} alone");
+        let named = samples::named_in_a_sample_alone(&name);
+        assert_eq!(alone.named, named, "{requirement}: {name} alone");
+        assert!(alone.detections.is_empty(), "{requirement}: {name} alone");
         for between in [&b""[..], &[0; 700], b"\r\n", b" \r\n\0\0\n"] {
             let found = bench.scan(&[&file, between, &hidden].concat(), &[]);
             assert_eq!(found.detections, [DETECTED], "{requirement}: {name}");
@@ -176,6 +199,8 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     an_archive_found_behind_an_end_ends_too(&bench, requirement);
     white_space_before_an_archive_hides_nothing(&bench, requirement);
     a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
+    an_installer_in_a_program_behind_an_end_is_named(&bench, requirement);
+    an_installer_the_search_around_answers_for_is_named_where_it_left_it(&bench, requirement);
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
     an_archive_that_itself_starts_with_white_space_is_found(&bench, requirement);
@@ -222,11 +247,10 @@ fn an_archive_found_behind_an_end_ends_too(bench: &Bench, requirement: &str) {
     for (name, first) in files_that_tell_their_end() {
         for between in [&b""[..], &[0; 700], b"\n"] {
             for archive in [&of_a_7z_archive, &of_a_zip_archive] {
+                let found = bench.scan(&[&first, between, archive].concat(), &[]);
                 assert_eq!(
-                    bench
-                        .scan(&[&first, between, archive].concat(), &[])
-                        .verdict,
-                    "clean",
+                    found.named,
+                    samples::named_in_a_sample_alone(&name),
                     "{requirement}: an archive behind {name}"
                 );
             }
@@ -268,6 +292,81 @@ fn a_file_that_only_ends_spends_no_work_beyond_its_own(bench: &Bench, requiremen
     let followed = [PDF, &hidden()].concat();
     let found = bench.scan(&followed, &["--limits.extra-content-work=0ms"]);
     assert_eq!(found.named, ["extra-content-work"], "{requirement}");
+}
+
+fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: &str) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let installers: Vec<_> = samples::FORMATS
+        .iter()
+        .filter(|format| format.name == "nullsoft_installer")
+        .flat_map(|format| (format.samples)(&QUIET))
+        .collect();
+    assert!(!installers.is_empty(), "{requirement}: installers");
+    for (name, first) in files_that_tell_their_end() {
+        for between in [&b""[..], &[0; 700]] {
+            let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
+            let alone = samples::named_in_a_sample_alone(&name);
+            assert_eq!(plain.named, alone, "{requirement}: behind {name}");
+            for installer in &installers {
+                let setup = [&program[..], &installer.file].concat();
+                let found = bench.scan(&[&first[..], between, &setup].concat(), &[]);
+                assert_eq!(
+                    found.verdict, "incomplete",
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+                assert_eq!(
+                    found
+                        .named
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>(),
+                    alone
+                        .iter()
+                        .copied()
+                        .chain(["nsis-installer"])
+                        .collect::<BTreeSet<_>>(),
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+            }
+        }
+    }
+}
+
+fn an_installer_the_search_around_answers_for_is_named_where_it_left_it(
+    bench: &Bench,
+    requirement: &str,
+) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let quiet = files_that_tell_their_end()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("nsis"))
+        .unwrap()
+        .1;
+    let setup = [&program[..], &quiet].concat();
+    for between in [&b""[..], &[0; 700], b"\r\n"] {
+        let chain = [&setup[..], between, &setup, between, &setup].concat();
+        let found = bench.scan(&chain, &[]);
+        assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+        assert!(
+            found.named.is_empty(),
+            "{requirement}: setup programs in a row: {:?}",
+            found.named
+        );
+    }
+    let as_many_as_are_recorded = setup.repeat(10);
+    let found = bench.scan(&as_many_as_are_recorded, &[]);
+    assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+    let one_more = [as_many_as_are_recorded, setup].concat();
+    let found = bench.scan(&one_more, &[]);
+    for named in ["nsis-installer", "object-found-past-the-recorded-count"] {
+        assert!(
+            found.named.contains(&named.to_owned()),
+            "{requirement}: the last of eleven setup programs: {:?}",
+            found.named
+        );
+    }
 }
 
 fn a_disc_behind_white_space_and_zeros_is_never_clean(bench: &Bench, requirement: &str) {
@@ -427,4 +526,38 @@ fn a_disk_image_behind_an_archive_is_scanned(bench: &Bench, requirement: &str) {
     let archive = zip_archive(&[Member::deflated("one", b"plain words")]);
     let found = bench.scan(&[archive, image].concat(), &[]);
     assert_eq!(found.detections, [DETECTED], "{requirement}: DMG behind");
+}
+
+#[test]
+fn an_archive_behind_a_file_typed_as_never_scanned_is_looked_for_as_behind_a_picture() {
+    let requirement =
+        "An Archive Behind A File Typed As Never Scanned Is Looked For As Behind A Picture";
+    let bench = Bench::new("content-behind-a-file-never-scanned");
+    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
+    let picture = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+    let never_scanned = [&b"ID3\x03"[..], b"OggS", b".RMF", b"SQLite format 3\0"]
+        .map(|first| [first, &[1; 100]].concat());
+    let mut not_looked_for = BTreeSet::new();
+    let formats = samples::FORMATS;
+    for (format, holding) in formats.iter().flat_map(|of| [(of, marks), (of, QUIET)]) {
+        for planted in (format.samples)(&holding) {
+            let name = &planted.name;
+            let expected = bench.scan(&[&picture[..], &planted.file].concat(), &[]);
+            for first in &never_scanned {
+                let file = [first, &planted.file[..]].concat();
+                assert_eq!(bench.scan(&file, &[]), expected, "{requirement}: {name}");
+                let archive = zip_archive(&[Member::deflated("one", &file)]);
+                let inside = bench.scan(&archive, &[]);
+                assert_eq!(inside, expected, "{requirement}: {name} in an archive");
+            }
+            if holding == marks && expected.verdict == "clean" {
+                not_looked_for.insert(planted.name);
+            }
+        }
+    }
+    assert_eq!(
+        not_looked_for,
+        NOT_LOOKED_FOR_BEHIND_A_PICTURE.map(str::to_owned).into(),
+        "{requirement}"
+    );
 }

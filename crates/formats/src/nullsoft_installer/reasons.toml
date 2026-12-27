@@ -1,0 +1,19 @@
+[[reason]]
+path = "crates/formats/src/nullsoft_installer/parts.rs"
+never-of-its-format = "a file of an installer too short to hold anything"
+
+[[reason]]
+path = "crates/formats/src/nullsoft_installer/parts.rs"
+never-of-its-format = "a block of an installer in a compression it is not in"
+
+[[reason]]
+path = "crates/formats/src/nullsoft_installer/parts.rs"
+never-of-its-format = "what a script names for an uninstaller makes none"
+
+[[reason]]
+path = "crates/formats/src/nullsoft_installer/one_stream.rs"
+freed-in-a-decoded-run = "it holds no file, or one handed on already"
+
+[[reason]]
+path = "crates/formats/src/nullsoft_installer/one_stream.rs"
+freed-in-a-decoded-run = "it is a length cut short"

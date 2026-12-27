@@ -41,6 +41,7 @@ mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod what_may_follow;
 mod x86_instruction_records;
 
 pub use backtracking_program::{
@@ -65,7 +66,7 @@ pub use expression_automata::{
     compile_text_read_backwards,
 };
 pub use expression_tree::{
-    Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
+    Assertion, ExpressionTree, Greed, LookDirection, NeededByte, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
 pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};

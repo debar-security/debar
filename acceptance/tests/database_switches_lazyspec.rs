@@ -937,15 +937,34 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("nsis-off", &[("own.cfg", "ARCHIVE:0x3ffff7ff")]);
-    let installer = [&b"\0\0\0\0\xef\xbe\xad\xdeNullsoftInst"[..], &[0; 40]].concat();
+    let by_its_header = |body: &str| format!("X-Id: 1\nFROM: a\nTO: b\n\n{body}");
+    let mail_off = databases.image("mail-off", &[("own.cfg", "MAIL:0x2")]);
+    let encoded = by_its_header("begin 644 a\n#86)C\n`\nend\n");
     assert_eq!(
-        databases.native(&never_opened, &installer)["findings"],
-        databases.native(&every_one, &installer)["findings"],
+        databases.native(&every_one, encoded.as_bytes())["findings"],
+        json!([]),
+        "{REQUIREMENT}: a message only its header shows"
+    );
+    assert_eq!(
+        databases.native(&mail_off, encoded.as_bytes())["findings"],
+        json!([finding("mail-message", "mail-mbox")]),
+        "{REQUIREMENT}: a message only its header shows"
+    );
+    assert_eq!(
+        databases.native(&mail_off, by_its_header("words\n").as_bytes())["findings"],
+        json!([]),
+        "{REQUIREMENT}: a text no part would be taken from"
+    );
+
+    let never_opened = databases.image("script-encoder-off", &[("own.cfg", "OTHER:0x7fbd")]);
+    let encoded_script = b"#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
+    assert_eq!(
+        databases.native(&never_opened, encoded_script)["findings"],
+        databases.native(&every_one, encoded_script)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &installer)["findings"][0]["cause"],
+        databases.native(&never_opened, encoded_script)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );
@@ -1295,6 +1314,12 @@ fn the_signatures_a_switch_line_keeps_from_detecting_are_counted_in_every_result
             "PHISHING:0x2",
         ),
         ("certificates", "own.crb", CERTIFICATE_RULE, "PE:0xDFF7F"),
+        (
+            "imports",
+            "own.imp",
+            "44d88612fea8a8f36de82e1278abb02f:*:Own.Imports\n",
+            "PE:0x7FF7F",
+        ),
         ("programs", "own.cbc", "a program\n", "BYTECODE:0x0"),
         (
             "sections",

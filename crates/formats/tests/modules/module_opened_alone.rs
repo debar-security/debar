@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, WorkBeyondTheReference,
+    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
+    ProducedBytesHeld, Production, Reached, Room, Settlement, StoreError, StoreFault,
+    WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -155,6 +156,17 @@ pub fn each_output_of(
     meters: &Meters,
     each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
 ) -> Result<Opened, ModuleError> {
+    each_output_found_behind(0, module, kind, file, meters, each_output)
+}
+
+pub fn each_output_found_behind(
+    bytes_ahead: usize,
+    module: &dyn FormatModule,
+    kind: ObjectKind,
+    file: Vec<u8>,
+    meters: &Meters,
+    each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
+) -> Result<Opened, ModuleError> {
     let beyond = BeyondTheReference(meters.beyond.clone());
     reserve_the_buffers();
     let held = ProducedBytesHeld::default();
@@ -193,7 +205,14 @@ pub fn each_output_of(
         .keeping_bytes_beyond_the_reference_in(&KeptInBuffersReservedBefore)
         .reading_beyond_the_reference_within(BoundedMemory::bounded_by(meters.most_held))
         .metering_work_beyond_the_reference_by(&beyond);
-    let object = Object::held(file, meters.work.clone());
+    let outer = Object::held(file, meters.work.clone());
+    let mut object = outer.clone();
+    if let Some(found) = outer.onward_from(u64::try_from(bytes_ahead).unwrap_or(u64::MAX))
+        && bytes_ahead > 0
+    {
+        object = found;
+        object.note_the_object_it_was_found_in(&outer);
+    }
     let mut source = module.open(object, &mut context)?;
     let mut parts = 0u64;
     while let Some(output) = source.next(&mut context)? {
@@ -204,4 +223,28 @@ pub fn each_output_of(
         parts,
         refusals: context.into_refusals(),
     })
+}
+
+const BYTES_READ_AT_ONCE: usize = 64 * 1024;
+
+pub fn read_whole_where_made_again(output: &ModuleOutput<'_>) -> Result<(), ModuleError> {
+    let ModuleOutput::Settling {
+        settlement: Settlement::Part(part),
+        ..
+    } = output
+    else {
+        return Ok(());
+    };
+    let PartBytes::Regenerable(bytes) = &part.bytes else {
+        return Ok(());
+    };
+    let mut piece = vec![0; BYTES_READ_AT_ONCE];
+    let mut at = 0u64;
+    while let Some(left) = bytes.length().checked_sub(at).filter(|left| *left > 0) {
+        let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(piece.len());
+        let piece = piece.get_mut(..wanted).unwrap_or_default();
+        bytes.read_at(at, piece)?;
+        at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));
+    }
+    Ok(())
 }
