@@ -2091,7 +2091,7 @@ fn a_member_with_sizes_in_eight_bytes_is_compared_as_any_other() {
                 whole(listed_nowhere),
                 &[DAMAGED, ZIP64],
             ),
-            case("in its own header", whole(local_wide), &[ZIP64]),
+            case("in its own header", whole(local_wide), &[SECOND_SCANNED]),
             case("its start listed", its_start_told_wide(0), &[]),
             case(
                 "its start listed wrong",

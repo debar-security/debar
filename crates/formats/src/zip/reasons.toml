@@ -17,3 +17,7 @@ found-by-its-mark-and-holding-nothing = "a ZIP entry that holds nothing"
 [[reason]]
 path = "crates/formats/src/zip.rs"
 found-by-its-mark-and-holding-nothing = "a ZIP mark with no local header after it"
+
+[[reason]]
+path = "crates/formats/src/zip.rs"
+found-by-its-mark-and-holding-nothing = "a ZIP entry whose ZIP64 field says that it holds nothing"

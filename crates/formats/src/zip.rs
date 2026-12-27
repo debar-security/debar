@@ -201,7 +201,7 @@ fn told_by_its_zip64_field(record: &Record, else_left_out: LeftOutOfAFind) -> He
             else_left_out: Some(else_left_out),
         },
         None => HeaderCheck::HoldsNothingOfItsFormat {
-            because: "a ZIP entry that holds nothing",
+            because: "a ZIP entry whose ZIP64 field says that it holds nothing",
         },
     }
 }
