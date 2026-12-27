@@ -3796,34 +3796,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match part.role {
             PartRole::Child { kind, found_by } => self.found_child(
                 found_by,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
-            ),
-            PartRole::PageOfAScriptHandedOnBesideIt => self.found_child(
-                FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::PageOfAScriptBesideIt,
-                    kind: None,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
+                FoundChild::of_a_part(Arrival::Part, kind, bytes, held, places.begins),
             ),
             PartRole::ReadingOfOtherParts { kind } => self.found_child(
                 FoundBy::TheReference,
-                FoundChild {
-                    arrival: Arrival::Part,
-                    kind,
-                    bytes,
-                    held,
-                    begins: places.begins,
-                },
+                FoundChild::of_a_part(Arrival::Part, kind, bytes, held, places.begins),
             ),
+            PartRole::PageOfAScriptHandedOnBesideIt => {
+                let arrival = Arrival::PageOfAScriptBesideIt;
+                self.found_child(
+                    FoundBy::TheReference,
+                    FoundChild::of_a_part(arrival, None, bytes, held, places.begins),
+                )
+            }
             PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
                 FoundBy::DebarAlone,
                 FoundChild {

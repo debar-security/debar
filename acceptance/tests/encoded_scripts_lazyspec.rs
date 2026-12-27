@@ -276,6 +276,11 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
         detected_and_nothing_named(&directory, &compiled.image, &file, case);
     }
 
+    blocks_read_two_ways_are_scanned_as_both(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn blocks_read_two_ways_are_scanned_as_both(requirement: &str, directory: &Path, image: &Path) {
+    let second = b"WScript.Echo \"another one\"\r\n".as_slice();
     let two_ways = encoded_script_read_two_ways(b"x = 1 '", &[SCRIPT, b" "].concat());
     let mut one_character_short_in_pairs = two_ways.clone();
     one_character_short_in_pairs.remove(two_ways.len() - 8 - END.len() - 1);
@@ -287,24 +292,26 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
     ] {
         let follows = encoded_script(second);
         let file = [&before, &two_ways, b"\r\n".as_slice(), &follows].concat();
-        detected_and_nothing_named(&directory, &compiled.image, &file, case);
-        let every = objects(&directory, &compiled.image, &file, &[UNPROVED]);
-        assert!(holds(&every, second), "{REQUIREMENT}: {case}");
+        detected_and_nothing_named(directory, image, &file, case);
+        let every = objects(directory, image, &file, &[UNPROVED]);
+        assert!(holds(&every, second), "{requirement}: {case}");
 
         for damaged_in_pairs in [&one_character_short_in_pairs, &without_an_end_in_pairs] {
             let file = [before.as_slice(), damaged_in_pairs].concat();
-            let found = scanned(&directory, &compiled.image, &file);
-            assert_eq!(found.detections, [DETECTED], "{REQUIREMENT}: {case}");
-            assert_eq!(found.limits_named, [DAMAGED], "{REQUIREMENT}: {case}");
+            let found = scanned(directory, image, &file);
+            assert_eq!(found.detections, [DETECTED], "{requirement}: {case}");
+            assert_eq!(found.limits_named, [DAMAGED], "{requirement}: {case}");
         }
     }
 }
+
+type Wrap = fn(&[u8], usize) -> Vec<u8>;
 
 #[test]
 fn a_script_inside_many_encoded_blocks_is_decoded_once_from_each_of_them() {
     const DEPTH: usize = 12;
     let (directory, compiled) = databases("encoded-blocks-in-blocks", None);
-    let wrapped: [(&str, fn(&[u8], usize) -> Vec<u8>); 4] = [
+    let wrapped: [(&str, Wrap); 4] = [
         ("blocks alone", |inside, _| encoded_script(inside)),
         ("blocks in texts", |inside, _| {
             [b"' ".as_slice(), &encoded_script(inside)].concat()

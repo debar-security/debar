@@ -94,7 +94,7 @@ impl StatesBytesInUse for EncodedScripts {
 enum Next<'o> {
     TheFirstBlockAsAPage,
     BlocksFrom(u64, MarkNoBlockFollows),
-    Blocks(BlocksOfAText<'o>),
+    Blocks(Box<BlocksOfAText<'o>>),
     Nothing,
 }
 
@@ -123,9 +123,12 @@ impl<'o> PartSource<'o> for Scripts<'o> {
                 Next::BlocksFrom(at, a_mark_alone) => {
                     let (at, a_mark_alone) = (*at, *a_mark_alone);
                     self.next = match context.beyond_the_reference() {
-                        Some(beyond) => {
-                            Next::Blocks(BlocksOfAText::from(&self.text, at, a_mark_alone, &beyond))
-                        }
+                        Some(beyond) => Next::Blocks(Box::new(BlocksOfAText::from(
+                            &self.text,
+                            at,
+                            a_mark_alone,
+                            &beyond,
+                        ))),
                         None => Next::Nothing,
                     };
                 }

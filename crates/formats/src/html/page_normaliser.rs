@@ -190,8 +190,13 @@ struct Tag {
     quote: Option<u8>,
     quoting_ended: bool,
     skipping_whitespace_in_value: bool,
-    may_be_cut_off: bool,
-    arguments_are_of_one_cut_off: bool,
+    cut_off_by_a_script: CutOffByAScript,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CutOffByAScript {
+    may_be: bool,
+    arguments_are_of_one: bool,
 }
 
 impl Tag {
@@ -205,16 +210,15 @@ impl Tag {
             quote: None,
             quoting_ended: false,
             skipping_whitespace_in_value: false,
-            may_be_cut_off: false,
-            arguments_are_of_one_cut_off: false,
+            cut_off_by_a_script: CutOffByAScript::default(),
         }
     }
 
     fn start_over(&mut self, may_be_cut_off: bool) {
-        if !self.arguments_are_of_one_cut_off {
+        if !self.cut_off_by_a_script.arguments_are_of_one {
             self.arguments.forget_every_argument();
         }
-        self.may_be_cut_off = may_be_cut_off;
+        self.cut_off_by_a_script.may_be = may_be_cut_off;
         self.name.clear();
         self.argument_name.clear();
         self.argument_name_ended = false;
@@ -225,16 +229,16 @@ impl Tag {
     }
 
     const fn take_over_the_arguments_of_one_cut_off(&mut self) {
-        self.arguments_are_of_one_cut_off = false;
+        self.cut_off_by_a_script.arguments_are_of_one = false;
     }
 
     fn is_cut_off(&mut self) {
-        self.arguments_are_of_one_cut_off = true;
-        self.start_over(self.may_be_cut_off);
+        self.cut_off_by_a_script.arguments_are_of_one = true;
+        self.start_over(self.cut_off_by_a_script.may_be);
     }
 
     fn keep(&mut self, argument: Argument) {
-        if self.may_be_cut_off {
+        if self.cut_off_by_a_script.may_be {
             self.arguments.keep_for_any_tag(argument);
         } else {
             self.arguments.keep_for(&self.name, argument);

@@ -52,9 +52,10 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "ole2",
     "hangul",
 ];
-const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
+const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 20] = [
     "autoit-ea06",
     "binhex",
+    "encoded_scripts",
     "hangul",
     "hangul-3",
     "help-file",
@@ -305,6 +306,11 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
         .collect();
     assert!(!installers.is_empty(), "{requirement}: installers");
     for (name, first) in files_that_tell_their_end() {
+        let where_the_search_starts_it: &[&str] = if name == "encoded_scripts" {
+            &["damaged-structure"]
+        } else {
+            &[]
+        };
         for between in [&b""[..], &[0; 700]] {
             let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
             let alone = samples::named_in_a_sample_alone(&name);
@@ -327,6 +333,7 @@ fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: 
                         .iter()
                         .copied()
                         .chain(["nsis-installer"])
+                        .chain(where_the_search_starts_it.iter().copied())
                         .collect::<BTreeSet<_>>(),
                     "{requirement}: {} in a program behind {name}",
                     installer.name

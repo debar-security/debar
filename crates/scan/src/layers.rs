@@ -284,6 +284,22 @@ pub(crate) struct FoundChild<'o> {
 }
 
 impl<'o> FoundChild<'o> {
+    pub(crate) const fn of_a_part(
+        arrival: Arrival,
+        kind: Option<ObjectKind>,
+        bytes: Object<'o>,
+        held: Option<ChargedRoom>,
+        begins: Begins,
+    ) -> Self {
+        Self {
+            arrival,
+            kind,
+            bytes,
+            held,
+            begins,
+        }
+    }
+
     pub(crate) fn embedded(
         embedding: Embedding,
         kind: ObjectKind,
