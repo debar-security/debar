@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T09:56:32Z",
+ "generatedAt": "2026-12-27T10:04:49Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -39,7 +39,7 @@
    "label": "goal: Detection: text and web pages",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -66,6 +66,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1187,
+     "title": "Detections in a text's normalised form are lost where a database trusts that form",
+     "url": "https://github.com/debar-security/debar/issues/1187",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": []
@@ -90,13 +100,23 @@
    "label": "goal: Detection: mail",
    "state": "not-started",
    "counts": {
-    "open": 0,
+    "open": 1,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 1186,
+     "title": "An image in the style of a mail's web page is missed where the page itself is trusted or not read as one",
+     "url": "https://github.com/debar-security/debar/issues/1186",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 781,
      "title": "Links in mail are not checked for phishing, though the link lists are loaded",
@@ -774,7 +794,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -972,7 +992,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1190,7 +1210,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1316,7 +1336,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1844,7 +1864,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -2602,7 +2622,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -3176,7 +3196,7 @@
     "open": 204,
     "closed14d": 0,
     "active": 14,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -5257,9 +5277,20 @@
      "url": "https://github.com/debar-security/debar/issues/1169",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1162,
+      "title": "Find bodies from every part in reach, read what PDFs, ActiveMime and Flash files hold further, and charge certificates and address rules for what they cost",
+      "url": "https://github.com/debar-security/debar/pull/1162",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "stale",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1180,
