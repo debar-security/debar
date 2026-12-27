@@ -178,7 +178,7 @@ impl<'o> Bzip2<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
             heads: BlockHeads::Bzip2 {
-                randomised: RandomisedBlocks::Refused,
+                randomised: RandomisedBlocks::Decoded,
             },
             reading: BlockReading::OfTheFormat,
             last_block: BlockRead::default(),
@@ -191,24 +191,18 @@ impl<'o> Bzip2<'o> {
         }
     }
 
-    pub fn decoding_randomised_blocks(compressed: Object<'o>) -> Self {
-        Self {
-            heads: BlockHeads::Bzip2 {
-                randomised: RandomisedBlocks::Decoded,
-            },
-            ..Self::new(compressed)
-        }
-    }
-
     pub fn as_the_reference_reads_egg(compressed: Object<'o>) -> Self {
         Self {
             reading: BlockReading::ByTheReferenceInEgg,
-            ..Self::decoding_randomised_blocks(compressed)
+            ..Self::new(compressed)
         }
     }
 
     pub fn as_the_reference_reads_alz(compressed: Object<'o>) -> Self {
         Self {
+            heads: BlockHeads::Bzip2 {
+                randomised: RandomisedBlocks::Refused,
+            },
             reading: BlockReading::ByTheReferenceInAlz,
             ..Self::new(compressed)
         }
@@ -885,7 +879,7 @@ mod tests {
                 .map(|byte| byte.iter().fold(0, |held, bit| held << 1 | (bit & 1))),
         );
         let work = WorkMeter::unlimited();
-        let mut blocks = Bzip2::decoding_randomised_blocks(Object::held(stream, work.clone()));
+        let mut blocks = Bzip2::new(Object::held(stream, work.clone()));
         assert_eq!(blocks.next_event().unwrap(), event);
         work.spent()
     }

@@ -16,7 +16,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 ## A ZIP Member Compressed With Deflate64, Bzip2 Or Implode Is Decoded And Scanned
 
-- Each such member is an object of the bytes it decodes to.
+- Each such member is an object of the bytes it decodes to, those of bzip2 blocks marked as randomised among them.
 - A deflate64 or implode member whose data ends early is the bytes decoded before the end; a bzip2 member is the blocks finished before it.
 - A member whose data is corrupt, or whose bzip2 check values are wrong, is scanned only as "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode" says.
 
