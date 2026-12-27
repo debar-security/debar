@@ -74,6 +74,12 @@ impl FormatModule for CabinetArchives {
             HeaderAndTables::Whole { declared_length } => HeaderCheck::Holds {
                 length: u64::from(declared_length),
             },
+            HeaderAndTables::WholeButDeclaredTooShortForItsHeader { declared_length } => {
+                HeaderCheck::HoldsFewerBytesThanItsHeader {
+                    length: u64::from(declared_length),
+                }
+            }
+            HeaderAndTables::WholeWithoutALengthOfItsOwn => HeaderCheck::HoldsToTheEnd,
             HeaderAndTables::Damaged => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
             HeaderAndTables::NoneOfACabinet => HeaderCheck::HoldsNothingOfItsFormat {
                 because: "four letters with no cabinet header after them",

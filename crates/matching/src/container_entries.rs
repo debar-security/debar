@@ -123,6 +123,34 @@ impl<'i, 'm> ContainerSignatureTests<'i, 'm> {
         EntryTested { detections, ended }
     }
 
+    pub fn test_a_name_in(
+        &mut self,
+        containers: &[ObjectKind],
+        work: &WorkMeter,
+    ) -> Result<bool, ContainerEntryError> {
+        let tests = self.read(work)?;
+        work.charge_entry_within_the_budget(EntryWork::SignaturesTested {
+            signatures: tests.len(),
+        })?;
+        Ok(tests.iter().any(|test| {
+            test.record.entry_name.is_some()
+                && match test.record.container {
+                    KindCondition::AnyKind => true,
+                    KindCondition::Kind(kind) => containers.contains(&kind),
+                }
+        }))
+    }
+
+    fn read(
+        &mut self,
+        work: &WorkMeter,
+    ) -> Result<&mut Vec<SignatureTest<'m>>, ContainerEntryError> {
+        Ok(match &mut self.in_test_order {
+            Some(tests) => tests,
+            unread => unread.insert(read_from(self.image, work)?),
+        })
+    }
+
     fn every_signature_tested(
         &mut self,
         entry: &ContainerEntry<'_>,
@@ -131,10 +159,7 @@ impl<'i, 'm> ContainerSignatureTests<'i, 'm> {
         detections: &mut Vec<PatternDetection>,
     ) -> Result<(), ContainerEntryError> {
         let image = self.image;
-        let tests = match &mut self.in_test_order {
-            Some(tests) => tests,
-            unread => unread.insert(read_from(image, work)?),
-        };
+        let tests = self.read(work)?;
         work.charge_entry_within_the_budget(EntryWork::SignaturesTested {
             signatures: tests.len(),
         })?;
