@@ -9687,7 +9687,7 @@ const PART_ENDS_IN_REACH_IN_THE_HEADER: usize = 64;
 const PROGRAMS_AT_ONE_POSITION_FIELD: usize = 1;
 const ARMED_PROGRAMS_FIELD: usize = 8;
 const ARMED_AT_ONE_POSITION_FIELD: usize = 9;
-const PART_ENDS_IN_REACH_FIELD: usize = 10;
+const PART_ENDS_IN_REACH_FIELD: usize = 15;
 
 fn first_anchor_of(index: u32) -> [u8; 4] {
     (index | 0x8000_0000).to_be_bytes()

@@ -1,8 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use acceptance::{compile, instruction_counter, release_binaries, scratch_directory, write_file};
+use acceptance::{
+    ScratchDirectory, compile, instruction_counter, release_binaries, scratch_directory, write_file,
+};
 use serde_json::Value;
 
 const MARKS_LOOKED_FOR_IN_EVERY_OBJECT: &str = "\
@@ -76,16 +79,7 @@ pub fn each_costs_what_it_is_charged_under(
     rules: &[(&str, &str)],
     shapes: &[Shape],
 ) {
-    let directory = scratch_directory(test).unwrap();
-    let databases = directory.join("databases");
-    std::fs::create_dir(&databases).unwrap();
-    let file_types = [file_types, MARKS_LOOKED_FOR_IN_EVERY_OBJECT].concat();
-    write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
-    write_file(&databases.join("local.ndb"), PATTERNS.as_bytes()).unwrap();
-    for (database, rules) in rules {
-        write_file(&databases.join(database), rules.as_bytes()).unwrap();
-    }
-    let image = compile(&databases, &directory, test).unwrap().image;
+    let (directory, image) = compiled(test, file_types, rules);
     let next = AtomicUsize::new(0);
     let mispriced = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -118,6 +112,73 @@ pub fn each_costs_what_it_is_charged_under(
     assert_eq!(mispriced.into_inner().unwrap(), Vec::<String>::new());
 }
 
+fn compiled(test: &str, file_types: &str, rules: &[(&str, &str)]) -> (ScratchDirectory, PathBuf) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let file_types = [file_types, MARKS_LOOKED_FOR_IN_EVERY_OBJECT].concat();
+    write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), PATTERNS.as_bytes()).unwrap();
+    for (database, rules) in rules {
+        write_file(&databases.join(database), rules.as_bytes()).unwrap();
+    }
+    let image = compile(&databases, &directory, test).unwrap().image;
+    (directory, image)
+}
+
+pub fn each_takes_work_in_proportion_to_its_size_under(
+    test: &str,
+    file_types: &str,
+    rules: &[(&str, &str)],
+    shapes: &[Shape],
+    most_units_a_byte: u64,
+) {
+    let (directory, image) = compiled(test, file_types, rules);
+    for shape in shapes {
+        let [one, two, four] = [1, 2, 4].map(|times| {
+            let input = directory.join("input");
+            write_file(&input, &(shape.of_size)(times * shape.size)).unwrap();
+            let bytes = std::fs::metadata(&input).unwrap().len();
+            (bytes, units_to_scan(&image, &input))
+        });
+        let growth = |smaller: (u64, u64), larger: (u64, u64)| {
+            (larger.0 - smaller.0, larger.1.saturating_sub(smaller.1))
+        };
+        let (first_bytes, first_units) = growth(one, two);
+        let (bytes, units) = growth(two, four);
+        println!(
+            "{}: {first_units} units for {first_bytes} bytes more, then {units} for {bytes}",
+            shape.named
+        );
+        assert!(
+            units * first_bytes * 10 <= first_units * bytes * 11,
+            "{}: work grows faster than the size, {first_units} units for {first_bytes} bytes more, then {units} for {bytes}",
+            shape.named
+        );
+        assert!(
+            units <= bytes * most_units_a_byte,
+            "{}: {units} units for {bytes} bytes",
+            shape.named
+        );
+    }
+}
+
+fn units_to_scan(image: &Path, input: &Path) -> u64 {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .args(["measure-scan", "--image"])
+        .arg(image)
+        .arg("--every-match")
+        .arg(input)
+        .output()
+        .unwrap();
+    units_of(&output.stdout)
+}
+
+fn units_of(measured: &[u8]) -> u64 {
+    let measured: Value = serde_json::from_slice(measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
 fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
     let output = instruction_counter("callgrind")
         .arg(format!("--callgrind-out-file={}", profile.display()))
@@ -128,7 +189,6 @@ fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
         .arg(input)
         .output()
         .unwrap();
-    let measured: Value = serde_json::from_slice(&output.stdout).unwrap();
     let counted = std::fs::read_to_string(profile).unwrap();
     let instructions = counted
         .lines()
@@ -140,6 +200,6 @@ fn work_to_scan(image: &Path, input: &Path, profile: &Path) -> Work {
         .unwrap();
     Work {
         instructions,
-        units: measured["work_units"].as_u64().unwrap(),
+        units: units_of(&output.stdout),
     }
 }

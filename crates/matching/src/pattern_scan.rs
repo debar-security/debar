@@ -3372,12 +3372,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         }
         let segment = header.segment.get();
-        if segment
-            .checked_sub(1)
-            .is_some_and(|previous| group.chained.ends_of_part(signature, previous).is_none())
-        {
-            return Ok(());
-        }
+        let previous_ends = match segment.checked_sub(1) {
+            None => None,
+            Some(previous) => match group.chained.ends_of_part(signature, previous) {
+                None => return Ok(()),
+                held => held,
+            },
+        };
         let own_ends = if segment == 0 || header.successor_gap_unbounded() {
             group.chained.ends_of_part(signature, segment)
         } else {
@@ -3410,6 +3411,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return self.verify_the_first_block(candidate, header);
         }
         let program = view.program(candidate.program)?;
+        let starts = candidate_starts(previous_ends, header, candidate, &self.examined);
         if record.segment_count > 1 && self.parts_beside == PartsBeside::SeenByMacros {
             let part = PartBesideMacros {
                 pattern: PatternSignatureId(signature),
@@ -3417,7 +3419,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             };
             self.met_beside_macros(candidate, header, &program, part)?;
         }
-        let starts = self.starts_after_the_part_before(candidate, header);
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
@@ -3426,45 +3427,48 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         {
             return self.queue_each_match_of_the_first_block(candidate, header, &program, blocks);
         }
-        match record.outcome {
+        if record.outcome.is_seen_by_macros_alone() {
+            return self.met_for_macros_alone(candidate, header, &program, record.outcome);
+        }
+        let ends = self.ends_of(candidate, header, &program, &starts, ends_wanted)?;
+        let Some(earliest_end) = ends.first() else {
+            return Ok(());
+        };
+        let verified = VerifiedPart {
+            header,
+            program: &program,
+            starts: &starts,
+            first_start,
+            ends: &ends,
+            earliest_end,
+            position_in_selection,
+        };
+        self.part_with_an_end(candidate, &record, &verified)
+    }
+
+    #[inline(never)]
+    fn met_for_macros_alone(
+        &mut self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        program: &ProgramView<'_>,
+        outcome: RecordedOutcome,
+    ) -> Result<(), PatternScanError> {
+        match outcome {
             RecordedOutcome::SeenByMacros(body) => {
-                self.met_by_macros(candidate, header, &program, body)
+                self.met_by_macros(candidate, header, program, body)
             }
             RecordedOutcome::PartBesideMacros { pattern, segment } => {
                 let part = PartBesideMacros {
                     pattern,
                     segment: u32::from(segment),
                 };
-                self.met_beside_macros(candidate, header, &program, part)
+                self.met_beside_macros(candidate, header, program, part)
             }
             RecordedOutcome::Detection(_)
             | RecordedOutcome::TypeFound(_)
-            | RecordedOutcome::Subsignature { .. } => {
-                let verified = VerifiedPart {
-                    header,
-                    program: &program,
-                    starts: &starts,
-                    first_start,
-                    position_in_selection,
-                    ends_wanted,
-                };
-                self.part_with_an_end(candidate, &record, &verified)
-            }
+            | RecordedOutcome::Subsignature { .. } => Ok(()),
         }
-    }
-
-    #[inline]
-    fn starts_after_the_part_before(
-        &self,
-        candidate: &Candidate,
-        header: &ProgramHeader,
-    ) -> PositionSet {
-        let previous_ends = self.groups.get(candidate.group).and_then(|group| {
-            group
-                .chained
-                .ends_of_part(header.signature.get(), header.segment.get().checked_sub(1)?)
-        });
-        candidate_starts(previous_ends, header, candidate, &self.examined)
     }
 
     fn part_with_an_end(
@@ -3478,16 +3482,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             program,
             starts,
             first_start,
+            ends,
+            earliest_end,
             position_in_selection,
-            ends_wanted,
         } = *verified;
         let signature = header.signature.get();
-        let ends = self.ends_of(candidate, header, program, starts, ends_wanted)?;
-        let Some(earliest_end) = ends.first() else {
-            return Ok(());
-        };
         if record.segment_count > 1
-            && self.chain_part(candidate, header, record, program, starts, &ends)?
+            && self.chain_part(candidate, header, record, program, starts, ends)?
                 == PartChained::Armed
         {
             return Ok(());
@@ -5237,7 +5238,8 @@ struct VerifiedPart<'a> {
     starts: &'a PositionSet,
     first_start: u64,
     position_in_selection: usize,
-    ends_wanted: EndsWanted,
+    ends: &'a PositionSet,
+    earliest_end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
