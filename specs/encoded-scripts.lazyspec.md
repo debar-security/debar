@@ -20,7 +20,7 @@ What a scan finds in scripts written by Microsoft's Script Encoder, as a user of
 
 - That is each block of an encoded script file, of a text in UTF-8, UTF-16 or a one-byte code page, of a web page, of an XML document and of binary data, however many there are: an object holding the text the block encodes and nothing else, typed from its bytes.
 - The text of a block in UTF-16 is written in UTF-8.
-- A byte at or above `0x80` is one character, or one with the byte after it where only that agrees with the length the block states. Where the block ends as it states with each such byte alone, and another end that no block opens follows, the block is read both ways, and the script of each reading is scanned.
+- A byte at or above `0x80` is one character, or one with the byte after it where only that agrees with the length the block states. Where the block ends as it states with each such byte alone, and it may go on past that end with pairs, since an escaped character or another end that no block opens follows, the block is read both ways, and the script of each reading is scanned.
 - A block inside the text another block encodes is decoded in its turn, once for each reading of the block that holds it, down to `limits.depth`.
 - A comparison report leaves it out unless given `--unproved-extra-content`.
 

@@ -279,6 +279,7 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
     let two_ways = encoded_script_read_two_ways(b"x = 1 '", &[SCRIPT, b" "].concat());
     let mut one_character_short_in_pairs = two_ways.clone();
     one_character_short_in_pairs.remove(two_ways.len() - 8 - END.len() - 1);
+    let without_an_end_in_pairs = two_ways[..two_ways.len() - 8 - END.len()].to_vec();
     for (case, before) in [
         ("in a text", b"' ".to_vec()),
         ("in a page", b"<html><script>".to_vec()),
@@ -290,10 +291,12 @@ fn each_encoded_block_wherever_it_stands_is_scanned_as_its_script_alone_in_nativ
         let every = objects(&directory, &compiled.image, &file, &[UNPROVED]);
         assert!(holds(&every, second), "{REQUIREMENT}: {case}");
 
-        let short = [before.as_slice(), &one_character_short_in_pairs].concat();
-        let found = scanned(&directory, &compiled.image, &short);
-        assert_eq!(found.detections, [DETECTED], "{REQUIREMENT}: {case}");
-        assert_eq!(found.limits_named, [DAMAGED], "{REQUIREMENT}: {case}");
+        for damaged_in_pairs in [&one_character_short_in_pairs, &without_an_end_in_pairs] {
+            let file = [before.as_slice(), damaged_in_pairs].concat();
+            let found = scanned(&directory, &compiled.image, &file);
+            assert_eq!(found.detections, [DETECTED], "{REQUIREMENT}: {case}");
+            assert_eq!(found.limits_named, [DAMAGED], "{REQUIREMENT}: {case}");
+        }
     }
 }
 

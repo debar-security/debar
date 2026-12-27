@@ -1,3 +1,4 @@
+use crate::encoded_scripts::alphabet::escaped;
 use crate::encoded_scripts::block_of_a_text::{Block, BlockRead, HighBytes};
 use crate::encoded_scripts::marks_in_a_text::MarksInAText;
 use crate::module::ModuleError;
@@ -20,7 +21,12 @@ pub fn read_in_pairs(
     let stretch = marks.stretch_up_to_the_next_block(standing_alone.ends_at)?;
     let block = block.cut_at(stretch.ends_at);
     if standing_alone.is_whole {
-        return Ok(if stretch.holds_the_end_of_a_block {
+        let its_last_character_opens_an_escape = marks
+            .characters()
+            .byte(standing_alone.ends_at)?
+            .is_some_and(|follows| escaped(follows).is_some());
+        let may_go_on = its_last_character_opens_an_escape || stretch.holds_the_end_of_a_block;
+        return Ok(if may_go_on {
             ReadInPairs::AsWell(block)
         } else {
             ReadInPairs::No
