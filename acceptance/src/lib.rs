@@ -68,6 +68,7 @@ pub mod xar_archive;
 pub mod xml_document;
 pub mod xz_files;
 pub mod zip_archive;
+pub mod zip_encryption;
 
 pub const PINNED_DATABASES: [&str; 3] = ["bytecode.cvd", "daily.cvd", "main.cvd"];
 const PINNED_DATABASES_SUMS: &[u8] =

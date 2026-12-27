@@ -67,12 +67,24 @@ struct Work {
 }
 
 pub fn each_costs_what_it_is_charged(test: &str, file_types: &str, shapes: &[Shape]) {
+    each_costs_what_it_is_charged_with(test, &[], file_types, shapes);
+}
+
+pub fn each_costs_what_it_is_charged_with(
+    test: &str,
+    more_databases: &[(&str, &[u8])],
+    file_types: &str,
+    shapes: &[Shape],
+) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let file_types = [file_types, MARKS_LOOKED_FOR_IN_EVERY_OBJECT].concat();
     write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
     write_file(&databases.join("local.ndb"), PATTERNS.as_bytes()).unwrap();
+    for (name, contents) in more_databases {
+        write_file(&databases.join(name), contents).unwrap();
+    }
     let image = compile(&databases, &directory, test).unwrap().image;
     let next = AtomicUsize::new(0);
     let mispriced = Mutex::new(Vec::new());

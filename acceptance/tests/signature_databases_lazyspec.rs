@@ -592,7 +592,6 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
     const CONDITIONAL: &[u8] =
         b"Own.Good;Engine:81-255,Target:0;0;41424344\nOwn.Regex;Engine:81-255,Target:0;0&1;4f574e;0/(a)?(?(1)bc|x)/\n";
-    const PLAIN: &[u8] = b"Own.Plain:0:*:41424344\n";
     let directory = scratch_directory("unsupported-own-signatures").unwrap();
     let detected = directory.join("detected.txt");
     write_file(&detected, OWN_TEXT).unwrap();
@@ -601,7 +600,6 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     for (case, file, contents, holds, lines) in [
         ("yara", "own.yara", RULES, "YARA rules", 1),
         ("yar", "own.yar", RULES, "YARA rules", 1),
-        ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
         let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());

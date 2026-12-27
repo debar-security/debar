@@ -534,6 +534,12 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             ],
         ),
         where_its_header_was_read(
+            "stored and encrypted behind a header of twelve bytes",
+            fields(STORED, 52, 40).flagged(ENCRYPTED),
+            fields(STORED, 52, 40).flagged(ENCRYPTED),
+            Vec::new(),
+        ),
+        where_its_header_was_read(
             "stored in fewer bytes than its size and read",
             fields(STORED, 40, 60),
             fields(STORED, 40, 70),

@@ -4,7 +4,7 @@ use std::ops::Range;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
-use crate::module::{IfItFails, ListedMember, ReadAs, ToldByItsListing};
+use crate::module::{IfItFails, ListedMember, ReadAs, ToldByItsListing, ToldOfItsContent};
 use crate::object::Object;
 use crate::zip::carried_data::{CarriedData, data_of_a_header_at};
 use crate::zip::directories::{
@@ -13,7 +13,7 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
-use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED};
+use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED, ENCRYPTION_HEADER_LENGTH};
 use crate::zip::listed_sizes::{
     EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
     each_way_a_central_record_tells, each_way_a_local_header_tells, is_negative,
@@ -432,7 +432,12 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                     real: told.real,
                     flags: local.u16_at(6),
                 };
-                self.handed_on(data_at, read, IfItFails::NothingIsNamed);
+                self.handed_on(
+                    data_at,
+                    read,
+                    ToldOfItsContent::by_a_local_header(&local),
+                    IfItFails::NothingIsNamed,
+                );
             }
         }
         Ok(())
@@ -762,7 +767,12 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             IfItFails::NothingIsNamed
         };
         for read in read_as {
-            self.handed_on(data_at, read, if_it_fails);
+            self.handed_on(
+                data_at,
+                read,
+                ToldOfItsContent::by_a_central_record(central),
+                if_it_fails,
+            );
         }
         Ok(())
     }
@@ -803,12 +813,12 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     ) -> Result<Vec<ReadAsTold>, InputError> {
         let method = local.u16_at(8);
         let flags = local.u16_at(6);
-        let mut sizes = vec![(by_its_record.packed, by_its_record.real)];
+        let mut sizes = vec![(Packed::To(by_its_record.packed), by_its_record.real)];
         let mut lengths_of_content = Vec::new();
         for told in self.sizes_a_header_tells(place, local)? {
-            sizes.push((told.compressed, told.real));
-            if method == STORED {
-                lengths_of_content.push((told.real, told.real));
+            sizes.push((Packed::To(told.compressed), told.real));
+            if method == STORED && told.compressed != told.real {
+                lengths_of_content.push((Packed::AsLongAsItsContent, told.real));
             }
         }
         sizes.append(&mut lengths_of_content);
@@ -818,7 +828,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 for flags in [by_its_record.flags, flags] {
                     let read = ReadAsTold {
                         method,
-                        packed,
+                        packed: packed.length(real, flags),
                         real,
                         flags,
                     };
@@ -859,7 +869,13 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         packed.min(self.archive.length().saturating_sub(data_at))
     }
 
-    fn handed_on(&mut self, data_at: u64, read: ReadAsTold, if_it_fails: IfItFails) {
+    fn handed_on(
+        &mut self,
+        data_at: u64,
+        read: ReadAsTold,
+        content: ToldOfItsContent,
+        if_it_fails: IfItFails,
+    ) {
         let packed = self.packed_in_the_file(data_at, read.packed);
         let reading = Reading::of(data_at, read.method, packed, read.flags);
         let of_its_bytes = if read.method == STORED {
@@ -871,17 +887,24 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         } else {
             ReadAsTold { packed, ..read }
         };
-        self.handed_on_once(reading, of_its_bytes, if_it_fails);
+        self.handed_on_once(reading, of_its_bytes, content, if_it_fails);
         if read.is_stored_yet_grows() && packed == read.packed {
             self.handed_on_once(
                 reading.decoded_though_stored(),
                 read,
+                content,
                 IfItFails::NothingIsNamed,
             );
         }
     }
 
-    fn handed_on_once(&mut self, reading: Reading, read: ReadAsTold, if_it_fails: IfItFails) {
+    fn handed_on_once(
+        &mut self,
+        reading: Reading,
+        read: ReadAsTold,
+        content: ToldOfItsContent,
+        if_it_fails: IfItFails,
+    ) {
         if read.packed == 0 || !self.made.is_new(reading, if_it_fails) {
             return;
         }
@@ -897,6 +920,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 compressed_size: read.packed,
                 real_size: read.real,
                 method: read.method,
+                content,
                 read_as: ReadAs::DataAlone {
                     flags: read.flags,
                     if_it_fails,
@@ -907,6 +931,24 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
 
     fn left_out(&mut self, at: u64) {
         self.first_left_out_at.get_or_insert(at);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Packed {
+    To(u64),
+    AsLongAsItsContent,
+}
+
+impl Packed {
+    const fn length(self, real: u64, flags: u16) -> u64 {
+        match self {
+            Self::To(packed) => packed,
+            Self::AsLongAsItsContent if flags & ENCRYPTED != 0 => {
+                real.saturating_add(ENCRYPTION_HEADER_LENGTH)
+            }
+            Self::AsLongAsItsContent => real,
+        }
     }
 }
 

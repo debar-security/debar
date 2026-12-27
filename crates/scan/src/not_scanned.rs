@@ -6,6 +6,8 @@ use debar_image::{EngineFeature, ObjectKind};
 
 use crate::report::LayerId;
 
+const ENCRYPTED_ARCHIVE_MEMBER: &str = "encrypted-archive-member";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotScannedCause {
     NotBuilt,
@@ -347,6 +349,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::BootRecord => "mbr-partition-table",
             LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
             LeftByASwitch::ApplePartitionMap => "apple-partition-map",
+            LeftByASwitch::EncryptedArchiveMember => ENCRYPTED_ARCHIVE_MEMBER,
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
@@ -424,7 +427,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             content: EncryptedContent::Archive,
             ..
         } => Some(LeftUnscanned {
-            what: "encrypted-archive-member",
+            what: ENCRYPTED_ARCHIVE_MEMBER,
             cause: NotScannedCause::Encrypted,
         }),
         Fact::Encrypted {

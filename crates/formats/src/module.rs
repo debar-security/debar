@@ -187,7 +187,14 @@ pub struct ToldByItsListing {
     pub compressed_size: u64,
     pub real_size: u64,
     pub method: u16,
+    pub content: ToldOfItsContent,
     pub read_as: ReadAs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldOfItsContent {
+    pub check: u32,
+    pub modified_at: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

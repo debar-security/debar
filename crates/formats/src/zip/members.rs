@@ -1,14 +1,16 @@
 use debar_image::FoundBy;
-use debar_matching::SetupWork;
+use debar_matching::{SetupWork, WorkMeter};
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_platform::input::ObjectBytes;
+use flate2::Crc;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::released_unfinished;
 use crate::charged_list::ChargedItems;
-use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
-use crate::facts::{Fact, Unsupported};
+use crate::context::{EncryptedMembers, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{
     IfItFails, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -16,11 +18,13 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
-use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
+use crate::zip::decoded::{Decoded, DecodedMember, Method, WhereItIsKept, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
+use crate::zip::encrypted_data::{EncryptedData, Opening};
+use crate::zip::encrypted_members::Opened;
 use crate::zip::headers::{
-    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, LocalParse, Record, SizesTold,
-    local_record_at,
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, LocalParse,
+    Record, SizesTold, local_record_at,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
@@ -180,97 +184,268 @@ impl<'o> PartSource<'o> for Members<'o> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HowPacked {
+    Stored,
+    StoredYetGrows,
+    By(Method),
+}
+
+impl HowPacked {
+    pub fn methods(&self) -> &[Method] {
+        match self {
+            Self::Stored => &[Method::Stored],
+            Self::StoredYetGrows => &[Method::Deflate, Method::Stored],
+            Self::By(method) => std::slice::from_ref(method),
+        }
+    }
+}
+
+pub const fn how_packed(record: &Record) -> Option<HowPacked> {
+    Some(match record.method {
+        STORED if record.compressed_size >= record.real_size => HowPacked::Stored,
+        STORED => HowPacked::StoredYetGrows,
+        DEFLATED => HowPacked::By(Method::Deflate),
+        DEFLATED_64 => HowPacked::By(Method::Deflate64),
+        BZIP2 => HowPacked::By(Method::Bzip2),
+        IMPLODED => HowPacked::By(Method::Implode {
+            shape: ImplodedShape {
+                large_window: record.flags & LARGE_IMPLODE_WINDOW != 0,
+                literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
+            },
+            declared_size: record.real_size,
+        }),
+        _ => return None,
+    })
+}
+
+pub struct Packed<'o> {
+    as_it_lies: Object<'o>,
+    deciphered: Option<(Rc<EncryptedData<'o>>, Opening)>,
+}
+
+impl<'o> Packed<'o> {
+    const fn as_it_lies(data: Object<'o>) -> Self {
+        Self {
+            as_it_lies: data,
+            deciphered: None,
+        }
+    }
+
+    pub fn deciphered(
+        data: Object<'o>,
+        encrypted: &Rc<EncryptedData<'o>>,
+        opening: Opening,
+    ) -> Self {
+        Self {
+            as_it_lies: data,
+            deciphered: Some((Rc::clone(encrypted), opening)),
+        }
+    }
+
+    fn read(&self) -> Object<'o> {
+        match &self.deciphered {
+            None => self.as_it_lies.clone(),
+            Some((encrypted, opening)) => encrypted.deciphered(*opening, self.as_it_lies.work()),
+        }
+    }
+
+    pub fn read_again_and_metered_by(&self, work: WorkMeter) -> Object<'o> {
+        match &self.deciphered {
+            None => self.as_it_lies.clone().read_again_and_metered_by(work),
+            Some((encrypted, opening)) => encrypted.deciphered(*opening, work),
+        }
+    }
+
+    const fn bytes_ahead_of_it(&self) -> u64 {
+        match self.deciphered {
+            None => 0,
+            Some(_) => ENCRYPTION_HEADER_LENGTH,
+        }
+    }
+}
+
+pub struct BrokeOff {
+    method: Method,
+    after: u64,
+    extent: Extent,
+}
+
+#[derive(Default)]
+pub struct Unpacked {
+    pub files: u64,
+    pub sums: Vec<u32>,
+    pub broke_off: Option<BrokeOff>,
+}
+
 impl<'o> Members<'o> {
     fn extract(&mut self, record: Record, context: &mut ModuleContext) -> Result<u64, ModuleError> {
-        let records_wanted = context.records_wanted() || context.facts_wanted();
         let mut owed = Some(context.content_owed());
-        if record.encrypted
-            && records_wanted
-            && let Some(owed) = owed.take()
-        {
-            self.pending.push_back(owed.named_by(ENCRYPTED_MEMBER));
-        }
         let data = self
             .object
             .window(record.data_offset(), record.compressed_size)
             .filter(|_| record.compressed_size > 0 && record.end() <= self.object.length());
+        if record.encrypted {
+            if context.content_switches().encrypted_members == EncryptedMembers::PassedOver {
+                self.passed_over(owed, context);
+                return Ok(0);
+            }
+            let opened = match &data {
+                Some(data) => self.opened_by_a_password(&record, data, context)?,
+                None => Opened::BY_NO_PASSWORD,
+            };
+            if opened.is_proven {
+                if let Some(owed) = owed.take() {
+                    owed.settled_by_the_scan();
+                }
+            } else if names_are_wanted(context)
+                && let Some(owed) = owed.take()
+            {
+                self.pending.push_back(owed.named_by(ENCRYPTED_MEMBER));
+            }
+            if let Some(files) = opened.files_by_the_format_s_own_check {
+                if let Some(owed) = owed.take() {
+                    owed.settled_by_the_scan();
+                }
+                return Ok(files);
+            }
+        }
         let Some(data) = data else {
             if let Some(owed) = owed {
                 owed.was_never_of_this_format("a ZIP entry said to hold no data");
             }
             return Ok(0);
         };
-        let method = match record.method {
-            STORED if record.compressed_size >= record.real_size => {
-                self.stored(&record, owed);
-                return Ok(1);
+        let Some(how) = how_packed(&record) else {
+            if names_are_wanted(context) {
+                let unread = Fact::Unsupported(Unsupported::CompressionMethod);
+                self.pending.push_back(match owed {
+                    Some(owed) => owed.named_by(unread),
+                    None => ModuleOutput::Fact(unread),
+                });
             }
-            STORED => {
-                if self.decoded(Method::Deflate, &record, &data, owed, context)?
-                    && !self.damage.is_of_a_further_reading()
-                {
-                    self.stored(&record, None);
-                }
-                return Ok(2);
-            }
-            DEFLATED => Method::Deflate,
-            DEFLATED_64 => Method::Deflate64,
-            BZIP2 => Method::Bzip2,
-            IMPLODED => Method::Implode {
-                shape: ImplodedShape {
-                    large_window: record.flags & LARGE_IMPLODE_WINDOW != 0,
-                    literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
-                },
-                declared_size: record.real_size,
-            },
-            _ => {
-                if records_wanted {
-                    let unread = Fact::Unsupported(Unsupported::CompressionMethod);
-                    self.pending.push_back(match owed {
-                        Some(owed) => owed.named_by(unread),
-                        None => ModuleOutput::Fact(unread),
-                    });
-                }
-                return Ok(0);
-            }
+            return Ok(0);
         };
-        Ok(u64::from(
-            self.decoded(method, &record, &data, owed, context)?,
-        ))
+        let packed = Packed::as_it_lies(data);
+        let unpacked = self.unpacked(&record, how, &packed, owed, context)?;
+        if let Some(broke_off) = unpacked.broke_off {
+            self.what_it_held_before_its_damage(&record, &broke_off, &packed, context)?;
+        }
+        Ok(unpacked.files)
     }
 
-    fn stored(&mut self, record: &Record, owed: Option<ContentOwed>) {
-        self.member(
-            PartBytes::Window {
-                offset: record.data_offset(),
-                length: record.compressed_size,
-            },
-            record,
-            owed,
-        );
+    pub(super) const fn archive(&self) -> &Object<'o> {
+        &self.object
+    }
+
+    fn passed_over(&mut self, owed: Option<ContentOwed>, context: &ModuleContext) {
+        let Some(owed) = owed else {
+            return;
+        };
+        if !names_are_wanted(context) {
+            owed.settled_by_the_scan();
+        } else if context.archive_passwords().is_some() {
+            owed.settled_by_the_scan();
+            self.pending.push_back(ModuleOutput::SwitchedOff(
+                LeftByASwitch::EncryptedArchiveMember,
+            ));
+        } else {
+            self.pending.push_back(owed.named_by(ENCRYPTED_MEMBER));
+        }
+    }
+
+    pub(super) fn unpacked(
+        &mut self,
+        record: &Record,
+        how: HowPacked,
+        packed: &Packed<'o>,
+        owed: Option<ContentOwed>,
+        context: &mut ModuleContext,
+    ) -> Result<Unpacked, ModuleError> {
+        let mut unpacked = Unpacked::default();
+        match how {
+            HowPacked::Stored => {
+                self.stored(record, packed, owed, &mut unpacked, context)?;
+                unpacked.files = 1;
+            }
+            HowPacked::StoredYetGrows => {
+                if self.decoded(
+                    Method::Deflate,
+                    record,
+                    packed,
+                    owed,
+                    &mut unpacked,
+                    context,
+                )? && !self.damage.is_of_a_further_reading()
+                {
+                    self.stored(record, packed, None, &mut unpacked, context)?;
+                }
+                unpacked.files = 2;
+            }
+            HowPacked::By(method) => {
+                unpacked.files = u64::from(self.decoded(
+                    method,
+                    record,
+                    packed,
+                    owed,
+                    &mut unpacked,
+                    context,
+                )?);
+            }
+        }
+        Ok(unpacked)
+    }
+
+    fn stored(
+        &mut self,
+        record: &Record,
+        packed: &Packed<'o>,
+        owed: Option<ContentOwed>,
+        unpacked: &mut Unpacked,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if packed.deciphered.is_some() {
+            self.decoded(Method::Stored, record, packed, owed, unpacked, context)?;
+        } else {
+            self.member(
+                PartBytes::Window {
+                    offset: record.data_offset(),
+                    length: record.compressed_size,
+                },
+                record,
+                owed,
+            );
+        }
+        Ok(())
     }
 
     fn decoded(
         &mut self,
         method: Method,
         record: &Record,
-        data: &Object<'o>,
+        packed: &Packed<'o>,
         owed: Option<ContentOwed>,
+        unpacked: &mut Unpacked,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
+        let data = packed.read();
         data.work()
             .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
         let mut production = context.produce()?;
+        let mut sum = packed.deciphered.as_ref().map(|_| Crc::new());
         let DecodedMember {
             decoded,
             extent,
             read,
         } = decode(
             method,
-            data,
+            &data,
             context.largest_file(),
-            production.as_mut(),
-            context.most_written_before_admission(),
+            WhereItIsKept {
+                production: production.as_mut(),
+                most_written: context.most_written_before_admission(),
+                summed_in: sum.as_mut(),
+            },
         )?;
         let mut ended = DecodingEnd::WhereTheFormatEndsIt;
         let length = match decoded {
@@ -287,24 +462,11 @@ impl<'o> Members<'o> {
                         owed.was_never_of_this_format("data read as another listing tells of it");
                     }
                 }
-                let worth_scanning =
-                    length > LARGEST_OBJECT_LEFT_UNSCANNED && record.says_its_data_is_compressed();
-                if worth_scanning {
-                    if let Some(DecodedAhead { decoded, read }) =
-                        decoded_before_the_damage(method, data, context)?
-                    {
-                        self.pending.push_back(ModuleOutput::Part(child(
-                            PartBytes::Decoded {
-                                kept: decoded,
-                                from: read_from(record, read, context),
-                                ended: DecodingEnd::BeforeIt,
-                            },
-                            FoundBy::DebarAlone,
-                        )));
-                    }
-                } else if matches!(extent, Extent::Cut { .. }) {
-                    context.reached_silently(Limit::LargestFile);
-                }
+                unpacked.broke_off = Some(BrokeOff {
+                    method,
+                    after: length,
+                    extent,
+                });
                 return Ok(false);
             }
             Decoded::CutShort { length } => {
@@ -324,12 +486,13 @@ impl<'o> Members<'o> {
             }
             Decoded::Whole { length } => length,
         };
+        unpacked.sums.extend(sum.map(|sum| sum.sum()));
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
         match context.admit_a_part(length) {
             Ok(()) => {
-                let from = read_from(record, read, context);
+                let from = read_from(record, packed.bytes_ahead_of_it(), read, context);
                 let kept = production.finished();
                 self.member(PartBytes::Decoded { kept, from, ended }, record, owed);
             }
@@ -340,6 +503,37 @@ impl<'o> Members<'o> {
             }
         }
         Ok(true)
+    }
+
+    pub(super) fn what_it_held_before_its_damage(
+        &mut self,
+        record: &Record,
+        broke_off: &BrokeOff,
+        packed: &Packed<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let its_data_is_compressed =
+            record.method != STORED && (!record.encrypted || packed.deciphered.is_some());
+        if broke_off.after > LARGEST_OBJECT_LEFT_UNSCANNED && its_data_is_compressed {
+            if let Some(DecodedAhead { decoded, read }) =
+                decoded_before_the_damage(broke_off.method, packed, context)?
+            {
+                let bytes = PartBytes::Decoded {
+                    kept: decoded,
+                    from: read_from(record, packed.bytes_ahead_of_it(), read, context),
+                    ended: DecodingEnd::BeforeIt,
+                };
+                self.beyond_the_reference(bytes);
+            }
+        } else if matches!(broke_off.extent, Extent::Cut { .. }) {
+            context.reached_silently(Limit::LargestFile);
+        }
+        Ok(())
+    }
+
+    pub(super) fn beyond_the_reference(&mut self, bytes: PartBytes<'o>) {
+        self.pending
+            .push_back(ModuleOutput::Part(child(bytes, FoundBy::DebarAlone)));
     }
 
     fn member(&mut self, bytes: PartBytes<'o>, record: &Record, owed: Option<ContentOwed>) {
@@ -354,11 +548,20 @@ impl<'o> Members<'o> {
     }
 }
 
-fn read_from(record: &Record, read: u64, context: &ModuleContext) -> ReadFrom {
+const fn names_are_wanted(context: &ModuleContext) -> bool {
+    context.records_wanted() || context.facts_wanted()
+}
+
+pub fn read_from(
+    record: &Record,
+    bytes_ahead_of_it: u64,
+    read: u64,
+    context: &ModuleContext,
+) -> ReadFrom {
     let mut lies = WhereItLies::noted_in(context.accounts());
     lies.read_on_from(ObjectWindow {
-        offset: record.data_offset(),
-        length: read,
+        offset: record.data_offset().saturating_sub(bytes_ahead_of_it),
+        length: read.saturating_add(bytes_ahead_of_it),
     });
     ReadFrom::TheObject(Box::new(lies))
 }
@@ -381,10 +584,6 @@ impl Record {
             self.method = told.method;
         }
         self
-    }
-
-    const fn says_its_data_is_compressed(&self) -> bool {
-        self.method != STORED && !self.encrypted
     }
 }
 

@@ -10,7 +10,8 @@ use crate::context::{ItsMember, ModuleContext, UnprovedExtraContent};
 use crate::limits::{Extent, Limit};
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::zip::decoded::{Method, decode};
+use crate::zip::decoded::{Method, WhereItIsKept, decode};
+use crate::zip::members::Packed;
 
 pub struct DecodedAhead {
     pub decoded: Rc<dyn ObjectBytes>,
@@ -19,7 +20,7 @@ pub struct DecodedAhead {
 
 pub fn decoded_before_the_damage(
     method: Method,
-    compressed: &Object<'_>,
+    packed: &Packed<'_>,
     context: &mut ModuleContext,
 ) -> Result<Option<DecodedAhead>, ModuleError> {
     let wanted = match proof_of_what_was_held_in(method) {
@@ -38,7 +39,7 @@ pub fn decoded_before_the_damage(
         context.reached_beyond_the_reference(limit);
         return Ok(None);
     }
-    let read_again = compressed.clone().read_again_and_metered_by(work);
+    let read_again = packed.read_again_and_metered_by(work);
     let decoded = decoded_within_the_extra_limits(method, &read_again, context);
     let Some((decoded, extent, read)) =
         contained_beyond_the_reference(FoundBy::DebarAlone, decoded, context)?
@@ -59,7 +60,9 @@ enum ProofOfItsKind {
 const fn proof_of_what_was_held_in(method: Method) -> ProofOfItsKind {
     match method {
         Method::Deflate => ProofOfItsKind::ByTheComparison,
-        Method::Deflate64 | Method::Bzip2 | Method::Implode { .. } => ProofOfItsKind::NoneYet,
+        Method::Stored | Method::Deflate64 | Method::Bzip2 | Method::Implode { .. } => {
+            ProofOfItsKind::NoneYet
+        }
     }
 }
 
@@ -76,8 +79,11 @@ fn decoded_within_the_extra_limits(
         method,
         compressed,
         context.largest_file(),
-        production.as_mut(),
-        u64::MAX,
+        WhereItIsKept {
+            production: production.as_mut(),
+            most_written: u64::MAX,
+            summed_in: None,
+        },
     ) {
         Ok(member) => Ok((production.finished(), member.extent, member.read)),
         Err(error) => {

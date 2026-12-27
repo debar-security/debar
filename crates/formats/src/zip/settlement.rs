@@ -7,6 +7,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     JudgedBytesInNoMember, ListedMember, MembersReadInside, ReadAs, Settled, ToldByItsListing,
+    ToldOfItsContent,
 };
 use crate::object::Object;
 use crate::zip::bytes_in_use::each_stretch_in_no_member;
@@ -444,6 +445,7 @@ impl Settling<'_, '_> {
                     compressed_size: sizes.compressed,
                     real_size: sizes.real,
                     method,
+                    content: ToldOfItsContent::by_a_central_record(&fields),
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
             });

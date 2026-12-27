@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
+use debar_image::{ArchivePasswords, FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -72,6 +72,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
+    archive_passwords: Option<ArchivePasswords<'s>>,
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
@@ -89,6 +90,7 @@ pub struct ContentSwitches {
     pub normalised_text: NormalisedText,
     pub texts_found_to_be_pages: TextsFoundToBePages,
     pub partition_tables: PartitionTablesOpened,
+    pub encrypted_members: EncryptedMembers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +112,14 @@ impl ContentSwitches {
             guid_tables: true,
             apple_maps: true,
         },
+        encrypted_members: EncryptedMembers::TriedWithPasswords,
     };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncryptedMembers {
+    TriedWithPasswords,
+    PassedOver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +403,7 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
             type_magic: None,
+            archive_passwords: None,
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
@@ -498,6 +508,17 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn type_magic(&self) -> Option<TypeMagic<'s>> {
         self.type_magic
+    }
+
+    #[must_use]
+    pub const fn trying(mut self, archive_passwords: Option<ArchivePasswords<'s>>) -> Self {
+        self.archive_passwords = archive_passwords;
+        self
+    }
+
+    #[must_use]
+    pub const fn archive_passwords(&self) -> Option<ArchivePasswords<'s>> {
+        self.archive_passwords
     }
 
     #[must_use]

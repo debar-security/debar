@@ -2,9 +2,9 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AlreadyRead,
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
-    DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember,
-    JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
+    DecoderHistoryHeld, EncodedDataInAText, EncodedText, EncryptedMembers, ExecutableFacts,
+    ExtentFound, Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck, HookPoints,
+    ItsMember, JudgedBytesInNoMember, LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail,
     ListedMember, LzwStreams, MembersReadInside, MessagesOpened, ModuleContext, ModuleError,
     ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
     PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
@@ -2746,6 +2746,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .opening_it_as(self.current().within.the_text().map(TextId::as_an_opening))
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
+            .trying(self.image.archive_passwords())
             .unpacking_with(self.unpackers_switched_on()?)
             .keeping_accounts(self.accounts_of_the_current())
             .where_the_tables_read_are(self.current().tables_read.clone())
@@ -3696,6 +3697,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
             apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
         };
+        if self.feature_switched_off(EngineFeature::ArchiveEncrypted)? {
+            switches.encrypted_members = EncryptedMembers::PassedOver;
+        }
         Ok(switches)
     }
 

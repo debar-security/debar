@@ -9,12 +9,13 @@ use crate::zip::listed_sizes::told_by_a_central_record;
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
 const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
 const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
+pub const DATA_DESCRIPTOR_MAGIC: [u8; 4] = *b"PK\x07\x08";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
 pub const CENTRAL_HEADER_LENGTH: u64 = 46;
 const LONGEST_NAME_TESTED: u64 = 255;
 pub const ENCRYPTED: u16 = 0x0001;
-const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
+pub const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
 const FLAGS_OF_NO_MEANING: u16 = 0xd780;
 const VERSION_MASK: u16 = 0x00ff;
@@ -67,7 +68,7 @@ const NOTHING_COMPRESSED: [NothingCompressed; 7] = [
         data: b"\x28\xb5\x2f\xfd\x24\x00\x01\x00\x00\x99\xe9\xd8\x51",
     },
 ];
-const ENCRYPTION_HEADER_LENGTH: u64 = 12;
+pub const ENCRYPTION_HEADER_LENGTH: u64 = 12;
 const DATA_DESCRIPTOR_LENGTH: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +104,14 @@ impl Record {
         flags: 0,
         encrypted: false,
     };
+
+    pub const fn behind_its_encryption_header(mut self) -> Self {
+        self.header_length = self.header_length.saturating_add(ENCRYPTION_HEADER_LENGTH);
+        self.compressed_size = self
+            .compressed_size
+            .saturating_sub(ENCRYPTION_HEADER_LENGTH);
+        self
+    }
 
     pub const fn data_offset(&self) -> u64 {
         self.offset.saturating_add(self.header_length)

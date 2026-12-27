@@ -6,6 +6,7 @@ use zerocopy::IntoBytes;
 use zerocopy::little_endian::{I64, U32, U64};
 
 use crate::anchor_steering::steer_long_anchors_off_runs;
+use crate::archive_passwords::{self, ZipCipher};
 use crate::byte_rarity::{MatchedContent, rarity_of};
 use crate::certificate_rules::{self, CertificateRule};
 use crate::container_signatures::{self, ContainerSignaturesNotBuilt, PendingContainerSignature};
@@ -253,6 +254,7 @@ pub struct ImageBuilder {
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
     top_level_domains: Vec<Section>,
+    archive_passwords: Vec<ZipCipher>,
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
@@ -587,6 +589,10 @@ impl ImageBuilder {
         Ok(())
     }
 
+    pub fn set_archive_passwords_in_the_order_tried(&mut self, passwords: Vec<ZipCipher>) {
+        self.archive_passwords = passwords;
+    }
+
     pub fn set_program_rules(&mut self, rules: ProgramRules) {
         self.program_rules = Some(rules);
     }
@@ -800,6 +806,7 @@ impl ImageBuilder {
             icon_groups,
             url_rules,
             top_level_domains,
+            archive_passwords,
             programs,
             program_rules,
             normalised_text_groups,
@@ -855,6 +862,7 @@ impl ImageBuilder {
             &programs,
         )?);
         sections.extend(top_level_domains);
+        sections.extend(archive_passwords_section(archive_passwords)?);
         if !engine_alerts.is_empty() {
             let named = engine_alerts
                 .iter()
@@ -877,6 +885,19 @@ impl ImageBuilder {
         });
         assemble(&sections)
     }
+}
+
+fn archive_passwords_section(tried: Vec<ZipCipher>) -> Result<Option<Section>, BuildError> {
+    let tried = archive_passwords::each_once(tried);
+    if tried.is_empty() {
+        return Ok(None);
+    }
+    carried_section(
+        SectionKind::ArchivePasswords,
+        tried.len(),
+        archive_passwords::build(&tried),
+    )
+    .map(Some)
 }
 
 type SegmentedContents = Vec<Option<Vec<Vec<Segment>>>>;

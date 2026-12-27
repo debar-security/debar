@@ -1,0 +1,208 @@
+use crate::zip_archive::{crc32, deflate, end_record};
+
+const KEYS_BEFORE_ANY_PASSWORD: [u32; 3] = [0x1234_5678, 0x2345_6789, 0x3456_7890];
+const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
+const ENCRYPTED: u16 = 0x0001;
+const SIZES_FOLLOW: u16 = 0x0008;
+const MODIFIED_AT: u16 = 0x6b21;
+const MODIFIED_ON: u16 = 0x0021;
+const DEFLATED: u16 = 8;
+const HEADER: usize = 12;
+const PASSWORDS_LOOKED_THROUGH: u32 = 4_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckBytes {
+    BothLast,
+    TheLastAlone,
+}
+
+#[derive(Debug, Clone)]
+pub struct Locked {
+    pub name: String,
+    pub contents: Vec<u8>,
+    pub method: u16,
+    pub packed: Vec<u8>,
+    pub password: Vec<u8>,
+    pub version: u16,
+    pub check_bytes: CheckBytes,
+    pub sizes_follow: bool,
+    pub stated_check: u32,
+    pub random: [u8; 10],
+}
+
+impl Locked {
+    #[must_use]
+    pub fn deflated(name: &str, contents: &[u8], password: &[u8]) -> Self {
+        Self::packed_by(DEFLATED, deflate(contents), name, contents, password)
+    }
+
+    #[must_use]
+    pub fn stored(name: &str, contents: &[u8], password: &[u8]) -> Self {
+        Self::packed_by(0, contents.to_vec(), name, contents, password)
+    }
+
+    #[must_use]
+    pub fn packed_by(
+        method: u16,
+        packed: Vec<u8>,
+        name: &str,
+        contents: &[u8],
+        password: &[u8],
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            contents: contents.to_vec(),
+            method,
+            packed,
+            password: password.to_vec(),
+            version: 20,
+            check_bytes: CheckBytes::BothLast,
+            sizes_follow: false,
+            stated_check: crc32(contents),
+            random: *b"0123456789",
+        }
+    }
+
+    #[must_use]
+    pub fn whose(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+
+    #[must_use]
+    pub fn first_password_to_pass_its_check_by_chance(&self, checked: usize) -> Option<String> {
+        let header = self.data();
+        let header = header.get(..HEADER)?;
+        let check_starts_at = HEADER.checked_sub(checked)?;
+        let check = self.check();
+        (0..PASSWORDS_LOOKED_THROUGH)
+            .map(|number| format!("chance{number}"))
+            .find(|password| {
+                let mut cipher = Cipher::keyed_by(password.as_bytes());
+                let plain: Vec<u8> = header.iter().map(|byte| cipher.deciphered(*byte)).collect();
+                plain.get(check_starts_at..) == check.get(check.len().saturating_sub(checked)..)
+            })
+    }
+
+    const fn check(&self) -> [u8; 2] {
+        if self.sizes_follow {
+            MODIFIED_AT.to_le_bytes()
+        } else {
+            let [_, _, low, high] = self.stated_check.to_le_bytes();
+            [low, high]
+        }
+    }
+
+    fn data(&self) -> Vec<u8> {
+        let mut cipher = Cipher::keyed_by(&self.password);
+        let [low, high] = self.check();
+        let low = match self.check_bytes {
+            CheckBytes::BothLast => low,
+            CheckBytes::TheLastAlone => low ^ 0x55,
+        };
+        let plain = [&self.random[..], &[low, high], &self.packed].concat();
+        plain.iter().map(|byte| cipher.enciphered(*byte)).collect()
+    }
+
+    fn fields(&self, told: [u32; 3]) -> Vec<u8> {
+        let follow = if self.sizes_follow { SIZES_FOLLOW } else { 0 };
+        let mut fields = Vec::new();
+        for value in [
+            self.version,
+            ENCRYPTED | follow,
+            self.method,
+            MODIFIED_AT,
+            MODIFIED_ON,
+        ] {
+            fields.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in told {
+            fields.extend_from_slice(&value.to_le_bytes());
+        }
+        let name = u16::try_from(self.name.len()).unwrap_or(u16::MAX);
+        fields.extend_from_slice(&name.to_le_bytes());
+        fields.extend_from_slice(&[0, 0]);
+        fields
+    }
+}
+
+#[must_use]
+pub fn locked_archive(members: &[Locked]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut central = Vec::new();
+    for member in members {
+        let data = member.data();
+        let told = [member.stated_check, length(&data), length(&member.contents)];
+        central.extend_from_slice(b"PK\x01\x02\x14\x00");
+        central.extend_from_slice(&member.fields(told));
+        central.extend_from_slice(&[0; 10]);
+        central.extend_from_slice(&length(&archive).to_le_bytes());
+        central.extend_from_slice(member.name.as_bytes());
+
+        archive.extend_from_slice(b"PK\x03\x04");
+        archive.extend_from_slice(&member.fields(if member.sizes_follow { [0; 3] } else { told }));
+        archive.extend_from_slice(member.name.as_bytes());
+        archive.extend_from_slice(&data);
+        if member.sizes_follow {
+            archive.extend_from_slice(b"PK\x07\x08");
+            for value in told {
+                archive.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    let at = length(&archive);
+    let end = end_record(members.len(), &central, at);
+    [archive, central, end].concat()
+}
+
+fn length(bytes: &[u8]) -> u32 {
+    u32::try_from(bytes.len()).unwrap_or(u32::MAX)
+}
+
+struct Cipher([u32; 3]);
+
+impl Cipher {
+    fn keyed_by(password: &[u8]) -> Self {
+        let mut cipher = Self(KEYS_BEFORE_ANY_PASSWORD);
+        for byte in password {
+            cipher.goes_on_past(*byte);
+        }
+        cipher
+    }
+
+    fn enciphered(&mut self, plain: u8) -> u8 {
+        let mask = self.mask();
+        self.goes_on_past(plain);
+        plain ^ mask
+    }
+
+    fn deciphered(&mut self, enciphered: u8) -> u8 {
+        let plain = enciphered ^ self.mask();
+        self.goes_on_past(plain);
+        plain
+    }
+
+    const fn mask(&self) -> u8 {
+        let odd = (self.0[2] | 2) & 0xffff;
+        odd.wrapping_mul(odd ^ 1).to_le_bytes()[1]
+    }
+
+    fn goes_on_past(&mut self, plain: u8) {
+        self.0[0] = crc_step(self.0[0], plain);
+        self.0[1] = self.0[1]
+            .wrapping_add(self.0[0] & 0xff)
+            .wrapping_mul(134_775_813)
+            .wrapping_add(1);
+        self.0[2] = crc_step(self.0[2], self.0[1].to_le_bytes()[3]);
+    }
+}
+
+fn crc_step(crc: u32, byte: u8) -> u32 {
+    (0..8).fold(crc ^ u32::from(byte), |value, _| {
+        if value & 1 == 1 {
+            (value >> 1) ^ CRC_POLYNOMIAL
+        } else {
+            value >> 1
+        }
+    })
+}

@@ -1,0 +1,419 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use acceptance::bzip2_files::bzip2_file;
+use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
+use acceptance::native_scan::{NativeScan, native_scan};
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::zip_encryption::{CheckBytes, Locked, locked_archive};
+use acceptance::{
+    ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
+    release_binaries, scratch_directory, write_file,
+};
+
+const PASSWORD: &[u8] = b"open-sesame-4711";
+const MARK: &[u8] = b"MEMBERBODY";
+const FOUND: &str = "Test.Member.UNOFFICIAL";
+const SIGNATURES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
+const NAMED: &str = "encrypted-archive-member";
+const ENCRYPTED_ARCHIVES_OFF: &str = "ARCHIVE:0x3fbfffff\n";
+
+struct Folder {
+    directory: ScratchDirectory,
+}
+
+impl Folder {
+    fn of(test: &str) -> Self {
+        Self {
+            directory: scratch_directory(test).unwrap(),
+        }
+    }
+
+    fn holding(&self, case: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let databases = self.directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        for (name, contents) in files {
+            write_file(&databases.join(name), contents).unwrap();
+        }
+        databases
+    }
+
+    fn image(&self, case: &str, passwords: &[u8]) -> PathBuf {
+        let databases = self.holding(
+            case,
+            &[("own.ndb", SIGNATURES.as_bytes()), ("own.pwdb", passwords)],
+        );
+        compile(&databases, &self.directory, &format!("{case}-image"))
+            .unwrap()
+            .image
+    }
+
+    fn scanned(&self, image: &Path, file: &[u8]) -> NativeScan {
+        native_scan(&self.directory, image, file, &[]).unwrap()
+    }
+
+    fn compared(&self, image: &Path, file: &[u8], options: &[&str]) -> Vec<String> {
+        let input = self.directory.join("compared");
+        write_file(&input, file).unwrap();
+        comparison_report_objects(image, options, &input, &self.directory)
+            .unwrap()
+            .iter()
+            .flat_map(detections)
+            .collect()
+    }
+}
+
+fn in_clear(passwords: &[&[u8]]) -> Vec<u8> {
+    passwords
+        .iter()
+        .flat_map(|password| [b"Own;Engine:81-255;0;".as_slice(), password, b"\n"].concat())
+        .collect()
+}
+
+fn text() -> Vec<u8> {
+    [&b"the contents of a locked member ".repeat(4)[..], MARK].concat()
+}
+
+fn locked() -> Locked {
+    Locked::deflated("held.txt", &text(), PASSWORD)
+}
+
+fn assert_opened(scan: &NativeScan, of: &str) {
+    assert_eq!(scan.signatures_found(), [FOUND], "{of}");
+    assert_eq!(scan.named, Vec::<String>::new(), "{of}");
+}
+
+fn assert_left(scan: &NativeScan, of: &str) {
+    assert_eq!(scan.verdict, "incomplete", "{of}: {scan:?}");
+    assert!(scan.named.contains(&NAMED.to_owned()), "{of}: {scan:?}");
+}
+
+#[test]
+fn an_encrypted_zip_member_a_listed_password_opens_is_scanned_as_its_contents() {
+    const REQUIREMENT: &str =
+        "An Encrypted ZIP Member A Listed Password Opens Is Scanned As Its Contents";
+    let folder = Folder::of("passwords-open");
+    let image = folder.image("listed", &in_clear(&[b"another", PASSWORD, b"a third"]));
+    let text = text();
+    let shape = ImplodeShape {
+        large_window: false,
+        literal_code: false,
+    };
+    let by = |method, packed| Locked::packed_by(method, packed, "held.txt", &text, PASSWORD);
+    let inner = zip_archive(&[Member::deflated("inner.txt", &text)]);
+    let members = [
+        ("stored", Locked::stored("held.txt", &text, PASSWORD)),
+        ("deflate", locked()),
+        ("deflate64", by(9, deflate64_fixed(&text))),
+        ("bzip2", by(12, bzip2_file(&text))),
+        ("imploded", by(6, imploded(&text, shape))),
+        ("an archive", Locked::stored("in.zip", &inner, PASSWORD)),
+        (
+            "sizes behind",
+            locked().whose(|member| member.sizes_follow = true),
+        ),
+        (
+            "a later version",
+            locked().whose(|member| {
+                member.version = 45;
+                member.check_bytes = CheckBytes::TheLastAlone;
+            }),
+        ),
+    ];
+    for (case, member) in members {
+        let archive = locked_archive(&[member]);
+        assert_opened(
+            &folder.scanned(&image, &archive),
+            &format!("{REQUIREMENT}: {case}"),
+        );
+        assert_eq!(
+            folder.compared(&image, &archive, &["--every-match"]),
+            [FOUND],
+            "{REQUIREMENT}: {case}, compared"
+        );
+    }
+
+    let alone = locked_archive(&[locked().whose(|member| member.sizes_follow = true)]);
+    let behind_other_bytes = [&[0x90; 600][..], &alone].concat();
+    let scan = folder.scanned(&image, &behind_other_bytes);
+    assert_eq!(
+        scan.signatures_found(),
+        [FOUND],
+        "{REQUIREMENT}: its sizes told by the directory alone: {scan:?}"
+    );
+    for empty in [
+        Locked::stored("empty.txt", b"", PASSWORD),
+        Locked::deflated("empty.txt", b"", PASSWORD),
+    ] {
+        assert_opened(
+            &folder.scanned(&image, &locked_archive(&[empty, locked()])),
+            &format!("{REQUIREMENT}: beside one that holds nothing"),
+        );
+    }
+
+    let any_bytes = b"\x00;\xff\n#";
+    let hexadecimal = format!("Own;Engine:81-255;1;{}\n", lowercase_hex(any_bytes));
+    let image = folder.image("hexadecimal", hexadecimal.as_bytes());
+    let archive = locked_archive(&[Locked::deflated("held.txt", &text, any_bytes)]);
+    assert_opened(
+        &folder.scanned(&image, &archive),
+        &format!("{REQUIREMENT}: hexadecimal"),
+    );
+
+    let databases = folder.holding(
+        "entries",
+        &[
+            ("own.pwdb", &in_clear(&[PASSWORD])),
+            (
+                "own.cdb",
+                b"Test.Entry:CL_TYPE_ZIP:*:^held\\.txt$:*:*:1:1:*:\n",
+            ),
+        ],
+    );
+    let image = compile(&databases, &folder.directory, "entries-image")
+        .unwrap()
+        .image;
+    let scan = folder.scanned(&image, &locked_archive(&[locked()]));
+    assert_eq!(
+        scan.signatures_found(),
+        ["Test.Entry.UNOFFICIAL"],
+        "{REQUIREMENT}: entry facts"
+    );
+}
+
+#[test]
+fn an_encrypted_zip_member_no_listed_password_opens_is_named() {
+    const REQUIREMENT: &str = "An Encrypted ZIP Member No Listed Password Opens Is Named";
+    let folder = Folder::of("passwords-fail");
+    let image = folder.image("listed", &in_clear(&[b"another", b"a third"]));
+    let archive = locked_archive(&[locked()]);
+    let scan = folder.scanned(&image, &archive);
+    assert_left(&scan, REQUIREMENT);
+    assert_eq!(
+        scan.signatures_found(),
+        Vec::<String>::new(),
+        "{REQUIREMENT}"
+    );
+
+    let image = folder.image("right", &in_clear(&[PASSWORD]));
+    let wrong_check = locked().whose(|member| member.stated_check ^= 0xff);
+    let scan = folder.scanned(&image, &locked_archive(&[wrong_check]));
+    assert_eq!(scan.signatures_found(), [FOUND], "{REQUIREMENT}: {scan:?}");
+    assert!(
+        scan.named.contains(&NAMED.to_owned()),
+        "{REQUIREMENT}: a wrong CRC-32: {scan:?}"
+    );
+
+    let aes = locked().whose(|member| member.method = 99);
+    assert_left(
+        &folder.scanned(&image, &locked_archive(&[aes])),
+        &format!("{REQUIREMENT}: AES"),
+    );
+}
+
+#[test]
+fn a_password_that_passes_the_headers_check_by_chance_hides_no_other_in_native_mode() {
+    const REQUIREMENT: &str =
+        "A Password That Passes The Header's Check By Chance Hides No Other In Native Mode";
+    let folder = Folder::of("passwords-by-chance");
+    let later = |member: &mut Locked| member.version = 45;
+    for (case, member, checked) in [
+        ("two bytes", locked(), 2),
+        ("one byte", locked().whose(later), 1),
+        (
+            "one byte, stored",
+            Locked::stored("held.txt", &text(), PASSWORD).whose(later),
+            1,
+        ),
+    ] {
+        let chance = member
+            .first_password_to_pass_its_check_by_chance(checked)
+            .unwrap();
+        let image = folder.image(case, &in_clear(&[PASSWORD, chance.as_bytes()]));
+        let archive = locked_archive(&[member]);
+        assert_opened(
+            &folder.scanned(&image, &archive),
+            &format!("{REQUIREMENT}: {case}"),
+        );
+        assert_eq!(
+            folder.compared(&image, &archive, &["--every-match"]),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {case}, compared"
+        );
+        let unproved = ["--every-match", "--unproved-extra-content"];
+        assert_eq!(
+            folder.compared(&image, &archive, &unproved),
+            [FOUND],
+            "{REQUIREMENT}: {case}, compared with extra content"
+        );
+    }
+}
+
+#[test]
+fn trying_passwords_is_scan_work_and_what_was_not_tried_is_named() {
+    const REQUIREMENT: &str = "Trying Passwords Is Scan Work, And What Was Not Tried Is Named";
+    let folder = Folder::of("passwords-work");
+    let mut passwords = in_clear(&[PASSWORD]);
+    for number in 0..20_000 {
+        passwords.extend_from_slice(format!("Own;Engine:81-255;0;other{number}\n").as_bytes());
+    }
+    let image = folder.image("listed", &passwords);
+    let unopened = Locked::deflated("held.txt", &text(), b"not listed");
+    let archive = locked_archive(&vec![unopened; 40]);
+    for (setting, named) in [
+        ("--limits.scan-work=20ms", "scan-work"),
+        ("--limits.scan-work=300s", NAMED),
+    ] {
+        let scan = native_scan(&folder.directory, &image, &archive, &[setting]).unwrap();
+        assert_eq!(scan.verdict, "incomplete", "{REQUIREMENT}: {scan:?}");
+        assert!(
+            scan.named.contains(&named.to_owned()),
+            "{REQUIREMENT}: {setting}: {scan:?}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_password_is_never_shown() {
+    const REQUIREMENT: &str = "A Listed Password Is Never Shown";
+    let folder = Folder::of("passwords-secret");
+    let hidden = |said: &[u8], of: &str| {
+        for form in [
+            PASSWORD.to_vec(),
+            lowercase_hex(PASSWORD).into_bytes(),
+            lowercase_hex(PASSWORD).to_uppercase().into_bytes(),
+            format!("{PASSWORD:?}").into_bytes(),
+        ] {
+            assert!(
+                !said.windows(form.len()).any(|window| window == form),
+                "{REQUIREMENT}: {of}"
+            );
+        }
+    };
+    let compiled = |case: &str, passwords: &[u8]| {
+        let databases = folder.holding(
+            case,
+            &[("own.ndb", SIGNATURES.as_bytes()), ("own.pwdb", passwords)],
+        );
+        let image = folder.directory.join(format!("{case}.image"));
+        let account = folder.directory.join(format!("{case}.json"));
+        let output = Command::new(&release_binaries().unwrap().compiler)
+            .env("RUST_LOG", "trace")
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .output()
+            .unwrap();
+        hidden(&output.stdout, case);
+        hidden(&output.stderr, case);
+        (image, account, output)
+    };
+
+    let hexadecimal = format!("Own;Engine:81-255;1;{}\n", lowercase_hex(PASSWORD));
+    for (case, line) in [
+        ("clear", in_clear(&[PASSWORD])),
+        ("hexadecimal", hexadecimal.into_bytes()),
+    ] {
+        let (image, account, output) = compiled(case, &line);
+        assert!(output.status.success(), "{REQUIREMENT}: {output:?}");
+        hidden(&std::fs::read(account).unwrap(), "the account");
+        hidden(&std::fs::read(&image).unwrap(), "the image");
+        let wrong = locked().whose(|member| member.stated_check ^= 0xff);
+        let input = folder.directory.join("locked.zip");
+        write_file(&input, &locked_archive(&[locked(), wrong])).unwrap();
+        let report = folder.directory.join(format!("{case}.jsonl"));
+        for tool in ["scan", "comparison-report"] {
+            let mut command = Command::new(&release_binaries().unwrap().debar);
+            command
+                .env("RUST_LOG", "trace")
+                .args([tool, "--image"])
+                .arg(&image);
+            if tool == "comparison-report" {
+                command.arg("--every-match").arg(&input).arg(&report);
+            } else {
+                command.arg(&input);
+            }
+            let output = command.output().unwrap();
+            hidden(&output.stdout, tool);
+            hidden(&output.stderr, tool);
+        }
+        let report = std::fs::read(&report).unwrap();
+        assert!(!report.is_empty(), "{REQUIREMENT}: the report was written");
+        hidden(&report, "the comparison report");
+    }
+
+    let password = String::from_utf8(PASSWORD.to_vec()).unwrap();
+    for (case, line) in [
+        (
+            "storage",
+            format!("# a comment\nOwn;Engine:81-255;x;{password}\n"),
+        ),
+        (
+            "odd",
+            format!("# a comment\nOwn;Engine:81-255;1;{password}\n"),
+        ),
+        (
+            "attributes",
+            format!("# a comment\nOwn;Engine:{password};0;{password}\n"),
+        ),
+        ("fields", format!("# a comment\n{password};{password}\n")),
+    ] {
+        let (_, _, output) = compiled(case, line.as_bytes());
+        assert!(!output.status.success(), "{REQUIREMENT}: {case}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("own.pwdb") && said.contains("line 2"),
+            "{REQUIREMENT}: {case}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_switch_line_against_encrypted_archives_leaves_their_members_unopened_and_named() {
+    const REQUIREMENT: &str =
+        "A Switch Line Against Encrypted Archives Leaves Their Members Unopened And Named";
+    let folder = Folder::of("passwords-switch");
+    let databases = folder.holding(
+        "off",
+        &[
+            ("own.ndb", SIGNATURES.as_bytes()),
+            ("own.pwdb", &in_clear(&[PASSWORD])),
+            ("own.cfg", ENCRYPTED_ARCHIVES_OFF.as_bytes()),
+        ],
+    );
+    let image = compile(&databases, &folder.directory, "off-image")
+        .unwrap()
+        .image;
+    let scan = folder.scanned(&image, &locked_archive(&[locked()]));
+    assert_left(&scan, REQUIREMENT);
+    assert_eq!(
+        scan.signatures_found(),
+        Vec::<String>::new(),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_folder_holding_only_passwords_holds_no_signature() {
+    const REQUIREMENT: &str = "A Folder Holding Only Passwords Holds No Signature";
+    let folder = Folder::of("passwords-alone");
+    let databases = folder.holding("alone", &[("own.pwdb", &in_clear(&[PASSWORD]))]);
+    let refused = compile(&databases, &folder.directory, "alone-image")
+        .err()
+        .unwrap()
+        .0;
+    assert!(
+        refused.contains("holds no signature"),
+        "{REQUIREMENT}: {refused}"
+    );
+}

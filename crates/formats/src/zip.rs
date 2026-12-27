@@ -6,6 +6,8 @@ mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
 mod directories;
+mod encrypted_data;
+mod encrypted_members;
 mod every_reading;
 mod headers;
 mod imploded;

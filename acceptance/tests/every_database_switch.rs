@@ -67,8 +67,8 @@ use acceptance::{
     scratch_directory, write_file,
 };
 
-const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
+const PLACE: &str = "database_switches_lazyspec.rs or archive_passwords_lazyspec.rs";
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 40] = [
     "archive-alz",
     "archive-arj",
     "archive-autoit",
@@ -78,6 +78,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 39] = [
     "archive-cpio",
     "archive-dmg",
     "archive-egg",
+    "archive-encrypted",
     "archive-gzip",
     "archive-installshield",
     "archive-lha",

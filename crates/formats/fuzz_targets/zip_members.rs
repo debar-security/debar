@@ -10,7 +10,7 @@ use debar_image::{
     ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
     ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
     OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules, ZipCipher,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, NotScannedRecords,
@@ -28,6 +28,8 @@ const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
 const BYTES_BEFORE_AN_ARCHIVE: &[u8] = b"JM\x01\x00";
 const CODED_METHOD_COUNT: usize = 4;
 const CODED_METHODS: [(u16, u16); CODED_METHOD_COUNT] = [(9, 0), (12, 0), (6, 0x0006), (6, 0)];
+const ENCRYPTED: u16 = 0x0001;
+const LISTED_PASSWORDS: u16 = 600;
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
@@ -79,6 +81,11 @@ fn compiled_image() -> &'static [u8] {
             wide_text_retry: None,
             most_found_at_offsets: 10,
         });
+        builder.set_archive_passwords_in_the_order_tried(
+            (0..LISTED_PASSWORDS)
+                .map(|password| ZipCipher::keyed_by(&password.to_le_bytes()))
+                .collect(),
+        );
         builder.add_type_magic(MagicTable::Files, 0, LOCAL_HEADER, ObjectKind::Zip);
         for kind in [
             ObjectKind::Text,
@@ -133,12 +140,18 @@ fn compiled_image() -> &'static [u8] {
     })
 }
 
-fn one_coded_member(data: &[u8], method: u16, flags: u16, real_size: u32) -> Vec<u8> {
+fn one_coded_member(
+    data: &[u8],
+    method: u16,
+    flags: u16,
+    real_size: u32,
+    version: u16,
+) -> Vec<u8> {
     let compressed = u32::try_from(data.len()).unwrap_or(u32::MAX);
     let name = b"m";
     let mut archive = Vec::new();
     archive.extend_from_slice(LOCAL_HEADER);
-    for value in [20u16, flags, method, 0, 0] {
+    for value in [version, flags, method, 0, 0] {
         archive.extend_from_slice(&value.to_le_bytes());
     }
     for value in [0u32, compressed, real_size] {
@@ -151,7 +164,7 @@ fn one_coded_member(data: &[u8], method: u16, flags: u16, real_size: u32) -> Vec
     archive.extend_from_slice(data);
     let central_offset = u32::try_from(archive.len()).unwrap_or(u32::MAX);
     archive.extend_from_slice(b"PK\x01\x02");
-    for value in [20u16, 20, flags, method, 0, 0] {
+    for value in [20u16, version, flags, method, 0, 0] {
         archive.extend_from_slice(&value.to_le_bytes());
     }
     for value in [0u32, compressed, real_size] {
@@ -270,7 +283,9 @@ fn fuzzed(input: &[u8]) {
         methods.rotate_left(usize::from(files >> 6) % CODED_METHOD_COUNT);
         let [(method, method_flags), ..] = methods;
         let real_size = u32::from(file_steps).saturating_add(1).saturating_mul(4096);
-        coded = one_coded_member(object, method, method_flags, real_size);
+        let encrypted = if scan_steps & 1 == 1 { ENCRYPTED } else { 0 };
+        let version = if scan_steps & 2 == 2 { 45 } else { 20 };
+        coded = one_coded_member(object, method, method_flags | encrypted, real_size, version);
         coded.as_slice()
     } else {
         object

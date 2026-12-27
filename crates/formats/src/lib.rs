@@ -159,11 +159,11 @@ pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
-    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    ViewSizeBound, WorkBeyondTheReference,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
+    EncryptedMembers, HookPoints, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
+    LzwStreams, ModuleContext, NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened,
+    Residence, ScannedFor, SignatureTrust, TextsFoundToBePages, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -198,7 +198,8 @@ pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     IfItFails, JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
     ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAs,
-    Settled, Stage, ToldByItsListing, TrustJudged, TrustJudgement, ViewOf, nothing_left_unopened,
+    Settled, Stage, ToldByItsListing, ToldOfItsContent, TrustJudged, TrustJudgement, ViewOf,
+    nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
