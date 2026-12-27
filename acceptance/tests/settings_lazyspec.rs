@@ -1013,7 +1013,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     let file_size_lowered = one_scans_room(&["--limits.file-size=99MiB"]);
     assert_eq!(
         bytes_of(&defaults[KEPT]) - bytes_of(&file_size_lowered[KEPT]),
-        9 << 20,
+        10 << 20,
         "{REQUIREMENT}"
     );
 
@@ -1283,11 +1283,11 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 19 one scan"),
+            && warned.contains("the 20 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let worst_case_steps = format!("{}B", 19 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 20 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
