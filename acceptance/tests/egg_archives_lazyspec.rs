@@ -10,6 +10,7 @@ mod archive_damage;
 #[path = "builders/egg_archive.rs"]
 mod egg_archive;
 #[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code)]
 mod randomised_bzip2;
 
 use std::io::Write as _;

@@ -10,6 +10,7 @@ mod alz_archive;
 #[path = "builders/archive_damage.rs"]
 mod archive_damage;
 #[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code)]
 mod randomised_bzip2;
 
 use std::path::Path;

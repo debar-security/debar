@@ -29,7 +29,7 @@ pub fn decoded(
             let blocks = if is_in_the_short_form(packed)? {
                 Bzip2::of_alz_blocks(packed.clone())
             } else {
-                Bzip2::decoding_randomised_blocks(packed.clone())
+                Bzip2::new(packed.clone())
             };
             every_block(packed, blocks, None, output)
         }

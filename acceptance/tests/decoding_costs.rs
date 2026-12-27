@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+#[path = "builders/randomised_bzip2.rs"]
+#[allow(dead_code, clippy::indexing_slicing)]
+mod randomised_bzip2;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -15,6 +19,7 @@ use acceptance::{
     compile, instructions_to_measure_scan, release_binaries, run, scratch_directory, write_file,
 };
 use lzma_rust2::{Lzma2Options, Lzma2Writer};
+use randomised_bzip2::RANDOMISED_AND_ORDINARY_BLOCKS;
 use serde_json::Value;
 
 const MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 70;
@@ -126,6 +131,14 @@ fn random(bytes: usize) -> Vec<u8> {
         .collect()
 }
 
+fn of_hex(text: &str) -> Vec<u8> {
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
 fn image_of(how: Holding, sectors: usize, packed: Vec<u8>) -> Vec<u8> {
     let partition = Partition::named("decoded").followed_by(how, sectors, packed);
     apple_disk_image(&DiskImage::of(vec![partition.terminated()])).bytes
@@ -176,6 +189,10 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
             gzip_of_copies(COPY_OF_SHORTEST_LENGTH, SHORTEST_COPY, KEPT),
         ),
         ("bzip2 of random bytes", bzip2_file(&random(KEPT))),
+        (
+            "bzip2 of equal bytes in a randomised block",
+            of_hex(RANDOMISED_AND_ORDINARY_BLOCKS),
+        ),
         (
             "disk image of longest zlib copies, thrown away",
             image_of(Holding::Zlib, 1, zlib(PAST_THE_LARGEST_FILE)),
