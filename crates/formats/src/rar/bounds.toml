@@ -96,7 +96,7 @@ format = "a RAR 2.0 audio table header holds its channel count less one in 2 bit
 [[bound]]
 path = "crates/formats/src/rar/rar3_decoder.rs"
 name = "UNFILTERED_RELEASED_WITHIN"
-format = "one step of RAR 1.5 makes at most 266 bytes and one of RAR 2.0 at most 260, so a release this close to the window's end comes before any unreleased byte is written over"
+observed = "knowledge/format-modules-rar15-20-decoder.md"
 
 [[bound]]
 path = "crates/formats/src/rar/rar3_transforms.rs"
