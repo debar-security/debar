@@ -1626,7 +1626,7 @@ fn what_an_ioc_file_declares_in_its_document_type_definition_counts_and_nothing_
         ),
     ] {
         let other = indicator("Sha256sum", "string", &hash_of(b""));
-        let document = document.replace("</Indicator>", &format!("{other}</Indicator>"));
+        let document = document.replacen("<IndicatorItem", &format!("{other}<IndicatorItem"), 1);
         assert_eq!(
             detects_own_text(&directory, case, document.as_bytes()),
             detects,
