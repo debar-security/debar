@@ -20,9 +20,9 @@ use acceptance::{
 };
 use debar::directory::{Directory, Entry, EntryKind, FileIdentity, OpenEntryError};
 use debar::{
-    Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind,
-    PathsScanError, PeakMemory, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop,
-    Scanner, Setting, StopReason, Value, WrittenValue, json_line, settings_table,
+    Amount, Bound, Continue, DetectionName, EffectiveSettings, FileResult, GivenSettings, Image,
+    Kind, PathsScanError, PeakMemory, PerRequest, PerScanRefusal, PerScanSettings, Provenance,
+    ScanStop, Scanner, Setting, StopReason, Value, WrittenValue, json_line, settings_table,
 };
 use serde_json::Value as Json;
 
@@ -585,6 +585,12 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
             .iter()
             .all(|name| name == OTHER_DETECTION || name == DETECTION),
         "{REQUIREMENT}: {as_made:?}"
+    );
+    let held_at = |name: &DetectionName| name.as_str().as_ptr();
+    assert_eq!(
+        as_made.first().map(held_at),
+        as_made.get(2).map(held_at),
+        "{REQUIREMENT}: a name detected twice is held once"
     );
     let written = record(&with_its_provenance)?;
     assert_eq!(
