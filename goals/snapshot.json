@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T04:31:28Z",
+ "generatedAt": "2026-12-27T05:22:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -469,7 +469,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1194,7 +1194,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1253,7 +1253,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 23,
+    "open": 24,
     "closed14d": 40,
     "active": 8,
     "waiting": 0
@@ -1512,6 +1512,16 @@
      "number": 1148,
      "title": "What a program behind another file's end holds is not scanned, and is mostly not named",
      "url": "https://github.com/debar-security/debar/issues/1148",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1154,
+     "title": "A part that states base64 and is not written in it is read only as base64",
+     "url": "https://github.com/debar-security/debar/issues/1154",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2638,9 +2648,9 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 5,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -2737,7 +2747,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1153,
+     "title": "One scan at the default settings fits a function of 1 GiB",
+     "url": "https://github.com/debar-security/debar/pull/1153",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "update-swap",
