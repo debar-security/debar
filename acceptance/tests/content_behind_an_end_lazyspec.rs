@@ -15,7 +15,6 @@ use std::path::PathBuf;
 
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     ScratchDirectory, compile, lowercase_hex, members_of_pinned_databases, pinned_databases,
@@ -168,105 +167,14 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     what_a_comment_reads_as_hides_nothing_behind_it(&bench, requirement);
     an_archive_found_behind_an_end_ends_too(&bench, requirement);
     white_space_before_an_archive_hides_nothing(&bench, requirement);
-    a_disc_behind_white_space_and_zeros_is_opened(&bench, requirement);
+    a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
+    an_installer_in_a_program_behind_an_end_is_named(&bench, requirement);
+    an_installer_the_search_around_opened_is_not_named(&bench, requirement);
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
     an_archive_that_itself_starts_with_white_space_is_found(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
-    a_program_behind_an_end_is_searched_as_one_that_is_a_file(&bench, requirement);
-    an_installer_behind_an_end_is_followed_to_its_own_end(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
-}
-
-fn program() -> Vec<u8> {
-    WindowsExecutable {
-        entry_point_address: 0x1000,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: 0x200,
-        sections: vec![WindowsSection {
-            virtual_address: 0x1000,
-            virtual_size: 0x200,
-            raw_pointer: 0x200,
-            raw_size: 0x200,
-        }],
-        length: 0x400,
-    }
-    .bytes()
-}
-
-fn a_program_behind_an_end_is_searched_as_one_that_is_a_file(bench: &Bench, requirement: &str) {
-    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
-    let firsts = files_that_tell_their_end();
-    let of_several_ways_to_be_searched: Vec<_> = ["zip", "7z", "ole2", "rtf"]
-        .iter()
-        .filter_map(|start| firsts.iter().find(|(name, _)| name.starts_with(start)))
-        .collect();
-    assert_eq!(of_several_ways_to_be_searched.len(), 4, "{requirement}");
-    for wanted in [
-        "nullsoft_installer",
-        "zip",
-        "rar",
-        "seven_zip",
-        "cabinet",
-        "arj",
-        "egg",
-        "autoit",
-        "iso_9660",
-    ] {
-        let format = samples::FORMATS
-            .iter()
-            .find(|format| format.name == wanted)
-            .unwrap();
-        let held = (format.samples)(&marks).remove(0).file;
-        let with_data = [program(), held].concat();
-        assert_eq!(
-            bench.scan(&with_data, &[]).detections,
-            [DETECTED],
-            "{requirement}: {wanted} in a program"
-        );
-        let behind = if wanted == "nullsoft_installer" {
-            firsts.iter().collect()
-        } else {
-            of_several_ways_to_be_searched.clone()
-        };
-        for (name, first) in behind {
-            for between in [&b""[..], &[0; 700]] {
-                let found = bench.scan(&[first, between, &with_data].concat(), &[]);
-                assert_eq!(
-                    found.detections,
-                    [DETECTED],
-                    "{requirement}: {wanted} in a program behind {name}: {:?}",
-                    found.named
-                );
-            }
-        }
-    }
-}
-
-fn an_installer_behind_an_end_is_followed_to_its_own_end(bench: &Bench, requirement: &str) {
-    let quiet = files_that_tell_their_end()
-        .into_iter()
-        .find(|(name, _)| name.starts_with("nsis"))
-        .unwrap()
-        .1;
-    let of_nsis = samples::FORMATS
-        .iter()
-        .find(|format| format.name == "nullsoft_installer")
-        .unwrap();
-    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
-    let last = (of_nsis.samples)(&marks).remove(0).file;
-    for between in [&b""[..], &[0; 700], b"\r\n", b"\0\0\n\0"] {
-        let archive = [RTF, between, &quiet, between, &hidden()].concat();
-        let installer = [RTF, between, &quiet, between, &last].concat();
-        for file in [archive, installer] {
-            assert_eq!(
-                bench.scan(&file, &[]).detections,
-                [DETECTED],
-                "{requirement}: behind an installer behind {between:?}"
-            );
-        }
-    }
 }
 
 fn a_whole_archive_in_a_comment_is_scanned(bench: &Bench, requirement: &str) {
@@ -356,17 +264,67 @@ fn a_file_that_only_ends_spends_no_work_beyond_its_own(bench: &Bench, requiremen
     assert_eq!(found.named, ["extra-content-work"], "{requirement}");
 }
 
-fn a_disc_behind_white_space_and_zeros_is_opened(bench: &Bench, requirement: &str) {
-    let marks: Marks = [MARK, b"b", b"c", b"d", b"e"];
+fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: &str) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let installers: Vec<_> = samples::FORMATS
+        .iter()
+        .filter(|format| format.name == "nullsoft_installer")
+        .flat_map(|format| (format.samples)(&QUIET))
+        .collect();
+    assert!(!installers.is_empty(), "{requirement}: installers");
+    for (name, first) in files_that_tell_their_end() {
+        for between in [&b""[..], &[0; 700]] {
+            let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
+            assert_eq!(plain.verdict, "clean", "{requirement}: behind {name}");
+            for installer in &installers {
+                let setup = [&program[..], &installer.file].concat();
+                let found = bench.scan(&[&first[..], between, &setup].concat(), &[]);
+                assert_eq!(
+                    found.verdict, "incomplete",
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+                assert_eq!(
+                    found.named,
+                    ["nsis-installer"],
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+            }
+        }
+    }
+}
+
+fn an_installer_the_search_around_opened_is_not_named(bench: &Bench, requirement: &str) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let quiet = files_that_tell_their_end()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("nsis"))
+        .unwrap()
+        .1;
+    let setup = [&program[..], &quiet].concat();
+    for between in [&b""[..], &[0; 700], b"\r\n"] {
+        let chain = [&setup[..], between, &setup, between, &setup].concat();
+        let found = bench.scan(&chain, &[]);
+        assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+        assert!(
+            found.named.is_empty(),
+            "{requirement}: setup programs in a row: {:?}",
+            found.named
+        );
+    }
+}
+
+fn a_disc_behind_white_space_and_zeros_is_never_clean(bench: &Bench, requirement: &str) {
     let discs = samples::FORMATS
         .iter()
         .filter(|format| ["iso_9660", "udf"].contains(&format.name))
-        .flat_map(|format| (format.samples)(&marks));
+        .flat_map(|format| (format.samples)(&QUIET));
     let mut seen = 0;
     for disc in discs {
         for between in [&b""[..], b"\r\n", b" \r\n\t \0\0\n \r\n\t \0\0\n"] {
             let found = bench.scan(&[RTF, between, &disc.file].concat(), &[]);
-            assert_eq!(found.detections, [DETECTED], "{requirement}: {}", disc.name);
+            assert_eq!(found.verdict, "incomplete", "{requirement}: {}", disc.name);
         }
         seen += 1;
     }

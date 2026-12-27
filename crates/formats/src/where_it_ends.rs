@@ -34,16 +34,6 @@ pub fn is_followed_behind_another(kind: ObjectKind) -> bool {
     })
 }
 
-#[must_use]
-pub fn no_end_is_told_by_the_format_of(kind: ObjectKind) -> bool {
-    where_one_of(kind).any(|ends| match ends {
-        WhereItEnds::NotTold { .. } => true,
-        WhereItEnds::WhereItsStructureEnds(_)
-        | WhereItEnds::WhereItsStructureEndsIfItStandsFirst(_)
-        | WhereItEnds::ItsModuleReadsOrNamesWhatFollows => false,
-    })
-}
-
 fn where_one_of(kind: ObjectKind) -> impl Iterator<Item = WhereItEnds> {
     FORMATS
         .iter()

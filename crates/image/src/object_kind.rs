@@ -117,12 +117,6 @@ impl ObjectKind {
         )
     }
 
-    #[must_use]
-    pub const fn is_found_at_a_fixed_place_of_an_object(self) -> bool {
-        self.may_start_the_object_it_is_found_in()
-            || matches!(self, Self::Rar14SelfExtracting | Self::BtrfsVolume)
-    }
-
     pub fn all_that_may_start_the_object_they_are_found_in() -> impl Iterator<Item = Self> {
         Self::ALL
             .into_iter()

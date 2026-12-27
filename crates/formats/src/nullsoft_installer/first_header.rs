@@ -6,8 +6,9 @@ use crate::object::Object;
 pub const FIRST_HEADER_BYTES: u64 = 28;
 pub const CHECKSUM_BYTES: u64 = 4;
 const HEADER: usize = 28;
+pub const FLAGS_BYTES: u64 = 4;
 const FLAGS_AND_MARK: usize = 20;
-const MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
+pub const MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
 const WITHOUT_A_CHECKSUM: u32 = 4;
 const EVERY_FLAG_WRITTEN: u32 = 0x1f;
 

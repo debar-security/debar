@@ -12,6 +12,7 @@ mod packed;
 mod parts;
 mod read_ahead;
 mod script;
+mod sought_in_a_program;
 mod the_references_end;
 mod uninstaller;
 
@@ -40,6 +41,7 @@ use crate::nullsoft_installer::first_header::{FirstHeader, starts_with_a_first_h
 use crate::nullsoft_installer::length_words::LengthWords;
 use crate::nullsoft_installer::one_stream::{OneStream, ReadBy, StreamWalk};
 use crate::nullsoft_installer::parts::{HeaderBlock, Ready};
+pub use crate::nullsoft_installer::sought_in_a_program::a_program_holds_an_unopened_installer;
 use crate::object::Object;
 use crate::where_it_ends::WhereItEnds;
 

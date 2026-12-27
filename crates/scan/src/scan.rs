@@ -37,7 +37,7 @@ use debar_matching::{
 };
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -53,7 +53,7 @@ use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
 };
-use crate::behind_the_end::{Recognised, formats_sought_wherever_they_stand_in};
+use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
     ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
@@ -519,41 +519,10 @@ enum TypesSought {
     NotAny,
 }
 
-#[derive(Debug, Default)]
-struct SoughtAround {
-    every_mark: bool,
-    formats: BTreeSet<ObjectKind>,
-    most_opened_of_a_format: Option<u32>,
-    opened_of_each: BTreeMap<ObjectKind, u32>,
-}
-
-impl SoughtAround {
-    fn answers_for(&self, found: ObjectKind, action: OffsetAction) -> bool {
-        if found.is_found_at_a_fixed_place_of_an_object() {
-            return false;
-        }
-        match action {
-            OffsetAction::Recorded => self.every_mark,
-            OffsetAction::RetypesTheObject => false,
-            OffsetAction::Embedded(embedded) => self.formats.contains(&embedded.scanned_as),
-        }
-    }
-
-    fn leaves_room_for(&mut self, format: ObjectKind) -> bool {
-        let Some(most) = self.most_opened_of_a_format else {
-            return true;
-        };
-        let opened = self.opened_of_each.entry(format).or_default();
-        *opened = opened.saturating_add(1);
-        *opened <= most
-    }
-}
-
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::OwnBytesOnly) => Self::NotAny,
-            (_, Arrival::Embedded(embedding)) if !embedding.stands_behind_an_end() => Self::NotAny,
+            (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -1632,6 +1601,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Abort);
         }
         let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
+        self.note_an_installer_its_search_left(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
         Ok(flow)
     }
@@ -1729,6 +1699,38 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(Flow::Continue);
             }
         };
+        let found_at = self.where_a_search_still_running_found_the_current();
+        let mut left_to_the_search_around = Vec::new();
+        let holds_an_installer = if self.content_left_unscanned_matters() {
+            let read_apart = bytes.read_again_and_metered_by(work.clone());
+            recognised.a_program_holds_an_unopened_installer(&read_apart, &windows, |starts_at| {
+                if opened.end_of_the_one_opened_at(starts_at).is_some() {
+                    return true;
+                }
+                let Some(found_at) = found_at else {
+                    return false;
+                };
+                let has_room = left_to_the_search_around.len() < MOST_INSTALLERS_LEFT_TO_A_SEARCH;
+                if has_room {
+                    left_to_the_search_around.push(found_at.saturating_add(starts_at));
+                }
+                has_room
+            })
+        } else {
+            Ok(false)
+        };
+        match holds_an_installer {
+            Ok(false) => {}
+            Ok(true) => self.note_an_unopened_kind(ObjectKind::NullsoftInstaller)?,
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+            }
+        }
+        if let Some(around) = self.layers.each_from_the_current_up().nth(1) {
+            around
+                .installers_its_search_answers_for
+                .append(&mut left_to_the_search_around);
+        }
         for window in windows {
             let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
                 continue;
@@ -1739,6 +1741,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn where_a_search_still_running_found_the_current(&self) -> Option<u64> {
+        let current = self.current();
+        let is_scanned_while_the_search_waits =
+            self.content == Content::Required && matches!(current.arrival, Arrival::Embedded(_));
+        if !is_scanned_while_the_search_waits {
+            return None;
+        }
+        let ahead = current.bytes.bytes_ahead_where_it_was_found()?;
+        Some(ahead.length())
+    }
+
+    fn note_an_installer_its_search_left(
+        &mut self,
+        opened: &OpenedStretches,
+    ) -> Result<(), ScanFailure> {
+        let answers_for = std::mem::take(&mut self.current_mut().installers_its_search_answers_for);
+        let is_opened = |starts_at: &u64| opened.end_of_the_one_opened_at(*starts_at).is_some();
+        if answers_for.iter().all(is_opened) {
+            return Ok(());
+        }
+        self.note_an_unopened_kind(ObjectKind::NullsoftInstaller)
     }
 
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {
@@ -1863,9 +1888,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn may_hold_archives_to_settle(&self) -> bool {
         let current = self.current();
-        let its_own_module_settles_them = current
-            .kind
-            .is_some_and(|kind| self.its_own_module_settles_its_members(kind));
+        let its_own_module_settles_them = current.kind.is_some_and(|kind| {
+            self.modules
+                .claiming(FOUND_AS_ONE_MEMBER)
+                .any(|module| module.kinds().contains(&kind))
+        });
         current.arrival.brings_bytes_no_other_layer_searches()
             && !its_own_module_settles_them
             && (current.holds_the_mark_ending_archives != Some(false)
@@ -4743,7 +4770,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         types_found: &[TypeFound],
         opened: &mut OpenedStretches,
     ) -> Result<Flow, ScanFailure> {
-        let mut sought_around = self.sought_at_every_offset_around_what_stands_behind_an_end()?;
         let mut last_taken = 0u64;
         let mut last_checked_end = 0u64;
         for found in types_found {
@@ -4751,9 +4777,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let Some(action) = description.offset_action else {
                 continue;
             };
-            if sought_around.answers_for(found.kind, action) {
-                continue;
-            }
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             if !beyond_the_reference {
                 match found.recording {
@@ -4820,11 +4843,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         scanned_as: embedded.scanned_as,
                         starts_at: found.offset,
                     };
-                    if !sought_around.leaves_room_for(embedded.scanned_as) {
-                        self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-                        opened.everything_is_named_from(found.offset);
-                        continue;
-                    }
                     let taken_before = last_taken;
                     let checked = self.embedded_find_checked(
                         find,
@@ -4843,88 +4861,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
-    }
-
-    fn sought_at_every_offset_around_what_stands_behind_an_end(
-        &self,
-    ) -> Result<SoughtAround, ScanFailure> {
-        self.sought_around_what_stands_behind_an_end(|search| match search.archives {
-            Some(ArchivesSought::AtEveryOffset) => Some(search.searched_as),
-            Some(ArchivesSought::EndingTheObject { .. }) | None => None,
-        })
-    }
-
-    fn sought_around_what_stands_behind_an_end(
-        &self,
-        searched_as: fn(&OwnBytesSearch) -> Option<ObjectKind>,
-    ) -> Result<SoughtAround, ScanFailure> {
-        let current = self.current();
-        let stands_behind_an_end = matches!(
-            current.arrival,
-            Arrival::Embedded(embedding) if embedding.stands_behind_an_end()
-        );
-        let mut sought = SoughtAround::default();
-        if !stands_behind_an_end {
-            return Ok(sought);
-        }
-        let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
-        sought.most_opened_of_a_format = Some(kinds.typing_rules().most_found_at_offsets);
-        for searched_as in current.searches_around_it.iter().filter_map(searched_as) {
-            sought.every_mark = true;
-            sought.formats.extend(formats_sought_wherever_they_stand_in(
-                self.image,
-                searched_as,
-            )?);
-        }
-        let is_read_by_its_own_module = current
-            .searches_around_it
-            .iter()
-            .any(|search| self.its_own_module_settles_its_members(search.searched_as));
-        if is_read_by_its_own_module {
-            sought.formats.insert(FOUND_AS_ONE_MEMBER);
-        }
-        Ok(sought)
-    }
-
-    fn its_own_module_settles_its_members(&self, kind: ObjectKind) -> bool {
-        self.modules
-            .claiming(FOUND_AS_ONE_MEMBER)
-            .any(|module| module.kinds().contains(&kind))
-    }
-
-    fn was_opened_as_an_archive_ending_what_is_around(
-        &self,
-        find: &EmbeddedFind,
-        bytes: &Object<'o>,
-    ) -> Result<bool, ScanFailure> {
-        let ends_the_object =
-            find.starts_at.saturating_add(bytes.length()) == self.current().bytes.length();
-        if !ends_the_object {
-            return Ok(false);
-        }
-        let sought =
-            self.sought_around_what_stands_behind_an_end(|search| match search.archives {
-                Some(ArchivesSought::EndingTheObject { matched_as }) => Some(matched_as),
-                Some(ArchivesSought::AtEveryOffset) | None => None,
-            })?;
-        if !sought.formats.contains(&find.scanned_as) {
-            return Ok(false);
-        }
-        let read_apart = bytes
-            .clone()
-            .read_again_and_metered_by(self.work_beyond_the_reference());
-        match self
-            .modules
-            .extent_found_beyond_the_reference(find.scanned_as, &read_apart)
-        {
-            Ok(extent) => Ok(extent == ExtentFound::ToTheEnd),
-            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
-            Err(
-                ModuleError::Damaged { .. }
-                | ModuleError::Input(_)
-                | ModuleError::Store(StoreError::Refused(_)),
-            ) => Ok(false),
-        }
     }
 
     fn name_a_find_cut_by_the_one_before(
@@ -5044,13 +4980,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && find.found_kind.may_start_the_object_it_is_found_in()
             && self.current_kind() != find.scanned_as
             && self.current().arrival != Arrival::PartAnotherOpensAs(find.scanned_as)
-            && !self
-                .current()
-                .objects_its_search_found
-                .contains(&EmbeddedObjectFound {
-                    starts_at: 0,
-                    scanned_as: find.scanned_as,
-                })
             && self
                 .scanned_for
                 .content_the_reference_passes_over_is_scanned()
@@ -5123,9 +5052,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
-        }
-        if self.was_opened_as_an_archive_ending_what_is_around(&find, &bytes)? {
-            return Ok(Child::Scanned);
         }
         self.current_mut()
             .objects_its_search_found
@@ -6670,6 +6596,8 @@ const KINDS_WHOSE_MODULE_NAMES_THE_VOLUMES_IN_THEM: [ObjectKind; 5] = [
     ObjectKind::ApplePartitionMap,
     ObjectKind::BtrfsVolume,
 ];
+
+const MOST_INSTALLERS_LEFT_TO_A_SEARCH: usize = 10;
 
 const KINDS_A_MARK_BEHIND_THE_START_GIVES: [ObjectKind; 8] = [
     ObjectKind::WindowsExecutable,

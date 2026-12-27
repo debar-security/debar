@@ -741,22 +741,3 @@ fn description(
         executable: EXECUTABLES.contains(&kind),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_kind_is_told_to_stand_at_a_fixed_place_exactly_where_its_mark_does() {
-        for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
-            if matches!(found.once_found, OnceFound::ScannedAs { .. }) {
-                assert_eq!(
-                    found.kind.is_found_at_a_fixed_place_of_an_object(),
-                    found.mark_at != Placement::Anywhere,
-                    "{:?}",
-                    found.kind
-                );
-            }
-        }
-    }
-}
