@@ -7,7 +7,7 @@ description: "The fields of one line of debar scan's JSON Lines output, from its
 
 One line of `debar scan`'s JSON Lines output: the result for one file, written as soon as that file finishes. A line is a scanned record (it has `verdict` and no `error`), an error record (it has `error`) or a skipped record (it has `skipped`).
 
-The JSON Schema is [`specs/scan-result-line.schema.json`](https://github.com/debar-security/debar/blob/main/specs/scan-result-line.schema.json); Debar's tests check every line they produce against it.
+The JSON Schema is [`specs/scan-result-line.schema.json`](https://github.com/debar-security/debar/blob/main/specs/scan-result-line.schema.json); Debar's tests check that it lists every value the program can write in a field with a fixed set of values, and check the result lines of their scans against it.
 
 ## Fields
 
@@ -60,7 +60,7 @@ Why the file could not be scanned.
 
 | Field | Always present | Value | Meaning |
 | --- | --- | --- | --- |
-| `cause` | yes | `not-supported`, `database-switch` | `not-supported` for signatures Debar does not support, `database-switch` for signatures the databases switch off. |
+| `cause` | yes | `not-supported`, `database-switch`, `damaged` | `not-supported` for signatures Debar does not support, `database-switch` for signatures the databases switch off, and `damaged` for lines not read past damage to their file. |
 | `file` | yes | string | The file's name, with its member's where it is inside a container. |
 | `holds` | yes | string | What it holds. |
 | `lines` | yes | integer | How many lines are left out. |

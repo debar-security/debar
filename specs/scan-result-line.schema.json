@@ -217,8 +217,8 @@
         "holds": { "description": "What it holds.", "type": "string" },
         "lines": { "description": "How many lines are left out.", "type": "integer" },
         "cause": {
-          "description": "`not-supported` for signatures Debar does not support, `database-switch` for signatures the databases switch off.",
-          "enum": ["not-supported", "database-switch"]
+          "description": "`not-supported` for signatures Debar does not support, `database-switch` for signatures the databases switch off, and `damaged` for lines not read past damage to their file.",
+          "enum": ["not-supported", "database-switch", "damaged"]
         }
       },
       "required": ["file", "holds", "lines", "cause"],

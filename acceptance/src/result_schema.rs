@@ -21,6 +21,20 @@ pub fn matches_the_result_line_schema(record: &Value) -> Outcome<()> {
     })
 }
 
+pub fn result_lines(output: &[u8]) -> Outcome<Vec<Value>> {
+    output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(result_line)
+        .collect()
+}
+
+pub fn result_line(line: &[u8]) -> Outcome<Value> {
+    let record = serde_json::from_slice(line)?;
+    matches_the_result_line_schema(&record)?;
+    Ok(record)
+}
+
 pub fn matches_the_schema(schema: &Value, instance: &Value) -> Result<(), String> {
     Validation { root: schema }.check(schema, instance, "")
 }

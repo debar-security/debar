@@ -725,7 +725,7 @@ pub fn native_scan_under_massif(
     }
     Ok(NativeScan {
         peak_heap_bytes: peak_heap_of(&profile)?,
-        result: serde_json::from_slice(&output.stdout)?,
+        result: result_schema::result_line(&output.stdout)?,
     })
 }
 
@@ -782,7 +782,7 @@ pub fn native_scan_with_its_peak_memory(
     })?;
     Ok(ScanWithItsPeakMemory {
         peak_kilobytes,
-        result: serde_json::from_slice(&fs::read(&result)?)?,
+        result: result_schema::result_line(&fs::read(&result)?)?,
     })
 }
 
@@ -833,7 +833,7 @@ fn native_result_of(scan: &mut Command) -> Outcome<Value> {
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    result_schema::result_line(&output.stdout)
 }
 
 pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {

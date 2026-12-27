@@ -27,6 +27,7 @@ mod standard_input;
 mod start_check;
 pub mod update;
 mod walking;
+mod written_enum;
 
 pub mod command_line {
     use std::ffi::OsString;
