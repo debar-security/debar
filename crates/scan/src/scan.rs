@@ -3,23 +3,23 @@ use debar_formats::{
     AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences, ChargedList, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject, Decoded,
     DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact,
-    FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
-    ImportsDigested, ImportsWanted, ItsMember, JudgedBytesInNoMember, LeftByASwitch,
-    LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
-    MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow,
-    ObjectWindows, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, PlacesOnceDecoded,
-    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable, RoomAsked,
-    RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, TriggerFacts, TrustJudged,
-    TrustJudgement, TrustMemory, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
-    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
-    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
-    run_program_charged, stands_unopened, unopened_format,
+    FileInfector, FileSystemVolume, FormatModule, GrowingRoom, HandedBack, HeaderCheck, HookPoints,
+    ImportsDigested, ImportsWanted, InfectorLookedFor, ItsMember, JudgedBytesInNoMember,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinesRead, LinksInMail, ListedMember, LzwStreams,
+    MagistrBody, MembersReadInside, MessagesOpened, ModuleContext, ModuleError, ModuleOutput,
+    NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom, ReadingCharged, Regenerable,
+    RoomAsked, RoomForVersionInformation, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
+    TriggerFacts, TrustJudged, TrustJudgement, TrustMemory, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -4272,6 +4272,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
             apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
         };
+        for (infector, feature) in [
+            (
+                InfectorLookedFor::Parite,
+                EngineFeature::ExecutablePariteCheck,
+            ),
+            (InfectorLookedFor::Kriz, EngineFeature::ExecutableKrizCheck),
+            (
+                InfectorLookedFor::Magistr,
+                EngineFeature::ExecutableMagistrCheck,
+            ),
+            (
+                InfectorLookedFor::Polipos,
+                EngineFeature::ExecutablePoliposCheck,
+            ),
+        ] {
+            if self.feature_switched_off(feature)? {
+                switches.infectors = switches.infectors.without(infector);
+            }
+        }
         Ok(switches)
     }
 
@@ -7354,10 +7373,25 @@ const fn alerted_for_a_link(finding: LinkFinding) -> EngineAlert {
     }
 }
 
+const fn infection_by(infector: FileInfector) -> EngineAlert {
+    match infector {
+        FileInfector::Parite => EngineAlert::InfectedByParite,
+        FileInfector::Kriz => EngineAlert::InfectedByKriz,
+        FileInfector::MagistrA(MagistrBody::Whole) => EngineAlert::InfectedByMagistrA,
+        FileInfector::MagistrA(MagistrBody::Damaged) => EngineAlert::InfectedByMagistrADamaged,
+        FileInfector::MagistrB(MagistrBody::Whole) => EngineAlert::InfectedByMagistrB,
+        FileInfector::MagistrB(MagistrBody::Damaged) => EngineAlert::InfectedByMagistrBDamaged,
+        FileInfector::Polipos => EngineAlert::InfectedByPolipos,
+    }
+}
+
 const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     match fact {
         Fact::OverlappingParts => Some(EngineAlert::OverlappingParts),
         Fact::ObfuscatedNames => Some(EngineAlert::ObfuscatedNames),
+        Fact::MarksOf(infector) => Some(infection_by(infector)),
+        Fact::CursorHeaderOfAnotherSize => Some(EngineAlert::CursorHeaderOfAnotherSize),
+        Fact::UnpackingReadsPastTheFile => Some(EngineAlert::UnpackingReadsPastTheFile),
         Fact::Macros(_)
         | Fact::Script(_)
         | Fact::ExecutableContent

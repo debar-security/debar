@@ -108,6 +108,10 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
 | `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
 | `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
+| `executable-parite-check`, `executable-kriz-check`, `executable-magistr-check`, `executable-polipos-check` | does not look for the marks of that file infector in Windows executables | nothing: only the line at the compile |
+| `other-riff` | does not check the headers of animated cursors | nothing: only the line at the compile |
+
+One alert Debar makes by itself has no switch, as in the scanner the format was written for: `Heuristics.BoundsCheck`, for a yC-packed executable whose unpacking would read past the last position a file can have. It is potentially unwanted, and is made whatever the lines above turn off, but for `unpack-yc`, without which such an executable is not unpacked at all.
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
