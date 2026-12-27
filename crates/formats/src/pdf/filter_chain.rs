@@ -292,6 +292,10 @@ fn decodable(filters: impl Iterator<Item = Filter>) -> usize {
         .count()
 }
 
+pub fn is_left_as_stored(filters: &[FilterRead]) -> bool {
+    decodable(filters.iter().map(|read| read.filter)) == 0
+}
+
 fn decoding_of(filters: &[FilterRead]) -> Vec<Decoding> {
     let decoded = decodable(filters.iter().map(|read| read.filter));
     filters

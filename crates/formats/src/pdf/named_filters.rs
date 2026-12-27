@@ -31,7 +31,7 @@ const fn bits_of(filter: Filter) -> u8 {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct NamedFilters {
     two_in_each_byte: [u8; MOST_FILTERS / FILTERS_IN_A_BYTE],
     length: u8,

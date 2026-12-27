@@ -9,17 +9,19 @@ use crate::pdf::ciphers::{Deciphering, Decryption};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::Extraction;
 use crate::pdf::filter_chain::{
-    BytesRead, ChainVerdict, Content, StreamWindow, read_as_the_format_defines,
+    BytesRead, ChainVerdict, Content, StreamWindow, is_left_as_stored, read_as_the_format_defines,
 };
 use crate::pdf::filters::EndOfTheData;
 use crate::pdf::object_members::Surroundings;
 use crate::pdf::objects::{Filter, Mark, PdfObject};
-use crate::pdf::objects_by_the_format::{Candidate, ObjectsByTheFormat, RememberedReadings};
+use crate::pdf::objects_by_the_format::{
+    Candidate, ObjectsByTheFormat, ReadBefore, ReadLater, RememberedReadings,
+};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::settled_reading::{Decoded, DoubtfulReading, Undone};
 use crate::pdf::syntax::{
-    EndsWhere, Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
-    after_the_white_space_at,
+    EndsWhere, FilterRead, Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled,
+    WhatFollows, after_the_white_space_at,
 };
 
 const START_OF_A_DOCUMENT: &[u8] = b"%PDF-";
@@ -34,6 +36,14 @@ pub struct ReadByTheReference {
     pub damaged: bool,
     pub ends: EndOfTheData,
     pub decoded_whole: bool,
+    pub gives: Gives,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gives {
+    WhatIsStored,
+    WhatInflatesWhole,
+    OtherBytes,
 }
 
 impl ReadByTheReference {
@@ -46,13 +56,32 @@ impl ReadByTheReference {
             damaged: false,
             ends: EndOfTheData::WhereTheInputEnds,
             decoded_whole: false,
+            gives: Gives::OtherBytes,
         }
     }
 
-    pub fn of(window: &StreamWindow<'_>, verdict: &ChainVerdict, damaged: bool) -> Self {
+    pub fn of(
+        window: &StreamWindow<'_>,
+        filters: &[Filter],
+        verdict: &ChainVerdict,
+        damaged: bool,
+    ) -> Self {
         let from = match verdict.scanned {
             Content::Decoded { .. } => verdict.decoded_from,
             Content::Raw | Content::Nothing => 0,
+        };
+        let decoded_whole = matches!(verdict.scanned, Content::Decoded { .. })
+            && verdict.ends == EndOfTheData::Marked
+            && verdict.refused_by.is_none()
+            && !damaged;
+        let gives = match verdict.scanned {
+            Content::Raw if !window.is_deciphered() => Gives::WhatIsStored,
+            Content::Decoded { .. }
+                if decoded_whole && filters == [Filter::Flate] && !window.is_deciphered() =>
+            {
+                Gives::WhatInflatesWhole
+            }
+            Content::Raw | Content::Decoded { .. } | Content::Nothing => Gives::OtherBytes,
         };
         Self {
             first_tried_at: window.offset,
@@ -61,20 +90,42 @@ impl ReadByTheReference {
             refused_by_a_filter: verdict.refused_by.is_some(),
             damaged,
             ends: verdict.ends,
-            decoded_whole: matches!(verdict.scanned, Content::Decoded { .. })
-                && verdict.ends == EndOfTheData::Marked
-                && verdict.refused_by.is_none()
-                && !damaged,
+            decoded_whole,
+            gives,
         }
     }
 
-    pub fn is_what_was_decoded_before(&self, before: &Self) -> bool {
-        let end = self.start.saturating_add(self.length);
-        self.decoded_whole
-            && before.decoded_whole
-            && self.first_tried_at == before.first_tried_at
-            && self.start == before.start
-            && end <= before.start.saturating_add(before.length)
+    pub fn gives_what_was_given_before(&self, before: &Self) -> bool {
+        let starts_there_too =
+            self.first_tried_at == before.first_tried_at && self.start == before.start;
+        match (self.gives, before.gives) {
+            (Gives::WhatIsStored, Gives::WhatIsStored) => {
+                starts_there_too && self.length == before.length
+            }
+            (Gives::WhatInflatesWhole, Gives::WhatInflatesWhole) => starts_there_too,
+            (
+                Gives::WhatIsStored | Gives::WhatInflatesWhole | Gives::OtherBytes,
+                Gives::WhatIsStored | Gives::WhatInflatesWhole | Gives::OtherBytes,
+            ) => false,
+        }
+    }
+
+    fn gives_what_the_format_reads(&self, read: &StreamRead, deciphering: &Deciphering) -> bool {
+        let is_the_same_window = self.first_tried_at == read.start
+            && self.start == read.start
+            && self.length == read.length;
+        let decoded_alike = match self.gives {
+            Gives::WhatIsStored => is_left_as_stored(&read.dictionary.filters),
+            Gives::WhatInflatesWhole => matches!(
+                read.dictionary.filters.as_slice(),
+                [FilterRead {
+                    filter: Filter::Flate,
+                    prediction: None,
+                }]
+            ),
+            Gives::OtherBytes => false,
+        };
+        is_the_same_window && decoded_alike && *deciphering == Deciphering::Copied
     }
 
     const fn how_it_was_decoded(&self) -> Decoded {
@@ -161,32 +212,21 @@ impl Default for ReadingByTheFormat<'_> {
 }
 
 impl ReadingByTheFormat<'_> {
-    pub fn remembered(&self, index: usize) -> Option<ReadByTheReference> {
-        self.remembered.as_ref()?.of(index)
+    pub fn first_read(&self, index: usize) -> Option<ReadByTheReference> {
+        self.remembered.as_ref()?.first_of(index)
     }
 
-    pub fn remember_later(
-        &mut self,
-        index: usize,
-        read: ReadByTheReference,
-        context: &ModuleContext,
-    ) {
+    pub fn is_read_later(&mut self, index: usize, read: ReadLater, context: &mut ModuleContext) {
         if self.remembered.is_none() {
             self.remembered = context
                 .reading_beyond_the_reference()
                 .map(RememberedReadings::within);
         }
-        let _read_afresh_by_the_format_where_not = self.remembered.as_mut().is_some_and(|all| {
-            all.remembered_later(index, Some(read), context.regenerated_reading())
-        });
-    }
-
-    pub fn forget(&mut self, index: usize, context: &mut ModuleContext) {
-        let was_forgotten = self
+        let had_room = self
             .remembered
             .as_mut()
-            .is_none_or(|all| all.remembered_later(index, None, context.regenerated_reading()));
-        if !was_forgotten {
+            .is_none_or(|all| all.remembered_later(index, read, context.regenerated_reading()));
+        if !had_room {
             context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
         }
     }
@@ -376,7 +416,7 @@ impl<'o> Extraction<'_, 'o> {
             let members_read = objects.failure_to_read_members();
             contained_beyond_the_reference(FoundBy::DebarAlone, members_read, context)?;
         }
-        let by_the_reference = candidate.by_the_reference;
+        let by_the_reference = candidate.read_before.by_the_reference;
         let damage_by_the_reference = by_the_reference.is_some_and(|read| read.damaged);
         if damage_by_the_reference && read.as_ref().is_none_or(Vec::is_empty) {
             context.reached_silently(Limit::DamagedStructure);
@@ -532,7 +572,7 @@ impl<'o> Extraction<'_, 'o> {
             && read.dictionary.filters.is_empty()
             && read.dictionary.unsettled.is_none()
             && self.decryption.is_none()
-            && is_scanned_as_an_object(&read.dictionary, &candidate.object)
+            && is_scanned_as_an_object(&read.dictionary, candidate.is_a_content())
             && text
                 .find(
                     START_OF_A_DOCUMENT,
@@ -594,7 +634,7 @@ fn read_otherwise<'o>(
 ) -> ReadAgain<'o> {
     let object = &candidate.object;
     let settled_as_the_reference_read_it = |read: &StreamRead| {
-        let decoded = candidate.by_the_reference.map_or(
+        let decoded = candidate.read_before.by_the_reference.map_or(
             Decoded {
                 filters: Undone::EveryFilter,
                 ends: EndOfTheData::WhereTheInputEnds,
@@ -604,7 +644,7 @@ fn read_otherwise<'o>(
         DoubtfulReading::of(()).settled_by(read, decoded)
     };
     let attached = attached == Attached::Shown;
-    if !attached && !is_scanned_as_an_object(&read.dictionary, object) {
+    if !attached && !is_scanned_as_an_object(&read.dictionary, candidate.is_a_content()) {
         return ReadAgain::OnlyIfAttached;
     }
     if read.length == 0 {
@@ -613,24 +653,31 @@ fn read_otherwise<'o>(
     let window = StreamWindow::new(document.object().clone(), read.start, read.length)
         .inflated_with(document.kept_inflater());
     let deciphering = deciphering(decryption, &read.dictionary, object.id);
-    let by_the_reference = candidate
-        .by_the_reference
-        .filter(|read| !attached || read.decoded_whole);
+    let ReadBefore {
+        by_the_reference: read_by_the_reference,
+        was_read_later,
+        was_a_content: _,
+    } = candidate.read_before;
+    let by_the_reference = read_by_the_reference.filter(|read| !attached || read.decoded_whole);
     let left_as_stored = matches!(deciphering, Deciphering::Deciphered(_))
         && read.dictionary.filters.is_empty()
         && !object.marks.has(Mark::HasFilters);
     let is_a_file = attached || read.dictionary.holds == Holds::AnEmbeddedFile;
-    let held_by_the_reference = candidate
-        .by_the_reference
+    let held_by_the_reference = read_by_the_reference
         .is_some_and(|reference| holds_all_but_a_line_end_of(&reference, object, &read));
     let a_line_end_apart = held_by_the_reference
         && read.ends_where != EndsWhere::AShorterLengthSays
-        && candidate
-            .by_the_reference
+        && read_by_the_reference
             .is_some_and(|reference| starts_alike_and_ends_a_line_end_later(&reference, &read));
     let read_alike =
         by_the_reference.is_some_and(|reference| gives_the_same_bytes(&reference, object, &read));
-    if (read_alike || a_line_end_apart && !is_a_file) && !(left_as_stored && is_a_file) {
+    let is_handed_on_whatever_was_read_before = was_read_later
+        && !read_by_the_reference
+            .is_some_and(|reference| reference.gives_what_the_format_reads(&read, &deciphering));
+    if (read_alike || a_line_end_apart && !is_a_file)
+        && !(left_as_stored && is_a_file)
+        && !is_handed_on_whatever_was_read_before
+    {
         let settled = settled_as_the_reference_read_it(&read);
         return if left_as_stored {
             ReadAgain::OnlyIfAttached
@@ -648,8 +695,9 @@ fn read_otherwise<'o>(
     ReadAgain::Otherwise(Box::new(StreamByTheFormat {
         holds_more_than_its_data: (object.marks.has(Mark::Contents)
             || read.dictionary.holds == Holds::Objects)
-            && !held_by_the_reference,
-        opened_as_the_reference_reads_it: a_line_end_apart && !left_as_stored,
+            && !held_by_the_reference
+            && !read_alike,
+        opened_as_the_reference_reads_it: a_line_end_apart && !left_as_stored && !was_read_later,
         read,
         window,
     }))
@@ -674,7 +722,7 @@ fn decodes_the_same_after_white_space(
         && starting_later.start <= after_the_white_space_at(document, read.start)
 }
 
-fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) -> bool {
+fn is_scanned_as_an_object(dictionary: &StreamDictionary, is_a_content: bool) -> bool {
     let names = |sought: &[Filter]| {
         dictionary
             .filters
@@ -695,7 +743,7 @@ fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) ->
             Filter::Ascii85,
             Filter::Dct,
         ])
-        || object.marks.has(Mark::Contents)
+        || is_a_content
 }
 
 fn gives_the_same_bytes(

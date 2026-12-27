@@ -9,6 +9,7 @@ use crate::object::Object;
 use crate::pdf::cross_reference::CrossReferences;
 use crate::pdf::document::{DocumentBytes, RoomForPages};
 use crate::pdf::encryption::ends_with_an_encrypt_key;
+use crate::pdf::extracted_as::ExtractedAs;
 use crate::pdf::extraction::{
     Extracted, Extraction, PageText, PageTextBytes, Wanted, page_text_bytes,
 };
@@ -16,7 +17,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_objects;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, LeftAtTheCount, Mark, ObjectTable, find_objects};
-use crate::pdf::past_the_count::{Before, PastTheCount, ReadingPastTheCount};
+use crate::pdf::past_the_count::{Before, ExtractedAtTheCount, PastTheCount, ReadingPastTheCount};
 use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
@@ -38,6 +39,7 @@ pub struct OpenDocument<'o> {
     header: u64,
     table: ObjectTable,
     left_at_the_count: Option<LeftAtTheCount>,
+    extracted_at_the_count: Option<ExtractedAtTheCount>,
     past_the_count: Option<Box<PastTheCount<'o>>>,
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
@@ -159,6 +161,7 @@ fn open<'o>(
         header,
         table,
         left_at_the_count,
+        extracted_at_the_count: None,
         past_the_count: None,
         streams: ObjectStreams::within(walk_memory),
         signs,
@@ -197,7 +200,7 @@ impl<'o> OpenDocument<'o> {
             self.read_by_the_format_until = Some(until);
             if until == Until::TheEnd && self.is_read_beyond_the_reference(context) {
                 self.goes_past_the_count(context)?;
-                if self.still_encrypted() {
+                if self.an_encryption_is_named_past_the_count() {
                     return Ok(Next::Output(is_still_encrypted()));
                 }
             }
@@ -226,12 +229,16 @@ impl<'o> OpenDocument<'o> {
         if self.left_at_the_count.is_none() && !self.streams.one_was_left_at_the_count() {
             return Ok(());
         }
+        let Some(extracted) = self.extracted_at_the_count.take() else {
+            return Ok(());
+        };
         self.extraction().objects_are_found_by_the_format(context)?;
         self.past_the_count = PastTheCount::of(
             &self.document,
-            &Before {
+            Before {
                 table: &self.table,
                 left_in_the_document: self.left_at_the_count,
+                extracted,
             },
             context,
         )
@@ -239,13 +246,16 @@ impl<'o> OpenDocument<'o> {
         self.with_what_is_past_the_count(|reading, extraction| {
             reading.find_the_objects(extraction, context)
         })
-        .transpose()?;
+        .unwrap_or(Ok(()))
+    }
+
+    fn an_encryption_is_named_past_the_count(&mut self) -> bool {
         let Some(past_the_count) = &mut self.past_the_count else {
-            return Ok(());
+            return false;
         };
-        self.encrypted |= past_the_count.document.encrypt_key_seen();
+        let is_named = past_the_count.document.encrypt_key_seen();
         past_the_count.document.stop_watching_for_an_encrypt_key();
-        Ok(())
+        is_named && self.opened_encryption.is_none()
     }
 
     fn with_what_is_past_the_count<T>(
@@ -332,7 +342,11 @@ impl<'o> OpenDocument<'o> {
             let index = self.next;
             self.next = self.next.saturating_add(1);
             self.read_by_the_reference = None;
-            let extracted = self.extraction().extract(index, Wanted::EveryPart, context);
+            let extracted_as = self.extraction().at_its_turn(index);
+            self.keep_if_at_the_count(index, &extracted_as, context);
+            let extracted =
+                self.extraction()
+                    .extract(index, &extracted_as, Wanted::EveryPart, context);
             if let Some(read) = self.read_by_the_reference.take()
                 && self.is_read_beyond_the_reference(context)
             {
@@ -348,6 +362,24 @@ impl<'o> OpenDocument<'o> {
                 Extracted::Refused => return Ok(Next::Stopped),
                 Extracted::Nothing => {}
             }
+        }
+    }
+
+    fn keep_if_at_the_count(
+        &mut self,
+        index: usize,
+        extracted_as: &ExtractedAs,
+        context: &ModuleContext,
+    ) {
+        if let Some(work) = context.work_beyond_the_reference()
+            && self.table.is_at_the_count()
+            && self.is_read_beyond_the_reference(context)
+        {
+            self.extracted_at_the_count
+                .get_or_insert_with(|| {
+                    ExtractedAtTheCount::from(index, context.regenerated_reading())
+                })
+                .keep(extracted_as, &work);
         }
     }
 

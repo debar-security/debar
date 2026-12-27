@@ -4425,6 +4425,11 @@ fn everything_in_a_pdf_is_read_however_many_objects_it_has() {
         &directory,
         &compiled.image,
     );
+    what_the_format_alone_gives_is_read_past_the_count_too(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
     a_quiet_pdf_is_clean_and_names_nothing(REQUIREMENT, &directory, &compiled.image);
     an_encryption_stated_past_the_count_is_named(REQUIREMENT, &directory, &compiled.image);
 }
@@ -4434,7 +4439,8 @@ fn what_does_not_fit_the_memory_for_reading_again_is_named(
     directory: &Path,
     image: &Path,
 ) {
-    const NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT: &str = "--memory.container-reading=9088KiB";
+    const NO_ROOM_FOR_WHAT_IS_KEPT_OF_THE_OBJECTS_BEFORE_THE_COUNT: &str =
+        "--memory.container-reading=9088KiB";
     const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT: &str = "--memory.container-reading=12MiB";
     let document = laid(
         &[(1, b"<< /Type /Catalog >>")],
@@ -4442,7 +4448,7 @@ fn what_does_not_fit_the_memory_for_reading_again_is_named(
         &[(5, HEX_SCRIPT.as_bytes())],
     );
     for room in [
-        NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT,
+        NO_ROOM_FOR_WHAT_IS_KEPT_OF_THE_OBJECTS_BEFORE_THE_COUNT,
         ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT,
     ] {
         let bounded =
@@ -4471,10 +4477,18 @@ fn the_first_object_past_the_count_is_read(requirement: &str, directory: &Path, 
         let held = object_stream_ending_with(10, place - 2, &[HEX_SCRIPT]);
         laid(&[(5, &flated(&held))], 0, &[])
     };
+    let alone_in_an_object_stream = |place: usize| {
+        let held = object_stream_ending_with(10, 0, &[HEX_SCRIPT]);
+        laid(&[], place - 2, &[(5, &flated(&held))])
+    };
     for place in [LAST_BEFORE_THE_COUNT, FIRST_PAST_THE_COUNT] {
         for (home, document) in [
             ("the document", in_the_document(place)),
             ("an object stream", in_an_object_stream(place)),
+            (
+                "the object stream before it",
+                alone_in_an_object_stream(place),
+            ),
         ] {
             let case = format!("{requirement}: a script as object {place}, in {home}");
             let native =
@@ -4576,7 +4590,29 @@ fn documents_whose_marks_cross_the_count() -> Vec<(&'static str, DocumentAcross)
                 laid(&[(4, &measured)], between, &[(6, b"<< /URI 4 0 R >>")])
             }),
         ),
+        (
+            "a stream whose filter is read once what it launches is found",
+            stream_an_address_names_until_a_reference_is_found("/Launch 7 0 R"),
+        ),
+        (
+            "a stream whose filter is read once its parent is found",
+            stream_an_address_names_until_a_reference_is_found("/Parent 7 0 R"),
+        ),
     ]
+}
+
+fn stream_an_address_names_until_a_reference_is_found(
+    first_reference: &'static str,
+) -> DocumentAcross {
+    let keys = format!("{first_reference} /Filter /FlateDecode /Last 6 0 R");
+    let named = stream(&keys, &zlib(STREAM_BODY));
+    Box::new(move |between| {
+        laid(
+            &[(4, b"<< /URI 5 0 R >>"), (5, &named), (6, b"<< >>")],
+            between,
+            &[(7, b"<< >>")],
+        )
+    })
 }
 
 fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcross)> {
@@ -4616,11 +4652,33 @@ fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcros
             }),
         ),
         (
-            "a Flate stream in hexadecimal whose length stands later",
+            "a compressed stream in hexadecimal whose length stands later",
             Box::new(move |between| {
                 let filters = "/Filter [/ASCIIHexDecode /FlateDecode]";
                 let measured = stream_whose_length_is_object(5, filters, coded_twice.as_bytes());
                 laid(&[(4, &measured)], between, &[(5, &coded_twice_length)])
+            }),
+        ),
+        (
+            "a stream in hexadecimal whose length stands later and cuts its last digit",
+            Box::new(|between| {
+                let cut_short = b"<< /Filter /ASCIIHexDecode /Length 5 0 R >>\nstream\n\
+                    504446535452454145>endstream";
+                laid(&[(4, cut_short)], between, &[(5, b"17")])
+            }),
+        ),
+        (
+            "Flate streams, pictures and unfiltered streams",
+            Box::new(move |between| {
+                laid(
+                    &[CATALOGUE],
+                    between,
+                    &[
+                        (4, &stream("/Filter /FlateDecode", &zlib(STREAM_BODY))),
+                        (5, &stream("/Filter /DCTDecode", b"\xff\xd8\xff\xd9")),
+                        (6, &stream("", STREAM_BODY)),
+                    ],
+                )
             }),
         ),
         (
@@ -4633,19 +4691,74 @@ fn documents_whose_lengths_cross_the_count() -> Vec<(&'static str, DocumentAcros
     ]
 }
 
+fn handed_on(directory: &Path, image: &Path, contents: &[u8]) -> Vec<String> {
+    objects(directory, image, contents, &["--unproved-extra-content"])
+        .iter()
+        .filter(|object| object["depth"] != 0)
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn what_the_format_alone_gives_is_read_past_the_count_too(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER: usize = 40_000;
+    let longer_than_it_says = [b"<< /Length 3 >>\nstream\n", STREAM_BODY, b"\nendstream"].concat();
+    let enciphered = Part::Stream {
+        dictionary: "",
+        data: STREAM_BODY,
+    };
+    let naming_an_encryption = [
+        b"<< /Told (/Encrypt 9 0 R) >> % /Encrypt \n".as_slice(),
+        &b" ".repeat(PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER),
+    ]
+    .concat();
+    let filter_in_another_object = stream("/Filter 6 0 R", &zlib(STREAM_BODY));
+    for (case, document, named) in [
+        (
+            "an unfiltered stream longer than it says",
+            laid(&[CATALOGUE], FAR, &[(5, &longer_than_it_says)]),
+            &[][..],
+        ),
+        (
+            "an unfiltered stream of an encrypted document",
+            encrypted_around(FAR, &[], &[enciphered]),
+            &["damaged-structure"],
+        ),
+        (
+            "a stream whose filter is another object, where a string names an encryption",
+            laid(
+                &[(5, &filter_in_another_object), (6, b"/FlateDecode")],
+                FAR + PAST_THE_LAST_BYTES_SEARCHED_FOR_A_TRAILER,
+                &[(7, &naming_an_encryption)],
+            ),
+            &["encrypted-document"],
+        ),
+    ] {
+        assert!(
+            handed_on(directory, image, &document).contains(&sha256(STREAM_BODY)),
+            "{requirement}: {case}"
+        );
+        let scanned =
+            acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+        assert_eq!(
+            scanned.detections,
+            ["Test.Stream.UNOFFICIAL"],
+            "{requirement}: {case}"
+        );
+        assert_eq!(scanned.named, named, "{requirement}: {case}");
+    }
+}
+
 fn what_is_handed_on_does_not_depend_on_where_the_count_falls(
     requirement: &str,
     directory: &Path,
     image: &Path,
 ) {
     const A_FEW: usize = 10;
-    let handed_on = |contents: &[u8]| -> Vec<String> {
-        objects(directory, image, contents, &["--unproved-extra-content"])
-            .iter()
-            .filter(|object| object["depth"] != 0)
-            .map(|object| object["sha256"].as_str().unwrap().to_owned())
-            .collect()
-    };
+    let handed_on = |contents: &[u8]| handed_on(directory, image, contents);
     for (case, document) in documents_whose_marks_cross_the_count()
         .into_iter()
         .chain(documents_whose_lengths_cross_the_count())
