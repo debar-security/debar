@@ -20,25 +20,37 @@ use crate::scan_time_stop::{
 
 const NONE_HELD: u64 = 0;
 const SCAN_TIME: &str = "ScanTime";
-const WIDER_SCAN_TIMES_FOR_THE_TOTALS: [u64; 3] = [4, 16, 64];
+const A_SCAN_TIME_WEB_PAGES_SELDOM_REACH: ScanTime = ScanTime::from_milliseconds(16_000);
 const SPILL_DIRECTORY: &str = "/tmp";
 
-fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
+fn spill_opening_pages_uncharged() -> &'static Arc<ProcessSpill> {
+    static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
+    SPILL.get_or_init(|| {
+        ProcessSpill::opening_pages_uncharged_to_compare_scans(
+            Path::new(SPILL_DIRECTORY),
+            ThreadCount::ONE,
+        )
+    })
+}
+
+fn spill_charging_each_page_opened() -> &'static Arc<ProcessSpill> {
     static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
     SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new(SPILL_DIRECTORY), ThreadCount::ONE))
 }
 
-static ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN: Mutex<()> = Mutex::new(());
+static ONE_RUN_AT_A_TIME_FOR_THE_ONE_SCAN_OF_EACH_SPILL: Mutex<()> = Mutex::new(());
 
 pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
     scanning: impl Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
 ) {
-    let _spill_taken = ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN
+    let _spill_taken = ONE_RUN_AT_A_TIME_FOR_THE_ONE_SCAN_OF_EACH_SPILL
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let holding =
-        |most_produced_bytes_held: Option<u64>, longest_scan: Option<ScanTime>| ScanSettings {
+    let scanned = |spill: &Arc<ProcessSpill>,
+                   most_produced_bytes_held: Option<u64>,
+                   longest_scan: Option<ScanTime>| {
+        let settings = ScanSettings {
             matching: Matching::EveryMatch,
             facts: Facts::Gathered,
             limits: Limits {
@@ -46,61 +58,29 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                 longest_scan,
                 ..settings.limits
             },
-            spill: SpillOfTheProcess(spill_of_the_process()),
+            spill: SpillOfTheProcess(spill),
             ..*settings
         };
-    let scanned_holding = |most_produced_bytes_held: Option<u64>| {
-        let settings = holding(most_produced_bytes_held, settings.limits.longest_scan);
-        matched_content(|observer| scanning(&settings, observer))
-    };
-    let probed_within = |most_produced_bytes_held: Option<u64>, longest_scan: ScanTime| {
-        let settings = holding(most_produced_bytes_held, Some(longest_scan));
         let mut work_spent = 0;
-        let seen = matched_content(|observer| {
+        let content = matched_content(|observer| {
             let report = scanning(&settings, observer);
             work_spent = report.work_spent;
             report
         });
-        Probe { seen, work_spent }
+        Scanned {
+            content,
+            work_spent,
+        }
     };
-    let work_spent_within_a_wider_scan_time = |room: u64| {
-        let longest_scan = settings.limits.longest_scan?;
-        let (held_work_spent, fewer_held_work_spent) =
-            work_compared_within_a_wider(longest_scan, |bounded, wider| {
-                probed_within(bounded.then_some(room), wider)
-            })?;
-        Some((longest_scan, held_work_spent, fewer_held_work_spent))
+    let longest_scan = settings.limits.longest_scan;
+    let uncharged_within = |most_produced_bytes_held: Option<u64>, longest_scan| {
+        scanned(
+            spill_opening_pages_uncharged(),
+            most_produced_bytes_held,
+            longest_scan,
+        )
     };
-    let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
-        a_web_page_was_seen(stopped)
-            && work_spent_within_a_wider_scan_time(room).is_some_and(
-                |(longest_scan, held_work_spent, fewer_held_work_spent)| {
-                    producing_again_crossed_the_scan_time(
-                        longest_scan,
-                        held_work_spent,
-                        fewer_held_work_spent,
-                    ) && first_difference(stopped, &scanned_holding(Some(room))).is_none()
-                },
-            )
-    };
-    let the_stop_comes_sooner_from_the_spill = |room: u64, stopped: &MatchedContent| {
-        let Some(longest_scan) = settings.limits.longest_scan else {
-            return false;
-        };
-        let again = probed_within(Some(room), longest_scan);
-        let spent_more_in_all = || {
-            work_spent_within_a_wider_scan_time(room).is_some_and(
-                |(_, held_work_spent, fewer_held_work_spent)| {
-                    fewer_held_work_spent > held_work_spent
-                },
-            )
-        };
-        first_difference(stopped, &again.seen).is_none()
-            && (spent_more_on_the_bytes_it_read(&again, longest_scan, |longest_scan| {
-                probed_within(None, longest_scan)
-            }) || spent_more_in_all())
-    };
-    let unbounded = scanned_holding(None);
+    let unbounded = uncharged_within(None, longest_scan).content;
     let given = settings
         .limits
         .most_produced_bytes_held
@@ -113,107 +93,44 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     .into_iter()
     .flatten()
     {
-        let fewer_held = scanned_holding(Some(room));
-        let Some(difference) = first_difference(&unbounded, &fewer_held) else {
+        let fewer_held = uncharged_within(Some(room), longest_scan).content;
+        if let Some(difference) = first_difference(&unbounded, &fewer_held) {
+            assert!(
+                a_known_defect_explains(&unbounded, &fewer_held)
+                    || (a_web_page_was_seen(&fewer_held)
+                        && stopped_sooner_at_the_scan_time(&unbounded, &fewer_held)
+                        && spent_more_to_see_alike(
+                            &uncharged_within(None, Some(A_SCAN_TIME_WEB_PAGES_SELDOM_REACH)),
+                            &uncharged_within(Some(room), Some(A_SCAN_TIME_WEB_PAGES_SELDOM_REACH)),
+                        )),
+                "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
+            );
+        }
+        if fewer_held.pages_opened_from_the_spill == 0 {
             continue;
-        };
-        assert!(
-            a_known_defect_explains(&unbounded, &fewer_held)
-                || (the_scan_work_limit_reached_sooner_explains(&unbounded, &fewer_held)
-                    && (the_stop_comes_from_producing_again(room, &fewer_held)
-                        || (fewer_held.pages_opened_from_the_spill
-                            > unbounded.pages_opened_from_the_spill
-                            && the_stop_comes_sooner_from_the_spill(room, &fewer_held))))
-                || (both_stopped_by_the_scan_time_the_bounded_sooner(&unbounded, &fewer_held)
-                    && the_stop_comes_sooner_from_the_spill(room, &fewer_held)),
-            "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
-        );
+        }
+        let charged = scanned(spill_charging_each_page_opened(), Some(room), longest_scan).content;
+        if let Some(difference) = first_difference(&fewer_held, &charged) {
+            assert!(
+                stopped_sooner_at_the_scan_time(&fewer_held, &charged),
+                "charging the pages opened from the spill does more than stop the scan sooner: {difference}\nuncharged: {fewer_held:#?}\ncharged: {charged:#?}"
+            );
+        }
     }
 }
 
-struct Probe {
-    seen: MatchedContent,
+struct Scanned {
+    content: MatchedContent,
     work_spent: u64,
 }
 
-fn spent_more_on_the_bytes_it_read(
-    stopped: &Probe,
-    longest_scan: ScanTime,
-    holding_every_byte_within: impl Fn(ScanTime) -> Probe,
-) -> bool {
-    let reads_further = |longest_scan: ScanTime| {
-        bytes_read(&holding_every_byte_within(longest_scan).seen) > bytes_read(&stopped.seen)
-    };
-    if !reads_further(longest_scan) {
-        return false;
-    }
-    let on_the_same_bytes =
-        holding_every_byte_within(longest_scan_before(longest_scan, reads_further));
-    first_difference(&on_the_same_bytes.seen, &stopped.seen).is_none()
-        && stopped.work_spent > on_the_same_bytes.work_spent
-}
-
-fn longest_scan_before(
-    one_that_reads_further: ScanTime,
-    reads_further: impl Fn(ScanTime) -> bool,
-) -> ScanTime {
-    let mut no_further = 0u64;
-    let mut further = one_that_reads_further.milliseconds();
-    while further.saturating_sub(no_further) > 1 {
-        let between = no_further.midpoint(further);
-        if reads_further(ScanTime::from_milliseconds(between)) {
-            further = between;
-        } else {
-            no_further = between;
-        }
-    }
-    ScanTime::from_milliseconds(no_further)
-}
-
-fn bytes_read(scanned: &MatchedContent) -> u64 {
-    scanned
-        .seen
-        .iter()
-        .filter_map(|sighting| match &sighting.sight {
-            Sight::Matched { reads, .. } => Some(reads),
-            _ => None,
-        })
-        .flatten()
-        .fold(0u64, |bytes, read| bytes.saturating_add(read.length))
-}
-
-fn work_compared_within_a_wider(
-    longest_scan: ScanTime,
-    probed: impl Fn(bool, ScanTime) -> Probe,
-) -> Option<(u64, u64)> {
-    WIDER_SCAN_TIMES_FOR_THE_TOTALS.iter().find_map(|widening| {
-        let wider =
-            ScanTime::from_milliseconds(longest_scan.milliseconds().saturating_mul(*widening));
-        let held = probed(false, wider);
-        if !finished_within_the_scan_time(&held) {
-            return None;
-        }
-        work_compared_by_probes(&held, &probed(true, wider))
-    })
-}
-
-fn work_compared_by_probes(held: &Probe, fewer_held: &Probe) -> Option<(u64, u64)> {
-    let the_same_job_done = match (&held.seen.ending, &fewer_held.seen.ending) {
-        (ScanEnding::Complete, ScanEnding::Complete) => true,
-        (ScanEnding::LimitReached, ScanEnding::LimitReached)
-        | (ScanEnding::Incomplete(_), ScanEnding::Incomplete(_)) => {
-            first_difference(&held.seen, &fewer_held.seen).is_none()
-        }
-        (ScanEnding::Complete | ScanEnding::LimitReached | ScanEnding::Incomplete(_), _) => false,
-    };
-    (finished_within_the_scan_time(held)
-        && finished_within_the_scan_time(fewer_held)
-        && the_same_job_done)
-        .then_some((held.work_spent, fewer_held.work_spent))
-}
-
-fn finished_within_the_scan_time(probe: &Probe) -> bool {
-    !probe.seen.limits.contains(&Limit::ScanTime)
+fn spent_more_to_see_alike(held: &Scanned, fewer_held: &Scanned) -> bool {
+    let stopped = |scanned: &Scanned| scanned.content.limits.contains(&Limit::ScanTime);
+    stopped(held)
+        || (!stopped(fewer_held)
+            && fewer_held.work_spent > held.work_spent
+            && (first_difference(&held.content, &fewer_held.content).is_none()
+                || a_known_defect_explains(&held.content, &fewer_held.content)))
 }
 
 fn first_difference(held: &MatchedContent, none_held: &MatchedContent) -> Option<String> {
@@ -255,10 +172,7 @@ fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) ->
     report_differs_only_by(held, none_held, &lost, losses.objects_adding_the_limit)
 }
 
-fn the_scan_work_limit_reached_sooner_explains(
-    held: &MatchedContent,
-    fewer_held: &MatchedContent,
-) -> bool {
+fn stopped_sooner_at_the_scan_time(further: &MatchedContent, stopped: &MatchedContent) -> bool {
     let Some((
         Sighting {
             object: stopped_in,
@@ -266,7 +180,7 @@ fn the_scan_work_limit_reached_sooner_explains(
             ..
         },
         before_the_stop,
-    )) = fewer_held.seen.split_last()
+    )) = stopped.seen.split_last()
     else {
         return false;
     };
@@ -274,8 +188,6 @@ fn the_scan_work_limit_reached_sooner_explains(
         .map(|index| (index, index))
         .collect();
     let all_noted = |seen: &[Sighting]| seen.iter().map(noted).collect::<Vec<_>>();
-    let the_report_the_held_sightings_leave =
-        the_report_sightings_leave(&all_noted(&held.seen), None);
     let the_report_the_stop_leaves = the_report_sightings_leave(
         &all_noted(before_the_stop),
         Some(ScanTimeStop {
@@ -283,53 +195,19 @@ fn the_scan_work_limit_reached_sooner_explains(
             object: stopped_in.0,
         }),
     );
-    !held.limits.contains(&Limit::ScanTime)
-        && fewer_held.ending == ScanEnding::LimitReached
-        && seen_alike_up_to_the_stop(&held.seen, before_the_stop)
-        && objects_correspond(&sighted(&held.seen), &sighted(before_the_stop), &kept).is_ok()
-        && reports(held, &the_report_the_held_sightings_leave)
-        && reports(fewer_held, &the_report_the_stop_leaves)
+    stopped.ending == ScanEnding::LimitReached
+        && seen_alike_up_to_the_stop(&further.seen, before_the_stop)
+        && objects_correspond(&sighted(&further.seen), &sighted(before_the_stop), &kept).is_ok()
+        && (!its_sightings_alone_leave_its_report(further)
+            || reports(
+                further,
+                &the_report_sightings_leave(&all_noted(&further.seen), None),
+            ))
+        && reports(stopped, &the_report_the_stop_leaves)
 }
 
-fn both_stopped_by_the_scan_time_the_bounded_sooner(
-    held: &MatchedContent,
-    fewer_held: &MatchedContent,
-) -> bool {
-    let (Some((held_stop, held_before)), Some((fewer_held_stop, fewer_held_before))) =
-        (held.seen.split_last(), fewer_held.seen.split_last())
-    else {
-        return false;
-    };
-    let (Some((held_cut, held_alike)), Some((fewer_held_cut, fewer_held_alike))) =
-        (held_before.split_last(), fewer_held_before.split_last())
-    else {
-        return false;
-    };
-    let kept: Vec<(usize, usize)> = (0..fewer_held.seen.len())
-        .map(|index| (index, index))
-        .collect();
-    stopped_by_the_scan_time(held, held_stop)
-        && stopped_by_the_scan_time(fewer_held, fewer_held_stop)
-        && held_stop.object == fewer_held_stop.object
-        && held_stop.seen_alike(fewer_held_stop)
-        && held_alike.len() == fewer_held_alike.len()
-        && held_alike
-            .iter()
-            .zip(fewer_held_alike)
-            .all(|(there, here)| here.seen_alike(there))
-        && held_cut.object == fewer_held_cut.object
-        && the_same_pass_cut_short_by_the_stop(held_cut, fewer_held_cut)
-        && fewer_held.pages_opened_from_the_spill > held.pages_opened_from_the_spill
-        && held.verdict == fewer_held.verdict
-        && held.reported == fewer_held.reported
-        && held.limits == fewer_held.limits
-        && objects_correspond(&sighted(&held.seen), &sighted(&fewer_held.seen), &kept).is_ok()
-}
-
-fn stopped_by_the_scan_time(scanned: &MatchedContent, last: &Sighting) -> bool {
-    matches!(last.sight, Sight::Limit(Limit::ScanTime))
-        && scanned.limits.contains(&Limit::ScanTime)
-        && scanned.ending == ScanEnding::LimitReached
+fn its_sightings_alone_leave_its_report(scanned: &MatchedContent) -> bool {
+    !matches!(scanned.ending, ScanEnding::Incomplete(_)) && scanned.verdict != Verdict::Trusted
 }
 
 fn seen_alike_up_to_the_stop(held: &[Sighting], before_the_stop: &[Sighting]) -> bool {
@@ -429,17 +307,6 @@ fn a_web_page_was_seen(scanned: &MatchedContent) -> bool {
     scanned.seen.iter().any(|sighting| {
         sighting.kind == ObjectKind::Html || sighting.ancestors.contains(&ObjectKind::Html)
     })
-}
-
-fn producing_again_crossed_the_scan_time(
-    longest_scan: ScanTime,
-    held_work_spent: u64,
-    fewer_held_work_spent: u64,
-) -> bool {
-    let allowed = longest_scan.work_allowed();
-    held_work_spent <= allowed
-        && fewer_held_work_spent >= allowed
-        && fewer_held_work_spent > held_work_spent
 }
 
 fn as_sighted(sighting: &Sighting) -> Sighted {
@@ -612,14 +479,12 @@ mod tests {
     use debar_image::ObjectKind;
     use debar_matching::ObjectDigests;
     use debar_scan::{
-        AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, ScanTime, Sight, Sighting,
-        Verdict,
+        AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict,
     };
 
     use super::{
-        a_known_defect_explains, both_stopped_by_the_scan_time_the_bounded_sooner,
-        first_difference, producing_again_crossed_the_scan_time, report_differs_only_by,
-        the_scan_work_limit_reached_sooner_explains,
+        Scanned, a_known_defect_explains, first_difference, report_differs_only_by,
+        spent_more_to_see_alike, stopped_sooner_at_the_scan_time,
     };
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
@@ -830,7 +695,7 @@ mod tests {
     {
         let (archive, member) = a_decoded_member();
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
+        assert!(stopped_sooner_at_the_scan_time(
             &complete(vec![
                 matched(&member, 9),
                 hashed(&member),
@@ -857,7 +722,7 @@ mod tests {
             ])
         };
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
+        assert!(stopped_sooner_at_the_scan_time(
             &held,
             &stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]),
         ));
@@ -867,7 +732,7 @@ mod tests {
     fn a_sighting_changed_before_the_scan_time_stop_is_not_explained() {
         let (archive, member) = a_decoded_member();
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &complete(vec![matched(&member, 9), matched(&archive, 7)]),
             &stopped_on_scan_time(vec![matched(&member, 8), scan_time_named(&archive)]),
         ));
@@ -877,7 +742,7 @@ mod tests {
     fn a_sighting_after_the_scan_work_limit_is_not_explained() {
         let (archive, member) = a_decoded_member();
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &complete(vec![matched(&member, 9), matched(&archive, 7)]),
             &stopped_on_scan_time(vec![
                 matched(&member, 9),
@@ -891,7 +756,7 @@ mod tests {
     fn the_scan_work_limit_reached_only_holding_more_bytes_is_not_explained() {
         let (archive, member) = a_decoded_member();
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]),
             &complete(vec![matched(&member, 9), matched(&archive, 7)]),
         ));
@@ -905,7 +770,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &complete(vec![matched(&member, 9), matched(&archive, 7)]),
             &fewer_held,
         ));
@@ -923,7 +788,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &a_member_matched_then_the_archive(&archive, &member),
             &fewer_held,
         ));
@@ -945,10 +810,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -970,22 +832,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), found, scan_time_named(&archive)])
         };
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    #[test]
-    fn the_scan_work_limit_reached_on_both_sides_is_not_explained() {
-        let (archive, member) = a_decoded_member();
-        let held = stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]);
-        let fewer_held = stopped_on_scan_time(vec![scan_time_named(&archive)]);
-
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -996,23 +843,9 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &a_member_matched_then_the_archive(&archive, &member),
             &fewer_held,
-        ));
-    }
-
-    #[test]
-    fn a_scan_time_stop_beside_a_held_scan_that_did_not_end_whole_is_not_explained() {
-        let (archive, member) = a_decoded_member();
-        let held = scanned(
-            vec![matched(&member, 9), matched(&archive, 7)],
-            ScanEnding::Incomplete("an object could not be read".to_owned()),
-        );
-
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]),
         ));
     }
 
@@ -1024,7 +857,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &a_member_matched_then_the_archive(&archive, &member),
             &fewer_held,
         ));
@@ -1035,7 +868,7 @@ mod tests {
         let (archive, member) = a_decoded_member();
         let sibling = part_of(&archive, 2, BINARY);
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &complete(vec![
                 matched(&member, 9),
                 matched(&sibling, 9),
@@ -1046,28 +879,6 @@ mod tests {
                 matched(&member, 9),
                 scan_time_named(&archive),
             ]),
-        ));
-    }
-
-    #[test]
-    fn producing_again_crosses_the_scan_time_only_where_the_allowance_lies_between_the_spends() {
-        let longest = ScanTime::from_milliseconds(5);
-        let allowed = longest.work_allowed();
-
-        assert!(producing_again_crossed_the_scan_time(
-            longest,
-            allowed.saturating_sub(1),
-            allowed.saturating_add(1)
-        ));
-        assert!(!producing_again_crossed_the_scan_time(
-            longest,
-            allowed.saturating_add(1),
-            allowed.saturating_add(2)
-        ));
-        assert!(!producing_again_crossed_the_scan_time(
-            longest,
-            allowed.saturating_sub(2),
-            allowed.saturating_sub(1)
         ));
     }
 
@@ -1091,10 +902,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), found, scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1138,10 +946,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1161,10 +966,7 @@ mod tests {
             ])
         };
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1181,10 +983,7 @@ mod tests {
             scan_time_named(&archive),
         ]);
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1211,14 +1010,8 @@ mod tests {
             scan_time_named(&archive),
         ]);
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &reporting_it
-        ));
-        assert!(the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &reporting_nothing
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &reporting_it));
+        assert!(stopped_sooner_at_the_scan_time(&held, &reporting_nothing));
     }
 
     #[test]
@@ -1229,7 +1022,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
+        assert!(!stopped_sooner_at_the_scan_time(
             &a_member_matched_then_the_archive(&archive, &member),
             &fewer_held,
         ));
@@ -1277,10 +1070,7 @@ mod tests {
             scan_time_named(&archive),
         ]);
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1295,10 +1085,7 @@ mod tests {
             scan_time_named(&archive),
         ]);
 
-        assert!(the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1314,10 +1101,7 @@ mod tests {
             scan_time_named(&archive),
         ]);
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1339,10 +1123,7 @@ mod tests {
             ..stopped_on_scan_time(vec![matched(&member, 9), found, scan_time_named(&archive)])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -1362,10 +1143,7 @@ mod tests {
             ])
         };
 
-        assert!(!the_scan_work_limit_reached_sooner_explains(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -2498,233 +2276,124 @@ mod tests {
         ));
     }
 
-    fn stopped_after_reads(object: &Object, runs: &[(u64, u64, u8)], pages: u64) -> MatchedContent {
-        MatchedContent {
-            pages_opened_from_the_spill: pages,
-            ..stopped_on_scan_time(vec![matched_in_runs(object, runs), scan_time_named(object)])
-        }
+    fn stopped_after_reads(object: &Object, runs: &[(u64, u64, u8)]) -> MatchedContent {
+        stopped_on_scan_time(vec![matched_in_runs(object, runs), scan_time_named(object)])
     }
 
     const WHOLE_READS: [(u64, u64, u8); 2] = [(0, 4, 1), (4, 5, 2)];
     const CUT_SHORTER: [(u64, u64, u8); 2] = [(0, 4, 1), (4, 3, 7)];
-    const SPILL_PAGES: u64 = 640;
 
     #[test]
-    fn both_stopped_by_the_scan_time_the_bounded_sooner_after_opening_spill_pages_is_explained() {
+    fn both_stopped_in_one_pass_one_after_fewer_of_its_reads_is_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER);
 
-        assert!(both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    #[test]
-    fn both_stopped_with_no_more_spill_pages_than_the_unbounded_run_is_not_explained() {
-        let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, SPILL_PAGES);
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
-
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    #[test]
-    fn both_stopped_sooner_without_opening_spill_pages_is_not_explained() {
-        let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, 0);
-
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
+        assert!(stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_a_read_before_the_last_that_differs_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after_reads(&member, &[(0, 4, 9), (4, 3, 7)], SPILL_PAGES);
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_after_reads(&member, &[(0, 4, 9), (4, 3, 7)]);
 
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_the_bounded_run_reading_further_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &CUT_SHORTER, 0);
-        let fewer_held = stopped_after_reads(&member, &WHOLE_READS, SPILL_PAGES);
+        let held = stopped_after_reads(&member, &CUT_SHORTER);
+        let fewer_held = stopped_after_reads(&member, &WHOLE_READS);
 
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    #[test]
-    fn both_stopped_in_different_objects_is_not_explained() {
-        let (archive, member) = a_decoded_member();
-        let held = MatchedContent {
-            pages_opened_from_the_spill: 0,
-            ..stopped_on_scan_time(vec![
-                matched_in_runs(&member, &WHOLE_READS),
-                scan_time_named(&archive),
-            ])
-        };
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
-
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    #[test]
-    fn a_stop_only_the_bounded_run_reports_is_not_explained_here() {
-        let (_, member) = a_decoded_member();
-        let held = complete(vec![matched_in_runs(&member, &WHOLE_READS)]);
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
-
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
-        ));
-    }
-
-    fn stopped_after(seen: Vec<Sighting>, pages: u64) -> MatchedContent {
-        MatchedContent {
-            pages_opened_from_the_spill: pages,
-            ..stopped_on_scan_time(seen)
-        }
-    }
-
-    fn the_bounded_sooner_explains(held: &MatchedContent, fewer_held: &MatchedContent) -> bool {
-        both_stopped_by_the_scan_time_the_bounded_sooner(held, fewer_held)
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_an_earlier_sighting_that_differs_is_not_explained() {
         let (archive, member) = a_decoded_member();
-        let held = stopped_after(
-            vec![
-                matched(&archive, 7),
-                matched_in_runs(&member, &WHOLE_READS),
-                scan_time_named(&member),
-            ],
-            0,
-        );
-        let fewer_held = stopped_after(
-            vec![
-                matched(&archive, 8),
-                matched_in_runs(&member, &CUT_SHORTER),
-                scan_time_named(&member),
-            ],
-            SPILL_PAGES,
-        );
+        let held = stopped_on_scan_time(vec![
+            matched(&archive, 7),
+            matched_in_runs(&member, &WHOLE_READS),
+            scan_time_named(&member),
+        ]);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched(&archive, 8),
+            matched_in_runs(&member, &CUT_SHORTER),
+            scan_time_named(&member),
+        ]);
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
-    }
-
-    #[test]
-    fn both_stopped_with_the_pass_cut_short_in_another_object_is_not_explained() {
-        let (_, member) = a_decoded_member();
-        let another = numbered(&member, 2);
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after(
-            vec![
-                matched_in_runs(&another, &CUT_SHORTER),
-                scan_time_named(&member),
-            ],
-            SPILL_PAGES,
-        );
-
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_the_pass_cut_short_of_another_kind_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after(
-            vec![
-                matched_as_in_runs(&member, ObjectKind::Script, member.kind, 9, &CUT_SHORTER),
-                scan_time_named(&member),
-            ],
-            SPILL_PAGES,
-        );
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_as_in_runs(&member, ObjectKind::Script, member.kind, 9, &CUT_SHORTER),
+            scan_time_named(&member),
+        ]);
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_the_pass_cut_short_matched_as_another_kind_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after(
-            vec![
-                matched_as_in_runs(&member, member.kind, ObjectKind::Script, 9, &CUT_SHORTER),
-                scan_time_named(&member),
-            ],
-            SPILL_PAGES,
-        );
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_as_in_runs(&member, member.kind, ObjectKind::Script, 9, &CUT_SHORTER),
+            scan_time_named(&member),
+        ]);
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_the_pass_cut_short_of_another_length_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after(
-            vec![
-                matched_as_in_runs(&member, member.kind, member.kind, 10, &CUT_SHORTER),
-                scan_time_named(&member),
-            ],
-            SPILL_PAGES,
-        );
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_as_in_runs(&member, member.kind, member.kind, 10, &CUT_SHORTER),
+            scan_time_named(&member),
+        ]);
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_the_last_read_at_another_offset_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
-        let fewer_held = stopped_after_reads(&member, &[(0, 4, 1), (5, 3, 7)], SPILL_PAGES);
+        let held = stopped_after_reads(&member, &WHOLE_READS);
+        let fewer_held = stopped_after_reads(&member, &[(0, 4, 1), (5, 3, 7)]);
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_another_verdict_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let held = stopped_after_reads(&member, &WHOLE_READS);
         let fewer_held = MatchedContent {
             verdict: Verdict::NothingFound,
-            ..stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES)
+            ..stopped_after_reads(&member, &CUT_SHORTER)
         };
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
     fn both_stopped_with_other_limits_reached_is_not_explained() {
         let (_, member) = a_decoded_member();
-        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let held = stopped_after_reads(&member, &WHOLE_READS);
         let fewer_held = MatchedContent {
             limits: vec![Limit::ScanTime, Limit::MostProducedBytesHeld],
-            ..stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES)
+            ..stopped_after_reads(&member, &CUT_SHORTER)
         };
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -2743,14 +2412,13 @@ mod tests {
             held_bytes_named(&member),
         ]);
         let fewer_held = MatchedContent {
-            pages_opened_from_the_spill: SPILL_PAGES,
             ..held_bytes_reached(vec![
                 matched_in_runs(&member, &CUT_SHORTER),
                 held_bytes_named(&member),
             ])
         };
 
-        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
     }
 
     #[test]
@@ -2758,13 +2426,82 @@ mod tests {
         let (_, member) = a_decoded_member();
         let held = MatchedContent {
             reported: vec!["Test.Found".to_owned()],
-            ..stopped_after_reads(&member, &WHOLE_READS, 0)
+            ..stopped_after_reads(&member, &WHOLE_READS)
         };
-        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER);
 
-        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
-            &held,
-            &fewer_held
+        assert!(!stopped_sooner_at_the_scan_time(&held, &fewer_held));
+    }
+
+    #[test]
+    fn a_stop_in_the_text_where_the_other_scan_finishes_it_and_stops_in_its_container_is_explained()
+    {
+        let (archive, member) = a_decoded_member();
+        let further = stopped_on_scan_time(vec![
+            matched_in_runs(&member, &WHOLE_READS),
+            hashed(&member),
+            scan_time_named(&archive),
+        ]);
+
+        assert!(stopped_sooner_at_the_scan_time(
+            &further,
+            &stopped_after_reads(&member, &CUT_SHORTER)
+        ));
+    }
+
+    #[test]
+    fn a_stop_before_the_failure_that_ends_the_other_scan_is_explained() {
+        let (_, member) = a_decoded_member();
+        let further = scanned(
+            vec![matched_in_runs(&member, &WHOLE_READS)],
+            ScanEnding::Incomplete("an object could not be read".to_owned()),
+        );
+
+        assert!(stopped_sooner_at_the_scan_time(
+            &further,
+            &stopped_after_reads(&member, &CUT_SHORTER)
+        ));
+    }
+
+    fn having_spent(work_spent: u64, content: MatchedContent) -> Scanned {
+        Scanned {
+            content,
+            work_spent,
+        }
+    }
+
+    #[test]
+    fn a_page_made_again_for_more_work_and_seen_alike_explains_a_sooner_stop() {
+        let (_, member) = a_decoded_member();
+        let seen = |length| complete(vec![matched(&member, length)]);
+
+        assert!(spent_more_to_see_alike(
+            &having_spent(7, seen(9)),
+            &having_spent(9, seen(9))
+        ));
+        assert!(!spent_more_to_see_alike(
+            &having_spent(7, seen(9)),
+            &having_spent(7, seen(9))
+        ));
+        assert!(!spent_more_to_see_alike(
+            &having_spent(7, seen(9)),
+            &having_spent(9, seen(8))
+        ));
+    }
+
+    #[test]
+    fn a_page_made_again_that_still_stops_where_the_other_scan_finishes_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let whole = || complete(vec![matched_in_runs(&member, &WHOLE_READS)]);
+        let stopped = || stopped_after_reads(&member, &CUT_SHORTER);
+
+        assert!(!spent_more_to_see_alike(
+            &having_spent(7, whole()),
+            &having_spent(9, stopped())
+        ));
+        assert!(spent_more_to_see_alike(
+            &having_spent(9, stopped()),
+            &having_spent(9, stopped())
         ));
     }
 }
@@ -2947,183 +2684,6 @@ mod a_text_whose_wider_scans_end_on_a_kind_the_image_does_not_describe {
 }
 
 #[cfg(test)]
-mod probes_compare_work_only_when_both_scans_did_the_same_job {
-    use debar_formats::Limit;
-    use debar_scan::{MatchedContent, ScanEnding, Verdict};
-
-    use super::{Probe, work_compared_by_probes};
-
-    const HELD_WORK_SPENT: u64 = 7;
-    const FEWER_HELD_WORK_SPENT: u64 = 9;
-    const KIND_NOT_DESCRIBED: &str = "the image does not describe the kind Untyped";
-
-    fn probe(ending: ScanEnding, limits: Vec<Limit>, work_spent: u64) -> Probe {
-        Probe {
-            seen: MatchedContent {
-                seen: Vec::new(),
-                verdict: Verdict::NotWhollyScanned,
-                reported: Vec::new(),
-                limits,
-                ending,
-                pages_opened_from_the_spill: 0,
-            },
-            work_spent,
-        }
-    }
-
-    fn incomplete(failure: &str) -> ScanEnding {
-        ScanEnding::Incomplete(failure.to_owned())
-    }
-
-    #[test]
-    fn two_complete_scans_within_the_scan_time_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
-                &probe(ScanEnding::Complete, Vec::new(), FEWER_HELD_WORK_SPENT),
-            ),
-            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
-        );
-    }
-
-    #[test]
-    fn a_scan_that_reached_the_scan_time_does_not_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
-                &probe(
-                    ScanEnding::Complete,
-                    vec![Limit::ScanTime],
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            None
-        );
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::ScanTime],
-                    HELD_WORK_SPENT
-                ),
-                &probe(ScanEnding::Complete, Vec::new(), FEWER_HELD_WORK_SPENT),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn two_scans_reaching_the_same_other_limit_after_seeing_alike_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::LargestVbaModule],
-                    HELD_WORK_SPENT
-                ),
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::LargestVbaModule],
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
-        );
-    }
-
-    #[test]
-    fn two_scans_reaching_different_limits_do_not_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::LargestVbaModule],
-                    HELD_WORK_SPENT
-                ),
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::LargestVbaModule, Limit::MostProducedBytesHeld],
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_scan_reaching_another_limit_against_a_complete_one_does_not_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
-                &probe(
-                    ScanEnding::LimitReached,
-                    vec![Limit::LargestVbaModule],
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn two_scans_ending_incomplete_alike_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT),
-                &probe(
-                    incomplete(KIND_NOT_DESCRIBED),
-                    Vec::new(),
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
-        );
-    }
-
-    #[test]
-    fn a_scan_ending_incomplete_against_a_complete_one_does_not_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
-                &probe(
-                    incomplete(KIND_NOT_DESCRIBED),
-                    Vec::new(),
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn two_scans_ending_incomplete_for_different_failures_do_not_compare() {
-        assert_eq!(
-            work_compared_by_probes(
-                &probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT),
-                &probe(
-                    incomplete("the spill could not be read"),
-                    Vec::new(),
-                    FEWER_HELD_WORK_SPENT
-                ),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn two_scans_ending_incomplete_after_seeing_differently_do_not_compare() {
-        let held = probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT);
-        let mut fewer_held = probe(
-            incomplete(KIND_NOT_DESCRIBED),
-            Vec::new(),
-            FEWER_HELD_WORK_SPENT,
-        );
-        fewer_held.seen.reported = vec!["Test.Body".to_owned()];
-        assert_eq!(work_compared_by_probes(&held, &fewer_held), None);
-    }
-}
-
-#[cfg(test)]
 mod a_bounded_run_stopping_sooner {
     use std::cell::Cell;
 
@@ -3131,10 +2691,10 @@ mod a_bounded_run_stopping_sooner {
     use debar_image::Image;
     use debar_scan::{
         DeepestLevel, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanReport,
-        ScanSettings, ScanTime, Sight, Sighting, scan_with_modules,
+        ScanSettings, ScanTime, Sight, Sighting, SpillOfTheProcess, Verdict, scan_with_modules,
     };
 
-    use super::NONE_HELD;
+    use super::{NONE_HELD, spill_charging_each_page_opened};
     use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
@@ -3157,7 +2717,13 @@ mod a_bounded_run_stopping_sooner {
         ],
         [0x57; 91],
     );
+    const A_TEXT_BEFORE_A_KIND_NOT_DESCRIBED: [u8; 24] = [
+        0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63,
+        0x63, 0x63, 0x63, 0x63, 0x55, 0x80, 0x00, 0x00, 0x00,
+    ];
     const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(55);
+    const LONGEST_SCAN_ENDING_IN_THE_CONTAINER: ScanTime = ScanTime::from_milliseconds(197);
+    const LONGEST_SCAN_REACHING_THE_KIND_NOT_DESCRIBED: ScanTime = ScanTime::from_milliseconds(198);
     const LONGEST_SCAN_ENDING_BEFORE_THE_SPILL_IS_CHARGED: ScanTime =
         ScanTime::from_milliseconds(42);
     const LARGEST_FILE: u64 = 32 * 1024 * 252;
@@ -3166,8 +2732,10 @@ mod a_bounded_run_stopping_sooner {
     const DEEPEST_LEVEL: u32 = 11;
     const MILLISECONDS_STOPPED_SOONER: u64 = 10;
     const WIDE_ENOUGH_FOR_BOTH: u64 = 64;
-    const PAGES_CLAIMED_OPENED: u64 = 640;
-    const REFUSAL: &str = "what a signature sees depends on how many produced bytes are held";
+    const REFUSED_FOR_THE_BYTES_HELD: &str =
+        "what a signature sees depends on how many produced bytes are held";
+    const REFUSED_FOR_THE_CHARGE: &str =
+        "charging the pages opened from the spill does more than stop the scan sooner";
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
     type Scan<'s> = dyn Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport + 's;
@@ -3221,9 +2789,35 @@ mod a_bounded_run_stopping_sooner {
             Ok(()) => Ok(true),
             Err(refusal) => {
                 let refusal = refusal.downcast_ref::<String>().ok_or("no message")?;
-                assert!(refusal.contains(REFUSAL), "{refusal}");
+                assert!(
+                    [REFUSED_FOR_THE_BYTES_HELD, REFUSED_FOR_THE_CHARGE]
+                        .iter()
+                        .any(|known| refusal.starts_with(known)),
+                    "{refusal}"
+                );
                 Ok(false)
             }
+        }
+    }
+
+    struct ReadingFromAnotherPlace<'o>(&'o mut dyn ObjectObserver);
+
+    impl ObjectObserver for ReadingFromAnotherPlace<'_> {
+        fn object_finished(&mut self, object: &FinishedObject<'_>) {
+            self.0.object_finished(object);
+        }
+
+        fn records_sightings(&self) -> bool {
+            self.0.records_sightings()
+        }
+
+        fn sighted(&mut self, mut sighting: Sighting) {
+            if let Sight::Matched { reads, .. } = &mut sighting.sight
+                && let Some(last) = reads.last_mut()
+            {
+                last.offset = last.offset.saturating_add(1);
+            }
+            self.0.sighted(sighting);
         }
     }
 
@@ -3273,6 +2867,64 @@ mod a_bounded_run_stopping_sooner {
     }
 
     #[test]
+    fn stopping_in_the_text_where_the_run_holding_every_byte_stops_in_the_container_is_explained()
+    -> Outcome {
+        let (text, repeated) = A_TEXT_REFUSED_THE_SPILL_JUST_BEFORE_THE_SCAN_TIME;
+        assert!(is_explained_within(
+            LONGEST_SCAN_ENDING_IN_THE_CONTAINER,
+            &[text.as_slice(), &repeated].concat(),
+            |scan, settings, observer| scan(settings, observer)
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_before_a_kind_not_described_ends_the_run_holding_every_byte_is_explained() -> Outcome
+    {
+        assert!(is_explained_within(
+            LONGEST_SCAN_REACHING_THE_KIND_NOT_DESCRIBED,
+            &A_TEXT_BEFORE_A_KIND_NOT_DESCRIBED,
+            |scan, settings, observer| scan(settings, observer)
+        )?);
+        Ok(())
+    }
+
+    fn charges_each_page_opened(settings: &ScanSettings<'_>) -> bool {
+        settings.spill == SpillOfTheProcess(spill_charging_each_page_opened())
+    }
+
+    #[test]
+    fn reading_from_another_place_only_where_the_pages_opened_are_charged_is_refused() -> Outcome {
+        assert!(!is_explained(
+            &A_TEXT_NO_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| {
+                if charges_each_page_opened(settings) {
+                    scan(settings, &mut ReadingFromAnotherPlace(observer))
+                } else {
+                    scan(settings, observer)
+                }
+            }
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_for_the_pages_charged_left_out_of_the_report_is_refused() -> Outcome {
+        assert!(!is_explained(
+            &A_TEXT_NO_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| {
+                let mut report = scan(settings, observer);
+                if charges_each_page_opened(settings) {
+                    report.limits.clear();
+                    report.verdict = Verdict::NothingFound;
+                }
+                report
+            }
+        )?);
+        Ok(())
+    }
+
+    #[test]
     fn having_spent_no_more_is_refused() -> Outcome {
         assert!(!is_explained(
             &A_TEXT_NO_WIDER_SCAN_TIME_FINISHES,
@@ -3294,9 +2946,7 @@ mod a_bounded_run_stopping_sooner {
                     },
                     ..*settings
                 };
-                let mut report = scan(&sooner, observer);
-                report.pages_opened_from_the_spill = PAGES_CLAIMED_OPENED;
-                report
+                scan(&sooner, observer)
             }
         )?);
         Ok(())
@@ -3378,21 +3028,6 @@ mod a_bounded_run_stopping_sooner {
     }
 
     #[test]
-    fn stopping_where_the_run_holding_every_byte_finishes_is_refused_without_a_page_opened()
-    -> Outcome {
-        assert!(!is_explained_within(
-            a_scan_time_only_the_run_holding_every_byte_finishes_within()?,
-            &A_TEXT_A_WIDER_SCAN_TIME_FINISHES,
-            |scan, settings, observer| {
-                let mut report = scan(settings, observer);
-                report.pages_opened_from_the_spill = 0;
-                report
-            }
-        )?);
-        Ok(())
-    }
-
-    #[test]
     fn stopping_where_the_run_holding_every_byte_finishes_is_refused_after_seeing_another_byte()
     -> Outcome {
         assert!(!is_explained_within(
@@ -3406,32 +3041,6 @@ mod a_bounded_run_stopping_sooner {
                 }
             }
         )?);
-        Ok(())
-    }
-
-    #[test]
-    fn having_spent_more_in_all_is_explained_where_no_shorter_scan_stops_at_the_same_byte()
-    -> Outcome {
-        let within_a_shorter = |settings: &ScanSettings<'_>| {
-            settings.limits.longest_scan.is_some_and(|longest_scan| {
-                longest_scan.milliseconds() < LONGEST_SCAN.milliseconds()
-            })
-        };
-        for (container_body, explained) in [
-            (&A_TEXT_A_WIDER_SCAN_TIME_FINISHES[..], true),
-            (&A_TEXT_NO_WIDER_SCAN_TIME_FINISHES[..], false),
-        ] {
-            assert_eq!(
-                is_explained(container_body, |scan, settings, observer| {
-                    if !is_bounded(settings) && within_a_shorter(settings) {
-                        scan(settings, &mut SeeingAnotherByte(observer))
-                    } else {
-                        scan(settings, observer)
-                    }
-                })?,
-                explained
-            );
-        }
         Ok(())
     }
 }

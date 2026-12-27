@@ -87,6 +87,37 @@ fn a_workspace_that_lets_the_gate_lints_be_allowed_in_code_is_reported() {
     assert_eq!(lint_table_findings(&workspace, &[]).unwrap().len(), 1);
 }
 
+#[test]
+fn a_release_profile_that_builds_what_only_comparisons_of_scans_need_is_reported() {
+    let built_with = |profiles: &str| {
+        lint_table_findings(&format!("{WORKSPACE_FORBIDDING_UNSAFE}\n{profiles}"), &[]).unwrap()
+    };
+    let reported = |profile: &str| {
+        vec![LintTableFinding::ProfileBuildsDebugAssertions {
+            profile: profile.to_owned(),
+        }]
+    };
+
+    assert_eq!(
+        built_with(
+            "[profile.dev]\ndebug-assertions = true\n[profile.release]\ndebug-assertions = false\n"
+        ),
+        vec![]
+    );
+    assert_eq!(
+        built_with("[profile.release]\ndebug-assertions = true\n"),
+        reported("release")
+    );
+    assert_eq!(
+        built_with("[profile.release.package.debar-scan]\ndebug-assertions = true\n"),
+        reported("release")
+    );
+    assert_eq!(
+        built_with("[profile.shipped]\ninherits = \"dev\"\n"),
+        reported("shipped")
+    );
+}
+
 const FUZZ_COPYING_THE_WORKSPACE_LINTS: &str = r#"
 [package]
 name = "debar-fuzz"

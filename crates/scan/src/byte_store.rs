@@ -20,7 +20,7 @@ use debar_platform::spill::{
 use crate::byte_store::open_pages::OpenPages;
 use crate::byte_store::program_buffers::BufferPages;
 use crate::byte_store::slots::Slots;
-use crate::process_spill::ProcessSpill;
+use crate::process_spill::{PagesOpened, ProcessSpill};
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
@@ -300,6 +300,7 @@ struct Stack {
 
 struct Spilled {
     file: SpillFile,
+    pages_opened: PagesOpened,
     slots: Slots,
     open_pages: OpenPages,
 }
@@ -550,6 +551,7 @@ impl Stack {
         let file = spill.file_for_a_scan().map_err(StoreError::Fault)?;
         self.spilled = Some(Box::new(Spilled {
             file,
+            pages_opened: spill.pages_opened(),
             slots: Slots::default(),
             open_pages: OpenPages::keeping(self.settings.pages_kept_open),
         }));
@@ -573,6 +575,7 @@ impl Stack {
                 let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut() {
                     opened_from_the_spill(
+                        spilled.pages_opened,
                         &self.work,
                         &self.pages_opened_from_the_spill,
                         PAGES_IN_A_CHUNK,
@@ -672,18 +675,22 @@ impl Stack {
             return Ok(0);
         };
         let Some(Spilled {
-            file, open_pages, ..
+            file,
+            pages_opened,
+            open_pages,
+            ..
         }) = self.spilled.as_deref_mut()
         else {
             return Ok(0);
         };
         let work = &self.work;
-        let pages_opened = &self.pages_opened_from_the_spill;
+        let pages_opened = *pages_opened;
+        let counted = &self.pages_opened_from_the_spill;
         let mut opened_uncharged = Vec::new();
         let page_bytes: &[u8] = if work.charging() {
             open_pages
                 .page(seal, page, |bytes| {
-                    opened_from_the_spill(work, pages_opened, 1, || {
+                    opened_from_the_spill(pages_opened, work, counted, 1, || {
                         file.open_page(slot, place_of(index), seal, page, bytes)
                     })
                 })
@@ -692,7 +699,7 @@ impl Stack {
             open
         } else {
             opened_uncharged.resize(PAGE_BYTES, 0);
-            opened_from_the_spill(work, pages_opened, 1, || {
+            opened_from_the_spill(pages_opened, work, counted, 1, || {
                 file.open_page(slot, place_of(index), seal, page, &mut opened_uncharged)
             })
             .map_err(OpeningFailure::while_reading)?;
@@ -731,15 +738,21 @@ impl OpeningFailure {
 }
 
 fn opened_from_the_spill(
+    pages_opened: PagesOpened,
     work: &WorkMeter,
-    pages_opened: &Cell<u64>,
+    counted: &Cell<u64>,
     pages: u64,
     open: impl FnOnce() -> Result<(), SpillReadError>,
 ) -> Result<(), OpeningFailure> {
-    work.charge_pages_opened_from_the_spill_within_the_budget(pages)
-        .map_err(|_| OpeningFailure::WorkSpent)?;
+    match pages_opened {
+        PagesOpened::Charged => work
+            .charge_pages_opened_from_the_spill_within_the_budget(pages)
+            .map_err(|_| OpeningFailure::WorkSpent)?,
+        #[cfg(debug_assertions)]
+        PagesOpened::UnchargedToCompareScans => {}
+    }
     if work.charging() {
-        pages_opened.set(pages_opened.get().saturating_add(pages));
+        counted.set(counted.get().saturating_add(pages));
     }
     open().map_err(OpeningFailure::Unreadable)
 }

@@ -355,11 +355,17 @@ impl Stack {
         let (place, within) = place_of(page)?;
         let mut bytes = Box::new([0u8; PAGE_BYTES]);
         let spilled = self.spilled.as_deref_mut().ok_or_else(not_held)?;
-        opened_from_the_spill(&self.work, &self.pages_opened_from_the_spill, 1, || {
-            spilled
-                .file
-                .open_page(slot, place, seal, within, bytes.as_mut_slice())
-        })
+        opened_from_the_spill(
+            spilled.pages_opened,
+            &self.work,
+            &self.pages_opened_from_the_spill,
+            1,
+            || {
+                spilled
+                    .file
+                    .open_page(slot, place, seal, within, bytes.as_mut_slice())
+            },
+        )
         .map_err(OpeningFailure::while_writing)?;
         Ok(bytes)
     }

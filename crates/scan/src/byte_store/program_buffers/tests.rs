@@ -10,7 +10,7 @@ use std::sync::Arc;
 use debar_formats::{
     ByteStore, Limit, ProducedBytesHeld, ProgramBuffer, ProgramBuffers, StoreError, StoreFault,
 };
-use debar_matching::WorkMeter;
+use debar_matching::{UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
 use debar_platform::threads::ThreadCount;
 
 use super::BUFFER_PAGES_KEPT_OPEN;
@@ -37,13 +37,12 @@ fn settings(most_held: u64) -> KeptBytesSettings {
 }
 
 fn kept_with(settings: KeptBytesSettings) -> (KeptBytes, ProducedBytesHeld) {
+    kept_charging(settings, WorkMeter::unlimited())
+}
+
+fn kept_charging(settings: KeptBytesSettings, work: WorkMeter) -> (KeptBytes, ProducedBytesHeld) {
     let held = ProducedBytesHeld::default();
-    let kept = KeptBytes::new(
-        WhenMemoryIsFull::Spill(a_spill()),
-        settings,
-        &held,
-        WorkMeter::unlimited(),
-    );
+    let kept = KeptBytes::new(WhenMemoryIsFull::Spill(a_spill()), settings, &held, work);
     (kept, held)
 }
 
@@ -109,6 +108,27 @@ fn a_buffer_reads_back_the_same_bytes_whether_its_pages_are_held_or_spilled() {
     assert_eq!(from_memory, from_the_spill);
     assert_eq!(held_in_memory.pages_opened_from_the_spill(), 0);
     assert!(spilled.pages_opened_from_the_spill() > 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn each_buffer_page_opened_from_the_spill_is_charged() {
+    let work_held_in_memory = WorkMeter::allowing(u64::MAX);
+    let work_spilled = WorkMeter::allowing(u64::MAX);
+    let (held_in_memory, _) = kept_charging(settings(u64::MAX), work_held_in_memory.clone());
+    let (spilled, _) = kept_charging(settings(0), work_spilled.clone());
+
+    rewritten_after_its_page_spilled(&held_in_memory);
+    rewritten_after_its_page_spilled(&spilled);
+
+    assert!(spilled.pages_opened_from_the_spill() > 0);
+    assert_eq!(
+        work_spilled.spent() - work_held_in_memory.spent(),
+        spilled.pages_opened_from_the_spill() * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
 }
 
 #[test]

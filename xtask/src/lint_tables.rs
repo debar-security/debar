@@ -90,6 +90,7 @@ const OUTSIDE_THE_PRODUCT_EXEMPTIONS: &[ExemptLint] = &[
 
 const CLIPPY_CONFIGURATION_NAMES: [&str; 2] = ["clippy.toml", ".clippy.toml"];
 const ROOT_CLIPPY_CONFIGURATION: &str = "clippy.toml";
+const PROFILES_BUILDING_DEBUG_ASSERTIONS: [&str; 2] = ["dev", "test"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LintTableFinding {
@@ -99,6 +100,7 @@ pub enum LintTableFinding {
     CopyDiffers { member: String },
     ClippyConfigurationOutsideTheRoot { path: String },
     FuzzSourceRelaxesALint { path: String, relaxation: String },
+    ProfileBuildsDebugAssertions { profile: String },
 }
 
 impl fmt::Display for LintTableFinding {
@@ -123,6 +125,10 @@ impl fmt::Display for LintTableFinding {
             Self::FuzzSourceRelaxesALint { path, relaxation } => write!(
                 formatter,
                 "{path} {relaxation}; fuzz code may only `expect` clippy::unwrap_used, clippy::expect_used and clippy::panic on an item, and `allow` clippy::disallowed_types on the one `mod entry` that holds only the fuzz_target! call (Constitution §9)"
+            ),
+            Self::ProfileBuildsDebugAssertions { profile } => write!(
+                formatter,
+                "[profile.{profile}] must not set debug-assertions; only the `dev` and `test` profiles build what exists to compare scans, such as a spill that charges no page it opens, so that no release holds it"
             ),
             Self::ClippyConfigurationOutsideTheRoot { path } => write!(
                 formatter,
@@ -152,11 +158,13 @@ pub fn lint_table_findings(
     workspace_manifest: &str,
     members: &[MemberManifest],
 ) -> Result<Vec<LintTableFinding>, ManifestNotToml> {
-    let workspace_lints = table_at(
-        &parse("the workspace", workspace_manifest)?,
-        &["workspace", "lints"],
-    );
+    let workspace = parse("the workspace", workspace_manifest)?;
+    let workspace_lints = table_at(&workspace, &["workspace", "lints"]);
     let mut findings = missing_workspace_prohibitions(&workspace_lints);
+    findings.extend(profiles_building_debug_assertions(&table_at(
+        &workspace,
+        &["profile"],
+    )));
     for member in members {
         let member_lints = table_at(&parse(&member.name, &member.text)?, &["lints"]);
         findings.extend(member_lint_finding(member, &member_lints, &workspace_lints));
@@ -186,6 +194,32 @@ fn missing_workspace_prohibitions(workspace_lints: &Table) -> Vec<LintTableFindi
             lint: (*lint).to_owned(),
         })
         .collect()
+}
+
+fn profiles_building_debug_assertions(profiles: &Table) -> Vec<LintTableFinding> {
+    profiles
+        .iter()
+        .filter(|(profile, _)| !PROFILES_BUILDING_DEBUG_ASSERTIONS.contains(&profile.as_str()))
+        .filter(|(_, settings)| sets_debug_assertions(settings))
+        .map(
+            |(profile, _)| LintTableFinding::ProfileBuildsDebugAssertions {
+                profile: profile.clone(),
+            },
+        )
+        .collect()
+}
+
+fn sets_debug_assertions(settings: &Value) -> bool {
+    settings.as_table().is_some_and(|settings| {
+        settings
+            .get("debug-assertions")
+            .is_some_and(|set| set.as_bool() != Some(false))
+            || settings
+                .get("inherits")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| PROFILES_BUILDING_DEBUG_ASSERTIONS.contains(&parent))
+            || settings.values().any(sets_debug_assertions)
+    })
 }
 
 fn member_lint_finding(

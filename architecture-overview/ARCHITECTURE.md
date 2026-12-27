@@ -339,6 +339,7 @@ The produced-bytes oracle, under "What A Signature Sees Does Not Depend On How M
 | --- | --- | --- |
 | A | `memory.produced-bytes` unbounded | — |
 | B | `memory.produced-bytes` 0, `temp-file`, `spill.space` ample | exactly A, or, for a scan that spills, A up to a scan work stop that the pages it opens from the spill bring sooner |
+| B, uncharged | as B, from a spill that charges no page it opens (`ProcessSpill::opening_pages_uncharged_to_compare_scans`, built only with debug assertions, which `lint-tables` refuses in a release profile) | exactly A, so that no sooner stop needs explaining, but for the known defect (#92) and a web page normalised again, which may stop sooner, seeing alike up to the stop. The fuzz targets compare A with this run, and this run with B |
 | B′ | as B, with `spill.space` below required content's worst case | A, less the required content the caps cannot hold, each refused at the same point on every run with `spill.space` reached |
 | C | `memory-only`, a cap that holds the largest producer chain with its histories and intermediates | A's records, findings, verdict and ending, or the scan work limit reached; when it completes, work charged and productions per pass are A's plus the regenerations its residence needs, every one charged (above); when it reaches the scan work limit, they are A's up to its cut plus the regenerations before it |
 | C′ | `memory-only`, `memory.produced-bytes` 0 | as C, or `memory.produced-bytes` reached where producers, histories or an intermediate do not fit |

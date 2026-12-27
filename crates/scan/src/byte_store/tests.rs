@@ -230,6 +230,53 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
     assert_eq!(reads_while_open, 0);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_spill_made_to_compare_scans_reads_back_the_same_bytes_and_charges_no_page_it_opens() {
+    let chunk = usize::try_from(CHUNK_LENGTH).unwrap();
+    let read_back_and_written_into_again = |spill: Arc<ProcessSpill>| {
+        let work = WorkMeter::allowing(u64::MAX);
+        let kept = KeptBytes::new(
+            WhenMemoryIsFull::Spill(spill),
+            KeptBytesSettings {
+                most_held: Some(0),
+                kept_bound: None,
+                refused_past: None,
+                most_buffer_bytes: None,
+                largest_buffer: None,
+                most_chunks_spilled: None,
+                pages_kept_open: DEFAULT_READ_AHEAD.pages(),
+            },
+            &ProducedBytesHeld::default(),
+            work.clone(),
+        );
+        let mut below = kept.produce().unwrap();
+        below.write(&counting(3 * chunk + chunk / 2)).unwrap();
+        let below = below.finished();
+        let mut above = kept.produce().unwrap();
+        above.write(&counting(4 * chunk)).unwrap();
+        drop(above.finished());
+        let mut into_the_reopened_chunk = kept.produce().unwrap();
+        into_the_reopened_chunk.write(&[7; 16]).unwrap();
+        drop(into_the_reopened_chunk);
+        let read_back = read_whole(below.as_ref());
+        (read_back, kept.pages_opened_from_the_spill(), work.spent())
+    };
+
+    let (charged_bytes, charged_pages, charged) = read_back_and_written_into_again(a_spill());
+    let (bytes, pages, uncharged) = read_back_and_written_into_again(
+        ProcessSpill::opening_pages_uncharged_to_compare_scans(Path::new("/tmp"), ThreadCount::ONE),
+    );
+
+    assert_eq!(bytes, charged_bytes);
+    assert!(pages > 0);
+    assert_eq!(pages, charged_pages);
+    assert_eq!(
+        charged - uncharged,
+        pages * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
+}
+
 #[test]
 fn a_page_read_back_while_another_meter_is_charged_spends_that_meter_and_not_the_scans() {
     let held = ProducedBytesHeld::default();
