@@ -666,9 +666,6 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
             "{FUZZ_DIRECTORY}/Cargo.lock is out of date: {reason}"
         ))
     })?;
-    eprintln!("==> build every fuzz target");
-    run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
-    fuzz_sources_are_unchanged_since(root, &checked)?;
     let listing = command_output(&fuzz, "cargo", &[&toolchain, "fuzz", "list"])?;
     let targets: Vec<&str> = listing
         .lines()
@@ -684,7 +681,23 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
         corpus_directory: &corpus_directory,
         seconds,
     };
-    let own = shard.map_or_else(|| targets.clone(), |shard| run.part_of(&targets, shard));
+    let own = if let Some(shard) = shard {
+        let own = run.part_of(&targets, shard);
+        eprintln!("==> build the fuzz targets of this share");
+        let broken = run.not_built(&own);
+        if !broken.is_empty() {
+            return Err(Failure(format!(
+                "fuzz targets that do not compile: {}",
+                broken.join(", ")
+            )));
+        }
+        own
+    } else {
+        eprintln!("==> build every fuzz target");
+        run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
+        targets
+    };
+    fuzz_sources_are_unchanged_since(root, &checked)?;
     let failed = run.failures(&own, std::thread::available_parallelism()?);
     if failed.is_empty() {
         Ok(())
