@@ -10,6 +10,7 @@
 mod default_password_document;
 mod instructions_a_unit;
 
+use acceptance::THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER;
 use default_password_document::{
     Information, KEY_OF_ANOTHER_PASSWORD, default_password_document, document, package,
     protected_document,
@@ -18,7 +19,11 @@ use instructions_a_unit::{Shape, assert_a_unit_costs_what_it_stands_for};
 
 const FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n";
 const KEYS_TRIED: u8 = 8;
-const LEAST_SHARE: f64 = 0.5;
+const LEAST_SHARE: f64 = if THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER {
+    0.1
+} else {
+    0.5
+};
 const LEAST_SHARE_OF_BYTES_READ_OFTEN: f64 = 1.0 / 5.0;
 
 fn text(length: usize) -> Vec<u8> {

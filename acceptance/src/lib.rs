@@ -889,6 +889,8 @@ pub(crate) const STRING_ROUTINES_FIXED_ON_X86_64: &str = "glibc.cpu.hwcaps=-AVX,
 
 pub(crate) const SEARCH_PATH_OF_A_COUNTED_RUN: &str = "/usr/bin:/bin";
 
+pub const THE_PROCESSOR_HASHES_BY_ITSELF_UNDER_THE_COUNTER: bool = cfg!(target_arch = "aarch64");
+
 #[must_use]
 pub fn instruction_counter(tool: &str) -> Command {
     let mut valgrind = Command::new("valgrind");

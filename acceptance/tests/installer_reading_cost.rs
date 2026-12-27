@@ -9,6 +9,7 @@ use acceptance::{
     instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
 };
 
+const COUNTED_FUNCTION_WITHOUT_ITS_CLOSURES: &str = "installer_reading_cost::read_alone";
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 9;
 const FEWEST_WHERE_INFLATING_COPIES_BYTES: u64 = 4;
@@ -46,7 +47,9 @@ fn cost_of_reading(reader: &Path, installer: &HostileInstaller, into: &Path) -> 
     write_file(&input, &installer.bytes).unwrap();
     let profile = into.join("callgrind.out");
     let charged = run(instruction_counter("callgrind")
-        .arg("--toggle-collect=*read_alone*")
+        .arg(format!(
+            "--toggle-collect={COUNTED_FUNCTION_WITHOUT_ITS_CLOSURES}"
+        ))
         .arg(format!("--callgrind-out-file={}", profile.display()))
         .arg(reader)
         .arg(&input)
