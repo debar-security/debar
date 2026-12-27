@@ -52,6 +52,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 12] = [
     "hangul",
     "uuencoded_files",
 ];
+const ONLY_TEXT_BELONGS_BEHIND: &str = "uuencoded";
 const NOT_LOOKED_FOR_BEHIND_A_PICTURE: [&str; 19] = [
     "autoit-ea06",
     "binhex",
@@ -186,7 +187,15 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
             assert_eq!(words, alone, "{requirement}: words behind {name}");
         }
         let unknown = bench.scan(&[&file, &b"\x91\x92\x93"[..], &hidden].concat(), &[]);
-        assert_eq!(unknown, alone, "{requirement}: unknown bytes behind {name}");
+        if ONLY_TEXT_BELONGS_BEHIND == name {
+            assert_eq!(
+                unknown.named,
+                ["uuencoded-file"],
+                "{requirement}: unknown bytes behind {name}"
+            );
+        } else {
+            assert_eq!(unknown, alone, "{requirement}: unknown bytes behind {name}");
+        }
         let left_out = bench.scan(
             &[&file[..], &hidden].concat(),
             &["--limits.extra-content-objects=0"],

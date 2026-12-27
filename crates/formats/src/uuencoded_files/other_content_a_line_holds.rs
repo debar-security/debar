@@ -1,3 +1,7 @@
+use debar_platform::input::{InputError, ObjectBytes as _};
+
+use crate::encoded_lines::lines::{LineReader, Reading, charge_work_on};
+use crate::object::Object;
 use crate::text_search::starts_with_ignoring_case;
 
 const PADDING: [u8; 2] = [0, 0x1a];
@@ -10,6 +14,17 @@ const STARTS_OF_DOCUMENTS_WRITTEN_AS_TEXT: [&[u8]; 6] = [
     b"<!doctype",
     b"<script",
 ];
+
+pub fn holds_other_content(text: &Object<'_>) -> Result<bool, InputError> {
+    let mut lines = LineReader::new(text, 0, text.length(), Reading::Again);
+    while let Some(line) = lines.next_line()? {
+        charge_work_on(text, line.text.len())?;
+        if holds_bytes_no_text_holds(&line.text) || starts_a_document(&line.text) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 pub fn holds_bytes_no_text_holds(line: &[u8]) -> bool {
     without_padding(line)

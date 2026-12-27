@@ -3946,12 +3946,18 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disc-behind-any-start")?;
     let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
-        primary: vec![iso_9660_image::Node::file("SETUP.JSE;1", ENCODED_SCRIPT.as_bytes())],
+        primary: vec![iso_9660_image::Node::file(
+            "SETUP.JSE;1",
+            ENCODED_SCRIPT.as_bytes(),
+        )],
         ..iso_9660_image::Contents::default()
     });
     let udf = udf_image::udf_image(
         udf_image::Volume::default(),
-        &[udf_image::UdfNode::file("setup.jse", ENCODED_SCRIPT.as_bytes())],
+        &[udf_image::UdfNode::file(
+            "setup.jse",
+            ENCODED_SCRIPT.as_bytes(),
+        )],
     );
     for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
         let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;

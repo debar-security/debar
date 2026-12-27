@@ -290,6 +290,7 @@ pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use uuencoded_files::{UUENCODED_FILES, UuencodedFiles};
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
+    only_text_belongs_behind_the_end_of,
 };
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{

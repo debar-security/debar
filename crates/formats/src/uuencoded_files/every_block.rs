@@ -17,11 +17,13 @@ use crate::encoded_text::{
     characters_before_a_quoted_line,
 };
 use crate::facts::{Fact, Unsupported};
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::lines_read::Decoded;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 use crate::uuencoded_files::data_a_line_shows::shows_encoded_data;
+use crate::uuencoded_files::end::end_of_the_blocks;
 use crate::uuencoded_files::first_block::ReadAlready;
 use crate::uuencoded_files::one_byte_a_character::OneByteACharacter;
 use crate::uuencoded_files::other_content_a_line_holds::{
@@ -71,6 +73,7 @@ pub struct EveryBlock<'o> {
     prefixed: Option<PrefixedBlocks>,
     line_before: LineBefore,
     read_by_another_walk: Option<OneByteACharacter<'o>>,
+    other_content_is_looked_for_up_to: u64,
     shown_and_not_met: Option<u64>,
     is_made_again_as_it_is_read: bool,
     decoded_last: Option<Rc<DecodedLast>>,
@@ -98,8 +101,19 @@ impl<'o> EveryBlock<'o> {
             the_text_shows_data: context.current_kind() != ObjectKind::Uuencoded,
             ..WhatWasLeft::default()
         };
+        let told_end = if context.current_kind() == ObjectKind::Uuencoded {
+            end_of_the_blocks(&text, &BoundedMemory::bounded_by(None))?.pop()
+        } else {
+            None
+        };
+        let other_content_is_looked_for_up_to = match (&wide, told_end) {
+            (Some(_), _) => 0,
+            (None, Some(end)) => end,
+            (None, None) => u64::MAX,
+        };
         Ok(Some(Self {
             read_by_another_walk: wide,
+            other_content_is_looked_for_up_to,
             ..Self::of(text.clone(), text, characters, read_already, left)
         }))
     }
@@ -147,6 +161,7 @@ impl<'o> EveryBlock<'o> {
             prefixed: None,
             line_before: LineBefore::default(),
             read_by_another_walk: None,
+            other_content_is_looked_for_up_to: u64::MAX,
             shown_and_not_met: None,
             decoded_last: None,
             found: VecDeque::new(),
@@ -250,7 +265,7 @@ impl<'o> EveryBlock<'o> {
             prefixed.goes_on(line);
         }
         self.left.data_was_not_decoded |= !self.search.a_block_took_the_line()
-            && self.read_by_another_walk.is_none()
+            && line.start < self.other_content_is_looked_for_up_to
             && holds_bytes_no_text_holds(&line.text);
         if !self.line_before.is_all_quotes {
             return Ok(());
@@ -300,7 +315,7 @@ impl<'o> EveryBlock<'o> {
             return Ok(());
         }
         self.left.a_block_is_damaged |= line.leaves_bytes_out() && self.search.any_block_is_open();
-        let holds_other_content = self.read_by_another_walk.is_none()
+        let holds_other_content = line.start < self.other_content_is_looked_for_up_to
             && (holds_bytes_no_text_holds(&line.text) || starts_a_document(&line.text));
         let shows_data = shows_encoded_data(&line.text) && !starts_a_block(&line.text);
         self.left.data_was_not_decoded |=

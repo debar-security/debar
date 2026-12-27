@@ -27,7 +27,10 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::UuencodedDataInAText],
     opened_by: &[&UUENCODED_FILES],
-    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_the_blocks),
+    ends: WhereItEnds::WhereItsStructureEndsWithinAText {
+        ends_of: end::end_of_the_blocks,
+        holds_more_than_text: other_content_a_line_holds::holds_other_content,
+    },
     marked_away_from_its_first_byte: None,
 };
 

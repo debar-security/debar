@@ -18,8 +18,8 @@ use debar_formats::{
     UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
     disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
     formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
-    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
-    run_program_charged, stands_unopened, unopened_format,
+    office_document_in_xml, only_text_belongs_behind_the_end_of, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -707,6 +707,23 @@ impl Child {
             Self::Aborted => None,
         }
     }
+}
+
+fn holds_more_than_the_text_that_belongs_there(
+    kind: ObjectKind,
+    bytes: &Object<'_>,
+    not_known: Option<ObjectWindow>,
+    work: &WorkMeter,
+) -> Result<bool, ScanFailure> {
+    let Some((holds_more_than_text, window)) =
+        only_text_belongs_behind_the_end_of(kind).zip(not_known)
+    else {
+        return Ok(false);
+    };
+    let read_apart = bytes.clone().read_again_and_metered_by(work.clone());
+    read_apart
+        .window(window.offset, window.length)
+        .map_or(Ok(false), |rest| Ok(holds_more_than_text(&rest)?))
 }
 
 fn nothing_waits_for_the_parts_of(kind: ObjectKind, opened: OpenedStretches) -> OwnBytesPassed {
@@ -2109,8 +2126,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             memory: &memory,
             work: &work,
         };
-        let windows = match recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened) {
-            Ok(windows) => windows,
+        let behind = recognised.behind_the_ends_of(kind, ends_of_the_first, &bytes, opened);
+        let more_than_text = behind.as_ref().map_or(Ok(false), |behind| {
+            holds_more_than_the_text_that_belongs_there(kind, &bytes, behind.not_known, &work)
+        });
+        match more_than_text {
+            Ok(false) => {}
+            Ok(true) => self.note_an_unopened_kind(kind)?,
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+            }
+        }
+        let windows = match behind {
+            Ok(behind) => behind.known,
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
                 return Ok(Flow::Continue);
