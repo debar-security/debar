@@ -4,7 +4,7 @@
 #[path = "../tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
-use debar_formats::{
+use debar_formats::{DecoderMemory, ScriptsOfARun, 
     ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin,
     ProgramBounds, ProgramBuffers, ProgramBuffersInMemory, ProgramHost, ScanTimeCharge,
     TriggerFacts, run_program_charged,
@@ -694,6 +694,8 @@ fn run_on(program: &SignatureProgram, object: &[u8]) {
             settings: &[SettingInForce::EveryMatch, SettingInForce::UnsignedPrograms],
             buffers: &buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
+            scripts: ScriptsOfARun::default(),
         },
     ) {
         assert!(run.work <= MOST_WORK);

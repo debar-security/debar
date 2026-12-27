@@ -275,7 +275,7 @@ pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
     ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ObjectOrigin, ProgramBounds,
     ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
-    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+    ScanTimeCharge, ScriptsOfARun, TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use symbian::{SYMBIAN_PACKAGES, SymbianPackages};

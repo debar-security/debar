@@ -173,6 +173,7 @@ pub enum HostCall {
     SwitchInput,
     OnSetsAndMaps(TableCall),
     OnPipes(PipeCall),
+    OnScripts(ScriptCall),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,13 @@ pub enum PipeCall {
     PointToRoom,
     BytesWereWritten,
     FinishPipe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptCall {
+    BeginScript,
+    ReadScript,
+    FinishScript,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -698,7 +706,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 51] = [
+const HOST_CALLS: [HostCall; 54] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -750,6 +758,9 @@ const HOST_CALLS: [HostCall; 51] = [
     HostCall::OnPipes(PipeCall::PointToRoom),
     HostCall::OnPipes(PipeCall::BytesWereWritten),
     HostCall::OnPipes(PipeCall::FinishPipe),
+    HostCall::OnScripts(ScriptCall::BeginScript),
+    HostCall::OnScripts(ScriptCall::ReadScript),
+    HostCall::OnScripts(ScriptCall::FinishScript),
 ];
 const SETTINGS_IN_FORCE: [SettingInForce; 8] = [
     SettingInForce::EveryMatch,

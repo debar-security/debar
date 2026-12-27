@@ -1,6 +1,6 @@
 use debar_formats::{
-    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramHost, ProgramRun,
-    ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, DecoderMemory, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramHost,
+    ProgramRun, ScanTimeCharge, ScriptsOfARun, TriggerFacts, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, GlobalSpan, HookRules, HostCall, NameClasses, Operand,
@@ -32,7 +32,7 @@ pub enum Step {
 pub struct Ran {
     pub run: ProgramRun,
     pub answers: Vec<u64>,
-    pub shown: Vec<u8>,
+    pub content: ContentCollected,
 }
 
 fn count(length: usize) -> u32 {
@@ -143,12 +143,14 @@ impl Script {
     }
 }
 
-pub fn ran(
-    steps: &[Step],
-    object: &[u8],
-    buffers: &dyn ProgramBuffers,
-    bounds: ProgramBounds,
-) -> Ran {
+pub struct RunsWithin<'w> {
+    pub buffers: &'w dyn ProgramBuffers,
+    pub bounds: ProgramBounds,
+    pub decoder_memory: DecoderMemory,
+    pub scripts: ScriptsOfARun,
+}
+
+pub fn ran(steps: &[Step], object: &[u8], within: RunsWithin<'_>) -> Ran {
     let mut script = Script {
         answers: count(steps.len()),
         globals: vec![0; 8],
@@ -205,7 +207,7 @@ pub fn ran(
             counts: &[],
             first_offsets: &[],
         },
-        bounds,
+        within.bounds,
         ScanTimeCharge {
             meter: &WorkMeter::unlimited(),
             units_for_program_work: 1,
@@ -214,13 +216,15 @@ pub fn ran(
             executable: None,
             origin: ObjectOrigin::AsGiven,
             settings: &[],
-            buffers,
+            buffers: within.buffers,
             content: &mut content,
+            decoder_memory: within.decoder_memory,
+            scripts: within.scripts,
         },
     )
     .unwrap();
-    let mut shown = content.written.clone();
-    let answers = shown.split_off(shown.len().saturating_sub(8 * steps.len()));
+    let shown = content.written.len().saturating_sub(8 * steps.len());
+    let answers = content.written.split_off(shown);
     Ran {
         run,
         answers: answers
@@ -229,6 +233,6 @@ pub fn ran(
             .iter()
             .map(|word| u64::from_le_bytes(*word))
             .collect(),
-        shown,
+        content,
     }
 }

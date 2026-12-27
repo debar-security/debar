@@ -165,6 +165,11 @@ impl WorkMeter {
         self.tally.stopped_for.get()
     }
 
+    #[must_use]
+    pub fn beside_it_allowing(&self, units: u64) -> Self {
+        Self::stopped_by(Some(units), self.tally.stop.clone())
+    }
+
     pub fn stopped_as(&self, stopped_elsewhere: &Self) {
         let Some(reason) = stopped_elsewhere.stopped_for() else {
             return;

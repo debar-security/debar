@@ -138,8 +138,8 @@ pub use signature_programs::{
     InstructionRecord, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, NumbersRecognised,
     Operand, OriginAnswers, PipeCall, PointerNumbering, PrefixClass, ProgramBody, ProgramCode,
     ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord,
-    ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, SettingBits, SettingInForce,
-    SettingsAnswer, Shift, SignatureProgram, SignaturePrograms, TableCall, Width,
+    ProgramRules, ProgramsMalformed, ProgramsNotBuilt, ScriptCall, SectionRecord, SettingBits,
+    SettingInForce, SettingsAnswer, Shift, SignatureProgram, SignaturePrograms, TableCall, Width,
     build as build_program_section,
 };
 pub use signatures_left_out::{LeftOutBecause, SignaturesLeftOut, first_and_how_many_more};

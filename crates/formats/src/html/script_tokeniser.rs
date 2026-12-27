@@ -70,6 +70,12 @@ pub const OPERATORS: [&[u8]; 39] = [
 ];
 
 pub const PLUS: Operator = Operator(1);
+pub const BYTES_LOOKED_AT_BEHIND_A_PIECE: usize = 8;
+const LONGEST_OPERATOR_BYTES: usize = 4;
+const _: () = assert!(
+    BYTES_LOOKED_AT_BEHIND_A_PIECE > BYTES_OF_A_UNICODE_ESCAPE
+        && BYTES_LOOKED_AT_BEHIND_A_PIECE > LONGEST_OPERATOR_BYTES
+);
 const CAPACITY_KEPT_BETWEEN_TOKENS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

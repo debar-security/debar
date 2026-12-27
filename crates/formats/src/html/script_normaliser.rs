@@ -75,16 +75,20 @@ impl Script {
     }
 
     pub fn read(&mut self, piece: &[u8]) {
+        self.read_part_of(piece, 0..piece.len());
+    }
+
+    pub fn read_part_of(&mut self, text: &[u8], part: Range<usize>) -> usize {
         if self.left_out_for_its_memory {
-            return;
+            return part.end;
         }
         let mut tokens = self.taken_tokens();
-        self.tokenise(piece, 0..piece.len(), &mut tokens, 0, None);
-        if self.left_out_for_its_memory {
-            return;
+        let read_to = self.tokenise(text, part, &mut tokens, 0, None);
+        if !self.left_out_for_its_memory {
+            self.tokens = tokens;
+            self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         }
-        self.tokens = tokens;
-        self.leave_out_if_past_its_memory(self.most_held_to_its_end());
+        read_to
     }
 
     pub fn taken_tokens(&mut self) -> TokenList {

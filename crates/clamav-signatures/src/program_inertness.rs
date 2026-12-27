@@ -1099,6 +1099,9 @@ mod tests {
             "malloc",
             "disable_bytecode_if",
             "pdf_set_flags",
+            "jsnorm_init",
+            "jsnorm_process",
+            "jsnorm_done",
         ] {
             let program = acting_unconditionally(|entry, block| {
                 entry.call_api(block, call, Vec::new());

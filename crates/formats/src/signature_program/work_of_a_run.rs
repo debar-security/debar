@@ -1,8 +1,10 @@
+use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use super::{ProgramLimit, RunStop, ScanTimeCharge};
 
 const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
+const UNITS_OF_SCAN_WORK_IN_ONE_OF_PROGRAM_WORK: u64 = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ByteWork {
@@ -46,6 +48,15 @@ impl ByteWork {
             None => 0,
         }
     }
+}
+
+pub struct CountedAsScanWork {
+    pub meter: WorkMeter,
+    settled: u64,
+}
+
+const fn scan_work_for(program_work: u64) -> u64 {
+    program_work.saturating_mul(UNITS_OF_SCAN_WORK_IN_ONE_OF_PROGRAM_WORK)
 }
 
 pub struct WorkOfARun<'r> {
@@ -95,7 +106,7 @@ impl<'r> WorkOfARun<'r> {
     #[cold]
     #[inline(never)]
     pub fn begin_another_segment(&mut self, units: u64) -> Result<(), RunStop> {
-        let left = self.left.saturating_add(self.beyond_the_segment);
+        let left = self.left();
         let Some(left_after) = left.checked_sub(units) else {
             return Err(RunStop::Limit(ProgramLimit::Work));
         };
@@ -106,9 +117,49 @@ impl<'r> WorkOfARun<'r> {
         Ok(())
     }
 
+    pub const fn left(&self) -> u64 {
+        self.left.saturating_add(self.beyond_the_segment)
+    }
+
+    pub fn counted_as_scan_work(&self) -> CountedAsScanWork {
+        CountedAsScanWork {
+            meter: self
+                .charge
+                .meter
+                .beside_it_allowing(scan_work_for(self.left())),
+            settled: 0,
+        }
+    }
+
+    pub fn allow_what_is_left(&self, counted: &mut CountedAsScanWork) {
+        let done_elsewhere = counted
+            .meter
+            .left()
+            .unwrap_or(0)
+            .saturating_sub(scan_work_for(self.left()));
+        counted.meter.charge(done_elsewhere);
+        counted.settled = counted.settled.saturating_add(done_elsewhere);
+    }
+
+    pub fn settle(&mut self, counted: &mut CountedAsScanWork) -> Result<(), RunStop> {
+        let spent = counted.meter.spent();
+        let owed = spent
+            .saturating_sub(counted.settled)
+            .div_ceil(UNITS_OF_SCAN_WORK_IN_ONE_OF_PROGRAM_WORK);
+        counted.settled = spent;
+        if !counted.meter.ran_out() {
+            return self.charge(owed);
+        }
+        if counted.meter.stopped_for().is_some() {
+            self.charge.meter.stopped_as(&counted.meter);
+            return Err(RunStop::from(InputError::WorkSpent));
+        }
+        self.charge(self.left())?;
+        Err(RunStop::Limit(ProgramLimit::Work))
+    }
+
     pub fn done(&self) -> u64 {
-        self.most
-            .saturating_sub(self.left.saturating_add(self.beyond_the_segment))
+        self.most.saturating_sub(self.left())
     }
 
     pub fn charge_what_is_left(&mut self) -> Result<(), InputError> {

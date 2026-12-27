@@ -5,7 +5,8 @@ use debar_image::{
     GlobalSpan, HandBackAnswers, HookRules, HostAnswers, HostCall, MOST_OPERAND_OFFSET,
     NumbersRecognised, Operand, OriginAnswers, PipeCall, PointerNumbering, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
-    SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall, Width,
+    ScriptCall, SectionRecord, SettingBits, SettingInForce, SettingsAnswer, Shift, TableCall,
+    Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -364,7 +365,7 @@ enum CallMapping {
     AnswerInTheModeDebarRuns(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 72] = [
+const HOST_CALLS: [(&str, CallMapping); 75] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -583,6 +584,18 @@ const HOST_CALLS: [(&str, CallMapping); 72] = [
     (
         "buffer_pipe_done",
         CallMapping::Host(HostCall::OnPipes(PipeCall::FinishPipe)),
+    ),
+    (
+        "jsnorm_init",
+        CallMapping::Host(HostCall::OnScripts(ScriptCall::BeginScript)),
+    ),
+    (
+        "jsnorm_process",
+        CallMapping::Host(HostCall::OnScripts(ScriptCall::ReadScript)),
+    ),
+    (
+        "jsnorm_done",
+        CallMapping::Host(HostCall::OnScripts(ScriptCall::FinishScript)),
     ),
 ];
 
@@ -1735,7 +1748,7 @@ mod tests {
     use debar_image::{
         ContentScannedAs, HostCall, Indicator, NumbersRecognised, ObjectKind, Operand,
         OriginAnswers, PipeCall, ProgramBody, ProgramInstruction as Lowered, ProgramKind,
-        SettingInForce, SettingsAnswer, TableCall, Width,
+        ScriptCall, SettingInForce, SettingsAnswer, TableCall, Width,
     };
 
     const I8: u16 = 8;
@@ -2362,6 +2375,25 @@ mod tests {
                     lowered,
                     Lowered::Host { call, width: given, .. }
                         if call == HostCall::OnPipes(asked) && given == width
+                ),
+                "{name}: {lowered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_calling_on_scripts_is_runnable() {
+        for (name, asked) in [
+            ("jsnorm_init", ScriptCall::BeginScript),
+            ("jsnorm_process", ScriptCall::ReadScript),
+            ("jsnorm_done", ScriptCall::FinishScript),
+        ] {
+            let lowered = first_instruction(name);
+            assert!(
+                matches!(
+                    lowered,
+                    Lowered::Host { call, width: Width::Word, .. }
+                        if call == HostCall::OnScripts(asked)
                 ),
                 "{name}: {lowered:?}"
             );

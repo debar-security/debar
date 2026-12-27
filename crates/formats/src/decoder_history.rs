@@ -96,6 +96,12 @@ impl HistoryCharged {
     pub(crate) const fn bytes(&self) -> u64 {
         self.bytes
     }
+
+    pub(crate) fn is_now(&mut self, bytes: u64) {
+        let others = self.held.bytes().saturating_sub(self.bytes);
+        self.held.0.held.set(others.saturating_add(bytes));
+        self.bytes = bytes;
+    }
 }
 
 impl Drop for HistoryCharged {
@@ -114,7 +120,8 @@ pub struct DecoderMemory {
 }
 
 impl DecoderMemory {
-    pub(crate) const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
+    #[must_use]
+    pub const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
         Self { held, largest }
     }
 

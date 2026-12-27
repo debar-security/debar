@@ -25,9 +25,9 @@ use debar_image::{
 };
 
 use signature_program_text::{
-    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
-    for_a_later_functionality_level, that_stops_what_runs_it, using_a_call_no_debar_knows,
-    using_a_call_not_built_yet,
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_THE_PDF_PLACE_WAITS_FOR, PLACES_NOT_BUILT_YET, THE_PDF_PLACE,
+    TRIGGERED, for_a_later_functionality_level, that_stops_what_runs_it,
+    using_a_call_no_debar_knows,
 };
 
 struct Compiled {
@@ -880,9 +880,7 @@ fn of_format_9(program: &str) -> String {
 
 #[test]
 fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
-    let call = A_CALL_NOT_BUILT_YET.needs;
     let mut cases = vec![
-        (using_a_call_not_built_yet(TRIGGER), vec![call]),
         (
             using_a_call_no_debar_knows(TRIGGER),
             vec![A_CALL_NO_DEBAR_KNOWS.needs],
@@ -909,15 +907,19 @@ fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
         ),
     ];
     for place in &PLACES_NOT_BUILT_YET {
-        let attached = |trigger, call| that_stops_what_runs_it(place.number, trigger, call);
-        cases.extend([
-            (attached("", None), vec![place.needs]),
-            (
-                attached("", Some(&A_CALL_NOT_BUILT_YET)),
-                vec![place.needs, call],
-            ),
-        ]);
+        cases.push((
+            that_stops_what_runs_it(place.number, "", None),
+            vec![place.needs],
+        ));
     }
+    cases.push((
+        that_stops_what_runs_it(
+            THE_PDF_PLACE.number,
+            "",
+            Some(&A_CALL_THE_PDF_PLACE_WAITS_FOR),
+        ),
+        vec![THE_PDF_PLACE.needs, A_CALL_THE_PDF_PLACE_WAITS_FOR.needs],
+    ));
     for (kind, trigger) in [(263, ""), (263, TRIGGER), (TRIGGERED, "")] {
         cases.push((
             that_stops_what_runs_it(kind, trigger, Some(&A_CALL_NO_DEBAR_KNOWS)),

@@ -75,6 +75,14 @@ What a scan reports for the signature programs its image holds: the code a signa
 - What it handed back while it was turned stays readable until it turns back, whether its bytes are kept in memory or in the scan's spill. Content that was refused or passed over does not.
 - Reading there is charged as reading the object is.
 
+## What The Scripts A Program Normalises Show Is Matched As A Page's Scripts Are
+
+- A run may begin scripts on its pipes, have each read what its pipe holds unread as often as it likes, and finish them. Those it finished stand in one text, in the order it finished them, each written as a web page's scripts are; one it did not finish gives nothing.
+- When the run has ended, however it ended, that text is matched as a web page's normalised scripts are: as a page, then as text. What is found there is reported beside the name the run chose, if any.
+- Programs whose trigger matches there run on that text, the one that made it among them, down to `limits.depth`.
+- Each script finished counts against `limits.objects`. What a script reads and the text it is written to are admitted within `limits.file-size` and `limits.scan-size` as content a run writes is; what they refuse is not matched, and the limit is named.
+- The scripts a run holds open share `memory.picture-or-script`, and `memory.decoder` with every decoder at work. A script past either is left out, the limit is named and the run goes on.
+
 ## What A Signature Program Writes Is Scanned As An Object Inside Its Own
 
 - A run may write content and hand it back, more than once; each time it is scanned as an object inside the one the program runs on, and the run then goes on with an answer: scanned, or refused for a limit.
@@ -198,4 +206,4 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
 - A run reads the bytes of the object it runs on, or what it wrote itself, and a read past the end of either fails.
-- What a run can do outside its own memory, the buffers it allocates included, is to read that object, what it wrote itself and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object, what it wrote itself and the layout facts Debar found in it, to ask how the object came to be scanned and which settings the scan has, to report a name, and to write content and normalised scripts for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.

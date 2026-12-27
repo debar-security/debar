@@ -12,10 +12,11 @@ mod program_of_calls;
 mod x86_instruction_form;
 
 use debar_formats::{
-    Limit, ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramLimit, RunEnd,
+    DecoderMemory, Limit, ProgramBounds, ProgramBuffers, ProgramBuffersInMemory, ProgramFault,
+    ProgramLimit, RunEnd, ScriptsOfARun,
 };
 use debar_image::{HostCall, PipeCall};
-use program_of_calls::{FIRST_BUFFER, Given, Ran, Step, ran};
+use program_of_calls::{FIRST_BUFFER, Given, Ran, RunsWithin, Step, ran};
 
 const FAILED: u32 = u32::MAX;
 const MOST_OFFERED: u32 = 8_192;
@@ -85,12 +86,20 @@ fn reads_what_it_wrote(is_turned: bool) -> Step {
     )
 }
 
+fn within(buffers: &dyn ProgramBuffers, bounds: ProgramBounds) -> RunsWithin<'_> {
+    RunsWithin {
+        buffers,
+        bounds,
+        decoder_memory: DecoderMemory::of_its_own(u64::MAX),
+        scripts: ScriptsOfARun::default(),
+    }
+}
+
 fn ran_over(object: &[u8], steps: &[Step]) -> Ran {
     ran(
         steps,
         object,
-        &ProgramBuffersInMemory::bounded_by(None),
-        BOUNDS,
+        within(&ProgramBuffersInMemory::bounded_by(None), BOUNDS),
     )
 }
 
@@ -123,7 +132,7 @@ fn end_within(most_buffer_bytes: u64, state_bytes: u64, object: &[u8], steps: &[
         state_bytes,
         ..BOUNDS
     };
-    ran(steps, object, &buffers, bounds).run.end
+    ran(steps, object, within(&buffers, bounds)).run.end
 }
 
 fn is_finished(end: &RunEnd) -> bool {
@@ -215,12 +224,14 @@ fn a_pointer_reaches_the_length_it_was_asked_with_and_takes_the_next_buffers_num
         buffer(1),
         Step::Shows(9, 0, 4),
     ];
-    let Ran { answers, shown, .. } = finished_over(b"", &steps);
+    let Ran {
+        answers, content, ..
+    } = finished_over(b"", &steps);
     let numbered = |number: u64| (FIRST_BUFFER + number) << 32;
     assert_eq!(answers[0], numbered(0));
     assert_eq!(answers[2..6], [0, 0, numbered(1), 0]);
     assert_eq!(answers[8..11], [0, numbered(2), numbered(3)]);
-    assert_eq!(shown, b"\0\0\0z");
+    assert_eq!(content.written, b"\0\0\0z");
     for (pointer, at) in [(4, 9), (9, 4)] {
         let mut past_it = steps.to_vec();
         past_it.push(Step::Shows(pointer, at, 1));
@@ -242,7 +253,10 @@ fn a_call_reads_into_a_pipe_through_a_pointer_and_out_of_the_input_through_anoth
         Step::Asks(HostCall::ReadObject, vec![Given::Answer(7), Given::Word(2)]),
         Step::Shows(7, 0, 3),
     ];
-    assert_eq!(finished_over(b"0123456789", &steps).shown, b"1234567");
+    assert_eq!(
+        finished_over(b"0123456789", &steps).content.written,
+        b"1234567"
+    );
 }
 
 #[test]
@@ -259,7 +273,7 @@ fn a_pointer_into_a_pipe_sees_what_is_written_there_when_the_pipe_starts_again()
         Step::Pokes(6, 0, b'b'),
         Step::Shows(4, 0, 1),
     ];
-    assert_eq!(finished_over(b"", &steps).shown, b"ab");
+    assert_eq!(finished_over(b"", &steps).content.written, b"ab");
 }
 
 #[test]
@@ -298,7 +312,10 @@ fn a_store_through_a_pointer_into_the_input_is_seen_through_that_pointer_alone()
         Step::Pokes(1, 2, b'Y'),
         Step::Shows(1, 0, 3),
     ];
-    assert_eq!(finished_over(b"abcd", &steps).shown, b"bZdbcdbcdbZY");
+    assert_eq!(
+        finished_over(b"abcd", &steps).content.written,
+        b"bZdbcdbcdbZY"
+    );
 }
 
 #[test]
@@ -314,9 +331,9 @@ fn walking_the_input_by_pointers_holds_no_copy_of_it() {
         ]);
     }
     let buffers = ProgramBuffersInMemory::bounded_by(Some(4 * PAGE));
-    let walked = ran(&steps, &object, &buffers, BOUNDS);
+    let walked = ran(&steps, &object, within(&buffers, BOUNDS));
     assert!(is_finished(&walked.run.end), "{:?}", walked.run.end);
-    assert_eq!(walked.shown, object);
+    assert_eq!(walked.content.written, object);
 }
 
 #[test]
@@ -333,9 +350,11 @@ fn a_pipe_over_the_input_reads_what_the_program_turned_to() {
         Step::Shows(5, 0, 5),
         unread(0),
     ];
-    let Ran { answers, shown, .. } = finished_over(b"object", &steps);
+    let Ran {
+        answers, content, ..
+    } = finished_over(b"object", &steps);
     assert_eq!(words(&[answers[4], answers[9]]), [5, 4]);
-    assert_eq!(shown, b"writtenjecitten");
+    assert_eq!(content.written, b"writtenjecitten");
 }
 
 #[test]
@@ -354,9 +373,9 @@ fn pointers_into_what_the_program_reads_back_share_one_copy_until_one_is_written
     }
     walked.extend(&written);
     let buffers = ProgramBuffersInMemory::bounded_by(Some(8 * PAGE));
-    let run = ran(&steps, b"", &buffers, BOUNDS);
+    let run = ran(&steps, b"", within(&buffers, BOUNDS));
     assert!(is_finished(&run.run.end), "{:?}", run.run.end);
-    assert_eq!(run.shown, walked);
+    assert_eq!(run.content.written, walked);
 
     let steps = [
         writes(b"abcd"),
@@ -370,7 +389,10 @@ fn pointers_into_what_the_program_reads_back_share_one_copy_until_one_is_written
         Step::Shows(4, 0, 4),
         Step::Shows(6, 0, 4),
     ];
-    assert_eq!(finished_over(b"", &steps).shown, b"abcdaZcdabcdabcd");
+    assert_eq!(
+        finished_over(b"", &steps).content.written,
+        b"abcdaZcdabcdabcd"
+    );
 }
 
 #[test]
@@ -399,7 +421,7 @@ fn a_finished_pipe_has_no_room_and_reads_the_input_from_where_it_stood() {
         point_to_unread(0, 6),
         Step::Shows(4, 0, 6),
     ];
-    assert_eq!(finished_over(object, &steps).shown, b"456789");
+    assert_eq!(finished_over(object, &steps).content.written, b"456789");
 }
 
 #[test]
@@ -414,12 +436,12 @@ fn a_pointer_into_a_finished_pipe_reads_its_bytes_until_they_are_used_again() {
     let within_three_pages = |more: &[Step]| {
         let steps = [&finished[..], more].concat();
         let buffers = ProgramBuffersInMemory::bounded_by(Some(3 * PAGE));
-        ran(&steps, b"", &buffers, BOUNDS)
+        ran(&steps, b"", within(&buffers, BOUNDS))
     };
     for uses_them_again in [new_pipe(6_000), buffer(6_000)] {
         let used_again = within_three_pages(std::slice::from_ref(&uses_them_again));
         assert!(is_finished(&used_again.run.end), "{:?}", used_again.run.end);
-        assert_eq!(used_again.shown, b"q");
+        assert_eq!(used_again.content.written, b"q");
         for used in [Step::Shows(1, 0, 1), Step::Pokes(1, 0, 1)] {
             let end = within_three_pages(&[uses_them_again.clone(), used]).run.end;
             assert_eq!(end, USED_WHAT_IS_NOT_ITS_OWN);
@@ -456,10 +478,10 @@ fn bytes_used_again_are_zero_and_the_shortest_finished_pipe_that_is_long_enough_
     let Ran {
         run,
         answers,
-        shown,
-    } = ran(&steps, b"", &buffers, BOUNDS);
+        content,
+    } = ran(&steps, b"", within(&buffers, BOUNDS));
     assert!(is_finished(&run.end), "{:?}", run.end);
-    assert_eq!(shown, b"l\0");
+    assert_eq!(content.written, b"l\0");
     assert_eq!(words(&[answers[14], answers[16]]), [4_096, 3 * 4_096]);
 }
 

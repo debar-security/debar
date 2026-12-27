@@ -6,14 +6,19 @@ pub struct Unbuilt {
     pub needs: &'static str,
 }
 
-pub const A_CALL_NOT_BUILT_YET: Unbuilt = Unbuilt {
-    number: 43,
-    needs: "the call jsnorm_init",
-};
-
 pub const A_CALL_NO_DEBAR_KNOWS: Unbuilt = Unbuilt {
     number: 200,
     needs: "calls up to number 200, where this Debar knows 107",
+};
+
+pub const THE_PDF_PLACE: Unbuilt = Unbuilt {
+    number: PDF_HOOK,
+    needs: "running programs on PDF documents",
+};
+
+pub const A_CALL_THE_PDF_PLACE_WAITS_FOR: Unbuilt = Unbuilt {
+    number: 80,
+    needs: "the call pdf_lookupobj",
 };
 
 pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
@@ -21,10 +26,7 @@ pub const PLACES_NOT_BUILT_YET: [Unbuilt; 3] = [
         number: 1,
         needs: "running programs when the databases are loaded",
     },
-    Unbuilt {
-        number: PDF_HOOK,
-        needs: "running programs on PDF documents",
-    },
+    THE_PDF_PLACE,
     Unbuilt {
         number: 260,
         needs: "running programs on every file before its kind is known",
@@ -112,10 +114,6 @@ fn text(lines: &[String]) -> String {
 
 pub fn that_stops_what_runs_it(kind: u64, trigger: &str, call: Option<&Unbuilt>) -> String {
     stopping_what_runs_it(kind, FIRST_LEVEL_WITH_PROGRAMS, trigger, call)
-}
-
-pub fn using_a_call_not_built_yet(trigger: &str) -> String {
-    that_stops_what_runs_it(TRIGGERED, trigger, Some(&A_CALL_NOT_BUILT_YET))
 }
 
 pub fn using_a_call_no_debar_knows(trigger: &str) -> String {

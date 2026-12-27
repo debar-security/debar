@@ -10,8 +10,9 @@ mod x86_instruction_form;
 use std::process::ExitCode;
 
 use debar_formats::{
-    ContentCollected, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory, ProgramHost, ProgramRun,
-    RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+    ContentCollected, DecoderMemory, ObjectOrigin, ProgramBounds, ProgramBuffersInMemory,
+    ProgramHost, ProgramRun, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, ScriptsOfARun,
+    TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, ContentKinds, ContentScannedAs, Fact,
@@ -163,6 +164,8 @@ fn run_in_bounded_buffers(
             settings: &[],
             buffers: &buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
+            scripts: ScriptsOfARun::default(),
         },
     )
 }

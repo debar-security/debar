@@ -18,6 +18,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{StoreError, StoreFault};
+use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
 use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
@@ -127,12 +128,20 @@ pub enum ObjectOrigin {
     Unpacked,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptsOfARun {
+    pub most_held: Option<u64>,
+    pub most_decoded_bytes_of_one: Option<u64>,
+}
+
 pub struct ProgramHost<'h> {
     pub executable: Option<&'h ExecutableFacts>,
     pub origin: ObjectOrigin,
     pub settings: &'h [SettingInForce],
     pub buffers: &'h dyn ProgramBuffers,
     pub content: &'h mut dyn ProgramContent,
+    pub decoder_memory: DecoderMemory,
+    pub scripts: ScriptsOfARun,
 }
 
 #[derive(Debug)]
@@ -218,6 +227,8 @@ pub fn run_program(
             settings: &[],
             buffers: &buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
+            scripts: ScriptsOfARun::default(),
         },
     )
 }
@@ -237,6 +248,8 @@ pub fn run_program_charged(
         settings,
         buffers,
         content,
+        decoder_memory,
+        scripts,
     } = host;
     let mut run = Run {
         rules,
@@ -260,6 +273,7 @@ pub fn run_program_charged(
         state_bytes: bounds.state_bytes,
         sets_and_maps: None,
         pipes: None,
+        scripts: host_calls::Scripts::within(scripts, decoder_memory),
     };
     let mut named_before_its_fault = None;
     let ended = match run.execute(facts) {
@@ -353,6 +367,7 @@ struct Run<'r> {
     state_bytes: u64,
     sets_and_maps: Option<Box<host_calls::SetsAndMaps>>,
     pipes: Option<Box<host_calls::Pipes>>,
+    scripts: host_calls::Scripts,
 }
 
 fn malformed() -> RunStop {

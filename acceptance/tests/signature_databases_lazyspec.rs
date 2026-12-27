@@ -27,10 +27,9 @@ use rar_archive::{Checksum, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use signature_program_text::{
-    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
-    for_a_later_functionality_level, that_stops_what_runs_it,
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_THE_PDF_PLACE_WAITS_FOR, PLACES_NOT_BUILT_YET, THE_PDF_PLACE,
+    TRIGGERED, for_a_later_functionality_level, that_stops_what_runs_it,
     triggerless_pdf_hook_copying_into_one_more_value_in_each_of, using_a_call_no_debar_knows,
-    using_a_call_not_built_yet,
 };
 
 const HASH_LINE_OUTCOMES: [&str; 5] = [
@@ -743,13 +742,7 @@ fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compi
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
     let directory = scratch_directory("unsupported-own-programs").unwrap();
     let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
-    let call = A_CALL_NOT_BUILT_YET.needs;
     let mut cases = vec![
-        (
-            "call".to_owned(),
-            using_a_call_not_built_yet(PROGRAM_TRIGGER),
-            vec![call],
-        ),
         (
             "unknown-call".to_owned(),
             using_a_call_no_debar_knows(PROGRAM_TRIGGER),
@@ -763,19 +756,21 @@ fn a_signature_program_of_an_operators_own_that_debar_cannot_run_fails_the_compi
     ];
     for place in &PLACES_NOT_BUILT_YET {
         let kind = place.number;
-        cases.extend([
-            (
-                format!("place-{kind}"),
-                that_stops_what_runs_it(kind, "", None),
-                vec![place.needs],
-            ),
-            (
-                format!("place-{kind}-and-call"),
-                that_stops_what_runs_it(kind, "", Some(&A_CALL_NOT_BUILT_YET)),
-                vec![place.needs, call],
-            ),
-        ]);
+        cases.push((
+            format!("place-{kind}"),
+            that_stops_what_runs_it(kind, "", None),
+            vec![place.needs],
+        ));
     }
+    cases.push((
+        "place-and-call".to_owned(),
+        that_stops_what_runs_it(
+            THE_PDF_PLACE.number,
+            "",
+            Some(&A_CALL_THE_PDF_PLACE_WAITS_FOR),
+        ),
+        vec![THE_PDF_PLACE.needs, A_CALL_THE_PDF_PLACE_WAITS_FOR.needs],
+    ));
     for (case, program, needs) in cases {
         let contained = unsigned_container("own", 1, &[("own.cbc", program.as_bytes())], 0);
         for (form, file, contents, named) in [
@@ -849,7 +844,7 @@ fn a_program_left_out_is_said_by_every_result_and_named_where_its_trigger_matche
     const REQUIREMENT: &str =
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
     let directory = scratch_directory("own-program-left-out").unwrap();
-    let program = using_a_call_not_built_yet(PROGRAM_TRIGGER);
+    let program = using_a_call_no_debar_knows(PROGRAM_TRIGGER);
     let databases = folder_of(
         &directory,
         "databases",

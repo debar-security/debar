@@ -1,4 +1,5 @@
 mod pipes;
+mod scripts;
 mod sets_and_maps;
 
 use std::ops::Range;
@@ -21,6 +22,7 @@ use super::{
 };
 
 pub use pipes::Pipes;
+pub use scripts::Scripts;
 pub use sets_and_maps::SetsAndMaps;
 
 const FAILED: u32 = u32::MAX;
@@ -59,11 +61,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             )?;
             read_object(run, buffer, size)
         }
-        HostCall::SeekObject => {
-            let offset = integer(run, arguments, 0)?.cast_signed();
-            let whence = integer(run, arguments, 1)?;
-            Ok(seek(run, offset, whence))
-        }
+        HostCall::SeekObject => seek(run, arguments),
         HostCall::FindInObject => {
             let length = integer(run, arguments, 1)?;
             let needle = checked_needle(
@@ -146,6 +144,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::SwitchInput => switch_input(run, arguments),
         HostCall::OnSetsAndMaps(call) => return sets_and_maps::answered(run, call, arguments),
         HostCall::OnPipes(call) => return pipes::answered(run, call, arguments),
+        HostCall::OnScripts(call) => scripts::answered(run, call, arguments),
     })
 }
 
@@ -255,20 +254,21 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
     Ok(count)
 }
 
-fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
-    let base = match whence {
+fn seek(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let offset = integer(run, arguments, 0)?.cast_signed();
+    let base = match integer(run, arguments, 1)? {
         WHENCE_START => 0i64,
         WHENCE_POSITION => i64::try_from(run.position).unwrap_or(i64::MAX),
         WHENCE_END => i64::try_from(run.input_length).unwrap_or(i64::MAX),
-        _ => return FAILED,
+        _ => return Ok(FAILED),
     };
     let target = base.saturating_add(i64::from(offset));
     let length = i64::try_from(run.input_length).unwrap_or(i64::MAX);
     if target < 0 || target > length {
-        return FAILED;
+        return Ok(FAILED);
     }
     run.position = target.cast_unsigned();
-    u32::try_from(run.position & u64::from(u32::MAX)).unwrap_or(0)
+    Ok(u32::try_from(run.position & u64::from(u32::MAX)).unwrap_or(0))
 }
 
 struct CheckedNeedle {

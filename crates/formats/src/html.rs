@@ -42,13 +42,16 @@ use crate::formats::Format;
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 pub use crate::html::narrowed_page::{WIDE_HTML_PAGES, WidePages, narrowed_unit};
-use crate::html::output::Ready;
+pub(crate) use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, PageReading, Reread, ScriptsOfThePage};
 use crate::html::page_made_again::{Form, PageMadeAgain};
 use crate::html::page_normaliser::View;
-pub(crate) use crate::html::script_normaliser::ScriptBounds;
+pub(crate) use crate::html::script_normaliser::{Script, ScriptBounds, ScriptEnd};
+pub(crate) use crate::html::script_tokeniser::BYTES_LOOKED_AT_BEHIND_A_PIECE;
+pub(crate) use crate::html::script_writer::Written;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::html::tag_arguments::ScriptTagMemory;
+pub(crate) use crate::html::view_work::ViewWork;
 use crate::html::view_work::{MostToWrite, UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{

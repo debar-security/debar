@@ -35,7 +35,7 @@ use debar_image::{
     MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand, OriginAnswers,
     OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, PipeCall,
     Placement, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
+    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, ScriptCall, SectionRecord,
     SettingBits, SettingInForce, SettingsAnswer, SignatureGroup, SignatureProgram, Subsignature,
     TableCall, TextNormalisation, TypeFinding, TypingRules, Width, X86Operation,
     build_program_section,
@@ -2085,7 +2085,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber
         | HostCall::DecodeInstruction
-        | HostCall::OnPipes(_) => Reach::TheObject,
+        | HostCall::OnPipes(_)
+        | HostCall::OnScripts(ScriptCall::BeginScript | ScriptCall::ReadScript) => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextOfALengthTextsHave
         | HostCall::CheckTextNotEmpty
@@ -2104,7 +2105,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         HostCall::WriteContent
         | HostCall::HandBackContent
         | HostCall::ChooseContentKind
-        | HostCall::SwitchInput => Reach::TheContentItWrites,
+        | HostCall::SwitchInput
+        | HostCall::OnScripts(ScriptCall::FinishScript) => Reach::TheContentItWrites,
         HostCall::DescribeHost => Reach::AFixedAnswer,
         HostCall::DescribeScanSettings | HostCall::DescribeDatabaseSettings => {
             Reach::TheScansSettings
@@ -2149,6 +2151,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
     .into_iter()
     .chain(CALLS_ON_SETS_AND_MAPS.map(HostCall::OnSetsAndMaps))
     .chain(CALLS_ON_PIPES.map(HostCall::OnPipes))
+    .chain(CALLS_ON_SCRIPTS.map(HostCall::OnScripts))
     {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -2267,6 +2270,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         | HostCall::CheckTextAndRefuse => (0, 3),
         HostCall::OnSetsAndMaps(call) => given_to_a_call_on_tables(call),
         HostCall::OnPipes(_) => (1, 2),
+        HostCall::OnScripts(_) => (1, 1),
     };
     let program = body(
         globals_holding_a_name(CONFINED_NAME),
@@ -2685,6 +2689,11 @@ const CALLS_ON_PIPES: [PipeCall; 9] = [
     PipeCall::PointToRoom,
     PipeCall::BytesWereWritten,
     PipeCall::FinishPipe,
+];
+const CALLS_ON_SCRIPTS: [ScriptCall; 3] = [
+    ScriptCall::BeginScript,
+    ScriptCall::ReadScript,
+    ScriptCall::FinishScript,
 ];
 const TABLES_NAME: &str = "Test.Program.SetsAndMaps";
 const TABLES_MARK: &[u8] = b"SETS-AND-MAPS-MARK";
@@ -6099,4 +6108,317 @@ fn content_refused_while_it_is_read_can_no_longer_be_read(requirement: &str) {
         "{requirement}: content past `limits.depth`: {}",
         scanned.native_line()
     );
+}
+
+const PAGES: SignatureGroup = SignatureGroup(3);
+const TEXTS: SignatureGroup = SignatureGroup(7);
+const SCRIPTED_MARK: &[u8] = b"PASSES-ITS-SCRIPT-ON-MARK\n";
+const SCRIPT_TEXT: &[u8] = b"var a = \"jsn\" + \"ormmark\";";
+const SCRIPT_MARK: &[u8] = b"\"jsnormmark\";</script>";
+const SEEN_IN_A_PAGE: &str = "Test.Scripts.InAPage";
+const SEEN_IN_A_TEXT: &str = "Test.Scripts.InAText";
+const SEEN_IN_ANYTHING: &str = "Test.Scripts.InAnything";
+const SCRIPTED_NAME: &str = "Test.Program.Scripted";
+const NAMED_ON_THE_SCRIPT: &str = "Test.Program.OnTheScript";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThenIt {
+    Ends,
+    Names,
+    Fails,
+    NeverEnds,
+}
+
+fn passing_scripts_on(from: usize, scripts: u32, finished: u32, then: ThenIt) -> ProgramBody {
+    let mut constants = vec![
+        pointer_into(GLOBALS_REGION, NAME_AT),
+        u64::try_from(SCRIPTED_NAME.len()).unwrap(),
+        u64::try_from(from).unwrap(),
+        1,
+        0,
+    ];
+    let mut arguments = vec![
+        passing(frame_constant(0), Width::Double),
+        passing(frame_constant(1), Width::Word),
+        passing(frame_constant(2), Width::Word),
+    ];
+    let mut asks = vec![(HostCall::OnPipes(PipeCall::MakePipeOverInput), 2)];
+    for script in 0..scripts {
+        let number = u32::try_from(arguments.len()).unwrap();
+        constants.push(u64::from(script));
+        arguments.push(passing(
+            frame_constant(u32::try_from(constants.len()).unwrap() - 1),
+            Width::Word,
+        ));
+        if script > 0 {
+            asks.push((HostCall::OnPipes(PipeCall::MakePipeOverInput), 2));
+        }
+        asks.extend([
+            (HostCall::OnScripts(ScriptCall::BeginScript), number),
+            (HostCall::OnScripts(ScriptCall::ReadScript), number),
+        ]);
+        if script < finished {
+            asks.push((HostCall::OnScripts(ScriptCall::FinishScript), number));
+        }
+    }
+    let mut instructions: Vec<I> = asks
+        .into_iter()
+        .map(|(call, first)| I::Host {
+            call,
+            width: Width::Word,
+            destination: 8,
+            arguments: ArgumentRange { first, count: 1 },
+        })
+        .collect();
+    let next = u32::try_from(instructions.len()).unwrap();
+    instructions.push(match then {
+        ThenIt::Ends => I::ReturnNothing,
+        ThenIt::Names => report_name_at(0),
+        ThenIt::Fails => I::Arithmetic {
+            operation: Arithmetic::UnsignedDivide,
+            width: Width::Word,
+            destination: 0,
+            left: frame_constant(3),
+            right: frame_constant(4),
+        },
+        ThenIt::NeverEnds => I::Jump { to: next },
+    });
+    instructions.push(I::ReturnNothing);
+    body(
+        globals_holding_a_name(SCRIPTED_NAME),
+        constants,
+        instructions,
+        arguments,
+    )
+}
+
+fn image_passing_scripts_on(program: ProgramBody, starts_at: &[u8]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    for (kind, group) in [(ObjectKind::Html, PAGES), (ObjectKind::Text, TEXTS)] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                groups: vec![GENERIC, group],
+                ..matched_by_its_bytes("Scripted", false)
+            },
+        );
+    }
+    for (group, name) in [
+        (PAGES, SEEN_IN_A_PAGE),
+        (TEXTS, SEEN_IN_A_TEXT),
+        (GENERIC, SEEN_IN_ANYTHING),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(SCRIPT_MARK),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+        builder.set_part_memory(group, PartMemory::FirstAndLatestEnds { latest: 8 });
+    }
+    for (identifier, body, mark) in [
+        ("scripted.cbc", program, starts_at),
+        (
+            "on-the-script.cbc",
+            naming(NAMED_ON_THE_SCRIPT),
+            SCRIPT_MARK,
+        ),
+    ] {
+        let id = builder
+            .add_signature_program(hook_program(identifier, ProgramKind::Logical, body))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), mark);
+    }
+    builder.finish().unwrap()
+}
+
+fn file_passing_on(script: &[u8]) -> Vec<u8> {
+    [SCRIPTED_MARK, script].concat()
+}
+
+fn names_in_order(scanned: &Scanned) -> Vec<String> {
+    let mut names: Vec<String> = names_reported(scanned)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_the_scripts_a_program_normalises_show_is_matched_as_a_pages_scripts_are() {
+    let requirement =
+        "What The Scripts A Program Normalises Show Is Matched As A Page's Scripts Are";
+    let seen = [
+        NAMED_ON_THE_SCRIPT,
+        SEEN_IN_A_PAGE,
+        SEEN_IN_A_TEXT,
+        SEEN_IN_ANYTHING,
+    ];
+    let with_its_own = [&[SCRIPTED_NAME][..], &seen].concat();
+    for (then, finished, names) in [
+        (ThenIt::Ends, 1, &seen[..]),
+        (ThenIt::Fails, 1, &seen),
+        (ThenIt::NeverEnds, 1, &seen),
+        (ThenIt::Names, 1, &with_its_own),
+        (ThenIt::Ends, 0, &[]),
+        (ThenIt::Names, 0, &[SCRIPTED_NAME]),
+    ] {
+        let image = image_passing_scripts_on(
+            passing_scripts_on(SCRIPTED_MARK.len(), 1, finished, then),
+            SCRIPTED_MARK,
+        );
+        let scanned = Scanned::under(
+            &Image::open(&image).unwrap(),
+            &file_passing_on(SCRIPT_TEXT),
+            &every_match(),
+        );
+        let mut names = names.to_vec();
+        names.sort_unstable();
+        assert_eq!(
+            names_in_order(&scanned),
+            names,
+            "{requirement}: {then:?}, {finished} finished: {}",
+            scanned.native_line()
+        );
+    }
+    a_scan_that_stops_at_the_first_detection_tells_one(requirement);
+    scripts_count_against_the_limits_of_a_scan(requirement);
+    a_script_a_run_holds_past_its_memory_is_left_out_and_named(requirement);
+    a_program_whose_scripts_start_it_again_stops_at_the_depth_and_the_objects(requirement);
+}
+
+fn a_scan_that_stops_at_the_first_detection_tells_one(requirement: &str) {
+    for (then, name) in [
+        (ThenIt::Ends, SEEN_IN_A_PAGE),
+        (ThenIt::Names, SCRIPTED_NAME),
+    ] {
+        let image = image_passing_scripts_on(
+            passing_scripts_on(SCRIPTED_MARK.len(), 1, 1, then),
+            SCRIPTED_MARK,
+        );
+        let scanned = Scanned::of(&Image::open(&image).unwrap(), &file_passing_on(SCRIPT_TEXT));
+        assert_eq!(names_in_order(&scanned).len(), 1, "{requirement}: {then:?}");
+        if then == ThenIt::Names {
+            assert_eq!(names_in_order(&scanned), [name], "{requirement}");
+        }
+        assert_eq!(
+            scanned.verdict,
+            Verdict::StrongIndicator,
+            "{requirement}: {then:?}"
+        );
+    }
+}
+
+fn scripts_count_against_the_limits_of_a_scan(requirement: &str) {
+    let image = image_passing_scripts_on(
+        passing_scripts_on(SCRIPTED_MARK.len(), 1, 1, ThenIt::Ends),
+        SCRIPTED_MARK,
+    );
+    let image = Image::open(&image).unwrap();
+    let file = file_passing_on(SCRIPT_TEXT);
+    let length = u64::try_from(file.len()).unwrap();
+    for (limit, limits) in [
+        (
+            Limit::DeepestLevel,
+            Limits {
+                deepest_level: DeepestLevel::new(0).unwrap(),
+                ..Limits::default()
+            },
+        ),
+        (
+            Limit::MostFiles,
+            Limits {
+                most_files: Some(1),
+                ..Limits::default()
+            },
+        ),
+        (
+            Limit::MostFiles,
+            Limits {
+                most_files: Some(2),
+                ..Limits::default()
+            },
+        ),
+        (
+            Limit::LargestScan,
+            Limits {
+                largest_scan: Some(length + 10),
+                ..Limits::default()
+            },
+        ),
+    ] {
+        let settings = ScanSettings {
+            limits,
+            ..every_match()
+        };
+        let report = report_under(&image, &file, &settings);
+        assert_eq!(limits_of(&report), [limit], "{requirement}");
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
+    }
+}
+
+fn a_script_a_run_holds_past_its_memory_is_left_out_and_named(requirement: &str) {
+    let script: Vec<u8> = (0..500)
+        .flat_map(|name| format!("name{name};").into_bytes())
+        .collect();
+    let image = image_passing_scripts_on(
+        passing_scripts_on(SCRIPTED_MARK.len(), 40, 40, ThenIt::Ends),
+        SCRIPTED_MARK,
+    );
+    let all_open = image_passing_scripts_on(
+        passing_scripts_on(SCRIPTED_MARK.len(), 40, 0, ThenIt::Ends),
+        SCRIPTED_MARK,
+    );
+    let file = file_passing_on(&script);
+    let limits = Limits {
+        most_held_for_a_script: Some(512 << 10),
+        ..Limits::default()
+    };
+    let settings = with_limits(&limits);
+    for (image, reached) in [(&image, &[][..]), (&all_open, &[Limit::ScriptMemory])] {
+        let report = report_under(&Image::open(image).unwrap(), &file, &settings);
+        assert_eq!(limits_of(&report), reached, "{requirement}");
+        assert_eq!(
+            report.verdict == Verdict::NotWhollyScanned,
+            !reached.is_empty(),
+            "{requirement}"
+        );
+    }
+}
+
+fn a_program_whose_scripts_start_it_again_stops_at_the_depth_and_the_objects(requirement: &str) {
+    let again: &[u8] = b"selftrigger";
+    let file = [b"x='", again, b"';"].concat();
+    let image = image_passing_scripts_on(passing_scripts_on(0, 1, 1, ThenIt::Ends), again);
+    let image = Image::open(&image).unwrap();
+    for (deepest, most_objects, reached) in [
+        (6, 10_000, Limit::DeepestLevel),
+        (17, 500, Limit::MostFiles),
+    ] {
+        let settings = ScanSettings {
+            limits: Limits {
+                deepest_level: DeepestLevel::new(deepest).unwrap(),
+                most_files: Some(most_objects),
+                ..Limits::default()
+            },
+            ..every_match()
+        };
+        let report = report_under(&image, &file, &settings);
+        assert!(
+            limits_of(&report).contains(&reached),
+            "{requirement}: {:?}",
+            limits_of(&report)
+        );
+    }
 }

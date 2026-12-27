@@ -12,9 +12,9 @@ mod tables_place_by_place;
 mod x86_instruction_form;
 
 use debar_formats::{
-    ContentCollected, Limit, ObjectOrigin, ProgramBounds, ProgramBuffers, ProgramBuffersInMemory,
-    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts,
-    run_program_charged,
+    ContentCollected, DecoderMemory, Limit, ObjectOrigin, ProgramBounds, ProgramBuffers,
+    ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd,
+    ScanTimeCharge, ScriptsOfARun, TriggerFacts, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, GlobalSpan, HookRules, HostCall, NameClasses, Operand,
@@ -298,6 +298,8 @@ fn ran_within(steps: &[Step], buffers: &dyn ProgramBuffers, bounds: ProgramBound
             settings: &[],
             buffers,
             content: &mut content,
+            decoder_memory: DecoderMemory::of_its_own(u64::MAX),
+            scripts: ScriptsOfARun::default(),
         },
     )
     .unwrap();

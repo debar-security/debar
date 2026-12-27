@@ -12,7 +12,7 @@ pub fn decode_string_part(part: &[u8], up_to: usize, into: &mut Vec<u8>) -> usiz
     {
         at = at.saturating_add(1);
         if byte != b'\\' {
-            into.push(byte);
+            into.push(nonzero(byte));
             continue;
         }
         let Some(&escaped) = part.get(at) else {
