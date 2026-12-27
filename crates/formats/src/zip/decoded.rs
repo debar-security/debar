@@ -42,6 +42,25 @@ pub struct DecodedMember {
     pub read: u64,
 }
 
+impl DecodedMember {
+    pub const fn whole_length(&self) -> u64 {
+        match (self.extent, &self.decoded) {
+            (
+                Extent::Cut {
+                    dropped_bytes_end_at,
+                },
+                _,
+            ) => dropped_bytes_end_at,
+            (
+                Extent::Whole,
+                Decoded::Failed { length }
+                | Decoded::CutShort { length }
+                | Decoded::Whole { length },
+            ) => *length,
+        }
+    }
+}
+
 pub struct WhereItIsKept<'p> {
     pub production: &'p mut dyn Production,
     pub most_written: u64,

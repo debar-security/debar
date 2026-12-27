@@ -193,7 +193,8 @@ pub struct ToldByItsListing {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToldOfItsContent {
-    pub check: u32,
+    pub check: Option<u32>,
+    pub real_size: u64,
     pub modified_at: u16,
 }
 

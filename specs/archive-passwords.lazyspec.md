@@ -11,7 +11,7 @@ What the passwords of a `.pwdb` database, `Name;Attributes;Storage;Password` a l
 ## An Encrypted ZIP Member A Listed Password Opens Is Scanned As Its Contents
 
 - A stored, Deflate, Deflate64, bzip2 or imploded member in the traditional ZIP encryption is decrypted, decoded and scanned as any other member, and so is an archive inside it.
-- It names nothing where the contents have the CRC-32 the archive tells of.
+- It names nothing where the contents bear out everything the archive tells of the member ("A Member Stays Named Where Any Statement Of It Is Not Borne Out").
 - It holds for a member whose sizes and CRC-32 follow its data.
 - A password stored in hexadecimal, storage `1`, may be any bytes. The passwords for `ZIP` are tried before those for `ANY`, each kind from the last line read to the first.
 - What entry signatures read of the member does not change.
@@ -22,9 +22,16 @@ What the passwords of a `.pwdb` database, `Name;Attributes;Storage;Password` a l
 - So is a member decrypted to contents that do not have the CRC-32 the archive tells of: what was decrypted is scanned, and the member is named.
 - A member in another encryption, such as AES, is tried with no password.
 
+## A Member Stays Named Where Any Statement Of It Is Not Borne Out
+
+- A member counts as opened only where what a listed password gives has the CRC-32 and the length told in its local header, in every directory record that leads to its data, and behind its data, whichever of them a program goes by. Where one of them says otherwise, what was decrypted is scanned and the file is `incomplete`, naming `encrypted-archive-member`.
+- Each method, length and encryption the header and the directory tell of is held to that on its own.
+- A header that leaves its CRC-32 and sizes to what follows the data, as its flags say, tells nothing with a zero there, nor with the time of the last change in the upper half of the CRC-32, as Info-ZIP writes it. What follows may stand with its mark or without, in sizes of four bytes or eight. A header that says they follow where nothing that fits does leaves the member named.
+- A member said to be in another encryption, in its header or in the directory, stays named.
+
 ## A Password That Passes The Header's Check By Chance Hides No Other In Native Mode
 
-- The encryption header tells a wrong password from the right one by one or two bytes. Where the first password that passes gives contents without the CRC-32 the archive tells of, `debar scan` tries the others and scans the contents that have it, as extra content (`specs/extra-content.lazyspec.md`).
+- The encryption header tells a wrong password from the right one by one or two bytes. Where the first password that passes gives contents that do not bear out what the archive tells of the member, `debar scan` tries the others and scans the contents that do, as extra content (`specs/extra-content.lazyspec.md`).
 - `debar comparison-report` scans what the first password that passes gives, alone, unless it is given `--unproved-extra-content`.
 
 ## Trying Passwords Is Scan Work, And What Was Not Tried Is Named

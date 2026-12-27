@@ -437,7 +437,12 @@ impl Settling<'_, '_> {
                 real: sizes.real,
                 flags: fields.u16_at(8),
             };
-            self.made.note(data_at, read);
+            let content = ToldOfItsContent {
+                check: Some(fields.u32_at(16)),
+                real_size: sizes.real,
+                modified_at: fields.u16_at(12),
+            };
+            self.made.note(data_at, read, content);
             (self.not_read)(ListedMember {
                 starts_at,
                 length,
@@ -445,7 +450,7 @@ impl Settling<'_, '_> {
                     compressed_size: sizes.compressed,
                     real_size: sizes.real,
                     method,
-                    content: ToldOfItsContent::by_a_central_record(&fields),
+                    content,
                     read_as: ReadAs::AMemberBehindItsHeader,
                 },
             });

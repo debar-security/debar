@@ -12,25 +12,26 @@ use crate::context::{ItsMember, ModuleContext};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
-use crate::zip::decoded::{DecodedMember, Method, WhereItIsKept, decode};
+use crate::zip::decoded::{Method, WhereItIsKept, decode};
 use crate::zip::encrypted_data::{EncryptedData, Opening};
+use crate::zip::every_statement::{BorneOut, Content};
 use crate::zip::headers::{ENCRYPTION_HEADER_LENGTH, Record};
 use crate::zip::members::{HowPacked, Members, Packed, how_packed, read_from};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Opened {
     pub files_by_the_format_s_own_check: Option<u64>,
-    pub is_proven: bool,
+    pub borne_out: Option<BorneOut>,
 }
 
 impl Opened {
     pub const BY_NO_PASSWORD: Self = Self {
         files_by_the_format_s_own_check: None,
-        is_proven: false,
+        borne_out: None,
     };
 }
 
 struct Proven {
+    borne_out: BorneOut,
     kept: Rc<dyn ObjectBytes>,
     read: u64,
     extent: Extent,
@@ -62,18 +63,18 @@ impl<'o> Members<'o> {
             let unpacked = self.unpacked(&inside, how, &packed, None, context)?;
             opened = Opened {
                 files_by_the_format_s_own_check: Some(unpacked.files),
-                is_proven: unpacked
-                    .sums
+                borne_out: unpacked
+                    .contents
                     .iter()
-                    .any(|sum| encrypted.is_told_to_hold(*sum)),
+                    .find_map(|content| encrypted.borne_out_by(*content)),
             };
             broke_off = unpacked.broke_off.map(|broke_off| (broke_off, packed));
         }
-        if !opened.is_proven {
-            opened.is_proven = self
+        if opened.borne_out.is_none() {
+            opened.borne_out = self
                 .opened_by_a_password_after(first, &inside, how, &encrypted, passwords, context)?;
         }
-        if !opened.is_proven
+        if opened.borne_out.is_none()
             && let Some((broke_off, packed)) = broke_off
         {
             self.what_it_held_before_its_damage(&inside, &broke_off, &packed, context)?;
@@ -89,24 +90,24 @@ impl<'o> Members<'o> {
         encrypted: &EncryptedData<'o>,
         passwords: ArchivePasswords<'_>,
         context: &mut ModuleContext,
-    ) -> Result<bool, ModuleError> {
+    ) -> Result<Option<BorneOut>, ModuleError> {
         if !context.content_the_reference_passes_over_is_scanned()
             || context.its_member() == ItsMember::ScannedInAPart
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(work) = context.work_beyond_the_reference() else {
-            return Ok(false);
+            return Ok(None);
         };
         if let Some(limit) = context.no_place_beyond_the_reference() {
             context.reached_beyond_the_reference(limit);
-            return Ok(false);
+            return Ok(None);
         }
         let found = proven_by_what_it_holds(first, how, encrypted, passwords, &work, context);
         let Some(Some(proven)) =
             contained_beyond_the_reference(FoundBy::DebarAlone, found, context)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if matches!(proven.extent, Extent::Cut { .. }) {
             context.reached_beyond_the_reference(Limit::LargestFile);
@@ -117,7 +118,7 @@ impl<'o> Members<'o> {
             ended: DecodingEnd::WhereTheFormatEndsIt,
         };
         self.beyond_the_reference(bytes);
-        Ok(true)
+        Ok(Some(proven.borne_out))
     }
 }
 
@@ -166,21 +167,25 @@ fn proven_by(
             summed_in: Some(&mut sum),
         },
     );
-    match decoded {
-        Ok(DecodedMember { extent, read, .. }) if encrypted.is_told_to_hold(sum.sum()) => {
-            Ok(Some(Proven {
-                kept: production.finished(),
-                read,
-                extent,
-            }))
-        }
-        Ok(_) => {
-            released_unfinished(production);
-            Ok(None)
-        }
+    let decoded = match decoded {
+        Ok(decoded) => decoded,
         Err(error) => {
             released_unfinished(production);
-            Err(error)
+            return Err(error);
         }
-    }
+    };
+    let given = Content {
+        check: sum.sum(),
+        length: decoded.whole_length(),
+    };
+    let Some(borne_out) = encrypted.borne_out_by(given) else {
+        released_unfinished(production);
+        return Ok(None);
+    };
+    Ok(Some(Proven {
+        borne_out,
+        kept: production.finished(),
+        read: decoded.read,
+        extent: decoded.extent,
+    }))
 }

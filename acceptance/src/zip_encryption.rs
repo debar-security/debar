@@ -4,7 +4,7 @@ const KEYS_BEFORE_ANY_PASSWORD: [u32; 3] = [0x1234_5678, 0x2345_6789, 0x3456_789
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
 const ENCRYPTED: u16 = 0x0001;
 const SIZES_FOLLOW: u16 = 0x0008;
-const MODIFIED_AT: u16 = 0x6b21;
+pub const MODIFIED_AT: u16 = 0x6b21;
 const MODIFIED_ON: u16 = 0x0021;
 const DEFLATED: u16 = 8;
 const HEADER: usize = 12;
@@ -14,6 +14,48 @@ const PASSWORDS_LOOKED_THROUGH: u32 = 4_000_000;
 pub enum CheckBytes {
     BothLast,
     TheLastAlone,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TellsOtherwise {
+    pub in_its_header: Option<[u32; 3]>,
+    pub in_the_directory: Option<[u32; 3]>,
+    pub behind_its_data: Option<BehindItsData>,
+    pub method_in_the_directory: Option<u16>,
+    pub flags_turned_in_its_header: u16,
+    pub flags_turned_in_the_directory: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum BehindItsData {
+    Nothing,
+    WithItsMark([u32; 3]),
+    WithoutItsMark([u32; 3]),
+    InEightBytes([u32; 3]),
+}
+
+impl BehindItsData {
+    fn bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let (told, is_marked, is_wide) = match self {
+            Self::Nothing => return bytes,
+            Self::WithItsMark(told) => (told, true, false),
+            Self::WithoutItsMark(told) => (told, false, false),
+            Self::InEightBytes(told) => (told, true, true),
+        };
+        if is_marked {
+            bytes.extend_from_slice(b"PK\x07\x08");
+        }
+        let [check, sizes @ ..] = told;
+        bytes.extend_from_slice(&check.to_le_bytes());
+        for size in sizes {
+            bytes.extend_from_slice(&size.to_le_bytes());
+            if is_wide {
+                bytes.extend_from_slice(&[0; 4]);
+            }
+        }
+        bytes
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +69,7 @@ pub struct Locked {
     pub check_bytes: CheckBytes,
     pub sizes_follow: bool,
     pub stated_check: u32,
+    pub tells_otherwise: TellsOtherwise,
     pub random: [u8; 10],
 }
 
@@ -59,6 +102,7 @@ impl Locked {
             check_bytes: CheckBytes::BothLast,
             sizes_follow: false,
             stated_check: crc32(contents),
+            tells_otherwise: TellsOtherwise::default(),
             random: *b"0123456789",
         }
     }
@@ -67,6 +111,16 @@ impl Locked {
     pub fn whose(mut self, change: impl FnOnce(&mut Self)) -> Self {
         change(&mut self);
         self
+    }
+
+    #[must_use]
+    pub fn told(&self) -> [u32; 3] {
+        let packed = self.packed.len().saturating_add(HEADER);
+        [
+            self.stated_check,
+            u32::try_from(packed).unwrap_or(u32::MAX),
+            length(&self.contents),
+        ]
     }
 
     #[must_use]
@@ -104,13 +158,13 @@ impl Locked {
         plain.iter().map(|byte| cipher.enciphered(*byte)).collect()
     }
 
-    fn fields(&self, told: [u32; 3]) -> Vec<u8> {
+    fn fields(&self, told: [u32; 3], method: u16, flags_turned: u16) -> Vec<u8> {
         let follow = if self.sizes_follow { SIZES_FOLLOW } else { 0 };
         let mut fields = Vec::new();
         for value in [
             self.version,
-            ENCRYPTED | follow,
-            self.method,
+            (ENCRYPTED | follow) ^ flags_turned,
+            method,
             MODIFIED_AT,
             MODIFIED_ON,
         ] {
@@ -132,22 +186,32 @@ pub fn locked_archive(members: &[Locked]) -> Vec<u8> {
     let mut central = Vec::new();
     for member in members {
         let data = member.data();
-        let told = [member.stated_check, length(&data), length(&member.contents)];
+        let told = member.told();
+        let otherwise = &member.tells_otherwise;
         central.extend_from_slice(b"PK\x01\x02\x14\x00");
-        central.extend_from_slice(&member.fields(told));
+        central.extend_from_slice(&member.fields(
+            otherwise.in_the_directory.unwrap_or(told),
+            otherwise.method_in_the_directory.unwrap_or(member.method),
+            otherwise.flags_turned_in_the_directory,
+        ));
         central.extend_from_slice(&[0; 10]);
         central.extend_from_slice(&length(&archive).to_le_bytes());
         central.extend_from_slice(member.name.as_bytes());
 
+        let in_its_header = if member.sizes_follow { [0; 3] } else { told };
         archive.extend_from_slice(b"PK\x03\x04");
-        archive.extend_from_slice(&member.fields(if member.sizes_follow { [0; 3] } else { told }));
+        archive.extend_from_slice(&member.fields(
+            otherwise.in_its_header.unwrap_or(in_its_header),
+            member.method,
+            otherwise.flags_turned_in_its_header,
+        ));
         archive.extend_from_slice(member.name.as_bytes());
         archive.extend_from_slice(&data);
         if member.sizes_follow {
-            archive.extend_from_slice(b"PK\x07\x08");
-            for value in told {
-                archive.extend_from_slice(&value.to_le_bytes());
-            }
+            let behind = otherwise
+                .behind_its_data
+                .unwrap_or(BehindItsData::WithItsMark(told));
+            archive.extend_from_slice(&behind.bytes());
         }
     }
     let at = length(&archive);

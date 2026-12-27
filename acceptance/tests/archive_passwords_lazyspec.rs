@@ -12,7 +12,9 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::zip_archive::{Member, zip_archive};
-use acceptance::zip_encryption::{CheckBytes, Locked, locked_archive};
+use acceptance::zip_encryption::{
+    BehindItsData, CheckBytes, Locked, MODIFIED_AT, TellsOtherwise, locked_archive,
+};
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     release_binaries, scratch_directory, write_file,
@@ -85,6 +87,14 @@ fn locked() -> Locked {
     Locked::deflated("held.txt", &text(), PASSWORD)
 }
 
+const fn other_check([check, packed, real]: [u32; 3]) -> [u32; 3] {
+    [check ^ 0xff00, packed, real]
+}
+
+const fn other_length([check, packed, real]: [u32; 3]) -> [u32; 3] {
+    [check, packed, real + 1]
+}
+
 fn assert_opened(scan: &NativeScan, of: &str) {
     assert_eq!(scan.signatures_found(), [FOUND], "{of}");
     assert_eq!(scan.named, Vec::<String>::new(), "{of}");
@@ -142,11 +152,9 @@ fn an_encrypted_zip_member_a_listed_password_opens_is_scanned_as_its_contents() 
 
     let alone = locked_archive(&[locked().whose(|member| member.sizes_follow = true)]);
     let behind_other_bytes = [&[0x90; 600][..], &alone].concat();
-    let scan = folder.scanned(&image, &behind_other_bytes);
-    assert_eq!(
-        scan.signatures_found(),
-        [FOUND],
-        "{REQUIREMENT}: its sizes told by the directory alone: {scan:?}"
+    assert_opened(
+        &folder.scanned(&image, &behind_other_bytes),
+        &format!("{REQUIREMENT}: its sizes told by the directory alone"),
     );
     for empty in [
         Locked::stored("empty.txt", b"", PASSWORD),
@@ -216,6 +224,175 @@ fn an_encrypted_zip_member_no_listed_password_opens_is_named() {
         &folder.scanned(&image, &locked_archive(&[aes])),
         &format!("{REQUIREMENT}: AES"),
     );
+}
+
+type Case = (&'static str, Locked);
+
+fn telling(member: Locked, change: fn(&mut TellsOtherwise, [u32; 3])) -> Locked {
+    let told = member.told();
+    member.whose(|member| change(&mut member.tells_otherwise, told))
+}
+
+fn streamed() -> Locked {
+    locked().whose(|member| member.sizes_follow = true)
+}
+
+fn stored() -> Locked {
+    Locked::stored("held.txt", &text(), PASSWORD)
+}
+
+fn told_of_alike_wherever_they_are_told_of() -> Vec<Case> {
+    vec![
+        (
+            "no mark behind its data",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::WithoutItsMark(told));
+            }),
+        ),
+        (
+            "sizes of eight bytes behind its data",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::InEightBytes(told));
+            }),
+        ),
+        (
+            "told in its header and behind its data",
+            telling(streamed(), |tells, told| tells.in_its_header = Some(told)),
+        ),
+        (
+            "the time it was modified in place of the CRC-32 in its header",
+            telling(streamed(), |tells, [_, _, real]| {
+                tells.in_its_header = Some([u32::from(MODIFIED_AT) << 16, 0, real]);
+            }),
+        ),
+        (
+            "stored, its sizes behind it",
+            stored().whose(|member| member.sizes_follow = true),
+        ),
+    ]
+}
+
+fn told_another_check_somewhere() -> Vec<Case> {
+    vec![
+        (
+            "the CRC-32 in its header",
+            telling(locked(), |tells, [_, packed, real]| {
+                tells.in_its_header = Some([7, packed, real]);
+            }),
+        ),
+        (
+            "the CRC-32 in the directory",
+            telling(locked(), |tells, told| {
+                tells.in_the_directory = Some(other_check(told));
+            }),
+        ),
+        (
+            "the CRC-32 in the directory, stored",
+            telling(stored(), |tells, told| {
+                tells.in_the_directory = Some(other_check(told));
+            }),
+        ),
+        (
+            "the CRC-32 in the directory of one whose sizes follow it",
+            telling(streamed(), |tells, told| {
+                tells.in_the_directory = Some(other_check(told));
+            }),
+        ),
+        (
+            "the CRC-32 in the header of one whose sizes follow it",
+            telling(streamed(), |tells, told| {
+                tells.in_its_header = Some(other_check(told));
+            }),
+        ),
+        (
+            "the CRC-32 behind its data",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::WithItsMark(other_check(told)));
+            }),
+        ),
+        (
+            "the CRC-32 behind its data without a mark",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::WithoutItsMark(other_check(told)));
+            }),
+        ),
+    ]
+}
+
+fn told_otherwise_somewhere() -> Vec<Case> {
+    vec![
+        (
+            "nothing behind its data",
+            telling(streamed(), |tells, _| {
+                tells.behind_its_data = Some(BehindItsData::Nothing);
+            }),
+        ),
+        (
+            "the length in the directory",
+            telling(locked(), |tells, told| {
+                tells.in_the_directory = Some(other_length(told));
+            }),
+        ),
+        (
+            "the length in its header",
+            telling(locked(), |tells, told| {
+                tells.in_its_header = Some(other_length(told));
+            }),
+        ),
+        (
+            "the length behind its data",
+            telling(streamed(), |tells, told| {
+                tells.behind_its_data = Some(BehindItsData::WithItsMark(other_length(told)));
+            }),
+        ),
+        (
+            "the method in the directory",
+            telling(locked(), |tells, _| tells.method_in_the_directory = Some(0)),
+        ),
+        (
+            "another encryption in its header",
+            telling(locked(), |tells, _| tells.flags_turned_in_its_header = 0x40),
+        ),
+        (
+            "another encryption in the directory",
+            telling(locked(), |tells, _| {
+                tells.flags_turned_in_the_directory = 0x40;
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn a_member_stays_named_where_any_statement_of_it_is_not_borne_out() {
+    const REQUIREMENT: &str = "A Member Stays Named Where Any Statement Of It Is Not Borne Out";
+    let folder = Folder::of("passwords-statements");
+    let image = folder.image("listed", &in_clear(&[PASSWORD]));
+    for (case, member) in told_of_alike_wherever_they_are_told_of() {
+        let archive = locked_archive(&[member]);
+        let behind_other_bytes = [&[0x90; 600][..], &archive].concat();
+        for file in [archive, behind_other_bytes] {
+            assert_opened(
+                &folder.scanned(&image, &file),
+                &format!("{REQUIREMENT}: {case}"),
+            );
+        }
+    }
+
+    for (case, member) in told_another_check_somewhere()
+        .into_iter()
+        .chain(told_otherwise_somewhere())
+    {
+        let archive = locked_archive(&[member]);
+        for (where_it_lies, file) in [
+            ("alone", archive.clone()),
+            ("behind other bytes", [&[0x90; 600][..], &archive].concat()),
+        ] {
+            let scan = folder.scanned(&image, &file);
+            let of = format!("{REQUIREMENT}: {case}, {where_it_lies}: {scan:?}");
+            assert_eq!(scan.signatures_found(), [FOUND], "{of}");
+            assert!(scan.named.contains(&NAMED.to_owned()), "{of}");
+        }
+    }
 }
 
 #[test]

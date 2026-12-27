@@ -507,7 +507,7 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             vec![reading(0, 40, 60, DEFLATED)],
         ),
         case(
-            "otherwise in all three",
+            "otherwise in all three, encrypted once for each length told of what it holds",
             fields(DEFLATED, 40, 60),
             fields(BZIP2, 50, 70).flagged(ENCRYPTED),
             [(40, 60), (50, 70)]
@@ -516,6 +516,9 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
                     [DEFLATED, BZIP2].map(|method| reading(0, length, real, method))
                 })
                 .flat_map(|reading| [reading, reading.flagged(ENCRYPTED)])
+                .chain(
+                    [DEFLATED, BZIP2].map(|method| reading(0, 50, 70, method).flagged(ENCRYPTED)),
+                )
                 .collect(),
         ),
         case(
@@ -582,7 +585,12 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
             "encrypted in the record of a member read as plain",
             fields(STORED, 40, 40),
             fields(STORED, 40, 40).flagged(ENCRYPTED),
-            vec![reading(0, 40, 40, STORED).flagged(ENCRYPTED)],
+            vec![
+                reading(0, 40, 28, STORED).flagged(ENCRYPTED),
+                reading(0, 40, 40, STORED)
+                    .flagged(ENCRYPTED)
+                    .naming_nothing(),
+            ],
         ),
         where_its_header_was_read(
             "plain in the record of a member read as encrypted",

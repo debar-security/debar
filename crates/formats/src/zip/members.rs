@@ -22,6 +22,7 @@ use crate::zip::decoded::{Decoded, DecodedMember, Method, WhereItIsKept, decode}
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
 use crate::zip::encrypted_data::{EncryptedData, Opening};
 use crate::zip::encrypted_members::Opened;
+use crate::zip::every_statement::Content;
 use crate::zip::headers::{
     BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, ENCRYPTION_HEADER_LENGTH, LocalParse,
     Record, SizesTold, local_record_at,
@@ -274,7 +275,7 @@ pub struct BrokeOff {
 #[derive(Default)]
 pub struct Unpacked {
     pub files: u64,
-    pub sums: Vec<u32>,
+    pub contents: Vec<Content>,
     pub broke_off: Option<BrokeOff>,
 }
 
@@ -294,10 +295,8 @@ impl<'o> Members<'o> {
                 Some(data) => self.opened_by_a_password(&record, data, context)?,
                 None => Opened::BY_NO_PASSWORD,
             };
-            if opened.is_proven {
-                if let Some(owed) = owed.take() {
-                    owed.settled_by_the_scan();
-                }
+            if let Some(borne_out) = opened.borne_out {
+                borne_out.settles(owed.take());
             } else if names_are_wanted(context)
                 && let Some(owed) = owed.take()
             {
@@ -433,11 +432,7 @@ impl<'o> Members<'o> {
             .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
         let mut production = context.produce()?;
         let mut sum = packed.deciphered.as_ref().map(|_| Crc::new());
-        let DecodedMember {
-            decoded,
-            extent,
-            read,
-        } = decode(
+        let decoded = decode(
             method,
             &data,
             context.largest_file(),
@@ -447,6 +442,12 @@ impl<'o> Members<'o> {
                 summed_in: sum.as_mut(),
             },
         )?;
+        let whole_length = decoded.whole_length();
+        let DecodedMember {
+            decoded,
+            extent,
+            read,
+        } = decoded;
         let mut ended = DecodingEnd::WhereTheFormatEndsIt;
         let length = match decoded {
             Decoded::Failed { length } => {
@@ -470,13 +471,7 @@ impl<'o> Members<'o> {
                 return Ok(false);
             }
             Decoded::CutShort { length } => {
-                let decoded = match extent {
-                    Extent::Whole => length,
-                    Extent::Cut {
-                        dropped_bytes_end_at,
-                    } => dropped_bytes_end_at,
-                };
-                if decoded != record.real_size {
+                if whole_length != record.real_size {
                     ended = DecodingEnd::BeforeIt;
                     if self.damage.is_named_where_data_ends_early() {
                         name_the_damage_of(record, context);
@@ -486,7 +481,10 @@ impl<'o> Members<'o> {
             }
             Decoded::Whole { length } => length,
         };
-        unpacked.sums.extend(sum.map(|sum| sum.sum()));
+        unpacked.contents.extend(sum.map(|sum| Content {
+            check: sum.sum(),
+            length: whole_length,
+        }));
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }

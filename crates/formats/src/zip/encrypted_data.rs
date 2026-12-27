@@ -8,40 +8,20 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::little_endian::{Fields, read_within};
 use crate::module::ToldOfItsContent;
 use crate::object::Object;
+use crate::zip::every_statement::{BorneOut, Content, EveryStatement};
 use crate::zip::headers::{
-    DATA_DESCRIPTOR_MAGIC, ENCRYPTION_HEADER_LENGTH, LOCAL_HEADER_LENGTH, Record,
-    SIZES_IN_A_DATA_DESCRIPTOR,
+    ENCRYPTION_HEADER_LENGTH, LOCAL_HEADER_LENGTH, Record, SIZES_IN_A_DATA_DESCRIPTOR,
 };
 
 const HEADER_BYTES: usize = 12;
 const NEWEST_VERSION_CHECKED_BY_TWO_BYTES: u16 = 20;
-const DESCRIPTOR_READ: u64 = 8;
 const BYTES_PASSED_OVER_AT_ONCE: usize = 16 * 1024;
 
 pub struct EncryptedData<'o> {
     header: [u8; HEADER_BYTES],
     enciphered: Object<'o>,
     check_by_the_format: Option<CheckBytes>,
-    told: Vec<ToldOfItsContent>,
-    told_checks: Vec<u32>,
-}
-
-impl ToldOfItsContent {
-    #[must_use]
-    pub fn by_a_local_header(local: &Fields<'_>) -> Self {
-        Self {
-            check: local.u32_at(14),
-            modified_at: local.u16_at(10),
-        }
-    }
-
-    #[must_use]
-    pub fn by_a_central_record(central: &Fields<'_>) -> Self {
-        Self {
-            check: central.u32_at(16),
-            modified_at: central.u16_at(12),
-        }
-    }
+    told: EveryStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,28 +42,16 @@ impl<'o> EncryptedData<'o> {
         };
         let mut header = [0; HEADER_BYTES];
         data.read_at(0, &mut header)?;
-        let mut told: Vec<ToldOfItsContent> = told_by_its_listing.into_iter().collect();
-        let mut told_checks: Vec<u32> = told.iter().map(|told| told.check).collect();
+        let told = EveryStatement::of_a_member(record, archive, told_by_its_listing)?;
         let check_by_the_format = if record.header_length == 0 {
             None
         } else {
             let fixed =
                 read_within(archive, record.offset, LOCAL_HEADER_LENGTH)?.unwrap_or_default();
             let fields = Fields::of(&fixed);
-            let by_its_header = ToldOfItsContent::by_a_local_header(&fields);
-            let ToldOfItsContent { check, modified_at } = by_its_header;
-            let follows_the_data = record.flags & SIZES_IN_A_DATA_DESCRIPTOR != 0;
-            told.push(by_its_header);
-            if check != 0 || !follows_the_data {
-                told_checks.push(check);
-            }
-            if follows_the_data && let Some(check) = check_after_the_data(record, archive)? {
-                told.push(ToldOfItsContent { check, modified_at });
-                told_checks.push(check);
-            }
-            let [_, _, low, high] = check.to_le_bytes();
-            let expected = if follows_the_data {
-                modified_at.to_le_bytes()
+            let [_, _, low, high] = fields.u32_at(14).to_le_bytes();
+            let expected = if record.flags & SIZES_IN_A_DATA_DESCRIPTOR != 0 {
+                fields.u16_at(10).to_le_bytes()
             } else {
                 [low, high]
             };
@@ -99,7 +67,6 @@ impl<'o> EncryptedData<'o> {
             enciphered,
             check_by_the_format,
             told,
-            told_checks,
         }))
     }
 
@@ -131,10 +98,13 @@ impl<'o> EncryptedData<'o> {
         work: &WorkMeter,
     ) -> Result<Option<Opening>, InputError> {
         let (opening, [_, last]) = self.tried(keyed, work)?;
-        let agrees = self.told.iter().any(|told| {
-            let [.., check] = told.check.to_le_bytes();
+        let agrees = self.told.each().iter().any(|told| {
             let [_, modified_at] = told.modified_at.to_le_bytes();
-            last == check || last == modified_at
+            let check = told.check.map(|check| {
+                let [.., last] = check.to_le_bytes();
+                last
+            });
+            last == modified_at || Some(last) == check
         });
         Ok(agrees.then_some(opening))
     }
@@ -154,8 +124,8 @@ impl<'o> EncryptedData<'o> {
         ))
     }
 
-    pub fn is_told_to_hold(&self, content: u32) -> bool {
-        self.told_checks.contains(&content)
+    pub fn borne_out_by(&self, content: Content) -> Option<BorneOut> {
+        self.told.borne_out_by(content)
     }
 
     pub fn deciphered(&self, opening: Opening, work: WorkMeter) -> Object<'o> {
@@ -176,18 +146,6 @@ impl<'o> EncryptedData<'o> {
             work,
         )
     }
-}
-
-fn check_after_the_data(record: &Record, archive: &Object<'_>) -> Result<Option<u32>, InputError> {
-    let Some(descriptor) = read_within(archive, record.end(), DESCRIPTOR_READ)? else {
-        return Ok(None);
-    };
-    let at = if descriptor.starts_with(&DATA_DESCRIPTOR_MAGIC) {
-        DATA_DESCRIPTOR_MAGIC.len()
-    } else {
-        0
-    };
-    Ok(Some(Fields::of(&descriptor).u32_at(at)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
