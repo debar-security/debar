@@ -93,10 +93,38 @@ impl fmt::Display for MalformedProgram {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramSkip {
-    FormatLevel,
     FunctionalityLevel,
-    InterfaceBeyondEngine,
-    GlobalsBeyondEngine,
+    BeyondThisDebar(BeyondThisDebar),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BeyondThisDebar {
+    FormatLevel(u64),
+    CallsUpTo(u64),
+    EngineValuesUpTo(u64),
+}
+
+impl fmt::Display for BeyondThisDebar {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FormatLevel(level) => {
+                write!(formatter, "program format {level}, unknown to this Debar")
+            }
+            Self::CallsUpTo(highest) => write!(
+                formatter,
+                "calls up to number {highest}, where this Debar knows {HIGHEST_INTERFACE_FUNCTION}"
+            ),
+            Self::EngineValuesUpTo(highest) => write!(
+                formatter,
+                "engine values up to number {highest}, where this Debar knows {HIGHEST_GLOBAL}"
+            ),
+        }
+    }
+}
+
+enum Declared<T> {
+    Known(T),
+    Beyond(BeyondThisDebar),
 }
 
 pub struct ParsedProgram<'a> {
@@ -236,9 +264,8 @@ fn read_header(line: &[u8]) -> Result<ReadHeader, MalformedProgram> {
     let format = cursor
         .number()
         .map_err(|_| MalformedProgram::InvalidHeader)?;
-    if !FORMAT_LEVELS.contains(&(format & u64::from(u32::MAX))) {
-        return Ok(ReadHeader::Skipped(ProgramSkip::FormatLevel));
-    }
+    let format = format & u64::from(u32::MAX);
+    let is_a_known_format = FORMAT_LEVELS.contains(&format);
     let header = (|| -> Result<(u64, u64, u64), MalformedProgram> {
         cursor.number()?;
         cursor.string()?;
@@ -248,11 +275,21 @@ fn read_header(line: &[u8]) -> Result<ReadHeader, MalformedProgram> {
         let highest = cursor.number()? & u64::from(u32::MAX);
         Ok((kind, lowest, highest))
     })();
-    let (kind, lowest, highest) = header.map_err(|_| MalformedProgram::InvalidHeader)?;
     let level = u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u64::MAX);
-    if (lowest != 0 && lowest > level) || (highest != 0 && highest < level) {
+    let is_for_another_level = |lowest: u64, highest: u64| {
+        (lowest != 0 && lowest > level) || (highest != 0 && highest < level)
+    };
+    if let Ok((_, lowest, highest)) = header
+        && is_for_another_level(lowest, highest)
+    {
         return Ok(ReadHeader::Skipped(ProgramSkip::FunctionalityLevel));
     }
+    if !is_a_known_format {
+        return Ok(ReadHeader::Skipped(ProgramSkip::BeyondThisDebar(
+            BeyondThisDebar::FormatLevel(format),
+        )));
+    }
+    let (kind, _, _) = header.map_err(|_| MalformedProgram::InvalidHeader)?;
     let counts = (|| -> Result<(u64, u64), MalformedProgram> {
         cursor.number()?;
         cursor.string()?;
@@ -492,12 +529,18 @@ pub fn read_program(
     let (number, types_line) = lines.next("types")?;
     read_types(&mut program, &mut Cursor::new(types_line, number))?;
     let (number, apis_line) = lines.next("interface functions")?;
-    let Some(apis) = read_apis(&mut program, &mut Cursor::new(apis_line, number))? else {
-        return Ok(ReadProgram::Skipped(ProgramSkip::InterfaceBeyondEngine));
+    let apis = match read_apis(&mut program, &mut Cursor::new(apis_line, number))? {
+        Declared::Known(apis) => apis,
+        Declared::Beyond(beyond) => {
+            return Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar(beyond)));
+        }
     };
     let (number, globals_line) = lines.next("globals")?;
-    let Some(globals) = read_globals(&program, &mut Cursor::new(globals_line, number))? else {
-        return Ok(ReadProgram::Skipped(ProgramSkip::GlobalsBeyondEngine));
+    let globals = match read_globals(&program, &mut Cursor::new(globals_line, number))? {
+        Declared::Known(globals) => globals,
+        Declared::Beyond(beyond) => {
+            return Ok(ReadProgram::Skipped(ProgramSkip::BeyondThisDebar(beyond)));
+        }
     };
     let functions = read_functions(&program, &mut lines, header.function_count)?;
     prepare(&program, &globals, &functions)?;
@@ -678,11 +721,11 @@ fn read_types(program: &mut Program, cursor: &mut Cursor<'_>) -> Result<(), Malf
 fn read_apis(
     program: &mut Program,
     cursor: &mut Cursor<'_>,
-) -> Result<Option<Vec<u16>>, MalformedProgram> {
+) -> Result<Declared<Vec<u16>>, MalformedProgram> {
     cursor.expect(b'E', "interface functions")?;
     let highest = cursor.number()? & u64::from(u32::MAX);
     if highest > HIGHEST_INTERFACE_FUNCTION {
-        return Ok(None);
+        return Ok(Declared::Beyond(BeyondThisDebar::CallsUpTo(highest)));
     }
     let calls = cursor.number()? & u64::from(u32::MAX);
     if calls > highest {
@@ -718,21 +761,22 @@ fn read_apis(
     }
     apis.sort_unstable();
     apis.dedup();
-    Ok(Some(apis))
+    Ok(Declared::Known(apis))
 }
 
 fn read_globals(
     program: &Program,
     cursor: &mut Cursor<'_>,
-) -> Result<Option<Vec<ProgramGlobal>>, MalformedProgram> {
+) -> Result<Declared<Vec<ProgramGlobal>>, MalformedProgram> {
     cursor.expect(b'G', "globals")?;
     let highest = cursor.number();
     let count = cursor.number();
     let (Ok(highest), Ok(count)) = (highest, count) else {
         return Err(MalformedProgram::GlobalCountUnreadable);
     };
-    if highest & u64::from(u32::MAX) > HIGHEST_GLOBAL {
-        return Ok(None);
+    let highest = highest & u64::from(u32::MAX);
+    if highest > HIGHEST_GLOBAL {
+        return Ok(Declared::Beyond(BeyondThisDebar::EngineValuesUpTo(highest)));
     }
     let count = count & u64::from(u32::MAX);
     let mut globals = Vec::new();
@@ -772,7 +816,7 @@ fn read_globals(
     if !cursor.at_end() {
         return Err(MalformedProgram::TrailingBytes { line: cursor.line });
     }
-    Ok(Some(globals))
+    Ok(Declared::Known(globals))
 }
 
 fn read_metadata(cursor: &mut Cursor<'_>) -> Result<(), MalformedProgram> {

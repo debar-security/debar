@@ -8,6 +8,10 @@
     clippy::cast_possible_truncation
 )]
 
+#[path = "../../../acceptance/tests/builders/signature_program_text.rs"]
+#[allow(dead_code)]
+mod signature_program_text;
+
 use std::collections::BTreeSet;
 
 use debar_clamav_signatures::{
@@ -18,6 +22,12 @@ use debar_clamav_signatures::{
 use debar_image::{
     CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
     ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
+};
+
+use signature_program_text::{
+    A_CALL_NO_DEBAR_KNOWS, A_CALL_NOT_BUILT_YET, PLACES_NOT_BUILT_YET, TRIGGERED,
+    for_a_later_functionality_level, that_stops_what_runs_it, using_a_call_no_debar_knows,
+    using_a_call_not_built_yet,
 };
 
 struct Compiled {
@@ -768,6 +778,83 @@ fn a_hook_program_without_a_trigger_compiles_and_a_program_outside_the_level_is_
     assert_eq!(programs.len(), 1);
     assert_eq!(programs[0].kind, ProgramKind::Pdf);
     assert!(!programs[0].triggered);
+}
+
+fn of_format_9(program: &str) -> String {
+    let format = |level| format!("ClamBC{}", number(level));
+    program.replacen(&format(7), &format(9), 1)
+}
+
+#[test]
+fn a_program_debar_cannot_run_yet_is_left_out_with_what_it_needs() {
+    let call = A_CALL_NOT_BUILT_YET.needs;
+    let mut cases = vec![
+        (using_a_call_not_built_yet(TRIGGER), vec![call]),
+        (
+            using_a_call_no_debar_knows(TRIGGER),
+            vec![A_CALL_NO_DEBAR_KNOWS.needs],
+        ),
+        (
+            that_stops_what_runs_it(TRIGGERED, TRIGGER, None).replacen(
+                &format!("\nG{}", number(0)),
+                &format!("\nG{}", number(0x9000)),
+                1,
+            ),
+            vec!["engine values up to number 36864, where this Debar knows 32773"],
+        ),
+        (
+            of_format_9(&that_stops_what_runs_it(TRIGGERED, TRIGGER, None)),
+            vec!["program format 9, unknown to this Debar"],
+        ),
+        (
+            that_stops_what_runs_it(
+                TRIGGERED,
+                "Own;Engine:51-255,Target:0;0&1;41424344;${1-2}1$",
+                None,
+            ),
+            vec!["a trigger of this form"],
+        ),
+    ];
+    for place in &PLACES_NOT_BUILT_YET {
+        let attached = |trigger, call| that_stops_what_runs_it(place.number, trigger, call);
+        cases.extend([
+            (attached("", None), vec![place.needs]),
+            (
+                attached("", Some(&A_CALL_NOT_BUILT_YET)),
+                vec![place.needs, call],
+            ),
+        ]);
+    }
+    for (program, needs) in cases {
+        let compiled = compile_files(&[("own.cbc", program.as_bytes())]).unwrap();
+        assert!(
+            outcomes(&compiled, "own.cbc")
+                .iter()
+                .all(|outcome| *outcome == LineOutcome::NotYetCompiled),
+            "{needs:?}"
+        );
+        let left_out = compiled.account.signatures_left_out();
+        assert_eq!(left_out.len(), 1, "{needs:?}");
+        assert_eq!(left_out[0].needs, needs);
+        assert!(!left_out[0].signed_by_the_publisher, "{needs:?}");
+        let programs = &compiled.account.programs;
+        assert_eq!(programs.len(), 1, "{needs:?}");
+        assert_eq!(programs[0].container, "own.cbc");
+        assert!(matches!(&programs[0].readiness,
+            ProgramReadiness::NotYetRunnable(awaited) if awaited.len() == needs.len()));
+        assert!(!holds_a_signature(&[("own.cbc", program.as_bytes())]));
+    }
+    for later in [
+        for_a_later_functionality_level(TRIGGER),
+        of_format_9(&for_a_later_functionality_level(TRIGGER)),
+    ] {
+        let compiled = compile_files(&[("own.cbc", later.as_bytes())]).unwrap();
+        assert_eq!(compiled.account.signatures_left_out(), Vec::new());
+        assert_eq!(compiled.account.programs, Vec::new());
+    }
+    let runnable = that_stops_what_runs_it(TRIGGERED, TRIGGER, None);
+    let compiled = compile_files(&[("own.cbc", runnable.as_bytes())]).unwrap();
+    assert_eq!(compiled.account.signatures_left_out(), Vec::new());
 }
 
 #[test]

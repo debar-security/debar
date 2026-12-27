@@ -1330,6 +1330,7 @@ mod tests {
                     file: format!("{file}\n.cud"),
                     member: (file == 1).then(|| "own.ldb".to_owned()),
                     holds: "YARA rules".to_owned(),
+                    needs: Vec::new(),
                     lines: 2,
                     signed_by_the_publisher: false,
                     because: debar_image::LeftOutBecause::NotSupported,

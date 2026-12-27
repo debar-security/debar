@@ -1,3 +1,5 @@
+use std::fmt;
+
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HandBackAnswers, HookRules, HostCall, MOST_OPERAND_OFFSET, Operand,
@@ -15,7 +17,7 @@ use crate::program_interface::{
     FIRST_DEFINED_TYPE, INTERFACE_FUNCTIONS, INTERFACE_TYPES, InterfaceTypeKind,
     is_an_interface_pointer,
 };
-use crate::program_text::ParsedProgram;
+use crate::program_text::{BeyondThisDebar, ParsedProgram};
 
 const BUILT_IN_POINTERS: u16 = 65;
 const POINTER_BYTES: u32 = 8;
@@ -80,6 +82,36 @@ pub enum ProgramNeed {
     HostCall(&'static str),
     Operation(&'static str),
     LayoutBeyondForm,
+    TriggerForm,
+    BeyondThisDebar(BeyondThisDebar),
+}
+
+impl fmt::Display for ProgramNeed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HookPoint(kind) => write!(formatter, "running programs {}", when_it_runs(*kind)),
+            Self::HostCall(name) => write!(formatter, "the call {name}"),
+            Self::Operation(name) => write!(formatter, "support for {name}"),
+            Self::LayoutBeyondForm => {
+                write!(formatter, "so large a layout of data")
+            }
+            Self::TriggerForm => write!(formatter, "a trigger of this form"),
+            Self::BeyondThisDebar(beyond) => write!(formatter, "{beyond}"),
+        }
+    }
+}
+
+const fn when_it_runs(kind: ProgramKind) -> &'static str {
+    match kind {
+        ProgramKind::Logical => "without a trigger",
+        ProgramKind::ExecutableUnpacker => "on packed Windows executables",
+        ProgramKind::Pdf => "on PDF documents",
+        ProgramKind::EveryExecutable => "on Windows executables",
+        ProgramKind::BeforeClassification => "on every file before its kind is known",
+        ProgramKind::ElfUnpacker => "on ELF executables",
+        ProgramKind::MachOUnpacker => "on Mach-O executables",
+        ProgramKind::Startup => "when the databases are loaded",
+    }
 }
 
 pub enum Lowering {
@@ -1424,11 +1456,12 @@ impl FunctionLowering<'_> {
 mod tests {
     #![allow(clippy::panic, clippy::indexing_slicing)]
 
-    use super::{Lowering, ProgramNeed, lower, program_rules};
+    use super::{HOOK_POINTS_REACHED, Lowering, ProgramNeed, lower, mapping_of, program_rules};
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
         ProgramOperation, ProgramType, ProgramValue,
     };
+    use crate::program_interface::INTERFACE_FUNCTIONS;
     use crate::program_text::ParsedProgram;
     use debar_image::{
         HostCall, Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, Width,
@@ -1558,6 +1591,53 @@ mod tests {
             })
             .collect();
         assert_eq!(widths, [Width::Double, Width::Word]);
+    }
+
+    #[test]
+    fn a_program_needs_by_name_exactly_the_calls_that_are_not_built_yet() {
+        for (number, (name, _)) in (1u16..).zip(INTERFACE_FUNCTIONS) {
+            let mut using_the_call = program(
+                Vec::new(),
+                Vec::new(),
+                vec![returning(Vec::new(), Vec::new())],
+            );
+            using_the_call.apis = vec![number];
+            match lower(&using_the_call, true) {
+                Lowering::Runnable(_) => assert!(mapping_of(name).is_some(), "{name}"),
+                Lowering::NotYetRunnable(needs) => {
+                    assert!(mapping_of(name).is_none(), "{name}");
+                    assert_eq!(needs, [ProgramNeed::HostCall(name)]);
+                    assert_eq!(needs[0].to_string(), format!("the call {name}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_needs_by_name_exactly_the_places_that_are_not_built_yet() {
+        for kind in [
+            ProgramKind::ExecutableUnpacker,
+            ProgramKind::Pdf,
+            ProgramKind::EveryExecutable,
+            ProgramKind::BeforeClassification,
+            ProgramKind::ElfUnpacker,
+            ProgramKind::MachOUnpacker,
+            ProgramKind::Startup,
+        ] {
+            let mut attached = program(
+                Vec::new(),
+                Vec::new(),
+                vec![returning(Vec::new(), Vec::new())],
+            );
+            attached.kind = kind;
+            match lower(&attached, false) {
+                Lowering::Runnable(_) => assert!(HOOK_POINTS_REACHED.contains(&kind), "{kind:?}"),
+                Lowering::NotYetRunnable(needs) => {
+                    assert!(!HOOK_POINTS_REACHED.contains(&kind), "{kind:?}");
+                    assert_eq!(needs, [ProgramNeed::HookPoint(kind)]);
+                }
+            }
+        }
     }
 
     #[test]
