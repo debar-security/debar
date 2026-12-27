@@ -29,7 +29,9 @@ mod rar_of_each_version;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use acceptance::produced_bytes::seen_by_signatures_with;
+use acceptance::produced_bytes::{
+    NONE_HELD, first_difference, seen_by_signatures, seen_by_signatures_with,
+};
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -5985,6 +5987,9 @@ const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
 const DISC_DESCRIPTOR_AT: usize = 32_768;
 const DISC_SECTOR: usize = 2_048;
 const RAR5_IN_A_RAR4_FILE_AT: usize = 4_096;
+const HELD_BY_DEFAULT: &str = "16MiB";
+const NO_PRODUCED_BYTES_HELD: &str = "--memory.produced-bytes=0B";
+const FILES_WHOSE_RECORDS_FILL_THE_ROOM: u32 = 60_000;
 const TAR_BLOCK: usize = 512;
 const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
 
@@ -6192,17 +6197,49 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
             limits_named(&native).is_empty(),
             "{REQUIREMENT} {what} {native}"
         );
+        let input = directory.join("input");
+        let seen = |held| seen_by_signatures(&compiled.image, &input, held).unwrap();
+        let difference = first_difference(&seen(HELD_BY_DEFAULT), &seen(NONE_HELD));
+        assert_eq!(difference, None, "{REQUIREMENT} {what}");
+        let none_held = debar_scan(
+            &directory,
+            &compiled.image,
+            carrier,
+            &[NO_PRODUCED_BYTES_HELD],
+        );
+        for told in ["verdict", "detections", "findings"] {
+            assert_eq!(
+                none_held[told], native[told],
+                "{REQUIREMENT} {what} {none_held}"
+            );
+        }
     }
-    let held_nowhere = debar_scan(
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", &small)]);
+    let contents: Vec<String> = (0..FILES_WHOSE_RECORDS_FILL_THE_ROOM)
+        .map(|file| format!("the words of file {file}"))
+        .collect();
+    let mut members: Vec<(&str, &[u8])> = contents
+        .iter()
+        .map(|file| ("other.txt", file.as_bytes()))
+        .collect();
+    members.push(("member.rar", &rar5));
+    let records_past_their_room = debar_scan(
         &directory,
         &compiled.image,
-        &carriers[0].1,
-        &["--memory.produced-bytes=0B"],
+        &SEVEN_ZIP_AND_CAB[0].1(&members),
+        &[
+            NO_PRODUCED_BYTES_HELD,
+            "--limits.objects=100000",
+            "--limits.scan-work=300s",
+        ],
+    );
+    assert_eq!(
+        records_past_their_room["verdict"], "detected",
+        "{REQUIREMENT} {records_past_their_room}"
     );
     assert!(
-        limits_named(&held_nowhere).contains(&"not-built".to_owned()),
-        "{REQUIREMENT} {} {held_nowhere}",
-        carriers[0].0
+        limits_named(&records_past_their_room).contains(&"not-built".to_owned()),
+        "{REQUIREMENT} {records_past_their_room}"
     );
     a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         &directory,
