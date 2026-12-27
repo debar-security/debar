@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T17:32:54Z",
+ "generatedAt": "2026-12-27T17:35:01Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2249,10 +2249,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "0a5f6ce0ee45a3e826c7479764a9b27ee166d37e",
-     "committedAt": "2026-12-27T17:08:19Z",
+     "sha": "d3c1c882045c99226e74e5dd85da5f69ea72440e",
+     "committedAt": "2026-12-27T17:34:10Z",
      "commitsBehindMain": 0,
-     "mainHead": "0a5f6ce0ee45a3e826c7479764a9b27ee166d37e"
+     "mainHead": "d3c1c882045c99226e74e5dd85da5f69ea72440e"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2745,10 +2745,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 13,
     "active": 0,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -2893,18 +2893,6 @@
      "gates": {
       "ci": "pass",
       "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1211,
-     "title": "Build acceptance's test programs unoptimised and give amd64 eight shares",
-     "url": "https://github.com/debar-security/debar/pull/1211",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pass-merges",
       "harness": "none"
      }
     }
