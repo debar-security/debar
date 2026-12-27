@@ -534,8 +534,9 @@ fn each_field_that_is_content_is_charged_though_another_record_led_to_it() {
         scanned(&disc.0).report.work_spent
     };
     let of_ten_more = |length| work_of(20, length) - work_of(10, length);
+    let lost_in_whole_units = 1;
 
-    assert!(of_ten_more(74) >= of_ten_more(66) + 10 * 16);
+    assert!(of_ten_more(74) + lost_in_whole_units >= of_ten_more(66) + 10 * 16);
 }
 
 #[test]

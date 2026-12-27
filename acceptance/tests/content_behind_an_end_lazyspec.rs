@@ -37,7 +37,7 @@ const QUIET: Marks = [
     b"FIFTHMARK",
 ];
 const FILE_TYPES: &str = "daily.ftm";
-const FORMATS_THAT_TELL_THEIR_END: [&str; 10] = [
+const FORMATS_THAT_TELL_THEIR_END: [&str; 11] = [
     "zip",
     "rar",
     "seven_zip",
@@ -46,6 +46,7 @@ const FORMATS_THAT_TELL_THEIR_END: [&str; 10] = [
     "egg",
     "alz",
     "autoit",
+    "nullsoft_installer",
     "ole2",
     "hangul",
 ];
@@ -177,6 +178,8 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     an_archive_found_behind_an_end_ends_too(&bench, requirement);
     white_space_before_an_archive_hides_nothing(&bench, requirement);
     a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
+    an_installer_in_a_program_behind_an_end_is_named(&bench, requirement);
+    an_installer_the_search_around_answers_for_is_named_where_it_left_it(&bench, requirement);
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
     an_archive_that_itself_starts_with_white_space_is_found(&bench, requirement);
@@ -268,6 +271,72 @@ fn a_file_that_only_ends_spends_no_work_beyond_its_own(bench: &Bench, requiremen
     let followed = [PDF, &hidden()].concat();
     let found = bench.scan(&followed, &["--limits.extra-content-work=0ms"]);
     assert_eq!(found.named, ["extra-content-work"], "{requirement}");
+}
+
+fn an_installer_in_a_program_behind_an_end_is_named(bench: &Bench, requirement: &str) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let installers: Vec<_> = samples::FORMATS
+        .iter()
+        .filter(|format| format.name == "nullsoft_installer")
+        .flat_map(|format| (format.samples)(&QUIET))
+        .collect();
+    assert!(!installers.is_empty(), "{requirement}: installers");
+    for (name, first) in files_that_tell_their_end() {
+        for between in [&b""[..], &[0; 700]] {
+            let plain = bench.scan(&[&first[..], between, &program].concat(), &[]);
+            assert_eq!(plain.verdict, "clean", "{requirement}: behind {name}");
+            for installer in &installers {
+                let setup = [&program[..], &installer.file].concat();
+                let found = bench.scan(&[&first[..], between, &setup].concat(), &[]);
+                assert_eq!(
+                    found.verdict, "incomplete",
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+                assert_eq!(
+                    found.named,
+                    ["nsis-installer"],
+                    "{requirement}: {} in a program behind {name}",
+                    installer.name
+                );
+            }
+        }
+    }
+}
+
+fn an_installer_the_search_around_answers_for_is_named_where_it_left_it(
+    bench: &Bench,
+    requirement: &str,
+) {
+    let program = [&b"MZ"[..], &[0; 2_000]].concat();
+    let quiet = files_that_tell_their_end()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("nsis"))
+        .unwrap()
+        .1;
+    let setup = [&program[..], &quiet].concat();
+    for between in [&b""[..], &[0; 700], b"\r\n"] {
+        let chain = [&setup[..], between, &setup, between, &setup].concat();
+        let found = bench.scan(&chain, &[]);
+        assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+        assert!(
+            found.named.is_empty(),
+            "{requirement}: setup programs in a row: {:?}",
+            found.named
+        );
+    }
+    let as_many_as_are_recorded = setup.repeat(10);
+    let found = bench.scan(&as_many_as_are_recorded, &[]);
+    assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+    let one_more = [as_many_as_are_recorded, setup].concat();
+    let found = bench.scan(&one_more, &[]);
+    for named in ["nsis-installer", "object-found-past-the-recorded-count"] {
+        assert!(
+            found.named.contains(&named.to_owned()),
+            "{requirement}: the last of eleven setup programs: {:?}",
+            found.named
+        );
+    }
 }
 
 fn a_disc_behind_white_space_and_zeros_is_never_clean(bench: &Bench, requirement: &str) {

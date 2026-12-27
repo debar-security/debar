@@ -23,6 +23,8 @@ const BLOCK_MAGIC: [u8; 6] = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
 const END_OF_STREAM_MAGIC: [u8; 6] = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
 const ALZ_BLOCK_MAGIC: [u8; 4] = *b"DLZ\x01";
 const ALZ_END_OF_STREAM_MAGIC: [u8; 4] = *b"DLZ\x02";
+const BLOCK_BYTE: u8 = BLOCK_MAGIC[0];
+const END_OF_STREAM_BYTE: u8 = END_OF_STREAM_MAGIC[0];
 const LARGEST_BLOCK: u32 = 900_000;
 const FEWEST_GROUPS: u32 = 2;
 const MOST_GROUPS: u32 = 6;
@@ -40,6 +42,7 @@ const CRC_POLYNOMIAL: u32 = 0x04c1_1db7;
 enum BlockHeads {
     Bzip2 { randomised: RandomisedBlocks },
     Alz,
+    OneByte,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,7 @@ pub struct BlockRead {
     pub starts_at_bit: u64,
     pub ends_at_bit: u64,
     pub words_reach: u64,
+    pub states_more_selectors_than_fit: bool,
     randomised: bool,
 }
 
@@ -223,6 +227,14 @@ impl<'o> Bzip2<'o> {
         }
     }
 
+    pub fn of_an_installer(compressed: Object<'o>) -> Self {
+        Self {
+            heads: BlockHeads::OneByte,
+            reading: BlockReading::ByTheReferenceInEgg,
+            ..Self::of_alz_blocks(compressed)
+        }
+    }
+
     pub const fn last_block(&self) -> BlockRead {
         self.last_block
     }
@@ -291,7 +303,18 @@ impl<'o> Bzip2<'o> {
 
     const fn the_reference_loses_what_it_just_wrote(&self) -> bool {
         match &self.state {
-            State::Emitting(block) => block.a_count_was_missing && block.flipped.is_none(),
+            State::Emitting(block) => {
+                block.a_count_was_missing
+                    && block.flipped.is_none()
+                    && !matches!(self.heads, BlockHeads::OneByte)
+            }
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
+        }
+    }
+
+    pub const fn a_count_was_missing(&self) -> bool {
+        match &self.state {
+            State::Emitting(block) => block.a_count_was_missing,
             State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
         }
     }
@@ -380,6 +403,12 @@ impl<'o> Bzip2<'o> {
         match self.heads {
             BlockHeads::Bzip2 { .. } => self.bzip2_block_header(),
             BlockHeads::Alz => self.alz_block_header(),
+            BlockHeads::OneByte => match self.byte()? {
+                Some(BLOCK_BYTE) => self.emitting(),
+                Some(END_OF_STREAM_BYTE) => Ok(State::Ended(Event::StreamEnded)),
+                Some(_) => Ok(State::Ended(Event::Failed)),
+                None => Ok(State::Ended(Event::InputEnded)),
+            },
         }
     }
 
@@ -441,7 +470,7 @@ impl<'o> Bzip2<'o> {
 
     fn block(&mut self) -> Result<Option<Read<Block>>, InputError> {
         let stored_crc = match self.heads {
-            BlockHeads::Alz => None,
+            BlockHeads::Alz | BlockHeads::OneByte => None,
             BlockHeads::Bzip2 { randomised } => {
                 let Some(stored_crc) = self.bits.bits(32)? else {
                     return Ok(None);
@@ -544,6 +573,8 @@ impl<'o> Bzip2<'o> {
         if count < 1 {
             return Ok(Some(Read::Invalid));
         }
+        self.last_block.states_more_selectors_than_fit =
+            usize::try_from(count).unwrap_or(usize::MAX) > MOST_SELECTORS_KEPT;
         let mut order: Vec<u8> = (0..groups)
             .map(|group| u8::try_from(group).unwrap_or(0))
             .collect();
@@ -873,17 +904,73 @@ mod tests {
     const ONE_BYTE_USED: &str = "10000000000000001000000000000000";
     const TWO_GROUPS: &str = "010";
 
+    fn whole_bytes_of(bits: &str) -> Vec<u8> {
+        let (bytes, _) = bits.as_bytes().as_chunks::<8>();
+        bytes
+            .iter()
+            .map(|byte| byte.iter().fold(0, |held, bit| held << 1 | (bit & 1)))
+            .collect()
+    }
+
+    const ONE_SELECTOR: &str = "0000000000000010";
+    const THREE_CODES_OF_TWO_BITS: &str = "00010000";
+    const ONE_ZERO: &str = "00";
+    const TWO_ZEROS: &str = "01";
+    const END_OF_BLOCK: &str = "10";
+
+    fn block_of_an_installer(run: &[&str]) -> String {
+        let origin = "0".repeat(24);
+        let run = run.concat();
+        format!(
+            "{BLOCK_BYTE:08b}{origin}{ONE_BYTE_USED}{TWO_GROUPS}{ONE_SELECTOR}\
+             {THREE_CODES_OF_TWO_BITS}{THREE_CODES_OF_TWO_BITS}{run}{END_OF_BLOCK}"
+        )
+    }
+
+    fn read_from_an_installer(bits: &str) -> (Vec<u8>, Decoding) {
+        let padded = format!("{bits}0000000");
+        let stream = Object::held(whole_bytes_of(&padded), WorkMeter::unlimited());
+        let mut blocks = Bzip2::of_an_installer(stream);
+        let mut output = vec![0xff; 64];
+        let filled = blocks.fill(&mut output).unwrap();
+        output.truncate(filled.written);
+        (output, filled.decoding)
+    }
+
+    #[test]
+    fn blocks_of_an_installer_start_with_one_byte_and_carry_no_checksum() {
+        let three = block_of_an_installer(&[ONE_ZERO, ONE_ZERO]);
+        let two = block_of_an_installer(&[TWO_ZEROS]);
+        let end = format!("{END_OF_STREAM_BYTE:08b}");
+        assert_eq!(
+            read_from_an_installer(&format!("{three}{two}{end}")),
+            (vec![0; 5], Decoding::Ended)
+        );
+        assert_eq!(
+            read_from_an_installer(&format!("{three}{}", "0".repeat(8))),
+            (vec![0; 3], Decoding::Failed)
+        );
+        assert_eq!(
+            read_from_an_installer(&format!("{three}{two}")),
+            (vec![0; 5], Decoding::CutShort)
+        );
+    }
+
+    #[test]
+    fn a_block_of_an_installer_whose_last_run_lacks_its_count_gives_what_it_holds() {
+        let four = block_of_an_installer(&[TWO_ZEROS, ONE_ZERO]);
+        assert_eq!(
+            read_from_an_installer(&four),
+            (vec![0; 4], Decoding::Failed)
+        );
+    }
+
     fn units_until(event: Event, after_the_groups: &str) -> u64 {
         let check_and_origin = "0".repeat(32 + 1 + 24);
         let bits = format!("{check_and_origin}{ONE_BYTE_USED}{TWO_GROUPS}{after_the_groups}");
         let mut stream: Vec<u8> =
             [STREAM_MAGIC.as_slice(), &[LARGEST_LEVEL], &BLOCK_MAGIC].concat();
-        let (bytes, _) = bits.as_bytes().as_chunks::<8>();
-        stream.extend(
-            bytes
-                .iter()
-                .map(|byte| byte.iter().fold(0, |held, bit| held << 1 | (bit & 1))),
-        );
+        stream.extend(whole_bytes_of(&bits));
         let work = WorkMeter::unlimited();
         let mut blocks = Bzip2::decoding_randomised_blocks(Object::held(stream, work.clone()));
         assert_eq!(blocks.next_event().unwrap(), event);

@@ -1585,7 +1585,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Flow::Continue);
         }
-        if let Err(limit) = self.ledger.count(length) {
+        let is_no_file_of_its_own = given_kind == Some(ObjectKind::Untyped);
+        if !is_no_file_of_its_own && let Err(limit) = self.ledger.count(length) {
             return self.limit_reached(limit);
         }
         let (kind, first_bytes) = if let Some(kind) = given_kind {
@@ -1643,6 +1644,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Abort);
         }
         let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
+        self.note_an_installer_its_search_left(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
         if flow == Flow::Abort || self.current().trusted_by_its_signature {
             return Ok(flow);
@@ -1846,6 +1848,38 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(Flow::Continue);
             }
         };
+        let found_at = self.where_a_search_still_running_found_the_current();
+        let mut left_to_the_search_around = Vec::new();
+        let holds_an_installer = if self.content_left_unscanned_matters() {
+            let read_apart = bytes.read_again_and_metered_by(work.clone());
+            recognised.a_program_holds_an_unopened_installer(&read_apart, &windows, |starts_at| {
+                if opened.end_of_the_one_opened_at(starts_at).is_some() {
+                    return true;
+                }
+                let Some(found_at) = found_at else {
+                    return false;
+                };
+                let has_room = left_to_the_search_around.len() < MOST_INSTALLERS_LEFT_TO_A_SEARCH;
+                if has_room {
+                    left_to_the_search_around.push(found_at.saturating_add(starts_at));
+                }
+                has_room
+            })
+        } else {
+            Ok(false)
+        };
+        match holds_an_installer {
+            Ok(false) => {}
+            Ok(true) => self.note_an_unopened_kind(ObjectKind::NullsoftInstaller)?,
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+            }
+        }
+        if let Some(around) = self.layers.each_from_the_current_up().nth(1) {
+            around
+                .installers_its_search_answers_for
+                .append(&mut left_to_the_search_around);
+        }
         for window in windows {
             let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
                 continue;
@@ -1856,6 +1890,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn where_a_search_still_running_found_the_current(&self) -> Option<u64> {
+        let current = self.current();
+        let is_scanned_while_the_search_waits =
+            self.content == Content::Required && matches!(current.arrival, Arrival::Embedded(_));
+        if !is_scanned_while_the_search_waits {
+            return None;
+        }
+        let ahead = current.bytes.bytes_ahead_where_it_was_found()?;
+        Some(ahead.length())
+    }
+
+    fn note_an_installer_its_search_left(
+        &mut self,
+        opened: &OpenedStretches,
+    ) -> Result<(), ScanFailure> {
+        let answers_for = std::mem::take(&mut self.current_mut().installers_its_search_answers_for);
+        let is_opened = |starts_at: &u64| opened.end_of_the_one_opened_at(*starts_at).is_some();
+        if answers_for.iter().all(is_opened) {
+            return Ok(());
+        }
+        self.note_an_unopened_kind(ObjectKind::NullsoftInstaller)
     }
 
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {
@@ -2007,7 +2064,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(member.starts_at) else {
             return Ok(Flow::Continue);
         };
-        let (bytes, _) = checked_extent(from, member.length);
+        let (mut bytes, _) = checked_extent(from, member.length);
+        bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let child = FoundChild {
             arrival: Arrival::Embedded(Embedding::MemberToldOfByItsListing(member.told)),
             kind: Some(FOUND_AS_ONE_MEMBER),
@@ -4034,7 +4092,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
         }
-        if holds_a_format_known_by_its_own_marks(kind) {
+        let was_typed_by_a_mark =
+            first_bytes.is_some() && KINDS_A_MARK_BEHIND_THE_START_GIVES.contains(&kind);
+        if was_typed_by_a_mark || holds_a_format_known_by_its_own_marks(kind) {
             let first_bytes = match first_bytes {
                 Some(read) => read,
                 None => self.first_bytes()?,
@@ -4044,7 +4104,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 && !self.its_archive_is_opened_for_its_marks(&first_bytes)?
             {
                 self.record_left_unscanned(left);
-                if kind != ObjectKind::AutoIt {
+                if !KINDS_A_MARK_BEHIND_THE_START_GIVES.contains(&kind) {
                     return Ok(());
                 }
             }
@@ -5213,7 +5273,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ..
         } = find;
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
-        let Some((bytes, its_end)) =
+        let Some((mut bytes, its_end)) =
             self.within_its_proved_extent(beyond_the_reference, find, sought, (bytes, its_end))?
         else {
             return Ok(Child::Scanned);
@@ -5224,6 +5284,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Child::Scanned);
         }
+        bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
         let child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
         let outcome = self.found_child(found_by, child)?;
@@ -6660,13 +6721,13 @@ pub(crate) fn left_unopened_by_its_own_marks(
     first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-    if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt)
-        && let Some(format) = unopened_format(first_bytes)
-    {
+    let starts_as = match unopened_format(first_bytes) {
+        Some(UnopenedFormat::Lha) if KINDS_OF_PLAIN_TEXT.contains(&kind) => None,
+        Some(UnopenedFormat::AutoIt) if kind == ObjectKind::AutoIt => None,
+        starts_as => starts_as,
+    };
+    if let Some(format) = starts_as {
         return Ok(Some(format_left_unopened(format)));
-    }
-    if kind != ObjectKind::BinaryData && !KINDS_OF_PLAIN_TEXT.contains(&kind) {
-        return Ok(None);
     }
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
 }
@@ -6745,6 +6806,19 @@ const KINDS_WHOSE_MODULE_NAMES_THE_VOLUMES_IN_THEM: [ObjectKind; 5] = [
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,
     ObjectKind::BtrfsVolume,
+];
+
+const MOST_INSTALLERS_LEFT_TO_A_SEARCH: usize = 10;
+
+const KINDS_A_MARK_BEHIND_THE_START_GIVES: [ObjectKind; 8] = [
+    ObjectKind::WindowsExecutable,
+    ObjectKind::MasterBootRecord,
+    ObjectKind::Html,
+    ObjectKind::Mail,
+    ObjectKind::NullsoftInstaller,
+    ObjectKind::AutoIt,
+    ObjectKind::InstallShieldMsi,
+    ObjectKind::XmlDataPackage,
 ];
 
 fn holds_a_format_known_by_its_own_marks(kind: ObjectKind) -> bool {

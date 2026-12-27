@@ -3,6 +3,11 @@ const MOST_BYTES_A_UNIT_COPIES: usize = 258;
 const WINDOW_BYTES: usize = 2 * HISTORY_BYTES + MOST_BYTES_A_UNIT_COPIES;
 pub const WINDOW_BYTES_BEFORE_A_SLIDE: usize = WINDOW_BYTES - MOST_BYTES_A_UNIT_COPIES;
 
+#[derive(Clone, Default)]
+pub struct WindowLeft {
+    bytes: Vec<u8>,
+}
+
 pub struct History {
     pub window: Vec<u8>,
     handed_out: usize,
@@ -14,9 +19,33 @@ pub struct History {
 pub enum BeforeTheStart {
     Nothing,
     Zeros,
+    WhatOtherStreamsLeft,
 }
 
 impl History {
+    pub fn following(window: &WindowLeft) -> Self {
+        let mut history = Self::empty(BeforeTheStart::WhatOtherStreamsLeft);
+        history.window.reserve_exact(WINDOW_BYTES);
+        history.window.extend_from_slice(&window.bytes);
+        history.window.resize(HISTORY_BYTES, 0);
+        history.handed_out = history.window.len();
+        history
+    }
+
+    pub fn left(mut self) -> WindowLeft {
+        if self.produced < as_count(HISTORY_BYTES) {
+            self.window.copy_within(HISTORY_BYTES.., 0);
+            self.window.truncate(HISTORY_BYTES);
+        } else {
+            let oldest = self.window.len().saturating_sub(HISTORY_BYTES);
+            self.window.drain(..oldest);
+            let written_last_at = self.produced & as_count(HISTORY_BYTES - 1);
+            self.window
+                .rotate_right(usize::try_from(written_last_at).unwrap_or(0));
+        }
+        WindowLeft { bytes: self.window }
+    }
+
     pub const fn empty(before_the_start: BeforeTheStart) -> Self {
         Self {
             window: Vec::new(),
@@ -47,7 +76,7 @@ impl History {
     pub fn reachable_after(&self, produced: u64) -> u64 {
         match self.before_the_start {
             BeforeTheStart::Nothing => produced.min(as_count(HISTORY_BYTES)),
-            BeforeTheStart::Zeros => as_count(HISTORY_BYTES),
+            BeforeTheStart::Zeros | BeforeTheStart::WhatOtherStreamsLeft => as_count(HISTORY_BYTES),
         }
     }
 

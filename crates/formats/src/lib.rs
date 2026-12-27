@@ -205,6 +205,9 @@ pub use module::{
     PartRole, PartSource, ReadAgainAs, ReadAs, Settled, Stage, ToldByItsListing, TrustJudged,
     TrustJudgement, ViewOf, nothing_left_unopened,
 };
+pub use nullsoft_installer::{
+    NULLSOFT_INSTALLERS, NullsoftInstallers, a_program_holds_an_unopened_installer,
+};
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use object_windows::ObjectWindows;
 pub use picture_fingerprint::{
