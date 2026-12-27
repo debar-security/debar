@@ -884,6 +884,30 @@ fn an_entity_used_again_keeps_its_value_however_deep_it_stands() {
 }
 
 #[test]
+fn a_default_used_again_keeps_its_value() {
+    let definition = "<!ATTLIST Content type CDATA 'md5'>";
+    let twice = format!("{}{}", typed("").replace(MD5, OTHER_MD5), typed(""));
+    let compiled = compiled("own.ioc", &with_the_definition(definition, &twice));
+
+    assert!(compiled.name_reported_for(OTHER_MD5).is_some());
+    assert!(compiled.name_reported_for(MD5).is_some());
+}
+
+#[test]
+fn entities_in_a_loop_that_a_text_uses_are_read_past() {
+    let hash = typed(" type='md5'");
+    for (case, definition) in [
+        ("one of itself", "<!ENTITY a '&a;'>"),
+        ("two of each other", "<!ENTITY a '&b;'><!ENTITY b '&a;'>"),
+    ] {
+        let document = with_the_definition(definition, &format!("&a;{hash}"));
+
+        assert!(is_read(&document), "{case}");
+        assert_eq!(damage_of(&document), None, "{case}");
+    }
+}
+
+#[test]
 fn spaces_around_a_token_are_not_part_of_it_however_many() {
     let spaces = "&#32;".repeat(1_000);
     let tokens = "<!ATTLIST Content type NMTOKEN #IMPLIED>";
@@ -1025,6 +1049,21 @@ fn the_markup_beside_a_hash_decides_whether_it_counts() {
         (
             "a > in an attribute",
             format!("<x a='>'/>{}", typed(" type='md5'")),
+            true,
+        ),
+        (
+            "the prefix xml, which nothing declares",
+            typed(" type='md5'").replace("Content", "xml:Content"),
+            true,
+        ),
+        (
+            "an apostrophe by its name",
+            typed(" type='&apos;'").replace(MD5, OTHER_MD5) + &typed(" type='md5'"),
+            true,
+        ),
+        (
+            "a quotation mark by its name",
+            typed(" type='&quot;'").replace(MD5, OTHER_MD5) + &typed(" type='md5'"),
             true,
         ),
     ] {
@@ -1640,6 +1679,11 @@ fn a_kind_an_entity_gives_counts_as_the_document_states_it() {
         assert_eq!(is_read(&document), is_kind, "{case}");
         assert_eq!(damage_of(&document), None, "{case}");
     }
+    let held = "<!ENTITY a 'd5'><!ENTITY % p \"<!ENTITY b '&#38;a;'>\"> %p;";
+    let used_before = format!("&b;{}", typed(" type='m&b;'"));
+    let document = with_the_definition(held, &used_before);
+    assert!(is_read(&document));
+    assert_eq!(damage_of(&document), None);
 }
 
 #[test]
@@ -1677,6 +1721,11 @@ fn a_prefix_is_given_only_while_an_element_that_gives_it_is_open() {
             true,
         ),
         ("an empty one", format!("<h>{asked}<g/>{hash}</h>"), false),
+        (
+            "asked twice below one that gives another",
+            format!("<h><g><h><Q:x/>{hash}</h></g></h>"),
+            true,
+        ),
     ] {
         assert_eq!(
             is_read(&with_the_definition(definition, &items)),

@@ -164,7 +164,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
 
 - The hashes before the first damage detect, and the compile is not refused.
-- An element with 257 around it is such damage, and so is an attribute or a hash that decides a detection and has no value Debar can tell, such as one with an entity from outside the document or an `&` that starts no reference.
+- An element with 257 around it is such damage, and so is an attribute or a hash that decides a detection and has no value Debar can tell, such as an attribute with an entity from outside the document, or either of them with an `&` that starts no reference.
+- An entity the document names in a hash is no damage, one from outside the document neither: what stands before it is read as the hash, so `HASH&x;` detects, and where that is no hash, none is loaded there.
 - The compiler names the file, the line and the damage, and the account lists them in `damaged`.
 - Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 

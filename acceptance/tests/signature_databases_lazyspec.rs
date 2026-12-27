@@ -1729,6 +1729,41 @@ fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
     }
 }
 
+fn assert_an_entity_in_a_hash_is_no_damage(directory: &std::path::Path, requirement: &str) {
+    for (case, content, detects) in [
+        (
+            "behind-the-hash",
+            format!("{}&kind;", hash_of(OWN_TEXT)),
+            true,
+        ),
+        (
+            "before-the-hash",
+            format!("&kind;{}", hash_of(OWN_TEXT)),
+            false,
+        ),
+    ] {
+        let named = indicator("Sha256sum", "string", &content);
+        let other = indicator("Sha256sum", "string", &hash_of(b""));
+        let document = indicators(&[named.as_str(), &other].concat()).replace(
+            "<ioc ",
+            "<!DOCTYPE ioc [<!ENTITY kind SYSTEM 'kind'>]><ioc ",
+        );
+        let folder = folder_of(directory, case, &[("own.ioc", document.as_bytes())]);
+        let accepted = compiled_with(&[], &folder, directory, case);
+        assert!(
+            accepted.status.success()
+                && !String::from_utf8_lossy(&accepted.stderr).contains("is not read"),
+            "{requirement}: {case}: {accepted:?}"
+        );
+        let scanned = format!("{case}-scanned");
+        assert_eq!(
+            detects_own_text(directory, &scanned, document.as_bytes()),
+            detects,
+            "{requirement}: {case}"
+        );
+    }
+}
+
 #[test]
 fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
     const REQUIREMENT: &str =
@@ -1800,6 +1835,7 @@ fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
             "{REQUIREMENT}: {case}"
         );
     }
+    assert_an_entity_in_a_hash_is_no_damage(&directory, REQUIREMENT);
     let image = directory.join("cut.image");
     let clean = directory.join("clean.txt");
     write_file(&clean, b"nothing any indicator names\n").unwrap();
