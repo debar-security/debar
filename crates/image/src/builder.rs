@@ -616,6 +616,7 @@ impl ImageBuilder {
                 real_size: signature.real_size,
                 encrypted: signature.encrypted,
                 position: signature.position,
+                stated_check: signature.stated_check,
             },
         });
         Ok(())

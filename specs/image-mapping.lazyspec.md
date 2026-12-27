@@ -17,6 +17,14 @@ How Debar maps a compiled image so that no one but the operator can change or sh
 - Once copied, a change to the image or its shortening changes none of the bytes Debar reads.
 - The copy leaves no name in `image.copy-directory`.
 
+## An Image Shown As Owned By The User Debar Runs As Is Used Only When The Kernel Confirms It
+
+- Where a user namespace, or a mount that maps users, shows every user without a number there as one, usually 65534, and Debar runs as that user, an image of another such user is refused, though its owner's number is Debar's own.
+- The refusal says that the number can stand for others, and to make root the image's owner or run Debar as the user who owns it, under a number of its own.
+- An image truly of the user Debar runs as is used, in a user namespace or outside one, and so is an image of the administrator, shown as 0.
+- The same holds for an image a confined scanner opens after its first, and for a scanner that has a number there and may act as any file's owner (`CAP_FOWNER`).
+- The kernel compares by the numbers of the image's mount: whose image a mount that maps users shows as Debar's own is the word of whoever may make such a mount.
+
 ## An Image On Overlay Whose Lower Layers The Operator Vouches For Is Mapped In Place
 
 - With `image.map-overlay-in-place` on, an image on overlay is mapped in place, not copied.

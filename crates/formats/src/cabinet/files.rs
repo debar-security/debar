@@ -171,6 +171,7 @@ impl<'o> Walking<'o> {
             real_size: u64::from(file.length),
             encrypted: false,
             position: u64::try_from(position).unwrap_or(u64::MAX),
+            stated_check: None,
         })))
     }
 

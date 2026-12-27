@@ -168,6 +168,7 @@ fn matched_facts(
         object_length: u64::try_from(object.len())?,
         context: ObjectContext {
             ancestors,
+            depth: u32::try_from(ancestors.len()).unwrap_or(u32::MAX),
             retyped: false,
         },
         image_fuzzy_hash: None,
