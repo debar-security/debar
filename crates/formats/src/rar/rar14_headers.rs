@@ -41,6 +41,9 @@ const DIRECTORY_ATTRIBUTE: u8 = 0x10;
 const VERSION_13: u8 = 2;
 const STORED: u8 = 0;
 
+const ADDED_FOR_EACH_BYTE: u64 = 7;
+const ADDED_FOR_EACH_NUMBER_UP_TO_IT: u64 = 77;
+
 const WINDOW: u64 = 256 * 1024;
 const RAR15_COMPRESSION: Rar4Compression = Rar4Compression {
     method: Rar4Method::Rar15,
@@ -258,18 +261,21 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
 }
 
 pub fn deobscured_comment(packed: &[u8]) -> Vec<u8> {
-    let (mut first, mut second, third) = COMMENT_KEY;
     packed
         .iter()
-        .map(|byte| {
-            second = second.wrapping_add(third);
-            first = first.wrapping_add(second);
-            byte.wrapping_sub(first)
-        })
+        .zip(1u64..)
+        .map(|(byte, number)| byte.wrapping_sub(added_to_comment_byte(number)))
         .collect()
 }
 
-const COMMENT_KEY: (u8, u8, u8) = (0, 7, 77);
+fn added_to_comment_byte(number: u64) -> u8 {
+    let numbers_up_to_it = number.wrapping_mul(number.wrapping_add(1)) / 2;
+    let added = ADDED_FOR_EACH_BYTE
+        .wrapping_mul(number)
+        .wrapping_add(ADDED_FOR_EACH_NUMBER_UP_TO_IT.wrapping_mul(numbers_up_to_it));
+    let [modulo_256, ..] = added.to_le_bytes();
+    modulo_256
+}
 
 #[cfg(test)]
 mod tests {

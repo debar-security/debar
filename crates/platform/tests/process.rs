@@ -418,3 +418,46 @@ fn a_spill_not_made_ahead_keeps_its_first_failure_while_only_the_filesystem_rule
         "the first failure is kept, not replaced by a refused retry: {lines:?}"
     );
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn private_mebibytes_kept_by_eight_threads(most_kept: u64, work: [&str; 3]) -> u64 {
+    let most_kept = most_kept.to_string();
+    let [blocks, bytes, results] = work;
+    let end = run_child(
+        &[
+            "free-memory-on-threads",
+            &most_kept,
+            "8",
+            blocks,
+            bytes,
+            results,
+        ],
+        Duration::from_secs(60),
+    );
+    let lines = reported_lines(&end);
+    assert_eq!(end.how, HowItEnded::Exited(0), "{lines:?}");
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix("private ")?.parse::<u64>().ok())
+        .unwrap()
+        / 1024
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn memory_threads_freed_stays_within_the_bound_whatever_they_freed_it_beside() {
+    const MOST_KEPT: u64 = 64 << 20;
+    const KEPT_AND_READY_MEBIBYTES: u64 = 64 + 8;
+    for work in [
+        ["3", "20000000", "nothing-outlives-it"],
+        ["60", "1000000", "results-outlive-it"],
+        ["6000", "10000", "results-outlive-it"],
+        ["600", "100000", "nothing-outlives-it"],
+    ] {
+        let unbounded = private_mebibytes_kept_by_eight_threads(u64::MAX, work);
+        let bounded = private_mebibytes_kept_by_eight_threads(MOST_KEPT, work);
+        println!("{work:?}: {unbounded} MiB kept without a bound, {bounded} MiB with one");
+        assert!(bounded <= KEPT_AND_READY_MEBIBYTES, "{work:?}: {bounded}");
+    }
+}

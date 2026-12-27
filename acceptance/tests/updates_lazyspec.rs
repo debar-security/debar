@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use acceptance::database_container::unsigned_container;
 use acceptance::{
     instruction_counter, peak_heap_of, pinned_databases, release_binaries, run, scratch_directory,
     scratch_directory_on_a_linux_filesystem,
@@ -28,10 +29,15 @@ mod costly_detached_signatures;
 
 #[path = "builders/loopback_mirror.rs"]
 mod loopback_mirror;
+#[path = "builders/signature_program_text.rs"]
+#[allow(dead_code)]
+mod signature_program_text;
 
 #[path = "../../crates/platform/tests/network/loopback_certificates.rs"]
 mod loopback_certificates;
 use md5::{Digest as _, Md5};
+use sha2::Sha256;
+use signature_program_text::{A_CALL_NO_DEBAR_KNOWS, using_a_call_no_debar_knows};
 
 const EICAR: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 const OWN_OBJECT: &[u8] = b"an object only the operator's own signature names\n";
@@ -1114,6 +1120,191 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+}
+
+const IMAGE_HEADER_LENGTH: usize = 32;
+const SECTION_COUNT_FIELD: std::ops::Range<usize> = 24..28;
+const DIRECTORY_ENTRY_LENGTH: usize = 64;
+const SECTION_OF_SIGNATURES_LEFT_OUT: u32 = 20;
+const LINE_COUNT_LENGTH: usize = 8;
+
+fn as_if_its_publisher_had_signed_the_program_left_out(image: &[u8]) -> Vec<u8> {
+    let mut image = image.to_vec();
+    let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+    let long =
+        |bytes: &[u8]| usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap())).unwrap();
+    let sections = usize::try_from(word(&image[SECTION_COUNT_FIELD])).unwrap();
+    let directory_end = IMAGE_HEADER_LENGTH + sections * DIRECTORY_ENTRY_LENGTH;
+    let entry_at = (IMAGE_HEADER_LENGTH..directory_end)
+        .step_by(DIRECTORY_ENTRY_LENGTH)
+        .find(|at| word(&image[*at..at + 4]) == SECTION_OF_SIGNATURES_LEFT_OUT)
+        .unwrap();
+    let start = long(&image[entry_at + 8..entry_at + 16]);
+    let section = start..start + long(&image[entry_at + 16..entry_at + 24]);
+    let place_of = |image: &[u8], text: &[u8]| {
+        section.start
+            + image[section.clone()]
+                .windows(text.len())
+                .position(|bytes| bytes == text)
+                .unwrap()
+    };
+    let holds = b"signature programs";
+    let signed_at = place_of(&image, holds) + holds.len() + LINE_COUNT_LENGTH;
+    assert_eq!(image[signed_at], 0);
+    image[signed_at] = 1;
+    let section_checksum = Sha256::digest(&image[section]);
+    image[entry_at + 32..entry_at + 64].copy_from_slice(&section_checksum);
+    let header_checksum = Sha256::digest(&image[..directory_end]);
+    image[directory_end..directory_end + header_checksum.len()].copy_from_slice(&header_checksum);
+    image
+}
+
+fn compiler_that_gives(real: &Path, image: &Path, account: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         PATH=/usr/bin:/bin\n\
+         '{}' \"$@\" || exit $?\n\
+         previous=''\n\
+         for argument in \"$@\"; do\n\
+         case \"$previous\" in\n\
+         --image) cp --remove-destination '{}' \"$argument\" || exit 1 ;;\n\
+         --account) cp --remove-destination '{}' \"$argument\" || exit 1 ;;\n\
+         esac\n\
+         previous=$argument\n\
+         done\n",
+        real.display(),
+        image.display(),
+        account.display()
+    )
+}
+
+#[test]
+fn an_update_whose_publisher_signed_a_program_debar_cannot_run_yet_warns_names_it_and_exits_2() {
+    const REQUIREMENT: &str = "An Update Whose Publisher Signed A Program Debar Cannot Run Yet Warns, Names It And Exits 2";
+    const TRIGGER: &str = "New.Program;Engine:51-255,Target:0;0;50524f4752414d";
+    let mut deployment = Deployment::compiling_for_real("publishers-program", &SMALLEST_SIGNED_SET);
+    let given = deployment.root.join("given");
+    let databases = given.join("databases");
+    fs::create_dir_all(&databases).unwrap();
+    fs::write(
+        databases.join("own.hdb"),
+        "44d88612fea8a8f36de82e1278abb02f:68:Other\n",
+    )
+    .unwrap();
+    let program = using_a_call_no_debar_knows(TRIGGER);
+    let container = unsigned_container("new", 1, &[("new.cbc", program.as_bytes())], 0);
+    fs::write(databases.join("new.cud"), container).unwrap();
+    let (image, account) = (given.join("image"), given.join("account.json"));
+    let compiled = Command::new(&release_binaries().unwrap().compiler)
+        .arg("--skip-unsupported-signatures")
+        .arg("--databases")
+        .arg(&databases)
+        .arg("--image")
+        .arg(&image)
+        .arg("--account")
+        .arg(&account)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+    let signed = given.join("signed-image");
+    fs::write(
+        &signed,
+        as_if_its_publisher_had_signed_the_program_left_out(&fs::read(&image).unwrap()),
+    )
+    .unwrap();
+    fs::set_permissions(&signed, Permissions::from_mode(0o444)).unwrap();
+    let programs = deployment.root.join("given-compile");
+    fs::create_dir(&programs).unwrap();
+    deployment.debar = programs.join("debar");
+    fs::copy(&release_binaries().unwrap().debar, &deployment.debar).unwrap();
+    let stand_in = programs.join("debar-compiler");
+    fs::write(
+        &stand_in,
+        compiler_that_gives(&release_binaries().unwrap().compiler, &signed, &account),
+    )
+    .unwrap();
+    fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
+    let named = format!(
+        "new.cbc in new.cud (signature programs, 8 lines, not built yet: {})",
+        A_CALL_NO_DEBAR_KNOWS.needs
+    );
+
+    let published = deployment.update(&[]);
+    let image = deployment.published();
+    assert!(image.is_some(), "{REQUIREMENT}: {published:?}");
+    let nothing_new = deployment.update(&[]);
+    let skipping = deployment.update(&["--update.skip-unsupported-signatures=true"]);
+
+    assert!(
+        text(&nothing_new.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {nothing_new:?}"
+    );
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
+    for warned in [published, nothing_new, skipping] {
+        assert_eq!(warned.status.code(), Some(2), "{REQUIREMENT}: {warned:?}");
+        assert!(
+            text(&warned.stderr).contains(&named),
+            "{REQUIREMENT}: {warned:?}"
+        );
+    }
+    let scanned = deployment.scan(b"nothing in it\n");
+    assert!(
+        text(&scanned.stdout).contains(
+            r#""first":[{"cause":"not-supported","file":"new.cud:new.cbc","holds":"signature programs","lines":8}]"#
+        ),
+        "{REQUIREMENT}: {scanned:?}"
+    );
+}
+
+#[test]
+fn an_own_program_debar_cannot_run_refuses_the_update_unless_the_setting_is_on() {
+    const REQUIREMENT: &str = "An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On";
+    const TRIGGER: &str = "Own.Program;Engine:51-255,Target:0;0;50524f4752414d";
+    let named = format!(
+        "own.cbc (signature programs, 8 lines, not built yet: {})",
+        A_CALL_NO_DEBAR_KNOWS.needs
+    );
+    let deployment = Deployment::new("unsupported-own-program", &SMALLEST_SIGNED_SET);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    fs::write(own.join("own.cbc"), using_a_call_no_debar_knows(TRIGGER)).unwrap();
+
+    let refused = deployment.update(&[&own_setting]);
+
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains(&named)
+            && text(&refused.stderr).contains("update.skip-unsupported-signatures"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+
+    let accepted = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+    let scanned = deployment.scan(b"nothing in it\n");
+    assert!(
+        text(&scanned.stdout).contains(
+            r#""first":[{"cause":"not-supported","file":"own.cbc","holds":"signature programs","lines":8}]"#
+        ),
+        "{REQUIREMENT}: {scanned:?}"
+    );
+
+    let kept = deployment.published();
+    let turned_off = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &turned_off, kept, REQUIREMENT);
+    assert!(
+        text(&turned_off.stderr).contains(&named),
+        "{REQUIREMENT}: {turned_off:?}"
+    );
 }
 
 #[test]
@@ -3880,6 +4071,30 @@ fn a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_repor
     );
     assert_eq!(mirror.requests().len(), asked, "{REQUIREMENT}");
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+
+    let kept = deployment.directory.join("retry-later");
+    let ten_years_ahead = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 10 * 365 * 24 * 60 * 60;
+    fs::write(&kept, format!("{ten_years_ahead} {}\n", mirror.address)).unwrap();
+    let after_the_clock_was_set_back = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        after_the_clock_was_set_back.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {after_the_clock_was_set_back:?}"
+    );
+    let asked_again = mirror.requests().len();
+    assert!(asked_again > asked, "{REQUIREMENT}");
+
+    let within_the_new_wait = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        within_the_new_wait.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {within_the_new_wait:?}"
+    );
+    assert_eq!(mirror.requests().len(), asked_again, "{REQUIREMENT}");
 }
 
 #[test]

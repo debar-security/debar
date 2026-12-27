@@ -5,6 +5,8 @@ mod default_password_document;
 use std::io::Write;
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::vba_project::{CacheNumbers, compressed, vba_project_stream_caching};
+use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
 use acceptance::zip_archive::{Member, zip_archive};
 use default_password_document::{INFORMATION_AT, default_password_document, package};
 
@@ -18,6 +20,8 @@ pub const FORMAT: Format = Format {
     samples: |marks| {
         vec![
             planted_ole2_document(marks),
+            project_read_through_its_cache(marks),
+            word_6_document_with_macros(marks),
             planted_default_password_document(marks),
         ]
     },
@@ -72,6 +76,55 @@ pub fn planted_ole2_document(marks: &Marks) -> Planted {
         markers: marks.len(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn project_read_through_its_cache(marks: &Marks) -> Planted {
+    let names: Vec<String> = (1..=marks.len())
+        .map(|number| format!("Module{number}"))
+        .collect();
+    let cached: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &cached);
+    let modules = names
+        .iter()
+        .zip(marks)
+        .map(|(name, mark)| Node::stream(name, &compressed(&text_starting_with(mark, 700))));
+    let project = std::iter::once(Node::stream("_VBA_PROJECT", &cache))
+        .chain(modules)
+        .collect();
+    holding_macros(
+        "ole2 with a VBA project read through its cache",
+        &[Node::storage("VBA", project)],
+        marks,
+    )
+}
+
+fn word_6_document_with_macros(marks: &Marks) -> Planted {
+    let macros: Vec<WordBasicMacro> = marks
+        .iter()
+        .zip(0x51..)
+        .map(|(mark, key)| WordBasicMacro {
+            text: text_starting_with(mark, 700),
+            key,
+        })
+        .collect();
+    let document = word_document_with_macros(WordVersion::Six, &[], &macros);
+    holding_macros(
+        "ole2 with a Word 6 document of macros",
+        &[Node::stream("WordDocument", &document)],
+        marks,
+    )
+}
+
+fn holding_macros(name: &str, held: &[Node], marks: &Marks) -> Planted {
+    Planted {
+        name: name.to_owned(),
+        markers: marks.len(),
+        file: ole2_document(held),
+        structure: Vec::new(),
         fields_at_every_value: Vec::new(),
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},

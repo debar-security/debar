@@ -5,6 +5,7 @@ use debar_image::{ImageError, ObjectKind};
 use debar_matching::{ContainerEntryError, LinkCheckError, PatternScanError, StopReason};
 use debar_platform::input::InputError;
 
+use crate::detection_name::DetectionName;
 use crate::not_scanned::ContentNotScanned;
 use crate::typing::TypingError;
 
@@ -22,7 +23,7 @@ pub enum Verdict {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reported {
-    pub name: String,
+    pub name: DetectionName,
     pub layer: LayerId,
     pub object: LayerId,
     pub made: MadeOrder,
@@ -31,7 +32,7 @@ pub struct Reported {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MadeOrder(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
@@ -43,6 +44,7 @@ pub struct LimitEvent {
 pub enum OmittedContent {
     Required,
     Extra,
+    Listing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

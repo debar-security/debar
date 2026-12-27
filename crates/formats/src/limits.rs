@@ -44,6 +44,7 @@ pub enum Limit {
     RegularExpressionStack,
     WaitingCandidates,
     HeldTypeFinds,
+    ResultsMemory,
     TypeFindsLeftOut,
     SignatureTrustMemory,
     RegeneratedReadingMemory,
@@ -112,6 +113,7 @@ impl Limit {
             | Self::RegularExpressionChoices
             | Self::RegularExpressionStack
             | Self::HeldTypeFinds
+            | Self::ResultsMemory
             | Self::TypeFindsLeftOut
             | Self::WaitingCandidates
             | Self::NotBuilt

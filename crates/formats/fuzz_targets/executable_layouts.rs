@@ -6,12 +6,12 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact, FormatModule,
-    INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    BoundedMemory, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, Fact,
+    FormatModule, INSTALLER_PAYLOADS, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
+    RoomForVersionInformation, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
+use debar_matching::{ExecutableLayout, PlacesMarked, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[global_allocator]
@@ -21,9 +21,7 @@ const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
 const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
 const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
-const UNITS_A_BYTE_OF_A_PROGRAM_COSTS_READ_ONCE: u64 = 16;
-const BYTES_THAT_RAISE_WHAT_EACH_COSTS_BY_A_UNIT: u64 = 512;
-const LONGEST_RESOURCE: u64 = 64 * 1024;
+const UNITS_A_BYTE_OF_A_PROGRAM_COSTS: u64 = 16;
 const RESOURCES_AT: usize = 0x400;
 const RESOURCES_POINTER: u32 = 0x400;
 const RESOURCES_ADDRESS: u32 = 0x2000;
@@ -120,9 +118,9 @@ fn at_most_one_installer_is_named(object: &[u8]) {
     }
 }
 
-fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
-    assert!(keys.is_sorted_by(|before, after| before < after));
-    for key in keys {
+fn version_keys_lie_inside(object: &[u8], keys: &PlacesMarked) {
+    assert!(keys.iter().is_sorted_by(|before, after| before < after));
+    for key in keys.iter() {
         assert!(key.saturating_add(2) <= ObjectBytes::length(object));
     }
 }
@@ -181,18 +179,19 @@ fn layout_of(
     object: &CountedReads<'_>,
     work: &WorkMeter,
 ) -> Option<ExecutableLayout> {
-    executable_layout(kind, object, work, VersionInformationNeed::Wanted).unwrap()
+    executable_layout(
+        kind,
+        object,
+        work,
+        VersionInformationNeed::Wanted,
+        &mut RoomForVersionInformation::within(&BoundedMemory::default()),
+    )
+    .unwrap()
 }
 
 #[expect(clippy::unwrap_used)]
 fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
-}
-
-fn most_units_a_byte_of_a_program_costs(length: u64) -> u64 {
-    let read_again_from_every_resource =
-        length.min(LONGEST_RESOURCE) / BYTES_THAT_RAISE_WHAT_EACH_COSTS_BY_A_UNIT;
-    UNITS_A_BYTE_OF_A_PROGRAM_COSTS_READ_ONCE.saturating_add(read_again_from_every_resource)
 }
 
 fn fuzzed(input: &[u8]) {
@@ -226,7 +225,7 @@ fn fuzzed(input: &[u8]) {
                 .saturating_add(HEADER_READ_ALLOWANCE)
     );
     let most_units_a_byte = if kind == ObjectKind::WindowsExecutable {
-        most_units_a_byte_of_a_program_costs(length)
+        UNITS_A_BYTE_OF_A_PROGRAM_COSTS
     } else {
         1
     };
