@@ -29,6 +29,7 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
@@ -376,6 +377,63 @@ Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
     );
 }
 
+const ONE_PAGE_DOCUMENT: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n";
+
+fn a_cab_archive_declaring_too_few_bytes_is_scanned_as_those(
+    directory: &Path,
+    image: &Path,
+    archive: &[u8],
+    requirement: &str,
+) {
+    for (length_without_room_for_the_header, is_scanned) in
+        [(1, false), (5, false), (6, true), (35, true)]
+    {
+        let mut too_short = archive.to_vec();
+        put_u32(
+            &mut too_short,
+            CABINET_LENGTH_AT,
+            length_without_room_for_the_header,
+        );
+        let declared = too_short[..length_without_room_for_the_header].to_vec();
+        let host = [stub(4096), too_short.clone(), stub(3000)].concat();
+        let its_case = format!(
+            "{requirement}: one that declares a length of {length_without_room_for_the_header}"
+        );
+
+        let found = objects(directory, image, &host, &[]);
+
+        let embedded = members(&found);
+        let scanned = if is_scanned {
+            vec![sha256(&declared)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(hashes(&embedded), scanned, "{its_case}");
+        for cabinet in embedded {
+            assert_eq!(cabinet["type"], "CL_TYPE_MSCAB", "{its_case}");
+            assert_eq!(children_of(&found, cabinet).len(), 0, "{its_case}");
+        }
+        let native = native_scan(directory, image, &host, &[]).unwrap();
+        assert_eq!(native.verdict, "incomplete", "{its_case}");
+        assert!(
+            native
+                .named
+                .iter()
+                .any(|named| named == "damaged-structure"),
+            "{its_case}: {:?}",
+            native.named
+        );
+
+        let behind_a_document = [ONE_PAGE_DOCUMENT, &too_short].concat();
+        let native = native_scan(directory, image, &behind_a_document, &[]).unwrap();
+        assert_eq!(
+            native.verdict, "detected",
+            "{its_case}, behind the end of a document: {:?}",
+            native.named
+        );
+    }
+}
+
 #[test]
 fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_reads() {
     const REQUIREMENT: &str =
@@ -401,41 +459,12 @@ fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_r
     assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
     assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
 
-    for (length_without_room_for_the_header, is_scanned) in
-        [(1, false), (5, false), (6, true), (35, true)]
-    {
-        let mut too_short = archive.clone();
-        put_u32(
-            &mut too_short,
-            CABINET_LENGTH_AT,
-            length_without_room_for_the_header,
-        );
-        let declared = too_short[..length_without_room_for_the_header as usize].to_vec();
-        let host = [stub(4096), too_short, stub(3000)].concat();
-        let its_case = format!(
-            "{REQUIREMENT}: one that declares a length of {length_without_room_for_the_header}"
-        );
-
-        let found = objects(&directory, &compiled.image, &host, &[]);
-
-        let embedded = members(&found);
-        let scanned = if is_scanned {
-            vec![sha256(&declared)]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(hashes(&embedded), scanned, "{its_case}");
-        for cabinet in embedded {
-            assert_eq!(cabinet["type"], "CL_TYPE_MSCAB", "{its_case}");
-            assert_eq!(children_of(&found, cabinet).len(), 0, "{its_case}");
-        }
-        assert!(
-            found
-                .iter()
-                .any(|object| limits_of(object).contains("damaged-structure")),
-            "{its_case}"
-        );
-    }
+    a_cab_archive_declaring_too_few_bytes_is_scanned_as_those(
+        &directory,
+        &compiled.image,
+        &archive,
+        REQUIREMENT,
+    );
 
     let mut states_no_length = archive;
     put_u32(&mut states_no_length, CABINET_LENGTH_AT, 0);
