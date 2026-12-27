@@ -1140,6 +1140,7 @@ fn a_malformed_logical_signature_line_fails_the_compile() {
         ),
         ("target", "Test.Target;Engine:51-255;0;41424344\n"),
         ("subsignature", "Test.Body;Target:0;0;4142zz\n"),
+        ("negated", "Test.Negated;Target:0;0;4142!(43|44)4142::i\n"),
     ] {
         let databases = directory.join(case);
         std::fs::create_dir(&databases).unwrap();

@@ -958,6 +958,16 @@ impl MaskedRun<'_> {
         self.values.is_empty()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = MaskedByte> + '_ {
+        self.values
+            .iter()
+            .zip(self.masks)
+            .map(|(value, mask)| MaskedByte {
+                value: *value,
+                mask: *mask,
+            })
+    }
+
     #[must_use]
     pub fn rarest_exact_byte(&self) -> Option<usize> {
         let weighed = self

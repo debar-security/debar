@@ -12,9 +12,10 @@ use debar_image::{
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
     MacroBodyId, MacroSubsignatures, MatchingCounts, MatchingPass, ObjectKind, ObjectKinds,
     OffsetAction, PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement,
-    PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows,
-    SHORT_ANCHOR_LENGTH, STARTS_PER_BLOCK, SelectionFilter, SelectionShape, ShortAnchorEntries,
-    ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
+    PlugInSubsignatures, ProgramHeader, ProgramId, ProgramMalformed, ProgramView, RecordedOutcome,
+    ReportWindows, SHORT_ANCHOR_LENGTH, STARTS_PER_BLOCK, SelectionFilter, SelectionShape,
+    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
+    SignatureGroup, StepView, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -3493,9 +3494,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
             let matches = if record.segment_count > 1 {
-                CountedMatches::Completion {
-                    first_part_start: self.first_part_start(candidate.group, signature),
-                }
+                self.completions_counted(candidate, header, program, starts, (logical, index))?
             } else {
                 self.each_start_counted(candidate, header, program, starts, logical, index)?
             };
@@ -4000,6 +3999,61 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             object_length: self.object_length,
             examined: &self.examined,
         }
+    }
+
+    fn completions_counted(
+        &self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        program: &ProgramView<'_>,
+        starts: &PositionSet,
+        (logical, index): (LogicalSignatureId, u16),
+    ) -> Result<CountedMatches, PatternScanError> {
+        let first_part_start = self.first_part_start(candidate.group, header.signature.get());
+        let of_one_length = header.shortest.get() == header.longest.get();
+        let left = self
+            .groups
+            .get(candidate.group)
+            .filter(|_| !of_one_length)
+            .and_then(|group| group.logical.as_ref())
+            .map(|state| state.starts_left_to_count(logical, index))
+            .transpose()?
+            .flatten();
+        let Some(left) = left else {
+            return Ok(CountedMatches::Completion { first_part_start });
+        };
+        let mut places: Vec<u64> = Vec::new();
+        match counted_by(program).map_err(|_| GroupMalformed::Program(candidate.program))? {
+            CountedBy::Start => each_start_matching(
+                (program, candidate.program),
+                &self.retained_bytes(),
+                &self.object,
+                self.reach_of(header),
+                starts,
+                |start| {
+                    if !left.already_completed_at(start) {
+                        places.push(start);
+                    }
+                    if places.len() >= left.left {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            )?,
+            CountedBy::End => {
+                let ends = self.ends_of(candidate, header, program, starts, EndsWanted::Every)?;
+                places.extend(
+                    ends.positions()
+                        .filter(|end| !left.already_completed_at(*end))
+                        .take(left.left),
+                );
+            }
+        }
+        Ok(CountedMatches::CompletionsAt {
+            places,
+            first_part_start,
+        })
     }
 
     fn each_start_counted(
@@ -4990,6 +5044,51 @@ fn unarmed_in_the_second_pass(
     }
 }
 
+const FIXED_BYTES_THAT_PLACE_A_PART: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedBy {
+    Start,
+    End,
+}
+
+fn counted_by(program: &ProgramView<'_>) -> Result<CountedBy, ProgramMalformed> {
+    let mut lengths_vary = false;
+    let mut longest: usize = 0;
+    let mut counted_by = CountedBy::Start;
+    for step in program.steps() {
+        match step? {
+            StepView::Bytes(run) => {
+                let mut fixed: usize = 0;
+                for byte in run.iter() {
+                    fixed = if byte.is_exact_but_for_its_case() {
+                        fixed.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    if fixed > 0 && fixed >= longest {
+                        longest = fixed;
+                        counted_by = if lengths_vary {
+                            CountedBy::End
+                        } else {
+                            CountedBy::Start
+                        };
+                    }
+                    if longest >= FIXED_BYTES_THAT_PLACE_A_PART {
+                        return Ok(counted_by);
+                    }
+                }
+            }
+            StepView::Gap { .. } | StepView::Choice(_) => lengths_vary = true,
+            StepView::OneOf(_)
+            | StepView::NoneOf { .. }
+            | StepView::PrecededBy(_)
+            | StepView::FollowedBy(_)
+            | StepView::ByteBeside(_) => {}
+        }
+    }
+    Ok(counted_by)
+}
 fn starts_counted(
     program: &ProgramView<'_>,
     program_id: ProgramId,

@@ -34,6 +34,8 @@ A body before a macro, in parts a bounded distance apart, is counted as that sca
 
 Databases free of these agreed with that scanner in every comparison made. No signature in the official databases uses a macro.
 
+A logical signature that holds when nothing in it matches, such as one whose whole expression is `0<2`, is reported by that scanner on every script and text file it rewrites, whatever the file holds, when a loaded signature for text is placed from the end of the file. Debar counts the matches first and reports it only where the count is below two. No signature in the official databases holds on nothing.
+
 ## Not supported
 
 | Files or signatures | What they hold |

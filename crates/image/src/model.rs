@@ -135,6 +135,8 @@ pub struct DatabaseRecord {
     pub built: Option<SecondsSinceTheEpoch>,
 }
 
+pub(crate) const BYTE_WITHOUT_ITS_CASE: u8 = !0x20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaskedByte {
     pub value: u8,
@@ -157,6 +159,11 @@ impl MaskedByte {
     #[must_use]
     pub const fn is_exact(self) -> bool {
         self.mask == 0xff
+    }
+
+    #[must_use]
+    pub const fn is_exact_but_for_its_case(self) -> bool {
+        self.is_exact() || self.mask == BYTE_WITHOUT_ITS_CASE
     }
 }
 

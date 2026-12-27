@@ -17,6 +17,12 @@ What a scan reports for a file whose content a logical signature describes.
 - A file for which the expression does not hold is not detected under the signature.
 - The verdict of a detected file is a strong indicator.
 
+## A Body In Several Parts Is Counted Once For Each Match Of Its Last Part
+
+- One match counts once where the last part holds alternatives of several lengths, also when the byte after them repeats.
+- Where three or more fixed bytes stand before the alternatives, or nothing fixed after them, matches with one start count once, however many of the alternatives fit there.
+- Otherwise each end of a match counts once: two alternatives that both fit at one start count twice, and two starts with one end count once.
+
 ## A Logical Expression Is Read Without Operator Precedence
 
 - Without parentheses, an expression splits at its first `&` or `|`: `0|1&2` is `0|(1&2)`.

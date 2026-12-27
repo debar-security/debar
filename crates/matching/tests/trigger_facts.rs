@@ -506,3 +506,33 @@ fn a_trigger_holds_the_same_logical_state_however_many_times_it_matches() {
     assert_eq!(trigger_subsignatures, 1);
     assert!(many <= ordinary_many + trigger_subsignatures * PROGRAM_COUNT_BYTES_AT_MOST);
 }
+
+#[test]
+fn a_last_part_of_several_lengths_reached_from_many_places_completes_its_body_once() {
+    let mut body = pattern(bytes(b"ABCD"));
+    body.elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(9),
+    });
+    body.elements.extend(bytes(b"xy"));
+    body.elements.push(PatternElement::Choice(vec![
+        b"E".map(MaskedByte::exactly).to_vec(),
+        b"FF".map(MaskedByte::exactly).to_vec(),
+    ]));
+    body.elements.extend(bytes(b"]]]]]]"));
+    let image = trigger_image(
+        &leaf(0),
+        &[Subsignature::Content(ContentSubsignature {
+            placement: Placement::Anywhere,
+            patterns: vec![body],
+        })],
+    );
+    for (object, completions) in [
+        (&b"..ABCD..xyE]]]]]]]]]]]]"[..], 1),
+        (b"..ABCD..xyFF]]]]]]]]]]]]", 1),
+        (b"..ABCD..xyE]]]]]]]]..ABCD..xyFF]]]]]]]]]]", 2),
+    ] {
+        let found = facts(&image, object);
+        assert_eq!(found[0].count, completions, "{}", object.escape_ascii());
+    }
+}

@@ -119,6 +119,47 @@ fn a_file_is_detected_under_a_logical_signatures_name_exactly_when_its_expressio
     );
 }
 
+fn counted_up_to_three(name: &str, body: &str) -> String {
+    [1, 2, 3]
+        .map(|count| format!("Test.{name}.{count};Target:0;0={count};{body}\n"))
+        .concat()
+}
+
+#[test]
+fn a_body_in_several_parts_is_counted_once_for_each_match_of_its_last_part() {
+    const REQUIREMENT: &str =
+        "A Body In Several Parts Is Counted Once For Each Match Of Its Last Part";
+    let signatures = [
+        counted_up_to_three("Repeats", "4142*4344(45|4646)5d5d5d5d5d5d5d5d"),
+        counted_up_to_three("Begins", "4748*(49|4a4b)4c4d4e"),
+        counted_up_to_three("ByStart", "5051*525354(55|555656)565656"),
+        counted_up_to_three("ByEnd", "6162*6364(65|656666)666666"),
+        counted_up_to_three("Ends", "7879*7a77(74|747575)"),
+        counted_up_to_three("OneEnd", "3031*(32|3332)343536"),
+    ]
+    .concat();
+    let (directory, compiled) = loose_databases("logical-counts", &[("local.ldb", &signatures)]);
+    for (object, expected) in [
+        (&b"AB..CDE]]]]]]]]]]]]."[..], "Repeats.1"),
+        (b"AB..CDFF]]]]]]]]]]]].", "Repeats.1"),
+        (b"AB..CDE]]]]]]]]]]]]..CDFF]]]]]]]]]].", "Repeats.2"),
+        (b"GH..ILMN.", "Begins.1"),
+        (b"GH..ILMN.JKLMN.", "Begins.2"),
+        (b"PQ..RSTUVVVVV.", "ByStart.1"),
+        (b"ab..cdefffff.", "ByEnd.2"),
+        (b"ab..cdefffff.cdefff.", "ByEnd.3"),
+        (b"xy..zwtuu.", "Ends.1"),
+        (b"01..32456.", "OneEnd.1"),
+    ] {
+        assert_eq!(
+            detected(&directory, &compiled.image, &[object]),
+            [format!("Test.{expected}.UNOFFICIAL")],
+            "{REQUIREMENT}: {}",
+            object.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn a_logical_expression_is_read_without_operator_precedence() {
     const REQUIREMENT: &str = "A Logical Expression Is Read Without Operator Precedence";

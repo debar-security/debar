@@ -85,6 +85,7 @@ pub enum MalformedSubsignature {
     Offset(MalformedExtendedLine),
     Body(MalformedBody),
     UnknownModifier(u8),
+    NegatedAlternativesWithAModifier,
     RegularExpression(MalformedRegularExpressionSubsignature),
     ByteComparison(MalformedByteComparison),
     ImageFuzzyHash,
@@ -145,6 +146,10 @@ impl fmt::Display for MalformedLogicalLine {
                         formatter,
                         "the modifier {:?} is not one of i, f, w, a",
                         char::from(*letter)
+                    ),
+                    MalformedSubsignature::NegatedAlternativesWithAModifier => write!(
+                        formatter,
+                        "a body with a modifier may not negate alternatives"
                     ),
                     MalformedSubsignature::RegularExpression(reason) => {
                         write!(formatter, "{reason}")
@@ -708,6 +713,13 @@ fn read_content_subsignature(
         let pattern = read_subsignature_body(form, *width, target)
             .map_err(MalformedSubsignature::Body)?
             .pattern;
+        let negated_alternatives = pattern
+            .elements
+            .iter()
+            .any(|element| matches!(element, PatternElement::NoneOf { .. }));
+        if negated_alternatives && !modifier_letters.is_empty() {
+            return Err(MalformedSubsignature::NegatedAlternativesWithAModifier);
+        }
         patterns.push(if modifiers.case_insensitive {
             case_folded(pattern)
         } else {
