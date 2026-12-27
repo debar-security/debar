@@ -5,6 +5,7 @@ use crate::object::Object;
 use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
+use crate::rar::rar3_low_distances::LowDistances;
 use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld, RunEnd};
 use crate::rar::rar3_releases::EntryOutput;
 use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
@@ -37,12 +38,11 @@ const DISTANCE_SLOTS_OF_EACH_WIDTH: [u32; 19] =
 const DISTANCE_SLOTS: usize = 60;
 const LAST_PLAIN_DISTANCE_SLOT: usize = 9;
 const LOW_DISTANCE_BITS: u32 = 4;
-const LOW_DISTANCE_REPEATED: u16 = 16;
-const LOW_DISTANCE_REPEATS: u32 = 15;
 const LONGER_FROM_DISTANCES: [u32; 2] = [0x2000, 0x4_0000];
-const FILTER_LENGTH_BITS: u8 = 0x07;
-const FILTER_LENGTH_IN_A_BYTE: u32 = 7;
-const FILTER_LENGTH_IN_TWO_BYTES: u32 = 8;
+const RECORD_LENGTH_BITS: u8 = 0b111;
+const RECORD_LENGTH_IN_A_BYTE: u8 = 6;
+const RECORD_LENGTH_IN_TWO_BYTES: u8 = 7;
+const SHORTEST_RECORD_WITH_A_LENGTH_BYTE: u32 = 7;
 const BYTE_BITS: u32 = 8;
 const UNFILTERED_RELEASED_WITHIN: u64 = 269;
 const PPMD_BYTES_DECODED_TOGETHER: usize = 256;
@@ -73,8 +73,7 @@ pub struct Rar3Decoder {
     lengths: [u8; ALL_LENGTHS],
     tables_in_force: bool,
     ppmd_block: bool,
-    previous_low_distance: u32,
-    low_distance_repeats: u32,
+    low_distances: LowDistances,
     distance_slots: [(u32, u32); DISTANCE_SLOTS],
     programs: FilterPrograms,
     escape: u8,
@@ -127,8 +126,7 @@ impl Rar3Decoder {
             lengths: [0; ALL_LENGTHS],
             tables_in_force: false,
             ppmd_block: false,
-            previous_low_distance: 0,
-            low_distance_repeats: 0,
+            low_distances: LowDistances::default(),
             distance_slots: distance_slots(),
             programs: FilterPrograms::new(),
             escape: ESCAPE_AT_THE_START,
@@ -323,8 +321,7 @@ impl Rar3Decoder {
         let header = table_header(bits, &mut self.lengths, packed)?;
         if !matches!(header, TableHeader::PpmdBlock) {
             self.ppmd_block = false;
-            self.previous_low_distance = 0;
-            self.low_distance_repeats = 0;
+            self.low_distances = LowDistances::default();
         }
         match header {
             TableHeader::Lz(tables) => {
@@ -539,23 +536,9 @@ impl Rar3Decoder {
                 .bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
                 .checked_shl(LOW_DISTANCE_BITS)
                 .unwrap_or(0);
-            high.wrapping_add(self.low_distance(bits)?)
+            high.wrapping_add(self.low_distances.next(&self.tables.low_distance, bits)?)
         };
         Ok(1u32.wrapping_add(base).wrapping_add(extra))
-    }
-
-    fn low_distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
-        if self.low_distance_repeats > 0 {
-            self.low_distance_repeats = self.low_distance_repeats.saturating_sub(1);
-            return Ok(self.previous_low_distance);
-        }
-        let low = self.tables.low_distance.read_from(bits)?;
-        if low == LOW_DISTANCE_REPEATED {
-            self.low_distance_repeats = LOW_DISTANCE_REPEATS;
-            return Ok(self.previous_low_distance);
-        }
-        self.previous_low_distance = u32::from(low);
-        Ok(self.previous_low_distance)
     }
 
     fn end_of_block(
@@ -608,23 +591,8 @@ fn record_bytes(
     next: &mut impl FnMut() -> Result<Option<u8>, ModuleError>,
     packed: &Object<'_>,
 ) -> Result<RecordBytes, ModuleError> {
-    let length = match u32::from(flags & FILTER_LENGTH_BITS).saturating_add(1) {
-        FILTER_LENGTH_IN_A_BYTE => {
-            let Some(byte) = next()? else {
-                return Ok(RecordBytes::SymbolFailed);
-            };
-            u32::from(byte).saturating_add(FILTER_LENGTH_IN_A_BYTE)
-        }
-        FILTER_LENGTH_IN_TWO_BYTES => {
-            let Some(high) = next()? else {
-                return Ok(RecordBytes::SymbolFailed);
-            };
-            let Some(low) = next()? else {
-                return Ok(RecordBytes::SymbolFailed);
-            };
-            u32::from(u16::from_be_bytes([high, low]))
-        }
-        length => length,
+    let Some(length) = record_length(flags, next)? else {
+        return Ok(RecordBytes::SymbolFailed);
     };
     if length == 0 {
         return Ok(RecordBytes::Empty);
@@ -641,6 +609,25 @@ fn record_bytes(
         record.push(byte);
     }
     Ok(RecordBytes::Read(record))
+}
+
+fn record_length(
+    flags: u8,
+    next: &mut impl FnMut() -> Result<Option<u8>, ModuleError>,
+) -> Result<Option<u32>, ModuleError> {
+    let (length_bytes, added) = match flags & RECORD_LENGTH_BITS {
+        RECORD_LENGTH_IN_TWO_BYTES => (2, 0),
+        RECORD_LENGTH_IN_A_BYTE => (1, SHORTEST_RECORD_WITH_A_LENGTH_BYTE),
+        one_less => (0, u32::from(one_less).saturating_add(1)),
+    };
+    let mut length = 0u32;
+    for _ in 0..length_bytes {
+        let Some(byte) = next()? else {
+            return Ok(None);
+        };
+        length = length.wrapping_shl(BYTE_BITS) | u32::from(byte);
+    }
+    Ok(Some(length.saturating_add(added)))
 }
 
 fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {

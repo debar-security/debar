@@ -8,15 +8,11 @@ use crate::object::Object;
 use crate::rar::declared_size::DeclaredSize;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_filter_records::FilterRecord;
-use crate::rar::rar3_transforms::{
-    FILTER_MEMORY_BYTES, FILTERED_BLOCK_BYTES, Program, Registers, filtered,
-};
+use crate::rar::rar3_programs::Program;
+use crate::rar::rar3_transforms::{BLOCK_ROOM, FILTER_MEMORY_BYTES, ProgramRun};
 use crate::rar::rar5_filters::Emit;
 
 const RELEASED_WITHIN: u64 = 260;
-const FIRST_REGISTER: usize = 0;
-const SECOND_REGISTER: usize = 1;
-const SIZE_REGISTER: usize = 4;
 const FILTERS_MOVED_FOR_A_FILTER_WALKED: usize = 8;
 
 pub struct LastWrite {
@@ -25,15 +21,21 @@ pub struct LastWrite {
 }
 
 struct WaitingFilter {
-    program: Program,
-    position: u64,
+    run: ProgramRun,
+    place: u64,
     length: u32,
-    registers: [u32; 7],
-    passed_over_once: bool,
+    first_release: u64,
+}
+
+enum BlockAtARelease {
+    NotReached,
+    CutOff { plain_before: u64 },
+    Whole { plain_before: u64 },
 }
 
 pub struct Releases {
     released: u64,
+    next_release: u64,
     waiting: VecDeque<WaitingFilter>,
     memory: DecoderHistory,
 }
@@ -52,6 +54,7 @@ impl Releases {
     pub const fn new(memory: DecoderHistory) -> Self {
         Self {
             released: 0,
+            next_release: 0,
             waiting: VecDeque::new(),
             memory,
         }
@@ -108,14 +111,17 @@ impl Releases {
         if record.discards_the_waiting_filters {
             self.waiting.clear();
         }
-        let mask = window.mask();
-        let behind = self.released.wrapping_sub(position) & mask;
+        let start = u64::from(record.start);
+        let unreleased = self.unreleased(window, position);
+        let past_the_unreleased_bytes =
+            unreleased > 0 && start >= window.size().saturating_sub(unreleased);
         self.waiting.push_back(WaitingFilter {
-            program: record.program,
-            position: position.wrapping_add(u64::from(record.start)) & mask,
+            run: record.run,
+            place: position.wrapping_add(start) & window.mask(),
             length: record.length,
-            registers: record.registers,
-            passed_over_once: self.released != position && behind <= u64::from(record.start),
+            first_release: self
+                .next_release
+                .wrapping_add(u64::from(past_the_unreleased_bytes)),
         });
     }
 
@@ -126,102 +132,130 @@ impl Releases {
         packed: &Object<'_>,
         output: &mut EntryOutput<'_>,
     ) -> Result<(), ModuleError> {
-        let mask = window.mask();
-        let mut index = 0usize;
-        while let Some(filter) = self.waiting.get_mut(index) {
+        let release = self.next_release;
+        self.next_release = release.wrapping_add(1);
+        let mut turn = 0usize;
+        while let Some(filter) = self.waiting.get(turn) {
             walked(packed, 1)?;
-            if filter.passed_over_once {
-                filter.passed_over_once = false;
-                index = index.saturating_add(1);
-                continue;
-            }
-            let span = position.wrapping_sub(self.released) & mask;
-            let to_the_block = filter.position.wrapping_sub(self.released) & mask;
-            if to_the_block >= span {
-                index = index.saturating_add(1);
-                continue;
-            }
-            let block_at = filter.position;
-            let length = u64::from(filter.length);
-            output.plain(window, self.released, to_the_block)?;
-            self.released = block_at;
-            if length > position.wrapping_sub(block_at) & mask {
-                walked(packed, self.waiting.len().saturating_sub(index))?;
-                for later in self.waiting.iter_mut().skip(index.saturating_add(1)) {
-                    later.passed_over_once = false;
+            match self.block_of(filter, release, window, position) {
+                BlockAtARelease::NotReached => turn = turn.saturating_add(1),
+                BlockAtARelease::CutOff { plain_before } => {
+                    self.released_plain(plain_before, window, output)?;
+                    return walked(packed, self.waiting.len().saturating_sub(turn));
                 }
-                return Ok(());
+                BlockAtARelease::Whole { plain_before } => {
+                    let length = u64::from(filter.length);
+                    self.released_plain(plain_before, window, output)?;
+                    self.released_filtered(turn, release, window, packed, output)?;
+                    self.released = self.released.wrapping_add(length) & window.mask();
+                }
             }
-            self.applied(index, window, packed, output)?;
-            self.released = block_at.wrapping_add(length) & mask;
         }
-        output.plain(
-            window,
-            self.released,
-            position.wrapping_sub(self.released) & mask,
-        )?;
+        self.released_plain(self.unreleased(window, position), window, output)?;
         self.released = position;
         Ok(())
     }
 
-    fn applied(
+    fn block_of(
+        &self,
+        filter: &WaitingFilter,
+        release: u64,
+        window: &RarWindow,
+        position: u64,
+    ) -> BlockAtARelease {
+        let unreleased = self.unreleased(window, position);
+        let plain_before = filter.place.wrapping_sub(self.released) & window.mask();
+        if filter.first_release > release || plain_before >= unreleased {
+            return BlockAtARelease::NotReached;
+        }
+        if u64::from(filter.length) > unreleased.saturating_sub(plain_before) {
+            BlockAtARelease::CutOff { plain_before }
+        } else {
+            BlockAtARelease::Whole { plain_before }
+        }
+    }
+
+    fn released_plain(
         &mut self,
-        index: usize,
+        bytes: u64,
+        window: &RarWindow,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<(), ModuleError> {
+        output.plain(window, self.released, bytes)?;
+        self.released = self.released.wrapping_add(bytes) & window.mask();
+        Ok(())
+    }
+
+    fn released_filtered(
+        &mut self,
+        turn: usize,
+        release: u64,
         window: &RarWindow,
         packed: &Object<'_>,
         output: &mut EntryOutput<'_>,
     ) -> Result<(), ModuleError> {
-        let Some(first) = taken_out(&mut self.waiting, index, packed)? else {
+        let Some(WaitingFilter {
+            mut run,
+            place,
+            length,
+            ..
+        }) = taken_out(&mut self.waiting, turn, packed)?
+        else {
             return Ok(());
         };
         let Some(memory) = self.memory.bytes_mut(0..FILTER_MEMORY_BYTES) else {
             output.bytes_left_out = true;
             return Ok(());
         };
-        let copied = first.length.min(FILTERED_BLOCK_BYTES);
-        packed.charge_decoding(DecodingWork::RarFiltered {
-            by: RarFilter::Copied,
-            bytes: u64::from(copied),
-        })?;
-        charge_the_transform(packed, &first)?;
-        for (offset, byte) in (0..u64::from(copied)).zip(memory.iter_mut()) {
-            *byte = window.byte(first.position.wrapping_add(offset));
-        }
-        let mut result = filtered(
-            first.program,
-            &registers_of(&first.registers, output.written),
-            memory,
-        );
-        while let Some(range) = result.clone() {
-            let chained = self.waiting.get(index).is_some_and(|next| {
-                next.position == first.position
-                    && !next.passed_over_once
-                    && usize::try_from(next.length).ok() == Some(range.len())
+        block_copied(window, place, length.min(BLOCK_ROOM), packed, memory)?;
+        let recognised = run.program != Program::Unknown;
+        let written_before = u32::try_from(output.written & u64::from(u32::MAX)).unwrap_or(0);
+        let yielded = loop {
+            charge_the_transform(packed, &run)?;
+            let Some(yielded) = run.over(memory, written_before) else {
+                break 0..0;
+            };
+            let chained = self.waiting.get(turn).is_some_and(|next| {
+                next.place == place
+                    && next.first_release <= release
+                    && usize::try_from(next.length).ok() == Some(yielded.len())
             });
             if !chained {
-                break;
+                break yielded;
             }
-            let Some(next) = taken_out(&mut self.waiting, index, packed)? else {
-                break;
+            let Some(next) = taken_out(&mut self.waiting, turn, packed)? else {
+                break yielded;
             };
-            charge_the_transform(packed, &next)?;
-            memory.copy_within(range, 0);
-            result = filtered(
-                next.program,
-                &registers_of(&next.registers, output.written),
-                memory,
-            );
-        }
-        let written = result
-            .and_then(|range| memory.get(range))
-            .unwrap_or_default();
-        if first.program == Program::Unknown
-            || u64::try_from(written.len()).ok() != Some(u64::from(first.length))
-        {
+            memory.copy_within(yielded, 0);
+            run = next.run;
+        };
+        let written = memory.get(yielded).unwrap_or_default();
+        if !recognised || u32::try_from(written.len()).ok() != Some(length) {
             output.bytes_left_out = true;
         }
         output.filtered(written)
     }
+}
+
+fn block_copied(
+    window: &RarWindow,
+    place: u64,
+    bytes: u32,
+    packed: &Object<'_>,
+    memory: &mut [u8],
+) -> Result<(), ModuleError> {
+    packed.charge_decoding(DecodingWork::RarFiltered {
+        by: RarFilter::Copied,
+        bytes: u64::from(bytes),
+    })?;
+    let mut room = memory;
+    window.emit(place, u64::from(bytes), &mut |run: &[u8]| {
+        if let Some((filled, left)) = std::mem::take(&mut room).split_at_mut_checked(run.len()) {
+            filled.copy_from_slice(run);
+            room = left;
+        }
+        Ok(())
+    })
 }
 
 fn taken_out(
@@ -241,8 +275,8 @@ fn walked(packed: &Object<'_>, filters: usize) -> Result<(), ModuleError> {
     Ok(())
 }
 
-fn charge_the_transform(packed: &Object<'_>, filter: &WaitingFilter) -> Result<(), ModuleError> {
-    let by = match filter.program {
+fn charge_the_transform(packed: &Object<'_>, run: &ProgramRun) -> Result<(), ModuleError> {
+    let by = match run.program {
         Program::Audio => RarFilter::Audio,
         Program::Picture => RarFilter::Picture,
         Program::Itanium => RarFilter::Itanium,
@@ -250,26 +284,11 @@ fn charge_the_transform(packed: &Object<'_>, filter: &WaitingFilter) -> Result<(
         Program::Delta => RarFilter::Delta,
         Program::Unknown => return Ok(()),
     };
-    let size = filter
-        .registers
-        .get(SIZE_REGISTER)
-        .copied()
-        .unwrap_or(0)
-        .min(FILTERED_BLOCK_BYTES);
     packed.charge_decoding(DecodingWork::RarFiltered {
         by,
-        bytes: u64::from(size),
+        bytes: u64::from(run.bytes.min(BLOCK_ROOM)),
     })?;
     Ok(())
-}
-
-fn registers_of(registers: &[u32; 7], written: u64) -> Registers {
-    Registers {
-        first: registers.get(FIRST_REGISTER).copied().unwrap_or(0),
-        second: registers.get(SECOND_REGISTER).copied().unwrap_or(0),
-        size: registers.get(SIZE_REGISTER).copied().unwrap_or(0),
-        written_count: u32::try_from(written & u64::from(u32::MAX)).unwrap_or(0),
-    }
 }
 
 impl<'s> EntryOutput<'s> {
@@ -419,10 +438,14 @@ mod tests {
 
     fn delta_over(start: u32, length: u32) -> FilterRecord {
         FilterRecord {
-            program: Program::Delta,
+            run: ProgramRun {
+                program: Program::Delta,
+                first_parameter: 1,
+                second_parameter: 0,
+                bytes: length,
+            },
             start,
             length,
-            registers: [1, 0, 0, 0, length, 0, 0],
             discards_the_waiting_filters: false,
         }
     }
