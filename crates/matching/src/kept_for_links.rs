@@ -192,5 +192,32 @@ mod tests {
             2 * again < first,
             "{again} units after {first} units for the same address"
         );
+        for _ in 0..200 {
+            assert_eq!(looked_up(), again);
+        }
+    }
+
+    #[test]
+    fn the_room_for_a_search_is_charged_again_when_it_was_not_kept() {
+        let text = "x(abcd){2000}";
+        let expression = ExpressionWithoutATable::new(text, states_of(text));
+        let looked_up = |kept: &KeptForLinks| {
+            let meter = WorkMeter::unlimited();
+            assert!(!expression.matches(b"", kept, &meter).unwrap());
+            meter.spent()
+        };
+        let without_room_for_caches = KeptForLinks {
+            caches: Room { left: Cell::new(0) },
+            ..KeptForLinks::new()
+        };
+        looked_up(&without_room_for_caches);
+        let made_again = looked_up(&without_room_for_caches);
+        let room = WorkMeter::unlimited();
+        charge_room_for(states_of(text), &room).unwrap();
+        assert!(
+            made_again >= room.spent(),
+            "{made_again} units, and {} for the room alone",
+            room.spent()
+        );
     }
 }
