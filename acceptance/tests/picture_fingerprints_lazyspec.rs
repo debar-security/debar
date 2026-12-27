@@ -44,11 +44,11 @@ use jpegs::{
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
-    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
+    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, chunk,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
     gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
     png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
-    study_fixture, study_fixtures, with_bytes_appended,
+    stored_zlib, study_fixture, study_fixtures, with_bytes_appended,
 };
 use serde_json::{Value, json};
 use tiffs::{
@@ -152,6 +152,22 @@ fn detected_in(directory: &Path, image: &Path, file: &[u8]) -> Vec<String> {
         .iter()
         .flat_map(detections)
         .collect()
+}
+
+fn damaged_interlaced_png_of(width: u32, height: u32) -> Vec<u8> {
+    let header = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 0, 0, 0, 1],
+    ]
+    .concat();
+    [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk(b"IHDR", &header),
+        chunk(b"IDAT", &stored_zlib(&[0; 64])),
+        chunk(b"IEND", &[]),
+    ]
+    .concat()
 }
 
 fn tall_grey_png(interlaced: bool) -> Vec<u8> {
@@ -839,15 +855,25 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
-    let picture = tall_grey_png(true);
-    for (model, verdict, findings) in [
-        (64 << 20, "clean", vec![]),
+    let small = tall_grey_png(true);
+    let large = damaged_interlaced_png_of(14_491, 14_491);
+    let out_of_memory =
+        json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"});
+    for (picture, model, setting, verdict, findings) in [
+        (&small, 256 << 20, "160MiB", "clean", vec![]),
         (
-            256 << 20,
+            &large,
+            64 << 20,
+            "300MiB",
             "incomplete",
-            vec![
-                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"}),
-            ],
+            vec![picture_finding("damage")],
+        ),
+        (
+            &large,
+            256 << 20,
+            "300MiB",
+            "incomplete",
+            vec![out_of_memory],
         ),
     ] {
         let archive = SevenZipArchive::new(
@@ -855,19 +881,19 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
                 order: 32,
                 memory: model,
             })],
-            vec![Entry::file("picture.png", &picture, 0)],
+            vec![Entry::file("picture.png", picture, 0)],
         );
         let record = native(
             &compiled.image,
             &directory,
             &seven_zip_archive(&archive).unwrap().bytes,
-            &["--memory.picture-or-script=193MiB"],
+            &[&format!("--memory.picture-or-script={setting}")],
         );
         assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
         assert_eq!(
             not_scanned(&record),
             findings,
-            "{REQUIREMENT}: a model of {model} bytes: {record}"
+            "{REQUIREMENT}: {setting} beside a model of {model} bytes: {record}"
         );
     }
 }

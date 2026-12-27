@@ -9,6 +9,12 @@ use crate::limits::Limit;
 
 pub const DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT: u64 = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoomAsked {
+    pub most: Option<u64>,
+    pub most_beside_every_decoder: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 struct RoomOfOneScan {
     held: Cell<u64>,
@@ -25,12 +31,16 @@ impl DecoderHistoryHeld {
     }
 
     #[must_use]
-    pub fn lent_to_a_picture_or_script(&self, most: Option<u64>) -> RoomLent {
+    pub fn lent_to_a_picture_or_script(&self, asked: RoomAsked) -> RoomLent {
         let most_while_lent = self.bytes().max(DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT);
         let taken = most_while_lent.saturating_sub(DECODERS_HOLD_BESIDE_A_PICTURE_OR_SCRIPT);
+        let most = asked.most.map(|most| {
+            let beside_every_decoder = asked.most_beside_every_decoder.unwrap_or(most).min(most);
+            most.saturating_sub(taken).max(beside_every_decoder)
+        });
         self.0.most_while_lent.borrow_mut().push(most_while_lent);
         RoomLent {
-            most: most.map(|most| most.saturating_sub(taken)),
+            most,
             most_while_lent,
             room: self.clone(),
         }
@@ -397,51 +407,70 @@ mod tests {
 
     use debar_matching::{Codec, Decoded, WorkMeter};
 
-    use super::{DecoderHistory, DecoderHistoryHeld, DecoderMemory};
+    use super::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, RoomAsked};
     use crate::decoding_tally::DecodingTally;
 
     fn tally() -> DecodingTally {
         DecodingTally::new(WorkMeter::unlimited(), Codec::Rar)
     }
 
+    const MEBIBYTE: u64 = 1024 * 1024;
+
+    const fn asked(mebibytes: u64) -> RoomAsked {
+        RoomAsked {
+            most: Some(mebibytes * MEBIBYTE),
+            most_beside_every_decoder: Some(180 * MEBIBYTE),
+        }
+    }
+
     #[test]
     fn a_picture_or_script_gets_what_the_decoders_past_64_mebibytes_leave_of_its_room() {
-        const MEBIBYTE: u64 = 1024 * 1024;
         let held = DecoderHistoryHeld::default();
-        let memory = DecoderMemory::within(held.clone(), 264 * MEBIBYTE);
-        let room = || {
-            held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE))
-                .most()
-        };
-        assert_eq!(room(), Some(576 * MEBIBYTE));
+        let memory = DecoderMemory::within(held.clone(), 1024 * MEBIBYTE);
+        let room_of = |asked: RoomAsked| held.lent_to_a_picture_or_script(asked).most();
+        assert_eq!(room_of(asked(576)), Some(576 * MEBIBYTE));
         let small = memory.charged(64 * MEBIBYTE);
-        assert_eq!(room(), Some(576 * MEBIBYTE));
+        assert_eq!(room_of(asked(576)), Some(576 * MEBIBYTE));
         let large = memory.charged(192 * MEBIBYTE);
-        assert_eq!(room(), Some(384 * MEBIBYTE));
-        assert_eq!(
-            held.lent_to_a_picture_or_script(Some(MEBIBYTE)).most(),
-            Some(0)
-        );
-        assert_eq!(held.lent_to_a_picture_or_script(None).most(), None);
+        assert_eq!(room_of(asked(576)), Some(384 * MEBIBYTE));
+        assert_eq!(room_of(RoomAsked::default()), None);
         drop(large);
-        assert_eq!(room(), Some(576 * MEBIBYTE));
+        assert_eq!(room_of(asked(576)), Some(576 * MEBIBYTE));
         assert!(small.is_ok());
     }
 
     #[test]
+    fn a_picture_or_script_keeps_the_room_that_matching_has_beside_every_decoder() {
+        let held = DecoderHistoryHeld::default();
+        let memory = DecoderMemory::within(held.clone(), 1024 * MEBIBYTE);
+        let room_of = |asked: RoomAsked| held.lent_to_a_picture_or_script(asked).most();
+        let largest = memory.charged(1024 * MEBIBYTE);
+        assert_eq!(room_of(asked(576)), Some(180 * MEBIBYTE));
+        assert_eq!(room_of(asked(160)), Some(160 * MEBIBYTE));
+        assert_eq!(room_of(asked(0)), Some(0));
+        assert_eq!(
+            room_of(RoomAsked {
+                most_beside_every_decoder: None,
+                ..asked(576)
+            }),
+            Some(576 * MEBIBYTE)
+        );
+        assert!(largest.is_ok());
+    }
+
+    #[test]
     fn a_decoder_takes_none_of_the_room_lent_to_a_picture_or_script() {
-        const MEBIBYTE: u64 = 1024 * 1024;
         let held = DecoderHistoryHeld::default();
         let memory = DecoderMemory::within(held.clone(), 264 * MEBIBYTE);
         let around = memory.charged(100 * MEBIBYTE);
-        let outer = held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE));
+        let outer = held.lent_to_a_picture_or_script(asked(576));
         assert_eq!(outer.most(), Some(540 * MEBIBYTE));
         assert_eq!(memory.room_left(), 0);
         assert!(memory.charged(1).is_err());
         assert!(memory.history(1).is_err());
         drop(around);
         assert_eq!(memory.room_left(), 100 * MEBIBYTE);
-        let inner = held.lent_to_a_picture_or_script(Some(576 * MEBIBYTE));
+        let inner = held.lent_to_a_picture_or_script(asked(576));
         assert_eq!(memory.room_left(), 64 * MEBIBYTE);
         drop(outer);
         assert_eq!(memory.room_left(), 64 * MEBIBYTE);

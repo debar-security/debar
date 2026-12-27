@@ -359,19 +359,19 @@ fn assert_a_script_shares_the_room_of_the_decoders_around_it(
     requirement: &str,
 ) {
     let input = directory.join("page");
-    let page = format!(
-        "<html><b>gamma</b> <script>{}</script></html>",
-        "a;".repeat(512 * 1024)
-    );
-    for (model, verdict, findings) in [
-        (64 << 20, "clean", json!([])),
-        (
-            256 << 20,
-            "incomplete",
-            json!([
-                {"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"},
-            ]),
-        ),
+    let page_with = |script: String| format!("<html><b>gamma</b> <script>{script}</script></html>");
+    let small = page_with("a;".repeat(512 * 1024));
+    let mut declarations = String::new();
+    for number in 0..1_200_000 {
+        write!(declarations, "var v{number}=1;").unwrap();
+    }
+    let large = page_with(declarations);
+    let left_out =
+        json!([{"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"}]);
+    for (page, model, setting, verdict, findings) in [
+        (&small, 256 << 20, "160MiB", "clean", json!([])),
+        (&large, 64 << 20, "200MiB", "clean", json!([])),
+        (&large, 256 << 20, "200MiB", "incomplete", left_out),
     ] {
         let archive = Archive::new(
             &[Folder::of(Method::PpmdOfOrder {
@@ -384,7 +384,10 @@ fn assert_a_script_shares_the_room_of_the_decoders_around_it(
         let result = native_scan_within_memory(
             MOST_KIBIBYTES,
             image,
-            &["--memory.picture-or-script=193MiB"],
+            &[
+                "--memory.matching-state=1MiB",
+                &format!("--memory.picture-or-script={setting}"),
+            ],
             &input,
         )
         .unwrap();
@@ -394,7 +397,7 @@ fn assert_a_script_shares_the_room_of_the_decoders_around_it(
                 result.get("findings").unwrap_or(&json!([]))
             ),
             (&json!(verdict), &findings),
-            "{requirement}: a page in an archive whose model takes {model} bytes: {result}"
+            "{requirement}: {setting} beside a model of {model} bytes: {result}"
         );
     }
 }

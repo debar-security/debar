@@ -58,7 +58,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named
 
 - A picture whose decoding needs more memory than `memory.picture-or-script` allows gets no fingerprint, and its file is `incomplete`, naming `memory.picture-or-script` among the limits reached.
-- Inside a 7z archive whose PPMd model takes 256 MiB, it may hold about 192 MiB less than `memory.picture-or-script`; inside one whose model takes 64 MiB, nearly all of it.
+- Inside a 7z archive whose PPMd model takes 256 MiB, it may hold about 192 MiB less than `memory.picture-or-script`; inside one whose model takes 64 MiB, nearly all of it. It never gets less than what matching one object may hold, or the setting where that is less, however much the archive's decoder holds.
 
 ## A Streamed Picture Holds Memory For Its Width, Not Its Height
 

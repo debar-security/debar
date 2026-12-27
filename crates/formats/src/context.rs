@@ -11,7 +11,7 @@ use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{
-    DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomLent,
+    DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged, RoomAsked, RoomLent,
 };
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
@@ -62,7 +62,7 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
-    most_held_for_a_script: Option<u64>,
+    room_asked_for_a_script: RoomAsked,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     messages_opened: Option<&'s MessagesOpened>,
     store: Option<&'s dyn ByteStore>,
@@ -384,7 +384,7 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
-            most_held_for_a_script: None,
+            room_asked_for_a_script: RoomAsked::default(),
             auxiliary_content_kept: None,
             messages_opened: None,
             store: None,
@@ -571,8 +571,8 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn holding_a_script_within(mut self, most_held: Option<u64>) -> Self {
-        self.most_held_for_a_script = most_held;
+    pub const fn holding_a_script_within(mut self, asked: RoomAsked) -> Self {
+        self.room_asked_for_a_script = asked;
         self
     }
 
@@ -747,7 +747,7 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub(crate) fn room_lent_to_scripts(&self) -> RoomLent {
         self.decoder_history_held
-            .lent_to_a_picture_or_script(self.most_held_for_a_script)
+            .lent_to_a_picture_or_script(self.room_asked_for_a_script)
     }
 
     #[must_use]

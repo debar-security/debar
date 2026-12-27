@@ -72,7 +72,7 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - `memory.extra-content` (4 MiB);
   - `memory.results` (16 MiB), for the detections and findings a scan lists and what its signatures still ask for.
 - **The larger of two amounts, since a scan never holds both at once:**
-  - `memory.picture-or-script` (576 MiB), while a picture is decoded or a script normalised, and `memory.decoder` up to 64 MiB: what the decoders around the picture or script hold past 64 MiB is taken from its room;
+  - `memory.picture-or-script` (576 MiB), while a picture is decoded or a script normalised, and `memory.decoder` up to 64 MiB: what the decoders around the picture or script hold past 64 MiB is taken from its room, down to what matching one object holds;
   - the whole of `memory.decoder` (264 MiB) and what matching one object holds, 191,753,220 bytes at the defaults: `memory.matching-state` (128 MiB); `memory.whole-object-bytes`, or 128 KiB if that is larger; 320 bytes for each of `memory.waiting-candidates`; the second pass's index for `memory.second-pass-programs`; 352 bytes for each of the 65,536 hits one matching pass holds, and for each of `memory.second-pass-programs`; 32 bytes for each entry of `limits.regular-expression-stack`; and 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`.
 - **Bookkeeping, per unit of a setting:**
   - 16 bytes for each 128 KiB chunk one scan can keep;
@@ -187,7 +187,7 @@ A picture whose decoding needs more than `memory.picture-or-script` gets no fing
 
 **An A4 page scanned at 1200 dpi** is 9,921 by 14,031 pixels, about 139 megapixels. Saved by scanner software as a progressive JPEG, it fits the default at 4:2:0. At 4:4:4 it does not: its scan ends `incomplete`, naming `picture`, until `memory.picture-or-script` is raised to `1GiB`, which raises one scan's peak to 1,311,395,344 bytes. Both were checked by scanning such pages, of 8 to 28 MB, at both values.
 
-**Inside an archive whose decoder holds more than 64 MiB, a picture has less room**, since what the decoders around it hold past 64 MiB is taken from `memory.picture-or-script`. A 7z archive packed with PPMd at 7-Zip's highest level holds a model of 256 MiB, which leaves 384 MiB at the default: a progressive JPEG at 4:4:4 of 60 megapixels is fingerprinted there and one of 90 is not, and the A4 page above ends `incomplete` at 4:2:0 too, naming `picture`. A script of a web page there has the same room. A 7z archive packed with LZMA2, 7-Zip's default, holds no such memory.
+**Inside an archive whose decoder holds more than 64 MiB, a picture has less room**, since what the decoders around it hold past 64 MiB is taken from `memory.picture-or-script`. A 7z archive packed with PPMd at 7-Zip's highest level holds a model of 256 MiB, which leaves 384 MiB at the default: a progressive JPEG at 4:4:4 of 60 megapixels is fingerprinted there and one of 90 is not, and the A4 page above ends `incomplete` at 4:2:0 too, naming `picture`. A script of a web page there has the same room. However much `memory.decoder` is raised, 182 MiB are always left at the defaults. A 7z archive packed with LZMA2, 7-Zip's default, holds no such memory.
 
 ## Sizing for your uploads
 

@@ -95,7 +95,7 @@ impl ScanSettings<'_> {
             .map(|beside_matching| beside_matching.max(beside_a_picture_or_script))
     }
 
-    fn held_while_one_object_is_matched(&self) -> Option<u64> {
+    pub(crate) fn held_while_one_object_is_matched(&self) -> Option<u64> {
         let matching = &self.limits.matching;
         [
             self.limits.largest_matching_state,

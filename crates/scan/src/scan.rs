@@ -10,15 +10,15 @@ use debar_formats::{
     PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
     PlacesHandedOn, PlacesOnceDecoded, ProducedBytesHeld, Production, ProgramBounds,
     ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadBecause, ReadFrom,
-    ReadingCharged, Regenerable, RoomForVersionInformation, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
-    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages,
-    TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by,
-    disk_layouts_of, ends_told_by_the_format_of, executable_icons, fingerprint_picture,
-    formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table, links_in,
-    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
-    run_program_charged, stands_unopened, unopened_format,
+    ReadingCharged, Regenerable, RoomAsked, RoomForVersionInformation, RunEnd, RunFailure,
+    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewOf, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -2831,7 +2831,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .scanned_for(self.scanned_for)
             .scanning(self.content.being_scanned())
             .read_as_told_by(self.current().arrival.listing())
-            .holding_a_script_within(self.settings.limits.most_held_for_a_script)
+            .holding_a_script_within(
+                self.room_asked_for(self.settings.limits.most_held_for_a_script),
+            )
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
             } else {
@@ -4794,7 +4796,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let room = self
             .decoder_history_held
-            .lent_to_a_picture_or_script(self.settings.limits.largest_picture);
+            .lent_to_a_picture_or_script(self.room_asked_for(self.settings.limits.largest_picture));
         match fingerprint_picture(&object, format, room.most()) {
             Ok(PictureFingerprint::Made(fingerprint)) => {
                 self.current_mut().picture_fingerprint = Some(fingerprint);
@@ -4804,6 +4806,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(PictureFingerprint::NotMade(why)) => self.picture_left_without_fingerprint(why),
             Err(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             Err(failure) => Err(failure.into()),
+        }
+    }
+
+    fn room_asked_for(&self, most: Option<u64>) -> RoomAsked {
+        RoomAsked {
+            most,
+            most_beside_every_decoder: self.settings.held_while_one_object_is_matched(),
         }
     }
 
