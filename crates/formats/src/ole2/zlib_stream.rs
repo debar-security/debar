@@ -151,12 +151,8 @@ impl<'o> Stream<'o> {
         };
         let mut written = 0usize;
         while !self.ended && written < into.len() {
-            if self.input_used >= self.input.len()
-                && !self.refill()?
-                && !self.decoder.holds_output()
-            {
-                self.ran_out();
-                break;
+            if self.input_used >= self.input.len() {
+                self.refill()?;
             }
             let (Some(input), Some(output)) =
                 (self.input.get(self.input_used..), into.get_mut(written..))
@@ -197,11 +193,8 @@ impl<'o> Stream<'o> {
         self.cut_short = !self.decoder.ran_out_with_its_data_whole();
     }
 
-    fn refill(&mut self) -> Result<bool, InputError> {
+    fn refill(&mut self) -> Result<(), InputError> {
         let left = self.compressed.length().saturating_sub(self.input_read);
-        if left == 0 {
-            return Ok(false);
-        }
         let take = usize::try_from(left)
             .unwrap_or(usize::MAX)
             .min(COMPRESSED_READ_BYTES);
@@ -211,7 +204,7 @@ impl<'o> Stream<'o> {
             .input_read
             .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
         self.input_used = 0;
-        Ok(true)
+        Ok(())
     }
 }
 
