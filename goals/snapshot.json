@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T15:53:06Z",
+ "generatedAt": "2026-12-27T15:58:48Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -59,7 +59,7 @@
       "title": "Decode what Microsoft's Script Encoder wrote, in files and web pages",
       "url": "https://github.com/debar-security/debar/pull/1156",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -200,7 +200,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -221,7 +221,7 @@
       "title": "Match VBA modules the compiled project names and the macros of Word 6 and 95",
       "url": "https://github.com/debar-security/debar/pull/1073",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -833,7 +833,7 @@
      "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
      "url": "https://github.com/debar-security/debar/pull/744",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -901,7 +901,7 @@
      "title": "Run the program that asks about icons, and refuse or name one Debar cannot run",
      "url": "https://github.com/debar-security/debar/pull/1190",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pass",
@@ -1019,7 +1019,7 @@
       "title": "Test container signatures on the attachments of a mail message",
       "url": "https://github.com/debar-security/debar/pull/1191",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1235,7 +1235,7 @@
      "title": "Match macro subsignatures and boundaries inside a body",
      "url": "https://github.com/debar-security/debar/pull/1090",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
@@ -2346,10 +2346,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "6380e9489ba220ee0c64e2d37a348588300d6c19",
-     "committedAt": "2026-12-27T14:53:09Z",
+     "sha": "7d5a2aeed0e284656014921d9ceaad794923cffe",
+     "committedAt": "2026-12-27T15:55:13Z",
      "commitsBehindMain": 0,
-     "mainHead": "6380e9489ba220ee0c64e2d37a348588300d6c19"
+     "mainHead": "7d5a2aeed0e284656014921d9ceaad794923cffe"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2394,7 +2394,7 @@
       "title": "One scan at the default settings fits a function of 1 GiB",
       "url": "https://github.com/debar-security/debar/pull/1153",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -2415,7 +2415,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2436,7 +2436,7 @@
       "title": "One scan at the default settings fits a function of 1 GiB",
       "url": "https://github.com/debar-security/debar/pull/1153",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -2858,7 +2858,7 @@
      "title": "Say where a release runs, how to check it and what it holds",
      "url": "https://github.com/debar-security/debar/pull/1076",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
@@ -2878,10 +2878,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 13,
     "active": 0,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3028,18 +3028,6 @@
       "review": "none",
       "harness": "none"
      }
-    },
-    {
-     "number": 1204,
-     "title": "Build acceptance apart and split the longest tests, for checks in 15 minutes",
-     "url": "https://github.com/debar-security/debar/pull/1204",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "none",
-      "harness": "none"
-     }
     }
    ]
   },
@@ -3056,7 +3044,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 205,
+    "open": 206,
     "closed14d": 2,
     "active": 15,
     "waiting": 0
@@ -4040,7 +4028,7 @@
       "title": "One scan at the default settings fits a function of 1 GiB",
       "url": "https://github.com/debar-security/debar/pull/1153",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -4074,7 +4062,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4215,7 +4203,7 @@
       "title": "Scan the page text and objects held in PDF streams the reference misreads",
       "url": "https://github.com/debar-security/debar/pull/867",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4279,7 +4267,7 @@
       "title": "Scan the compressed pictures of Excel workbooks and Word documents",
       "url": "https://github.com/debar-security/debar/pull/1128",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -4320,7 +4308,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -4391,7 +4379,7 @@
       "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
       "url": "https://github.com/debar-security/debar/pull/1084",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -4705,7 +4693,7 @@
       "title": "Take a file for Debar's own only where its owner's number stands for one user",
       "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5007,7 +4995,7 @@
       "title": "Read ZIP members told in ZIP64 fields, and what stands at a mark in a program",
       "url": "https://github.com/debar-security/debar/pull/1138",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -5138,7 +5126,7 @@
       "title": "One scan at the default settings fits a function of 1 GiB",
       "url": "https://github.com/debar-security/debar/pull/1153",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -5227,6 +5215,16 @@
      "pr": null
     },
     {
+     "number": 1207,
+     "title": "A signature that holds with nothing found is not reported on a text whose lowercased form is trusted",
+     "url": "https://github.com/debar-security/debar/issues/1207",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 269,
      "title": "Content a claiming module skips, and the typing paths, keep their not-scanned records",
      "url": "https://github.com/debar-security/debar/issues/269",
@@ -5253,7 +5251,7 @@
      "title": "Refuse an update whose folders another user's symbolic link leads to",
      "url": "https://github.com/debar-security/debar/pull/1102",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
