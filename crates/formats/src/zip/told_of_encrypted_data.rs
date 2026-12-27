@@ -79,3 +79,44 @@ impl ToldOfEncryptedData {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::module::ToldByItsListing;
+
+    fn told_with_the_check(check: u32) -> ListedMember {
+        ListedMember {
+            starts_at: 0,
+            length: 40,
+            told: ToldByItsListing {
+                compressed_size: 40,
+                real_size: 28,
+                method: 0,
+                contents: Rc::from([ToldOfItsContent {
+                    check: Some(check),
+                    real_size: 28,
+                    modified_at: [0; 2],
+                    is_understood: true,
+                }]),
+                read_as: ReadAs::DataAlone {
+                    flags: 1,
+                    if_it_fails: IfItFails::TheFileIsNamed,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn what_is_told_past_the_most_held_is_refused() {
+        let mut told = ToldOfEncryptedData::default();
+        let most = u32::try_from(MOST_STATEMENTS_HELD).unwrap_or(u32::MAX);
+        assert!((0..most).all(|check| told.takes_in(told_with_the_check(check))));
+        assert!(!told.takes_in(told_with_the_check(most)));
+        let mut handed_on = Vec::new();
+        told.hand_on(&mut |member| handed_on.push(member.told.contents.len()));
+        assert_eq!(handed_on, [MOST_STATEMENTS_HELD]);
+    }
+}

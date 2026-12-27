@@ -1567,6 +1567,23 @@ fn records_that_tell_otherwise_of_the_same_encrypted_bytes_are_handed_on_as_one_
 }
 
 #[test]
+fn encrypted_bytes_told_of_in_two_ways_are_read_again_as_the_record_alone_tells() {
+    let header = fields(DEFLATED, 50, 60).flagged(ENCRYPTED);
+    let mut told_alike = header.listed_at(0);
+    let member = header.holding(&DATA);
+    let read_alone = |record: &[u8]| {
+        let ends = end_record([1, 1], length_of(record), length_of(&member));
+        let found = read_from([&member[..], record, &ends].concat());
+        assert_eq!(found.behind_their_headers, 1);
+        let as_told = reading(0, 50, 60, DEFLATED).flagged(ENCRYPTED);
+        found.readings.contains(&as_told)
+    };
+    assert!(!read_alone(&told_alike));
+    told_alike[16] ^= 1;
+    assert!(read_alone(&told_alike));
+}
+
+#[test]
 fn records_found_by_their_mark_are_charged_for_as_their_number_grows() {
     let encrypted = member().flagged(ENCRYPTED);
     let units = |records: usize| {

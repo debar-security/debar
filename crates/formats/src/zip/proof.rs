@@ -95,3 +95,62 @@ impl Proof {
         (is_the_last && !self.some_never_is).then_some(BorneOut(()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::module::ToldOfItsContent;
+    use crate::object::Object;
+    use crate::zip::headers::Record;
+
+    const FIRST: Content = Content {
+        check: 0x1100_0000,
+        length: 5,
+    };
+    const SECOND: Content = Content {
+        check: 0x2200_0000,
+        length: 6,
+    };
+
+    fn proof_of(listings: &[Content], is_understood: bool) -> Proof {
+        let told: Vec<_> = listings
+            .iter()
+            .map(|content| ToldOfItsContent {
+                check: Some(content.check),
+                real_size: content.length,
+                modified_at: [0x3300; 2],
+                is_understood,
+            })
+            .collect();
+        let archive = Object::held(Vec::new(), WorkMeter::unlimited());
+        let every =
+            EveryStatement::a_member_is_judged_by(&Record::UNREAD, &archive, Some(&told)).unwrap();
+        Proof::of(&every)
+    }
+
+    #[test]
+    fn a_member_is_borne_out_once_every_listing_of_it_is() {
+        let mut proof = proof_of(&[FIRST, SECOND, FIRST], true);
+        assert_eq!(proof.borne_out_with(FIRST), None);
+        assert_eq!(proof.borne_out_with(FIRST), None);
+        assert!(!proof.is_furthered_by(FIRST) && proof.is_furthered_by(SECOND));
+        assert!(proof.borne_out_with(SECOND).is_some());
+
+        let mut proof = proof_of(&[FIRST], false);
+        assert!(proof.some_tells_the_check_of(FIRST));
+        assert_eq!(proof.borne_out_with(FIRST), None);
+    }
+
+    #[test]
+    fn a_password_is_checked_by_a_byte_of_any_check_or_time_told() {
+        let proof = proof_of(&[FIRST, SECOND], true);
+        let checking: Vec<u8> = (0..=u8::MAX)
+            .filter(|byte| proof.may_be_a_password_ending_its_header_with(*byte))
+            .collect();
+        assert_eq!(checking, [0x11, 0x22, 0x33]);
+    }
+}
