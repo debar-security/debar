@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T07:48:34Z",
+ "generatedAt": "2026-12-27T08:01:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2018,7 +2018,7 @@
      "title": "Match a VBA module's source whole, however it is compressed",
      "url": "https://github.com/debar-security/debar/pull/1106",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -2907,7 +2907,7 @@
    "counts": {
     "open": 5,
     "closed14d": 4,
-    "active": 2,
+    "active": 3,
     "waiting": 1
    },
    "measurement": null,
@@ -2960,9 +2960,20 @@
      "url": "https://github.com/debar-security/debar/issues/1170",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1173,
+      "title": "Ask a mirror again when its kept wait was written while the clock ran ahead",
+      "url": "https://github.com/debar-security/debar/pull/1173",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1172,
@@ -3044,7 +3055,7 @@
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 5,
     "closed14d": 1,
     "active": 3,
     "waiting": 0
@@ -3093,6 +3104,16 @@
       "branch": "t3/starlight-docs-site",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 1174,
+     "title": "Nothing tells an operator what a Kubernetes pod or a systemd unit needs to run debar scan and debar update",
+     "url": "https://github.com/debar-security/debar/issues/1174",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
