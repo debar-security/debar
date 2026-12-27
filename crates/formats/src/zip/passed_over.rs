@@ -3,16 +3,16 @@ use debar_platform::input::InputError;
 use crate::little_endian::{Fields, read_within};
 use crate::module::EndTold;
 use crate::object::Object;
-use crate::zip::directories::{as_offset, charge_a_structure, charge_searched};
+use crate::zip::directories::{charge_a_structure, charge_searched};
 use crate::zip::headers::{
     CENTRAL_HEADER_MAGIC, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, SIZES_IN_A_DATA_DESCRIPTOR,
 };
 use crate::zip::listed_sizes::{
-    SizesLeftUntold, a_local_header_asks, sizes_however_its_zip64_field_is_read,
+    SizesLeftUntold, a_local_header_asks, charge_fields_walked,
+    sizes_however_its_zip64_field_is_read,
 };
 
 const EXTRA_FIELD_HEADER_LENGTH: usize = 4;
-const FIELDS_WALKED_FOR_A_UNIT: u64 = 8;
 const LONGEST_BESIDE_A_DAMAGED_EXTRA_FIELD: usize = 512;
 const LONGEST_NAME_TAKEN: u16 = 1 << 14;
 const LAST_METHOD_TAKEN: u16 = 1 << 8;
@@ -137,13 +137,6 @@ pub fn a_descriptor_ends_at(archive: &Object<'_>, at: u64) -> Result<bool, Input
         }
     }
     Ok(false)
-}
-
-fn charge_fields_walked(archive: &Object<'_>, extra_length: u16) -> Result<(), InputError> {
-    let most_fields = as_offset(usize::from(extra_length) / EXTRA_FIELD_HEADER_LENGTH);
-    archive
-        .work()
-        .charge_within_the_budget(most_fields.div_ceil(FIELDS_WALKED_FOR_A_UNIT))
 }
 
 fn left_where_an_extra_field_ends_past_them(extra: &[u8]) -> Option<usize> {

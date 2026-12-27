@@ -2325,6 +2325,18 @@ fn names_only_what_is_told_at_a_mark(
         told_in_a_zip64_field.local.real,
     ) = (u32::MAX, u32::MAX);
 
+    let mut told_in_two_ways = told_in_a_zip64_field.clone();
+    told_in_two_ways
+        .local
+        .extra
+        .extend(sizes_in_a_zip64_field(1, 1));
+    let encrypted = code_said_to_be(STORED, ENCRYPTED, 500, b"a\0b");
+    assert_eq!(
+        named(&[HOST, &told_in_two_ways.local_record(), &encrypted, HOST].concat()).1,
+        [IS_ENCRYPTED, "zip64-member-sizes"],
+        "{requirement}: right behind a member whose end is told in more than one way"
+    );
+
     for (which, method, flags, compressed, names) in [
         ("encrypted", STORED, ENCRYPTED, 500, &[IS_ENCRYPTED][..]),
         (

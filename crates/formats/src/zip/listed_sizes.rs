@@ -15,7 +15,7 @@ const LONGEST_ZIP64_FIELD_LENGTH: u64 = 28;
 const FIELD_HEADER_LENGTH_IN_AN_EXTRA: u16 = 4;
 const SHORTEST_THAT_TELLS_ALL: u16 = 28;
 const LATEST_COMPARED: usize = 8;
-const UNITS_FOR_A_BYTE_OF_FIELDS: u64 = 4;
+const FIELDS_WALKED_FOR_A_UNIT: u16 = 4;
 const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,9 +192,7 @@ pub fn sizes_however_its_zip64_field_is_read(
     header_at: u64,
     header: &Fields<'_>,
 ) -> Result<Option<DeclaredSizes>, InputError> {
-    archive.work().charge_within_the_budget(
-        u64::from(header.u16_at(28)).saturating_mul(UNITS_FOR_A_BYTE_OF_FIELDS),
-    )?;
+    charge_fields_walked(archive, header.u16_at(28))?;
     let told =
         each_way_a_local_header_tells(archive, header_at, header, SizesLeftUntold::default())?;
     told.charge_for_its_fields(&archive.work())?;
@@ -205,6 +203,13 @@ pub fn sizes_however_its_zip64_field_is_read(
         }),
         _ => None,
     })
+}
+
+pub fn charge_fields_walked(archive: &Object<'_>, extra_length: u16) -> Result<(), InputError> {
+    let most_fields = extra_length.div_ceil(FIELD_HEADER_LENGTH_IN_AN_EXTRA);
+    archive
+        .work()
+        .charge_within_the_budget(u64::from(most_fields.div_ceil(FIELDS_WALKED_FOR_A_UNIT)))
 }
 
 pub fn a_local_header_asks(header: &Fields<'_>, left_untold_before: SizesLeftUntold) -> bool {
