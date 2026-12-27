@@ -16,6 +16,10 @@ const ALTERNATIVE_NAMES: &[u8] = &[0x55, 0x1d, 0x11];
 const NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
 const REVOCATION_LISTS: &[u8] = &[0x55, 0x1d, 0x1f];
 const CERTIFICATE_POLICIES: &[u8] = &[0x55, 0x1d, 0x20];
+const POLICY_MAPPINGS: &[u8] = &[0x55, 0x1d, 0x21];
+const POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x24];
+const INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
+const OCSP_NO_CHECK: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x05];
 const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
 const NETSCAPE_TYPE: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x86, 0xf8, 0x42, 0x01, 0x01];
 const UNKNOWN: &[u8] = &[0x2a, 0x03, 0x04];
@@ -45,6 +49,19 @@ fn netscape_type(bits: u8) -> Vec<u8> {
 fn purposes(named: &[&[u8]]) -> Vec<u8> {
     let named: Vec<u8> = named.iter().flat_map(|arcs| tagged(0x06, arcs)).collect();
     extension(EXTENDED_KEY_USAGE, false, &tagged(0x30, &named))
+}
+
+fn policy_limits() -> Vec<Vec<u8>> {
+    let mapped = [tagged(0x06, UNKNOWN), tagged(0x06, UNKNOWN)].concat();
+    vec![
+        extension(POLICY_MAPPINGS, true, &tagged(0x30, &tagged(0x30, &mapped))),
+        extension(
+            POLICY_CONSTRAINTS,
+            true,
+            &tagged(0x30, &tagged(0x80, &[0x00])),
+        ),
+        extension(INHIBIT_ANY_POLICY, true, &tagged(0x02, &[0x00])),
+    ]
 }
 
 fn an_authority_above_at_most(most: &[u8]) -> Vec<u8> {
@@ -263,6 +280,8 @@ fn authorities_against_a_limit() -> Vec<Refused> {
         })
         .collect();
     let none = CertificateLimit::NotAnAuthority;
+    let stated_false = tagged(0x30, &tagged(0x01, &[0x00]));
+    let no_authority_in_words = vec![extension(BASIC_CONSTRAINTS, true, &stated_false)];
     let negative = vec![an_authority_above_at_most(&[0xff])];
     let no_authority = vec![extension(BASIC_CONSTRAINTS, true, &tagged(0x30, &[]))];
     refused.extend(
@@ -270,6 +289,7 @@ fn authorities_against_a_limit() -> Vec<Refused> {
             (Vec::new(), none),
             (vec![key_usage(CERTIFICATE_SIGNING)], none),
             (no_authority, none),
+            (no_authority_in_words, none),
             (negative, unreadable_or_repeated(BASIC_CONSTRAINTS)),
         ]
         .map(|(stated, limit)| (Chain::authority_stating(stated), "authority", limit)),
@@ -366,6 +386,11 @@ fn a_database_whose_certificates_keep_every_limit_they_state_is_taken() {
         Chain::signer_stating(vec![key_usage(NON_REPUDIATION)]),
         Chain::signer_stating(vec![key_usage(DIGITAL_SIGNATURE)]),
         Chain::signer_stating(vec![purposes(&[SERVERS, MAIL])]),
+        Chain::signer_stating(vec![purposes(&[MAIL, SERVERS])]),
+        Chain {
+            signer: vec![extension(OCSP_NO_CHECK, true, NULL)],
+            ..Chain::authority_stating(with(policy_limits(), &[an_authority()]))
+        },
         Chain::signer_stating(vec![netscape_type(NETSCAPE_CLIENT)]),
         Chain::signer_stating(vec![netscape_type(NETSCAPE_MAIL)]),
         Chain::signer_stating(that_limit_nothing()),

@@ -154,3 +154,47 @@ impl<'c> CarriedCertificates<'c> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::Cell;
+
+    use der::Decode as _;
+
+    use super::*;
+    use crate::signatures_by_a_chain::{
+        AUTHORITY_KEY, FROM_2020_TO_2049, Issued, SIGNER_KEY, an_authority,
+    };
+
+    #[test]
+    fn each_of_many_authorities_of_one_name_and_key_is_searched_from_only_once() {
+        let issued = |holder, key, serial| {
+            let der = Issued {
+                holder,
+                key,
+                serial,
+                issuer: "authority",
+                issuer_key: &AUTHORITY_KEY,
+                extensions: vec![an_authority()],
+                validity: FROM_2020_TO_2049,
+            }
+            .certificate();
+            Certificate::from_der(&der).unwrap()
+        };
+        let mut certificates = vec![issued("signer", &SIGNER_KEY, 1)];
+        certificates.extend((2..10).map(|serial| issued("authority", &AUTHORITY_KEY, serial)));
+        let mut carried = CarriedCertificates::read_from(certificates.iter());
+        let considered = Cell::new(0_usize);
+
+        let chain = carried.chain_to_the_trusted_root(0, &[0; 32], &|_, _| {
+            considered.set(considered.get().saturating_add(1));
+            assert!(considered.get() <= certificates.len());
+            true
+        });
+
+        assert!(chain.is_none());
+        assert_eq!(considered.get(), certificates.len());
+    }
+}
