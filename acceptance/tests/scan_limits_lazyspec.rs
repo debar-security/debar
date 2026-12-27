@@ -3026,7 +3026,7 @@ mod expression_search_cost {
         repeated: &'static str,
     }
 
-    const SHAPES: [Shape; 19] = [
+    const FIRST_BYTES_AND_TEXT: [Shape; 6] = [
         Shape {
             described: "a class of bytes met now and then",
             expression: |number| format!("[0-9]{{3}}[a-f]{{4}}{number}"),
@@ -3063,6 +3063,9 @@ mod expression_search_cost {
             options: "g",
             repeated: "lo and ",
         },
+    ];
+
+    const REPEATS_AND_LOOKS_BESIDE: [Shape; 7] = [
         Shape {
             described: "a large repeat never met",
             expression: |number| format!("q{number}[ab]*a[ab]{{15}}Z"),
@@ -3105,6 +3108,9 @@ mod expression_search_cost {
             options: "s",
             repeated: "some words ",
         },
+    ];
+
+    const RUNS_AND_GAPS: [Shape; 6] = [
         Shape {
             described: "a short run up to a word written before",
             expression: |number| format!(r"(wo)[a-z ]{{0,40}}?\1{number}"),
@@ -3256,9 +3262,27 @@ mod expression_search_cost {
     #[test]
     fn searching_for_a_signatures_regular_expression_never_costs_more_than_twice_what_it_is_charged()
      {
-        let directory = scratch_directory("expression-search-cost").unwrap();
+        searching_never_costs_more_than_twice_what_it_is_charged(&FIRST_BYTES_AND_TEXT, "text");
+    }
+
+    #[test]
+    fn searching_for_large_repeats_and_what_stands_beside_never_costs_more_than_twice_what_it_is_charged()
+     {
+        searching_never_costs_more_than_twice_what_it_is_charged(
+            &REPEATS_AND_LOOKS_BESIDE,
+            "repeats",
+        );
+    }
+
+    #[test]
+    fn searching_for_long_runs_and_wide_gaps_never_costs_more_than_twice_what_it_is_charged() {
+        searching_never_costs_more_than_twice_what_it_is_charged(&RUNS_AND_GAPS, "runs");
+    }
+
+    fn searching_never_costs_more_than_twice_what_it_is_charged(shapes: &[Shape], named: &str) {
+        let directory = scratch_directory(&format!("expression-search-cost-{named}")).unwrap();
         let mut past_the_charge = Vec::new();
-        for shape in &SHAPES {
+        for shape in shapes {
             let written = |number| {
                 format!(
                     "0&1;4d41524b;0/{}/{}",
