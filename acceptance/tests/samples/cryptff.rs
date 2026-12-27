@@ -1,32 +1,23 @@
 use acceptance::cryptff_file::{HEADER_BYTES, MARK, cryptff_file};
 
 use super::ole2::planted_ole2_document;
-use super::{BesideOthers, Format, Marks, Pair, Planted, WhatFollows};
+use super::{BesideOthers, Format, Marks, Planted, WhatFollows};
 
 pub const FORMAT: Format = Format {
     name: "cryptff",
     samples: |marks| vec![planted_cryptff_file(marks)],
     holding: cryptff_file,
     holds_multiples_of: 1,
-    names_what_it_holds: false,
+    names_what_it_holds: true,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::Unread,
+        what_follows: WhatFollows::ReadOrNamed,
         unread_behind_another: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[
-            Pair {
-                first: "cryptff",
-                second: "nullsoft_installer",
-                unread: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
-            },
-            Pair {
-                first: "cryptff",
-                second: "xdp",
-                unread: Some(super::BEHIND_OTHER_BYTES_AFTER_AN_END),
-            },
-        ],
+        pairs: &[],
     },
 };
+
+pub const NAMED: &str = "cryptff-file";
 
 pub fn planted_cryptff_file(marks: &Marks) -> Planted {
     Planted {

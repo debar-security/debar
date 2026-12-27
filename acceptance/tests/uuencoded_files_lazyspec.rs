@@ -447,6 +447,8 @@ fn encoded_data_that_no_block_holds_is_named() {
             );
         }
     }
+    a_block_announced_otherwise_in_what_a_block_holds_is_named(&made, REQUIREMENT);
+    data_cut_short_in_what_a_block_holds_is_named(&made, REQUIREMENT);
     for behind in [
         "and other words\n",
         "\0\0\0\0\0\0\u{1a}",
@@ -461,6 +463,68 @@ fn encoded_data_that_no_block_holds_is_named() {
             "{REQUIREMENT}: {behind}: {record}"
         );
     }
+}
+
+fn a_message_known_by_its_header(attached: &[u8]) -> Vec<u8> {
+    [
+        &b"X-Id: 1\nFROM: a\nTO: b\n\n"[..],
+        &in_base64("a", attached),
+    ]
+    .concat()
+}
+
+fn a_block_announced_otherwise_in_what_a_block_holds_is_named(
+    made: &(ScratchDirectory, CompiledImage),
+    requirement: &str,
+) {
+    let full = String::from_utf8(uuencoded("a", &words(40))).unwrap();
+    let short = String::from_utf8(uuencoded("a", b"abc")).unwrap();
+    let behind_words = |text: Vec<u8>| [&b"words\n"[..], &text].concat();
+    for (inner, is_named) in [
+        (full.replacen("begin ", "begin\t", 1), true),
+        (full.replacen("begin", "BEGIN", 1), true),
+        (short.replacen("begin", "Begin", 1), true),
+        (short, true),
+        (full, false),
+        (
+            "BEGIN TRANSACTION;\nBEGIN WORK\nand end\n".to_owned(),
+            false,
+        ),
+    ] {
+        let held = format!("{}{inner}", "words around it\n".repeat(4));
+        let in_utf_16: Vec<u8> = "\u{feff}"
+            .encode_utf16()
+            .chain(held.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for held in [held.as_bytes(), &in_utf_16] {
+            for text in [
+                uuencoded("a", held),
+                behind_words(uuencoded("a", held)),
+                behind_words(in_base64("a", held)),
+                a_message_known_by_its_header(held),
+                behind_words(in_base64("a", &behind_words(in_base64("a", held)))),
+            ] {
+                let record = scanned(made, &text, &[]);
+                let named: &[&str] = if is_named { &["uuencoded-file"] } else { &[] };
+                assert_eq!(named_in(&record), named, "{requirement}: {inner}: {record}");
+            }
+        }
+    }
+}
+
+fn data_cut_short_in_what_a_block_holds_is_named(
+    made: &(ScratchDirectory, CompiledImage),
+    requirement: &str,
+) {
+    let whole = "words\n=ybegin line=128 size=9 name=a\n\u{1}*****\n=yend size=9\n";
+    let cut = whole.split("=yend").next().unwrap();
+    let record = scanned(made, &uuencoded("a", cut.as_bytes()), &[]);
+    assert_eq!(
+        named_in(&record),
+        ["damaged-structure"],
+        "{requirement}: {record}"
+    );
 }
 
 #[test]
@@ -490,6 +554,60 @@ fn a_block_in_a_mail_messages_text_is_scanned_once() {
     }
     let record = scanned(&made, &message, &[]);
     assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+
+    let innermost = words(40);
+    let nested = (0..6).fold(innermost.clone(), |inner, _| {
+        a_message_known_by_its_header(&inner)
+    });
+    let found = objects(&made.0, &made.1.image, &nested, &[UNPROVED]);
+    let times = found
+        .iter()
+        .filter(|object| object["sha256"] == sha256(&innermost));
+    assert_eq!(times.count(), 1, "{REQUIREMENT}: {found:#?}");
+    for (lines_ahead, is_named) in [("", false), ("\n", true)] {
+        let header = [
+            lines_ahead.as_bytes(),
+            b"X-Id: \x81a\nFROM: a\nTO: b\n\n",
+            lines_ahead.as_bytes(),
+        ]
+        .concat();
+        let block = String::from_utf8(in_base64("a", &innermost)).unwrap();
+        let wide = format!("\n{block}")
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>();
+        assert!(header.len().is_multiple_of(2), "{REQUIREMENT}");
+        let text = [header, wide].concat();
+        let record = scanned(&made, &text, &[]);
+        assert_eq!(
+            named_in(&record).contains(&"uuencoded-file".to_owned()),
+            is_named,
+            "{REQUIREMENT}: {record}"
+        );
+        let found = objects(&made.0, &made.1.image, &text, &[UNPROVED]);
+        assert!(
+            is_named
+                || found
+                    .iter()
+                    .any(|object| object["sha256"] == sha256(&innermost)),
+            "{REQUIREMENT}: {found:#?}"
+        );
+    }
+    let block = uuencoded("a", &innermost);
+    for attached in [
+        each_line_after("X", &block),
+        [b"\x01\x02\n", &block[..]].concat(),
+        [&b"BEGIN"[..], &block[5..]].concat(),
+    ] {
+        let message = a_message_known_by_its_header(&attached);
+        let found = objects(&made.0, &made.1.image, &message, &[UNPROVED]);
+        assert!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(&innermost)),
+            "{REQUIREMENT}: {found:#?}"
+        );
+    }
 
     let of_no_mode = String::from_utf8(message)
         .unwrap()

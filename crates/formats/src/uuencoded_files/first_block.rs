@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
@@ -23,16 +25,32 @@ pub enum ReadAlready {
     AWholeBlock { up_to: u64 },
 }
 
+pub struct FirstBlock<'o> {
+    pub handed_on: Option<ModuleOutput<'o>>,
+    pub decoded: Option<Rc<dyn ObjectBytes>>,
+    pub read: ReadAlready,
+}
+
+impl FirstBlock<'_> {
+    const fn of_no_data(read: ReadAlready) -> Self {
+        Self {
+            handed_on: None,
+            decoded: None,
+            read,
+        }
+    }
+}
+
 pub fn first_block<'o>(
     text: &Object<'o>,
     context: &mut ModuleContext,
-) -> Result<(Option<ModuleOutput<'o>>, ReadAlready), ModuleError> {
+) -> Result<FirstBlock<'o>, ModuleError> {
     let mut reader = LineReader::new(text, 0, text.length(), Reading::First);
     let Some(first) = reader
         .next_line_up_to_a_line_feed()?
         .filter(|line| announces_a_uuencoded_block(up_to_the_first_nul(&line.text)))
     else {
-        return Ok((None, ReadAlready::Nothing));
+        return Ok(FirstBlock::of_no_data(ReadAlready::Nothing));
     };
     let owed = context.content_owed();
     let from = reader.position();
@@ -46,7 +64,7 @@ pub fn first_block<'o>(
     let (production, lines) = match read {
         Err(ModuleError::Store(StoreError::Refused(limit))) => {
             context.left_out_under(limit).settles(owed);
-            return Ok((None, ReadAlready::Nothing));
+            return Ok(FirstBlock::of_no_data(ReadAlready::Nothing));
         }
         read => read?,
     };
@@ -59,16 +77,17 @@ pub fn first_block<'o>(
     };
     if production.length() == 0 {
         owed.was_never_of_this_format("a block of no data");
-        return Ok((None, read));
+        return Ok(FirstBlock::of_no_data(read));
     }
     let mut where_read = WhereItLies::noted_in(context.accounts());
     where_read.read_on_from(ObjectWindow {
         offset: from,
         length: lines.to.saturating_sub(from),
     });
+    let kept = production.finished();
     let part = Part {
         bytes: PartBytes::Decoded {
-            kept: production.finished(),
+            kept: Rc::clone(&kept),
             from: ReadFrom::TheObject(Box::new(where_read)),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         },
@@ -77,7 +96,11 @@ pub fn first_block<'o>(
             found_by: FoundBy::TheReference,
         },
     };
-    Ok((Some(owed.handed_on_as(part)), read))
+    Ok(FirstBlock {
+        handed_on: Some(owed.handed_on_as(part)),
+        decoded: Some(kept),
+        read,
+    })
 }
 
 fn holds_no_line_but_one(text: &[u8]) -> bool {

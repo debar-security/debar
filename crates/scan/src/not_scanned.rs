@@ -516,6 +516,7 @@ mod tests {
 
     use super::*;
     use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
+    use crate::scan::KINDS_OPENED_AND_NAMED_ALL_THE_SAME;
 
     const NAMED: &str = "- **Named**: ";
     const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
@@ -570,6 +571,7 @@ mod tests {
             .into_iter()
             .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
             .chain(named_by_their_marks)
+            .chain(KINDS_OPENED_AND_NAMED_ALL_THE_SAME)
             .filter_map(kind_left_unopened)
             .map(|unopened| unopened.what);
         let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);

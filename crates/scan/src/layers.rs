@@ -2,8 +2,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
-    PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead, ToldByItsListing, ViewOf,
+    Accounts, BlocksHandedOn, BoundedMemory, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object,
+    ObjectWindow, PlacesOnceDecoded, ReadAs, Regenerable, ReleasedLater, TablesRead,
+    ToldByItsListing, ViewOf,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -173,6 +174,7 @@ impl OwnBytesPass {
 #[derive(Clone, Copy)]
 pub(crate) struct UuencodedDataShown {
     pub(crate) first_at: Option<u64>,
+    pub(crate) in_a: ObjectKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +195,9 @@ pub(crate) struct Layer<'o> {
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
     pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
+    pub(crate) blocks_handed_on: Option<Rc<BlocksHandedOn>>,
+    pub(crate) its_blocks_are_being_read: bool,
+    pub(crate) lay_in_a_block: bool,
     pub(crate) laid_out_as: Vec<ObjectKind>,
     pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
@@ -261,6 +266,8 @@ pub(crate) struct Begins {
     pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) text: Option<TextId>,
+    pub(crate) uuencoded_data_shown: Option<UuencodedDataShown>,
+    pub(crate) lay_in_a_block: bool,
 }
 
 impl Begins {
@@ -307,6 +314,9 @@ impl<'o> Layer<'o> {
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
             uuencoded_data_shown: None,
+            blocks_handed_on: None,
+            its_blocks_are_being_read: false,
+            lay_in_a_block: false,
             laid_out_as: Vec::new(),
             tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),

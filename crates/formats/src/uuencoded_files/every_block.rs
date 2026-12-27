@@ -7,6 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
+use crate::encoded_lines::blocks_handed_on::BlocksHandedOn;
 use crate::encoded_lines::decoded_text::{DecodedLast, DecodedText};
 use crate::encoded_lines::decoding::{Decoding, EncodedLines};
 use crate::encoded_lines::encoded_blocks::{BlockEnded, BlockSearch, EncodedBlock, starts_a_block};
@@ -22,6 +23,7 @@ use crate::limits::Limit;
 use crate::lines_read::Decoded;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
+use crate::uuencoded_files::blocks_announced_otherwise::announces_a_block_otherwise;
 use crate::uuencoded_files::data_a_line_shows::shows_encoded_data;
 use crate::uuencoded_files::end::end_of_the_blocks;
 use crate::uuencoded_files::first_block::ReadAlready;
@@ -77,6 +79,7 @@ pub struct EveryBlock<'o> {
     shown_and_not_met: Option<u64>,
     is_made_again_as_it_is_read: bool,
     decoded_last: Option<Rc<DecodedLast>>,
+    decoded_before: Option<Rc<dyn ObjectBytes>>,
     found: VecDeque<Found>,
     left: WhatWasLeft,
     finished: bool,
@@ -92,16 +95,16 @@ impl<'o> EveryBlock<'o> {
             return Ok(None);
         };
         let text = text.clone().read_again_and_metered_by(beyond.work());
-        let wide = OneByteACharacter::of_a_text_typed(&text, context.current_kind())?;
+        let wide = OneByteACharacter::of_a_text_typed(&text, kind_of_the_text(context))?;
         let characters = Characters {
             first_at: 0,
             bytes_each: 1,
         };
         let left = WhatWasLeft {
-            the_text_shows_data: context.current_kind() != ObjectKind::Uuencoded,
+            the_text_shows_data: context.blocks_handed_on().is_some(),
             ..WhatWasLeft::default()
         };
-        let told_end = if context.current_kind() == ObjectKind::Uuencoded {
+        let told_end = if kind_of_the_text(context) == ObjectKind::Uuencoded {
             end_of_the_blocks(&text, &BoundedMemory::bounded_by(None))?.pop()
         } else {
             None
@@ -127,7 +130,7 @@ impl<'o> EveryBlock<'o> {
             return Ok(None);
         };
         let written = text.clone().read_again_and_metered_by(beyond.work());
-        let wide = OneByteACharacter::of_a_text_typed(&written, context.current_kind())?;
+        let wide = OneByteACharacter::of_a_text_typed(&written, kind_of_the_text(context))?;
         Ok(wide.map(|wide| {
             let characters = Characters {
                 first_at: wide.starts_at(),
@@ -164,9 +167,17 @@ impl<'o> EveryBlock<'o> {
             other_content_is_looked_for_up_to: u64::MAX,
             shown_and_not_met: None,
             decoded_last: None,
+            decoded_before: None,
             found: VecDeque::new(),
             left,
             finished: false,
+        }
+    }
+
+    pub fn after_one_decoded_to(self, content: Option<Rc<dyn ObjectBytes>>) -> Self {
+        Self {
+            decoded_before: content,
+            ..self
         }
     }
 
@@ -216,6 +227,9 @@ impl<'o> EveryBlock<'o> {
             match self.found.pop_front() {
                 Some(Found::Lines(lines)) => {
                     if let Some(part) = self.decoded(lines, beyond)? {
+                        if let Some(blocks) = beyond.blocks_handed_on() {
+                            blocks.note(lines);
+                        }
                         return Ok(Some(Next::Part(part)));
                     }
                 }
@@ -229,6 +243,9 @@ impl<'o> EveryBlock<'o> {
     fn look_at_the_next_line(&mut self, beyond: &mut ModuleContext) -> Result<(), InputError> {
         if let Some(mark_at) = self.start_passed_over.take() {
             self.data_is_shown_at(mark_at)?;
+        }
+        if let Some(content) = self.decoded_before.take() {
+            self.look_for_blocks_announced_otherwise_in(content)?;
         }
         let Some(line) = self.lines.next_line()? else {
             self.finished = true;
@@ -482,8 +499,19 @@ impl<'o> EveryBlock<'o> {
         }))
     }
 
+    fn look_for_blocks_announced_otherwise_in(
+        &mut self,
+        content: Rc<dyn ObjectBytes + 'o>,
+    ) -> Result<(), InputError> {
+        if !self.left.data_was_not_decoded {
+            let content = Object::kept(content, self.text.work());
+            self.left.data_was_not_decoded = announces_a_block_otherwise(&content)?;
+        }
+        Ok(())
+    }
+
     fn kept_whole(
-        &self,
+        &mut self,
         lines: EncodedLines,
         beyond: &ModuleContext,
     ) -> Result<PartBytes<'o>, ModuleError> {
@@ -497,10 +525,13 @@ impl<'o> EveryBlock<'o> {
             }
         }
         production.write(&piece)?;
+        let kept = production.finished();
+        self.look_for_blocks_announced_otherwise_in(Rc::clone(&kept))
+            .map_err(ModuleError::Input)?;
         let mut where_read = WhereItLies::noted_in(beyond.accounts());
         where_read.read_on_from(self.window_of(lines));
         Ok(PartBytes::Decoded {
-            kept: production.finished(),
+            kept,
             from: ReadFrom::TheObject(Box::new(where_read)),
             ended: DecodingEnd::WhereTheFormatEndsIt,
         })
@@ -523,6 +554,8 @@ impl<'o> EveryBlock<'o> {
             self.decoded_last.insert(last)
         };
         let decoded = DecodedText::of(&self.text, lines, last)?.ok_or_else(refused)?;
+        self.look_for_blocks_announced_otherwise_in(Rc::new(decoded.clone()))
+            .map_err(ModuleError::Input)?;
         Ok(PartBytes::Regenerable(Box::new(
             decoded.lying_in(beyond.accounts(), window),
         )))
@@ -535,6 +568,12 @@ impl<'o> EveryBlock<'o> {
             length: self.characters.place_of(lines.to).saturating_sub(from),
         }
     }
+}
+
+fn kind_of_the_text(context: &ModuleContext) -> ObjectKind {
+    context
+        .blocks_handed_on()
+        .map_or(context.current_kind(), BlocksHandedOn::kind_of_the_text)
 }
 
 enum Next<'o> {

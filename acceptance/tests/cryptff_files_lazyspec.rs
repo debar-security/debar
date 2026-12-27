@@ -55,13 +55,6 @@ fn what_a_cryptff_file_holds_is_scanned_as_one_object() {
         assert_eq!(detections(last), [MEMBER], "{REQUIREMENT}");
     }
 
-    let harmless = scanned(
-        &directory,
-        &compiled.image,
-        &cryptff_file(b"words and words"),
-        &[],
-    );
-    assert_eq!(harmless["verdict"], "clean", "{REQUIREMENT}: {harmless}");
     let too_deep = scanned(
         &directory,
         &compiled.image,
@@ -72,6 +65,44 @@ fn what_a_cryptff_file_holds_is_scanned_as_one_object() {
         too_deep["verdict"], "incomplete",
         "{REQUIREMENT}: {too_deep}"
     );
+    assert!(
+        named_in(&too_deep).contains(&"depth".to_owned()),
+        "{REQUIREMENT}: {too_deep}"
+    );
+}
+
+fn named_in(record: &Value) -> Vec<String> {
+    record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            let name = finding.get("what").or(finding.get("limit")).unwrap();
+            name.as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_cryptff_file_is_named_though_what_it_holds_is_scanned() {
+    const REQUIREMENT: &str = "A CryptFF File Is Named Though What It Holds Is Scanned";
+    let (directory, compiled) = databases("cryptff-named");
+    for (contents, verdict) in [
+        (&b"words and words"[..], "incomplete"),
+        (b"a program holding MEMBERBODY", "detected"),
+    ] {
+        let record = scanned(&directory, &compiled.image, &cryptff_file(contents), &[]);
+        assert_eq!(record["verdict"], verdict, "{REQUIREMENT}: {record}");
+        assert_eq!(
+            named_in(&record),
+            ["cryptff-file"],
+            "{REQUIREMENT}: {record}"
+        );
+        assert_eq!(
+            record["findings"][0]["cause"], "not-built",
+            "{REQUIREMENT}: {record}"
+        );
+    }
 }
 
 #[test]
@@ -79,21 +110,16 @@ fn a_cryptff_file_cut_within_its_header_is_named_as_damaged() {
     const REQUIREMENT: &str = "A CryptFF File Cut Within Its Header Is Named As Damaged";
     let (directory, compiled) = databases("cryptff-cut");
     let whole = cryptff_file(b"");
-    for (length, verdict) in [
-        (MARK.len(), "incomplete"),
-        (HEADER_BYTES - 1, "incomplete"),
-        (HEADER_BYTES, "clean"),
+    for (length, is_cut) in [
+        (MARK.len(), true),
+        (HEADER_BYTES - 1, true),
+        (HEADER_BYTES, false),
     ] {
         let record = scanned(&directory, &compiled.image, &whole[..length], &[]);
         assert_eq!(
-            record["verdict"], verdict,
+            named_in(&record).contains(&"damaged-structure".to_owned()),
+            is_cut,
             "{REQUIREMENT}: {length}: {record}"
         );
-        if verdict == "incomplete" {
-            assert_eq!(
-                record["findings"][0]["limit"], "damaged-structure",
-                "{REQUIREMENT}: {length}: {record}"
-            );
-        }
     }
 }

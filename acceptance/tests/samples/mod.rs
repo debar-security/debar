@@ -114,6 +114,7 @@ pub struct Planted {
 pub fn named_in_a_sample_alone(sample: &str) -> &'static [&'static str] {
     match sample {
         ole2::UNDER_THE_DEFAULT_PASSWORD => &["encrypted-document"],
+        "cryptff" => &[cryptff::NAMED],
         _ => &[],
     }
 }

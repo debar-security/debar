@@ -1,3 +1,4 @@
+mod blocks_announced_otherwise;
 mod data_a_line_shows;
 mod end;
 mod every_block;
@@ -5,15 +6,23 @@ mod first_block;
 mod one_byte_a_character;
 mod other_content_a_line_holds;
 mod prefixed_blocks;
+mod start_of_a_block;
 mod what_was_left;
 
+pub use start_of_a_block::holds_the_start_of_an_encoded_block;
+
+use std::rc::Rc;
+
 use debar_image::ObjectKind;
+use debar_platform::input::ObjectBytes;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
+#[cfg(test)]
+pub(crate) use crate::uuencoded_files::blocks_announced_otherwise::announces_a_block_otherwise;
 use crate::uuencoded_files::every_block::EveryBlock;
 use crate::uuencoded_files::first_block::{ReadAlready, first_block};
 use crate::where_it_ends::WhereItEnds;
@@ -58,7 +67,7 @@ impl FormatModule for UuencodedFiles {
             next: if context.current_kind() == ObjectKind::Uuencoded {
                 Next::TheFirst(text)
             } else {
-                Next::Every(text, ReadAlready::Nothing)
+                Next::Every(text, ReadAlready::Nothing, None)
             },
         }))
     }
@@ -66,7 +75,7 @@ impl FormatModule for UuencodedFiles {
 
 enum Next<'o> {
     TheFirst(Object<'o>),
-    Every(Object<'o>, ReadAlready),
+    Every(Object<'o>, ReadAlready, Option<Rc<dyn ObjectBytes>>),
     OfEvery(Object<'o>, Box<EveryBlock<'o>>),
     OfEveryInCharactersOfTwoBytes(Box<EveryBlock<'o>>),
     Nothing,
@@ -85,17 +94,18 @@ impl<'o> PartSource<'o> for Blocks<'o> {
             match std::mem::replace(&mut self.next, Next::Nothing) {
                 Next::Nothing => return Ok(None),
                 Next::TheFirst(text) => {
-                    let (part, read) = first_block(&text, context)?;
+                    let first = first_block(&text, context)?;
                     if !context.is_read_by_the_message_around_it() {
-                        self.next = Next::Every(text, read);
+                        self.next = Next::Every(text, first.read, first.decoded);
                     }
-                    if part.is_some() {
-                        return Ok(part);
+                    if first.handed_on.is_some() {
+                        return Ok(first.handed_on);
                     }
                 }
-                Next::Every(text, read) => {
+                Next::Every(text, read, decoded) => {
                     if let Some(blocks) = EveryBlock::of_one_byte_a_character(&text, read, context)?
                     {
+                        let blocks = blocks.after_one_decoded_to(decoded);
                         self.next = Next::OfEvery(text, Box::new(blocks));
                     }
                 }

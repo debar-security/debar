@@ -177,6 +177,7 @@ pub use decoder_history::{
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
+pub use encoded_lines::blocks_handed_on::BlocksHandedOn;
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
@@ -287,7 +288,7 @@ pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
-pub use uuencoded_files::{UUENCODED_FILES, UuencodedFiles};
+pub use uuencoded_files::{UUENCODED_FILES, UuencodedFiles, holds_the_start_of_an_encoded_block};
 pub use where_it_ends::{
     EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of, is_followed_behind_another,
     only_text_belongs_behind_the_end_of,

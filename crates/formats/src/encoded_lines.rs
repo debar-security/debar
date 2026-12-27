@@ -1,5 +1,6 @@
 pub mod base64_groups;
 pub mod base64_padding;
+pub mod blocks_handed_on;
 pub mod decoded_text;
 pub mod decoding;
 pub mod encoded_blocks;

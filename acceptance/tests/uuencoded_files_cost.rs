@@ -18,6 +18,7 @@ const TWICE_THE_COST_IN_TENTHS: u64 = 22;
 const BYTES_OF_EACH_FILE: usize = 512 * 1024;
 const MOST_TIMES_THE_COST_OF_ONE_BLOCK: u64 = 3;
 const BLOCKS_WITHIN_ANOTHER: usize = 10;
+const HEADER_OF_A_MESSAGE: &[u8] = b"X-Id: 1\nFROM: a\nTO: b\n\n";
 const CHARACTERS_QUOTED_BY: usize = 900;
 
 type OneMore = fn(&[u8]) -> Vec<u8>;
@@ -32,12 +33,16 @@ fn words(length: usize) -> Vec<u8> {
 }
 
 fn nested_to(length: usize, one_more: OneMore) -> Vec<u8> {
+    nested_as_deep_as(BLOCKS_WITHIN_ANOTHER, length, one_more)
+}
+
+fn nested_as_deep_as(depth: usize, length: usize, one_more: OneMore) -> Vec<u8> {
     let grown = one_more(&words(BYTES_OF_EACH_FILE)).len();
     let mut innermost = length;
-    for _ in 0..BLOCKS_WITHIN_ANOTHER {
+    for _ in 0..depth {
         innermost = innermost.saturating_mul(BYTES_OF_EACH_FILE).div_ceil(grown);
     }
-    (0..BLOCKS_WITHIN_ANOTHER).fold(words(innermost), |inner, _| one_more(&inner))
+    (0..depth).fold(words(innermost), |inner, _| one_more(&inner))
 }
 
 fn repeated_to(length: usize, text: &[u8]) -> Vec<u8> {
@@ -197,4 +202,23 @@ fn blocks_within_blocks_that_memory_cannot_hold_are_not_decoded_again_for_each_l
     let one = spent_on(&in_one(&words(length.saturating_mul(3) / 4)));
     println!("{nested} instructions for blocks within blocks, {one} for one of their length");
     assert!(nested <= one.saturating_mul(MOST_TIMES_THE_COST_OF_ONE_BLOCK));
+}
+
+#[test]
+fn messages_within_messages_twice_as_deep_cost_twice_as_much() {
+    let directory = scratch_directory("uuencoded-files-messages-cost").unwrap();
+    let image = image_of_one_signature(&directory);
+    let input = directory.join("text");
+    let charged_at = |depth: usize| {
+        let text = nested_as_deep_as(depth, BYTES_OF_EACH_FILE, |inner| {
+            [HEADER_OF_A_MESSAGE, &in_base64("a", inner)].concat()
+        });
+        write_file(&input, &text).unwrap();
+        units_of_extra_work(&image, &input)
+    };
+    let charged = [2, 4, 8].map(charged_at);
+    println!("{charged:?} units for messages 2, 4 and 8 deep");
+    for (less, more) in charged.iter().zip(charged.iter().skip(1)) {
+        assert!(*more <= less.saturating_mul(TWICE_THE_COST_IN_TENTHS) / 10);
+    }
 }
