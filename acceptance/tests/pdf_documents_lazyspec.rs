@@ -4128,11 +4128,8 @@ fn everything_in_a_pdf_is_read_however_many_objects_it_has() {
         &directory,
         &compiled.image,
     );
-    let twice_as_many = laid(&[(1, b"<< /Type /Catalog >>")], 2 * FAR - 100, &[]);
-    let quiet =
-        acceptance::native_scan::native_scan(&directory, &compiled.image, &twice_as_many, &[])
-            .unwrap();
-    assert_eq!(quiet.verdict, "clean", "{REQUIREMENT}: {quiet:?}");
+    the_first_object_past_the_count_is_read(REQUIREMENT, &directory, &compiled.image);
+    a_quiet_pdf_is_clean_and_names_nothing(REQUIREMENT, &directory, &compiled.image);
 }
 
 fn what_does_not_fit_the_memory_for_reading_again_is_named(
@@ -4140,23 +4137,83 @@ fn what_does_not_fit_the_memory_for_reading_again_is_named(
     directory: &Path,
     image: &Path,
 ) {
+    const NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT: &str = "--memory.container-reading=9088KiB";
     const ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT: &str = "--memory.container-reading=12MiB";
     let document = laid(
         &[(1, b"<< /Type /Catalog >>")],
         FAR,
         &[(5, HEX_SCRIPT.as_bytes())],
     );
-    let bounded = acceptance::native_scan::native_scan(
-        directory,
-        image,
-        &document,
-        &[ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT],
-    )
-    .unwrap();
-    assert_eq!(bounded.verdict, "incomplete", "{requirement}: {bounded:?}");
-    assert_eq!(bounded.named, ["container-reading"], "{requirement}");
+    for room in [
+        NO_ROOM_FOR_THE_MARKS_HELD_BEFORE_THE_COUNT,
+        ROOM_FOR_LITTLE_MORE_THAN_THE_COUNT,
+    ] {
+        let bounded =
+            acceptance::native_scan::native_scan(directory, image, &document, &[room]).unwrap();
+        assert_eq!(
+            bounded.verdict, "incomplete",
+            "{requirement}: {room}: {bounded:?}"
+        );
+        assert_eq!(
+            bounded.named,
+            ["container-reading"],
+            "{requirement}: {room}"
+        );
+    }
     let given_room =
         acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
     assert_eq!(given_room.detections, [SCRIPT_FOUND], "{requirement}");
     assert!(given_room.named.is_empty(), "{requirement}: {given_room:?}");
+}
+
+fn the_first_object_past_the_count_is_read(requirement: &str, directory: &Path, image: &Path) {
+    const LAST_BEFORE_THE_COUNT: usize = OBJECTS_THE_REFERENCE_READS;
+    const FIRST_PAST_THE_COUNT: usize = OBJECTS_THE_REFERENCE_READS + 1;
+    let in_the_document = |place: usize| laid(&[], place - 1, &[(5, HEX_SCRIPT.as_bytes())]);
+    let in_an_object_stream = |place: usize| {
+        let held = object_stream_ending_with(10, place - 2, &[HEX_SCRIPT]);
+        laid(&[(5, &flated(&held))], 0, &[])
+    };
+    for place in [LAST_BEFORE_THE_COUNT, FIRST_PAST_THE_COUNT] {
+        for (home, document) in [
+            ("the document", in_the_document(place)),
+            ("an object stream", in_an_object_stream(place)),
+        ] {
+            let case = format!("{requirement}: a script as object {place}, in {home}");
+            let native =
+                acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+            assert_eq!(native.detections, [SCRIPT_FOUND], "{case}");
+            assert!(native.named.is_empty(), "{case}: {native:?}");
+            let compared = all_detections(&objects(directory, image, &document, &[]));
+            assert_eq!(
+                compared.iter().any(|name| name == SCRIPT_FOUND),
+                place == LAST_BEFORE_THE_COUNT,
+                "{case}: {compared:?}"
+            );
+        }
+    }
+}
+
+fn a_quiet_pdf_is_clean_and_names_nothing(requirement: &str, directory: &Path, image: &Path) {
+    let content = stream("/Filter /FlateDecode", &zlib(b"BT (A quiet page) Tj ET"));
+    let picture = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode",
+        b"\xff\xd8\xff\xd9",
+    );
+    let unfiltered = stream("", b"BT (Another quiet page) Tj ET");
+    let members = flated(&object_stream_ending_with(10, 3, &[]));
+    let document = laid(
+        &[(1, b"<< /Type /Catalog >>")],
+        2 * FAR - 100,
+        &[
+            (4, b"<< /Type /Page /Contents 5 0 R >>"),
+            (5, &content),
+            (6, &picture),
+            (7, &unfiltered),
+            (8, &members),
+        ],
+    );
+    let quiet = acceptance::native_scan::native_scan(directory, image, &document, &[]).unwrap();
+    assert_eq!(quiet.verdict, "clean", "{requirement}: {quiet:?}");
+    assert!(quiet.named.is_empty(), "{requirement}: {quiet:?}");
 }
