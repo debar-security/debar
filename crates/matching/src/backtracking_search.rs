@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{PARTS_OF_A_UNIT, WorkMeter};
 use debar_image::{
@@ -46,9 +48,11 @@ const PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH: usize = 8;
 const UNITS_FOR_A_NESTED_SEARCH: u64 = 18;
 const UNITS_FOR_A_START: u64 = 2;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
+const PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH: u64 = 5 * PARTS_OF_A_UNIT;
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
 const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
 const PARTS_FOR_LOOKING_THROUGH: u64 = PARTS_OF_A_UNIT;
+const RUNS_REMEMBERED: usize = 8;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +173,7 @@ enum Entry {
 
 #[derive(Debug, Clone, Copy)]
 struct KnownRun {
+    set: u32,
     from: usize,
     to: usize,
     ended: bool,
@@ -176,18 +181,19 @@ struct KnownRun {
 
 impl KnownRun {
     const NONE: Self = Self {
+        set: 0,
         from: 1,
         to: 0,
         ended: false,
     };
 
-    const fn holds(self, at: usize) -> bool {
-        self.from <= at && at <= self.to
+    const fn holds(self, set: u32, at: usize) -> bool {
+        self.set == set && self.from <= at && at <= self.to
     }
 }
 
 pub(crate) struct Machine<'p, 'm, 's, S> {
-    known_runs: Vec<KnownRun>,
+    known_runs: [KnownRun; RUNS_REMEMBERED],
     may_start: Option<(ByteSet, WantedBytes)>,
     last_looked_back_for: Option<(u32, WantedBytes)>,
     program: &'p BacktrackingProgram<'m>,
@@ -229,7 +235,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
         let instructions_per_step = instruction_count.saturating_add(1);
         Ok(Self {
-            known_runs: Vec::new(),
+            known_runs: [KnownRun::NONE; RUNS_REMEMBERED],
             may_start: program
                 .start_bytes()
                 .map(|bytes| (bytes, WantedBytes::in_the_set(&bytes))),
@@ -542,40 +548,39 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         if tried == longest {
             return Ok(longest);
         }
+        Self::charge(work, PARTS_FOR_THE_BYTES_TRIED_BEFORE_LOOKING_THROUGH)?;
         let known = *self.known_run(set)?;
-        let run = if !known.holds(tried) {
-            self.look_for_the_end_of_a_run(work, tried, tried, longest, &repeated)?
+        let run = if !known.holds(set, tried) {
+            self.look_for_the_end_of_a_run(work, set, tried..tried, longest)?
         } else if known.ended || known.to >= longest {
+            Self::charge(work, PARTS_FOR_LOOKING_THROUGH)?;
             known
         } else {
-            self.look_for_the_end_of_a_run(work, known.from, known.to, longest, &repeated)?
+            self.look_for_the_end_of_a_run(work, set, known.from..known.to, longest)?
         };
         *self.known_run(set)? = run;
         Ok(run.to.min(longest))
     }
 
     fn known_run(&mut self, set: u32) -> Result<&mut KnownRun, BacktrackingProgramMalformed> {
-        let set = usize::try_from(set).map_err(|_| BacktrackingProgramMalformed)?;
-        if self.known_runs.is_empty() {
-            self.known_runs = vec![KnownRun::NONE; self.program.set_count()];
-        }
-        self.known_runs
-            .get_mut(set)
+        usize::try_from(set)
+            .ok()
+            .and_then(|set| self.known_runs.get_mut(set % RUNS_REMEMBERED))
             .ok_or(BacktrackingProgramMalformed)
     }
 
     fn look_for_the_end_of_a_run(
         &mut self,
         work: &WorkMeter,
-        from: usize,
-        held_to: usize,
+        set: u32,
+        held: Range<usize>,
         longest: usize,
-        repeated: &ByteSet,
     ) -> Result<KnownRun, Halt> {
-        let outside = WantedBytes::outside_the_set(repeated);
-        let end = self.first_between(work, held_to, longest, outside)?;
+        let outside = WantedBytes::outside_the_set(&self.program.set(set)?);
+        let end = self.first_between(work, held.end, longest, outside)?;
         Ok(KnownRun {
-            from,
+            set,
+            from: held.start,
             to: end.unwrap_or(longest),
             ended: end.is_some(),
         })

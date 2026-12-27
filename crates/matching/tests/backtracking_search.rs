@@ -706,3 +706,70 @@ fn no_start_is_tried_without_room_for_the_shortest_match() {
     assert!(steps_needed(&two_letters_or_more(), &[b'a'; 102]) > 90);
     assert_eq!(found(&two_letters_or_more(), &[b'a'; 103]), Some((0, 103)));
 }
+
+#[test]
+fn a_run_gives_back_what_the_items_behind_it_need() {
+    let run = |least: u32, most: Option<u32>| repeat(set(b"a"), least, most, Greed::Greedy);
+    let b_and_a_run = || concat(vec![bytes(b"b"), run(0, None)]);
+    let x_run_or_ay = || alternation(vec![concat(vec![bytes(b"x"), run(0, None)]), bytes(b"ay")]);
+    for (tree, subject, expected) in [
+        (
+            concat(vec![capture(1, bytes(b"a")), run(0, None), reference(1)]),
+            &b"aaaa"[..],
+            (0, 4),
+        ),
+        (
+            concat(vec![
+                repeat(b_and_a_run(), 1, None, Greed::Greedy),
+                bytes(b"ac"),
+            ]),
+            b"baabaac",
+            (0, 7),
+        ),
+        (
+            concat(vec![
+                repeat(b_and_a_run(), 2, Some(2), Greed::Greedy),
+                bytes(b"ac"),
+            ]),
+            b"baabaac",
+            (0, 7),
+        ),
+        (
+            concat(vec![
+                repeat(x_run_or_ay(), 0, Some(2), Greed::Greedy),
+                bytes(b"c"),
+            ]),
+            b"xaaayc",
+            (0, 6),
+        ),
+        (
+            concat(vec![
+                look(
+                    LookDirection::Behind,
+                    false,
+                    concat(vec![bytes(b"x"), run(0, Some(3))]),
+                ),
+                bytes(b"ab"),
+            ]),
+            b"xaaab",
+            (3, 5),
+        ),
+    ] {
+        assert_eq!(found(&tree, subject), Some(expected), "{tree:?}");
+    }
+}
+
+#[test]
+fn a_repeat_with_a_maximum_takes_no_more_of_a_run_seen_to_be_longer() {
+    let tree = concat(vec![
+        look(
+            LookDirection::Ahead,
+            false,
+            concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"b")]),
+        ),
+        repeat(set(b"a"), 0, Some(20), Greed::Greedy),
+    ]);
+    let subject = [vec![b'a'; 40], b"b".to_vec()].concat();
+
+    assert_eq!(found(&tree, &subject), Some((0, 20)));
+}

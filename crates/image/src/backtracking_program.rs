@@ -607,11 +607,6 @@ impl<'m> BacktrackingProgram<'m> {
         }))
     }
 
-    #[must_use]
-    pub const fn set_count(&self) -> usize {
-        self.sets.len()
-    }
-
     pub fn set(&self, set: u32) -> Result<ByteSet, BacktrackingProgramMalformed> {
         usize::try_from(set)
             .ok()
