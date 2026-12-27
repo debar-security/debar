@@ -102,8 +102,9 @@ impl Releases {
         self.limit = window.write_span();
     }
 
-    pub fn start_an_entry(&mut self) {
+    pub fn entry_ended(&mut self) {
         self.drop_the_waiting_filters();
+        self.waiting = Vec::new();
     }
 
     pub const fn unreleased(&self, reached: u64) -> u64 {

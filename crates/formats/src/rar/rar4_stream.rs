@@ -29,7 +29,6 @@ impl Rar4Stream {
             self.releases.start_a_stream();
             self.matches = RememberedMatches::new();
         }
-        self.releases.start_an_entry();
     }
 
     pub fn grow_the_window(

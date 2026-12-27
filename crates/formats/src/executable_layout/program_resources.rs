@@ -3,12 +3,10 @@ use std::collections::BTreeSet;
 use debar_platform::input::InputError;
 
 use crate::executable_layout::version_information::AddressMap;
-use crate::executable_layout::version_information::resource_pages::ResourcePages;
+use crate::executable_layout::version_information::resource_pages::{EntriesListed, ResourcePages};
 
 const SUBDIRECTORY: u32 = 0x8000_0000;
 const DIRECTORY_HEADER_BYTES: u64 = 16;
-const NAMED_ENTRIES_AT: u64 = 12;
-const ID_ENTRIES_AT: u64 = 14;
 const ENTRY_BYTES: u64 = 8;
 const ENTRY_BYTES_IN_A_SLICE: usize = 8;
 
@@ -186,13 +184,13 @@ impl<'p, 'o> Resources<'p, 'o> {
     }
 
     fn listing(&mut self, offset: u32, skip: Skip) -> Result<Option<Listing>, InputError> {
-        let Some(at) = self.directory_at(offset)? else {
+        let Some(at) = self
+            .pages
+            .file_offset(self.addresses, self.root.wrapping_add(offset))?
+        else {
             return Ok(None);
         };
-        let (Some(named), Some(ids)) = (
-            self.pages.u16_at(at.saturating_add(NAMED_ENTRIES_AT))?,
-            self.pages.u16_at(at.saturating_add(ID_ENTRIES_AT))?,
-        ) else {
+        let Some(EntriesListed { named, ids }) = self.pages.listed_in_a_directory(at)? else {
             return Ok(None);
         };
         let first_entry_at = at.saturating_add(DIRECTORY_HEADER_BYTES);
@@ -216,6 +214,7 @@ impl<'p, 'o> Resources<'p, 'o> {
         let entries = if readable == 0 {
             Vec::new()
         } else {
+            self.pages.charge_entries(readable)?;
             self.pages
                 .bytes(first, readable.saturating_mul(ENTRY_BYTES))?
                 .map_or_else(Vec::new, |bytes| entries_in(&bytes))

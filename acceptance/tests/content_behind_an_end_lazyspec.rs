@@ -13,6 +13,7 @@ mod samples;
 use std::io::Write as _;
 use std::path::PathBuf;
 
+use acceptance::active_mime_file::active_mime_file;
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -146,6 +147,13 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
         for between in [&b""[..], &[0; 700], b"\r\n", b" \r\n\0\0\n"] {
             let found = bench.scan(&[&file, between, &hidden].concat(), &[]);
             assert_eq!(found.detections, [DETECTED], "{requirement}: {name}");
+            let macros = active_mime_file(&hidden).unwrap();
+            let found = bench.scan(&[&file, between, &macros].concat(), &[]);
+            assert_eq!(
+                found.detections,
+                [DETECTED],
+                "{requirement}: macros behind {name}"
+            );
             let words = bench.scan(&[&file, between, &b"plain words"[..]].concat(), &[]);
             assert_eq!(words, alone, "{requirement}: words behind {name}");
         }

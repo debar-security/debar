@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, ResourceWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::version_information::AddressMap;
 
 const PAGE_BYTES: u64 = 4096;
-const ADDRESS_LOOKUP_BYTES: u64 = 16;
-const KEY_RECORD_BYTES: u64 = 8;
+const DIRECTORY_HEADER_LENGTH: usize = 16;
+
+pub struct EntriesListed {
+    pub named: u16,
+    pub ids: u16,
+}
 
 pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
@@ -30,15 +34,49 @@ impl<'o> ResourcePages<'o> {
     }
 
     pub fn bytes(&mut self, at: u64, length: u64) -> Result<Option<Vec<u8>>, InputError> {
+        let mut bytes = Vec::new();
+        let read = self.each_piece(at, length, &mut |piece| {
+            if bytes.is_empty() {
+                bytes.reserve_exact(usize::try_from(length).unwrap_or(0));
+            }
+            bytes.extend_from_slice(piece);
+        })?;
+        Ok(read.then_some(bytes))
+    }
+
+    fn fixed_bytes<const LENGTH: usize>(
+        &mut self,
+        at: u64,
+    ) -> Result<Option<[u8; LENGTH]>, InputError> {
+        let mut bytes = [0; LENGTH];
+        let mut unfilled = &mut bytes[..];
+        let read = self.each_piece(at, as_length(LENGTH), &mut |piece| {
+            if let Some((filled, rest)) =
+                std::mem::take(&mut unfilled).split_at_mut_checked(piece.len())
+            {
+                filled.copy_from_slice(piece);
+                unfilled = rest;
+            }
+        })?;
+        Ok(read.then_some(bytes))
+    }
+
+    fn each_piece(
+        &mut self,
+        at: u64,
+        length: u64,
+        take: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::FieldFound))?;
         let Some(end) = at.checked_add(length) else {
-            return Ok(None);
+            return Ok(false);
         };
         if end > self.length() {
-            return Ok(None);
+            return Ok(false);
         }
         self.work
             .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
-        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
         let mut position = at;
         while position < end {
             let page_start = position
@@ -51,15 +89,15 @@ impl<'o> ResourcePages<'o> {
             let from = usize::try_from(position.saturating_sub(page_start)).unwrap_or(0);
             let to = usize::try_from(wanted_end.saturating_sub(page_start)).unwrap_or(0);
             let Some(piece) = page.get(from..to) else {
-                return Ok(None);
+                return Ok(false);
             };
             if piece.is_empty() {
-                return Ok(None);
+                return Ok(false);
             }
-            bytes.extend_from_slice(piece);
+            take(piece);
             position = wanted_end;
         }
-        Ok(Some(bytes))
+        Ok(true)
     }
 
     pub fn file_offset(
@@ -68,31 +106,43 @@ impl<'o> ResourcePages<'o> {
         address: u32,
     ) -> Result<Option<u64>, InputError> {
         self.work
-            .charge_bytes_within_the_budget(ByteWork::Decoded, ADDRESS_LOOKUP_BYTES)?;
+            .charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::AddressFound))?;
         Ok(addresses.file_offset(address).map(u64::from))
     }
 
-    pub fn charge_keys(&self, keys: usize) -> Result<(), InputError> {
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
-            u64::try_from(keys)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(KEY_RECORD_BYTES),
-        )
+    pub fn listed_in_a_directory(&mut self, at: u64) -> Result<Option<EntriesListed>, InputError> {
+        let header: Option<[u8; DIRECTORY_HEADER_LENGTH]> = self.fixed_bytes(at)?;
+        Ok(header.map(|[.., n0, n1, i0, i1]| EntriesListed {
+            named: u16::from_le_bytes([n0, n1]),
+            ids: u16::from_le_bytes([i0, i1]),
+        }))
+    }
+
+    pub fn charge_entries(&self, entries: u64) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::EntriesListed {
+                entries,
+            }))
+    }
+
+    pub fn charge_records(&self, records: usize) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::RecordsKept {
+                records,
+            }))
+    }
+
+    pub fn charge_name(&self, bytes: u64) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Resource(ResourceWork::NameRead { bytes }))
     }
 
     pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {
-        Ok(self
-            .bytes(at, 2)?
-            .and_then(|bytes| <[u8; 2]>::try_from(bytes.as_slice()).ok())
-            .map(u16::from_le_bytes))
+        Ok(self.fixed_bytes(at)?.map(u16::from_le_bytes))
     }
 
     pub fn u32_at(&mut self, at: u64) -> Result<Option<u32>, InputError> {
-        Ok(self
-            .bytes(at, 4)?
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_slice()).ok())
-            .map(u32::from_le_bytes))
+        Ok(self.fixed_bytes(at)?.map(u32::from_le_bytes))
     }
 
     fn page(&mut self, page_start: u64) -> Result<&[u8], InputError> {
@@ -107,4 +157,8 @@ impl<'o> ResourcePages<'o> {
             }
         }
     }
+}
+
+fn as_length(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }

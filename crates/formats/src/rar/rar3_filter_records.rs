@@ -3,6 +3,8 @@ use crate::rar::rar3_transforms::ProgramRun;
 
 pub const MOST_FILTERS_WAITING: usize = 8193;
 const MOST_PROGRAMS: usize = 8193;
+pub const PROGRAMS_HELD_BYTES: usize =
+    MOST_PROGRAMS.next_power_of_two() * size_of::<DefinedProgram>();
 const NUMBER_GIVEN: u8 = 0x80;
 const START_PAST_THE_LONGEST_MATCH: u8 = 0x40;
 const LENGTH_GIVEN: u8 = 0x20;
@@ -33,14 +35,22 @@ pub struct FilterPrograms {
 
 struct DefinedProgram {
     program: Program,
-    last_length: u32,
+    last_length_bytes: [u8; 4],
 }
 
 impl DefinedProgram {
     const NOT_YET_READ: Self = Self {
         program: Program::Unknown,
-        last_length: 0,
+        last_length_bytes: [0; 4],
     };
+
+    const fn last_length(&self) -> u32 {
+        u32::from_le_bytes(self.last_length_bytes)
+    }
+
+    const fn used_with_length(&mut self, length: u32) {
+        self.last_length_bytes = length.to_le_bytes();
+    }
 }
 
 struct RegistersGiven {
@@ -61,6 +71,10 @@ impl FilterPrograms {
     pub fn forget(&mut self) {
         self.defined.clear();
         self.last_used = 0;
+    }
+
+    pub fn entry_ended(&mut self) {
+        self.record = Vec::new();
     }
 
     pub fn record(&mut self, flags: u8, bytes: &[u8], filters_waiting: usize) -> RecordRead {
@@ -112,9 +126,9 @@ impl FilterPrograms {
             start.wrapping_add(FLAGGED_START_ADDED)
         };
         if flags & LENGTH_GIVEN != 0 {
-            defined.last_length = bits.number();
+            defined.used_with_length(bits.number());
         }
-        let length = defined.last_length;
+        let length = defined.last_length();
         let registers = registers_given(flags, bits, length);
         if is_new {
             defined.program = program_recognised(&bits.program(record_bytes)?);
@@ -194,5 +208,13 @@ impl RecordBits<'_> {
                 .map(|_| self.bits(BYTE_BITS).to_le_bytes()[0])
                 .collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_defined_program_and_its_last_length_are_held_in_five_bytes() {
+        assert_eq!(size_of::<super::DefinedProgram>(), 5);
     }
 }

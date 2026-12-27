@@ -66,6 +66,16 @@ impl ScanState {
     }
 }
 
+pub fn checkpoints_held_bytes(reach: u64) -> u64 {
+    let spacing = u64::try_from(CHECKPOINT_SPACING).unwrap_or(u64::MAX);
+    reach
+        .checked_div(spacing)
+        .unwrap_or(0)
+        .saturating_add(2)
+        .checked_next_power_of_two()
+        .unwrap_or(u64::MAX)
+}
+
 impl BranchCheckpoints {
     pub fn new(conversion: SequentialConversion, dictionary: u32) -> Self {
         let reach = usize::try_from(dictionary).unwrap_or(usize::MAX);

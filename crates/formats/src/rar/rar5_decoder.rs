@@ -1,5 +1,6 @@
 use debar_matching::SetupWork;
 
+use crate::held_bytes::ChargedRoom;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::Rar5Distances;
@@ -10,6 +11,8 @@ use crate::rar::rar5_filter_records::{FilterRecord, filter_record};
 use crate::rar::rar5_matches::{Match, Recency, RecentMatches, distance_of, length_of};
 use crate::rar::rar5_output::EntryOutput;
 use crate::rar::rar5_releases::Releases;
+
+pub const DECODER_HELD_BYTES: u64 = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryEnd {
@@ -57,6 +60,7 @@ enum BlockEnd {
 pub struct Rar5Decoder {
     tables_in_force: Option<Box<Tables>>,
     stream: DecodedStream,
+    _state_charged: ChargedRoom,
 }
 
 struct DecodedStream {
@@ -75,7 +79,7 @@ struct EntryBeingDecoded<'e, 'o, 's> {
 }
 
 impl Rar5Decoder {
-    pub fn new(window: RarWindow) -> Self {
+    pub fn new(window: RarWindow, state_charged: ChargedRoom) -> Self {
         Self {
             tables_in_force: None,
             stream: DecodedStream {
@@ -85,6 +89,7 @@ impl Rar5Decoder {
                 recent_matches: RecentMatches::default(),
                 read_otherwise_than_declared: false,
             },
+            _state_charged: state_charged,
         }
     }
 
@@ -111,13 +116,13 @@ impl Rar5Decoder {
             self.tables_in_force = None;
             self.stream.start_afresh();
         }
-        self.stream.start_an_entry();
         let mut entry = EntryBeingDecoded {
             packed,
             bits: PackedBits::new(packed.clone()),
             distances,
             output,
         };
+        self.stream.read_otherwise_than_declared = false;
         let end = self.blocks_of(&mut entry)?;
         Ok(self.stream.ended(end, output))
     }
@@ -202,22 +207,17 @@ impl DecodedStream {
         self.releases.start_a_stream(&self.window);
     }
 
-    fn start_an_entry(&mut self) {
-        self.read_otherwise_than_declared = false;
-        self.releases.start_an_entry();
-    }
-
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
         let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
         let held_back = self.releases.unreleased(self.reached) > 0
             || self.releases.left_out_block_passed_over(self.reached);
+        self.releases.entry_ended();
         let filtered_bytes_lost =
             output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
+        let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);
         match end {
             EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
-            EntryEnd::Whole if self.read_otherwise_than_declared => {
-                EntryEnd::ReadOtherwiseThanDeclared
-            }
+            EntryEnd::Whole if read_otherwise_than_declared => EntryEnd::ReadOtherwiseThanDeclared,
             end => end,
         }
     }

@@ -2,11 +2,14 @@ use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use crate::pdf::ciphers::{Decryption, Method};
+use crate::pdf::encryption_settings::{
+    EncryptionSettings, Methods, WRAPPED_KEY_BYTES, settings_every_program_reads,
+};
 use crate::pdf::file_key::{KeyMaterial, Revision, file_key_of_the_empty_password};
 use crate::pdf::object_dictionary::HintTable;
 use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::string_values::{StringStart, string_start};
+use crate::pdf::string_values::string_start;
 use crate::pdf::tokens::{dictionary_int, dictionary_value, is_c_space, is_digit, read_count};
 use crate::pdf::two_way_search::Stretch;
 
@@ -33,12 +36,9 @@ const EMBEDDED_FILE_FILTER_KEY: &[u8] = b"/EFF";
 const IDENTITY_FILTER: &[u8] = b"Identity";
 const FALSE: &[u8] = b"false";
 const UNREADABLE: i32 = -1;
-const LEAST_KEY_BITS: i32 = 40;
-const MOST_RC4_KEY_BITS: i32 = 128;
+pub const LEAST_KEY_BITS: u8 = 40;
+pub const MOST_RC4_KEY_BITS: u8 = 128;
 const BITS_PER_BYTE: i32 = 8;
-const HASHES_BYTES_BEFORE_REVISION_5: usize = 32;
-const HASHES_BYTES_FROM_REVISION_5: usize = 48;
-const WRAPPED_KEY_BYTES: usize = 32;
 
 #[derive(Default)]
 pub struct StatedEncryption {
@@ -99,14 +99,33 @@ impl StatedEncryption {
         let Some(handler) = table.get(chosen) else {
             return Ok(None);
         };
-        let Some(decryption) = Dictionary::of(handler).decryption(document, document_id, work)?
+        let Some(settings) = Dictionary::of(handler).settings(document) else {
+            return Ok(None);
+        };
+        let Some(file_key) = file_key_of_the_empty_password(
+            &KeyMaterial {
+                revision: settings.revision,
+                owner: &settings.owner,
+                user: &settings.user,
+                permissions: settings.permissions,
+                document_id,
+                owner_key: settings.owner_key.as_deref(),
+                user_key: settings.user_key.as_deref(),
+            },
+            work,
+        )?
         else {
             return Ok(None);
         };
+        let is_confirmed = file_key.is_the_only_one
+            && settings_every_program_reads(document, handler.start).as_ref() == Some(&settings);
         Ok(Some(OpenedEncryption {
-            decryption,
+            decryption: Decryption {
+                file_key: file_key.bytes,
+                methods: settings.methods,
+            },
             handler_start: handler.start,
-            is_confirmed: false,
+            is_confirmed,
         }))
     }
 }
@@ -215,15 +234,6 @@ struct Dictionary {
     end: u64,
 }
 
-struct HandlerFields {
-    revision: Revision,
-    owner: Vec<u8>,
-    user: Vec<u8>,
-    permissions: i32,
-    owner_key: Option<Vec<u8>>,
-    user_key: Option<Vec<u8>>,
-}
-
 impl Dictionary {
     const fn of(handler: &PdfObject) -> Self {
         Self {
@@ -240,42 +250,7 @@ impl Dictionary {
         i64::try_from(self.length()).unwrap_or(i64::MAX)
     }
 
-    fn decryption<T: Searchable + ?Sized>(
-        &self,
-        document: &T,
-        document_id: &[u8],
-        work: &WorkMeter,
-    ) -> Result<Option<Decryption>, InputError> {
-        Ok(self
-            .handler_read(document, document_id, work)?
-            .map(|(file_key, revision)| self.decryption_with(document, file_key, revision)))
-    }
-
-    fn handler_read<T: Searchable + ?Sized>(
-        &self,
-        document: &T,
-        document_id: &[u8],
-        work: &WorkMeter,
-    ) -> Result<Option<(Vec<u8>, Revision)>, InputError> {
-        let Some(material) = self.key_material(document) else {
-            return Ok(None);
-        };
-        let file_key = file_key_of_the_empty_password(
-            &KeyMaterial {
-                revision: material.revision,
-                owner: &material.owner,
-                user: &material.user,
-                permissions: material.permissions,
-                document_id,
-                owner_key: material.owner_key.as_deref(),
-                user_key: material.user_key.as_deref(),
-            },
-            work,
-        )?;
-        Ok(file_key.map(|file_key| (file_key, material.revision)))
-    }
-
-    fn key_material<T: Searchable + ?Sized>(&self, document: &T) -> Option<HandlerFields> {
+    fn settings<T: Searchable + ?Sized>(&self, document: &T) -> Option<EncryptionSettings> {
         let standard = document.find(STANDARD_HANDLER, self.start, self.end)?;
         let revision_number =
             dictionary_int(document, self.start, self.signed_length(), REVISION_KEY);
@@ -289,21 +264,18 @@ impl Dictionary {
         let revision = match revision_number {
             2 => Revision::Two,
             3 => Revision::Three {
-                key_bytes: usize::try_from(key_bits.min(MOST_RC4_KEY_BITS) / BITS_PER_BYTE).ok()?,
+                key_bytes: usize::try_from(
+                    key_bits.min(i32::from(MOST_RC4_KEY_BITS)) / BITS_PER_BYTE,
+                )
+                .ok()?,
             },
             4 => Revision::Four { metadata_encrypted },
             5 => Revision::Five,
             6 => Revision::Six,
             _ => return None,
         };
-        let hashes_bytes = match revision {
-            Revision::Two | Revision::Three { .. } | Revision::Four { .. } => {
-                HASHES_BYTES_BEFORE_REVISION_5
-            }
-            Revision::Five | Revision::Six => HASHES_BYTES_FROM_REVISION_5,
-        };
-        let owner = self.hashes(document, OWNER_KEY, hashes_bytes)?;
-        let user = self.hashes(document, USER_KEY, hashes_bytes)?;
+        let owner = self.hashes(document, OWNER_KEY, revision.hashes_bytes())?;
+        let user = self.hashes(document, USER_KEY, revision.hashes_bytes())?;
         let wrapped_keys_read = matches!(revision, Revision::Five | Revision::Six);
         let owner_key = wrapped_keys_read
             .then(|| self.wrapped_key(document, OWNER_KEY_WRAPPED_KEY))
@@ -311,24 +283,20 @@ impl Dictionary {
         let user_key = wrapped_keys_read
             .then(|| self.wrapped_key(document, USER_KEY_WRAPPED_KEY))
             .flatten();
-        Some(HandlerFields {
+        Some(EncryptionSettings {
             revision,
             owner,
             user,
             permissions,
             owner_key,
             user_key,
+            methods: self.methods(document, revision),
         })
     }
 
-    fn decryption_with<T: Searchable + ?Sized>(
-        &self,
-        document: &T,
-        file_key: Vec<u8>,
-        revision: Revision,
-    ) -> Decryption {
-        let (streams, strings, embedded_files) = match revision {
-            Revision::Two | Revision::Three { .. } => (Method::Rc4, Method::Rc4, Method::Rc4),
+    fn methods<T: Searchable + ?Sized>(&self, document: &T, revision: Revision) -> Methods {
+        match revision {
+            Revision::Two | Revision::Three { .. } => Methods::all(Method::Rc4),
             Revision::Four { .. } | Revision::Five | Revision::Six => {
                 let streams = self.crypt_filter_method(document, STREAM_FILTER_KEY);
                 let strings = self.crypt_filter_method(document, STRING_FILTER_KEY);
@@ -337,14 +305,12 @@ impl Dictionary {
                 } else {
                     streams
                 };
-                (streams, strings, embedded_files)
+                Methods {
+                    streams,
+                    strings,
+                    embedded_files,
+                }
             }
-        };
-        Decryption {
-            file_key,
-            streams,
-            strings,
-            embedded_files,
         }
     }
 
@@ -354,7 +320,7 @@ impl Dictionary {
         if bits == UNREADABLE {
             bits = dictionary_int(document, self.start, self.signed_length(), KEY_LENGTH_KEY);
         }
-        let bits = bits.max(LEAST_KEY_BITS);
+        let bits = bits.max(i32::from(LEAST_KEY_BITS));
         (bits % BITS_PER_BYTE == 0).then_some(bits)
     }
 
@@ -370,31 +336,18 @@ impl Dictionary {
         !holds_at(document, value.at, FALSE)
     }
 
-    fn string<T: Searchable + ?Sized>(
-        &self,
-        document: &T,
-        key: &[u8],
-        kept: usize,
-    ) -> Option<StringStart> {
-        string_start(document, self.start, self.length(), key, kept)
-    }
-
     fn hashes<T: Searchable + ?Sized>(
         &self,
         document: &T,
         key: &[u8],
         wanted: usize,
     ) -> Option<Vec<u8>> {
-        self.string(document, key, wanted)
-            .filter(|value| value.bytes.len() == wanted && value.only_zeros_follow)
-            .map(|value| value.bytes)
+        string_start(document, self.start, self.length(), key, wanted)?.before_only_zeros(wanted)
     }
 
     fn wrapped_key<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Vec<u8>> {
-        let whole = u64::try_from(WRAPPED_KEY_BYTES).ok()?;
-        self.string(document, key, WRAPPED_KEY_BYTES)
-            .filter(|value| value.length == whole)
-            .map(|value| value.bytes)
+        string_start(document, self.start, self.length(), key, WRAPPED_KEY_BYTES)?
+            .whole(WRAPPED_KEY_BYTES)
     }
 
     fn name<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Stretch> {
