@@ -50,8 +50,8 @@ use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
 use crate::account_of_an_object::{
-    AccountOfAnObject, Gap, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
-    what_is_in,
+    AccountOfAnObject, Gap, ItsPartsLie, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS,
+    left_beside_every_run, what_is_in,
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
@@ -5711,20 +5711,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 None
             }
         };
-        match reading {
-            Some(reading) => {
-                self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-            }
-            None => {
-                self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
-                opened.everything_is_named_from(offset);
-            }
+        if let Some(reading) = reading {
+            self.record_left_unscanned_in(reading, OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+        } else {
+            self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+            opened.everything_is_named_from(offset);
         }
     }
 
     fn its_parts_lie_in_sectors(&self) -> bool {
         let account = self.current().account.as_ref();
-        account.is_some_and(|account| account.its_parts_lie_in_sectors)
+        account.is_some_and(|account| account.its_parts_lie == ItsPartsLie::InSectors)
     }
 
     fn its_parts_scanned_around(&self, sought: &Range<u64>) -> bool {

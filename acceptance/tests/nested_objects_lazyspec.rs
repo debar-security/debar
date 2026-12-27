@@ -604,6 +604,30 @@ fn scanned_under_half_a_kibibyte(name: &str) -> String {
     )
 }
 
+fn an_installer_names_the_limit(case: &Case, before: &[u8]) -> bool {
+    let (directory, compiled) = databases(
+        "largest-executable-in-an-installer",
+        &[("types.ftm", EXECUTABLE_TYPES.to_owned())],
+    );
+    let mut stream = [before, &case.sample[1024..2048]].concat();
+    stream.resize(8 << 10, 0);
+    let (document, _) = ole2_document_in_sectors_of(
+        512,
+        &[
+            Node::stream("first.exe", &stream),
+            Node::stream("second.exe", &stream),
+        ],
+    );
+    let input = directory.join("installer");
+    write_file(&input, &document).unwrap();
+    native_scan(
+        &compiled.image,
+        &["--limits.embedded-executable-size=10KiB"],
+        &input,
+    )
+    .contains("embedded-executable-size")
+}
+
 #[test]
 fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_file() {
     const REQUIREMENT: &str =
@@ -659,30 +683,12 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
         at_one_kibibyte.contains("embedded-executable-size"),
         "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
     );
-    let installer_naming_the_limit = |before: &[u8]| {
-        let mut stream = [before, &case.sample[1024..2048]].concat();
-        stream.resize(8 << 10, 0);
-        let (document, _) = ole2_document_in_sectors_of(
-            512,
-            &[
-                Node::stream("first.exe", &stream),
-                Node::stream("second.exe", &stream),
-            ],
-        );
-        write_file(&input, &document).unwrap();
-        native_scan(
-            &compiled.image,
-            &["--limits.embedded-executable-size=10KiB"],
-            &input,
-        )
-        .contains("embedded-executable-size")
-    };
     assert!(
-        !installer_naming_the_limit(b""),
+        !an_installer_names_the_limit(&case, b""),
         "{REQUIREMENT}: each stream was scanned as the executable it is"
     );
     assert!(
-        installer_naming_the_limit(b"other bytes"),
+        an_installer_names_the_limit(&case, b"other bytes"),
         "{REQUIREMENT}: no stream begins where the executable does"
     );
     let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");

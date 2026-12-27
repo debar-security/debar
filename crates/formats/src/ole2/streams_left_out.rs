@@ -793,12 +793,8 @@ impl<'o> StreamsLeftOut<'o> {
         };
         let read_alike = reached && self.lies_alike(handed_over);
         self.note_who_read(entry, read_alike && named_alike);
-        if read_alike
-            && self.read_otherwise_by_the_reference.is_some()
-            && let Some(accounts) = context.accounts()
-            && let Some(begins_at) = stream.begins_at()?
-        {
-            accounts.a_part_was_read_as_the_format_states(begins_at);
+        if read_alike {
+            self.tell_the_account_it_is_read_alike(&stream, context)?;
         }
         if is_a_presentation && !handed_over.given.storages {
             let presentation = Presentation {
@@ -813,6 +809,20 @@ impl<'o> StreamsLeftOut<'o> {
         let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
         self.note_what_is_handed_over(entry.chain, name, handed_over, left);
         self.handed_over(entry.chain, stream, name, left, context, pending)
+    }
+
+    fn tell_the_account_it_is_read_alike(
+        &self,
+        stream: &ChainedStream<'_>,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        if self.read_otherwise_by_the_reference.is_some()
+            && let Some(accounts) = context.accounts()
+            && let Some(begins_at) = stream.begins_at()?
+        {
+            accounts.a_part_was_read_as_the_format_states(begins_at);
+        }
+        Ok(())
     }
 
     fn note_a_cache_out_of_reach(
