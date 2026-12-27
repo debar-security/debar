@@ -36,8 +36,8 @@ const EMBEDDED_FILE_FILTER_KEY: &[u8] = b"/EFF";
 const IDENTITY_FILTER: &[u8] = b"Identity";
 const FALSE: &[u8] = b"false";
 const UNREADABLE: i32 = -1;
-const LEAST_KEY_BITS: i32 = 40;
-const MOST_RC4_KEY_BITS: i32 = 128;
+pub const LEAST_KEY_BITS: u8 = 40;
+pub const MOST_RC4_KEY_BITS: u8 = 128;
 const BITS_PER_BYTE: i32 = 8;
 
 #[derive(Default)]
@@ -264,7 +264,10 @@ impl Dictionary {
         let revision = match revision_number {
             2 => Revision::Two,
             3 => Revision::Three {
-                key_bytes: usize::try_from(key_bits.min(MOST_RC4_KEY_BITS) / BITS_PER_BYTE).ok()?,
+                key_bytes: usize::try_from(
+                    key_bits.min(i32::from(MOST_RC4_KEY_BITS)) / BITS_PER_BYTE,
+                )
+                .ok()?,
             },
             4 => Revision::Four { metadata_encrypted },
             5 => Revision::Five,
@@ -317,7 +320,7 @@ impl Dictionary {
         if bits == UNREADABLE {
             bits = dictionary_int(document, self.start, self.signed_length(), KEY_LENGTH_KEY);
         }
-        let bits = bits.max(LEAST_KEY_BITS);
+        let bits = bits.max(i32::from(LEAST_KEY_BITS));
         (bits % BITS_PER_BYTE == 0).then_some(bits)
     }
 

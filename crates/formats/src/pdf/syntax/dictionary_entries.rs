@@ -2,7 +2,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::lexer::{Lexer, Token, Word};
 use crate::pdf::tokens::is_digit;
 
-const DEEPEST_VALUE: usize = 64;
+const DEEPEST_VALUE: usize = 3;
 const WORDS_OF_THE_FORMAT: [&[u8]; 4] = [b"true", b"false", b"null", b"R"];
 const WHITE_SPACE_TO_SOME_PROGRAMS_ONLY: u8 = 0;
 
