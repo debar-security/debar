@@ -1544,10 +1544,17 @@ fn an_ioc_file_is_read_in_every_encoding_that_extends_ascii() {
             "{REQUIREMENT}: {case}"
         );
     }
-    for encoding in ["UTF-7", "IBM037", "ISO-2022-JP"] {
-        let document = declaring(encoding, b"");
-        let databases = folder_of(&directory, encoding, &[("own.ioc", &document)]);
-        let refused = compile(&databases, &directory, encoding).err().unwrap().0;
+    let mark = b"\xef\xbb\xbf".as_slice();
+    for (case, encoding, before) in [
+        ("utf-7", "UTF-7", b"".as_slice()),
+        ("ebcdic", "IBM037", b""),
+        ("iso-2022", "ISO-2022-JP", b""),
+        ("marked-utf-7", "UTF-7", mark),
+        ("marked-ebcdic", "IBM037", mark),
+    ] {
+        let document = [before, &declaring(encoding, b"")].concat();
+        let databases = folder_of(&directory, case, &[("own.ioc", &document)]);
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
         assert!(
             refused
                 .contains("own.ioc (indicators of compromise in an encoding Debar does not read"),
@@ -1596,6 +1603,23 @@ fn what_an_ioc_file_declares_in_its_document_type_definition_counts_and_nothing_
         ),
         ("outside", defined(&passed_over, " type='&kind;'"), false),
         (
+            "may-be-outside",
+            defined("", " type='sha&kind;256'").replace("ioc []", "ioc SYSTEM 'openioc.dtd'"),
+            true,
+        ),
+        (
+            "may-be-in-a-parameter-entity",
+            defined("<!ENTITY % p ''> %p;", " type='sha&kind;256'"),
+            true,
+        ),
+        (
+            "standalone",
+            defined("", " type='sha&kind;256'")
+                .replace("ioc []", "ioc SYSTEM 'openioc.dtd'")
+                .replace("\"?>", "\" standalone='yes'?>"),
+            false,
+        ),
+        (
             "behind",
             defined(&format!("{passed_over} {kind}"), " type='&kind;'"),
             true,
@@ -1639,7 +1663,7 @@ fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
             within_one_another(41, "", "&", "sha256"),
             " type='&e1;'",
             false,
-            None,
+            Some("an entity more than 40 deep"),
         ),
         (
             "parameter-40",
@@ -1653,18 +1677,18 @@ fn entities_in_an_ioc_file_are_expanded_within_fixed_bounds() {
             within_one_another(41, "% ", "&#37;", kind) + "%e1;",
             " type='&kind;'",
             false,
-            Some("own.ioc line 2: a parameter entity more than 40 deep"),
+            Some("own.ioc line 2: an entity more than 40 deep"),
         ),
         (
-            "half-a-mebibyte",
-            twice(512 * 1024),
+            "64-kibibytes",
+            twice(32 * 1024),
             " type='&kind;'",
             true,
             None,
         ),
         (
             "more",
-            twice(512 * 1024 + 1).replacen("%s;", "%s; %s;", 1),
+            twice(32 * 1024 + 1).replacen("%s;", "%s; %s;", 1),
             " type='&kind;'",
             false,
             Some("parameter entities that add more text"),
@@ -1742,6 +1766,40 @@ fn a_damaged_ioc_file_is_read_up_to_the_damage_and_every_result_says_so() {
         "{REQUIREMENT}: {accepted:?}"
     );
 
+    let first = indicator("Sha256sum", "string", &hash_of(OWN_TEXT));
+    for (case, kind, damage) in [
+        (
+            "outside",
+            "&kind;",
+            "own.ioc line 4: an attribute whose value stands outside the document",
+        ),
+        (
+            "undeclared",
+            "sha256&other;",
+            "own.ioc line 4: an entity that nothing in the document declares",
+        ),
+        (
+            "sign",
+            "sha256&",
+            "own.ioc line 4: a & that starts no reference",
+        ),
+    ] {
+        let next = indicator("Other", kind, &hash_of(b""));
+        let document = indicators(&[first.as_str(), &next].concat()).replace(
+            "<ioc ",
+            "<!DOCTYPE ioc [<!ENTITY kind SYSTEM 'kind'>]><ioc ",
+        );
+        let folder = folder_of(&directory, case, &[("own.ioc", document.as_bytes())]);
+        let accepted = compiled_with(&[], &folder, &directory, case);
+        assert!(
+            accepted.status.success() && String::from_utf8_lossy(&accepted.stderr).contains(damage),
+            "{REQUIREMENT}: {case}: {accepted:?}"
+        );
+        assert!(
+            detects_own_text(&directory, &format!("{case}-before"), document.as_bytes()),
+            "{REQUIREMENT}: {case}"
+        );
+    }
     let image = directory.join("cut.image");
     let clean = directory.join("clean.txt");
     write_file(&clean, b"nothing any indicator names\n").unwrap();

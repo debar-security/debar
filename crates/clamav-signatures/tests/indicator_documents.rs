@@ -17,6 +17,7 @@ use debar_image::{
 const MD5: &str = "44d88612fea8a8f36de82e1278abb02f";
 const OTHER_MD5: &str = "69630e4574ec6798239b091cda43dca0";
 const SHA1: &str = "3395856ce81f2b7382dee72602f798b642f14140";
+const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
 const SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
 
 struct Compiled {
@@ -86,6 +87,12 @@ fn item(search: &str, kind: &str, content: &str) -> String {
     format!(
         "<IndicatorItem condition=\"is\"><Context document=\"FileItem\" search=\"{search}\" type=\"mir\"/><Content type=\"{kind}\">{content}</Content></IndicatorItem>"
     )
+}
+
+fn damage_of(document: &[u8]) -> Option<(usize, DocumentDamage)> {
+    let compiled = compiled("own.ioc", document);
+    let damaged = compiled.account.damaged.first()?;
+    Some((damaged.line, damaged.damage))
 }
 
 fn is_read(document: &[u8]) -> bool {
@@ -419,6 +426,8 @@ fn a_document_in_an_encoding_that_is_no_extension_of_ascii_is_named_as_not_suppo
         declaring("iso-2022-kr", b""),
         declaring("IBM037", b""),
         declaring("KOI-7", b""),
+        [UTF_8_MARK, &declaring("UTF-7", b"")].concat(),
+        [UTF_8_MARK, &declaring("ISO-2022-JP", b"")].concat(),
         declaring("ISO-8859-12", b""),
         declaring("x-sjis", b""),
         b"\x4c\x6f\xa7\x94\x93".to_vec(),
@@ -543,16 +552,13 @@ fn a_byte_that_belongs_to_a_character_beyond_ascii_is_no_markup() {
 
 #[test]
 fn the_declared_encoding_is_read_behind_a_mark_of_utf_8_and_after_a_long_declaration() {
-    let mark = b"\xef\xbb\xbf".as_slice();
     let one_byte = declaring("IBM437", b"<x>\xe9</x>");
-    let unknown = declaring("ISO-2022-JP", "<x>\u{e9}</x>".as_bytes());
     let long = declaring("IBM437", b"<x>\xe9</x>");
     let long = String::from_utf8_lossy(&long)
         .replacen(" encoding", &format!("{} encoding", " ".repeat(5_000)), 1)
         .replace(char::REPLACEMENT_CHARACTER, "");
 
-    assert!(is_read(&[mark, &one_byte].concat()));
-    assert!(is_read(&[mark, &unknown].concat()));
+    assert!(is_read(&[UTF_8_MARK, &one_byte].concat()));
     assert!(is_read(long.as_bytes()));
 }
 
@@ -806,11 +812,11 @@ fn parameter_entities_beyond_a_bound_are_damage() {
 
     assert!(is_read(&with_the_definition(&entities(40), &hash)));
 
-    let mib = " ".repeat(1024 * 1024);
-    let half = " ".repeat(512 * 1024);
+    let whole = " ".repeat(64 * 1024);
+    let half = " ".repeat(32 * 1024);
     let doubled = |entity: &str| format!("<!ENTITY % s '{entity}'> %s;");
     assert!(is_read(&with_the_definition(
-        &format!("{} <!ENTITY h 'md5'>", doubled(&mib)),
+        &format!("{} <!ENTITY h 'md5'>", doubled(&whole)),
         &hash
     )));
 
@@ -871,7 +877,10 @@ fn an_entity_used_again_keeps_its_value_however_deep_it_stands() {
     };
     let used = typed(" type='&e1;'");
     assert!(is_read(&with_the_definition(&entities(40), &used)));
-    assert!(!is_read(&with_the_definition(&entities(41), &used)));
+    assert_eq!(
+        damage_of(&with_the_definition(&entities(41), &used)),
+        Some((3, DocumentDamage::Markup(MarkupDamage::EntitiesTooDeep)))
+    );
 }
 
 #[test]
@@ -1161,4 +1170,538 @@ fn each_character_a_name_may_not_hold_is_an_underscore_in_it() {
         compiled.name_reported_for(MD5),
         Some(format!("a_b_c_d_e_f_g_h_i_j_k_l.ioc.{MD5}.UNOFFICIAL"))
     );
+}
+
+const OUTSIDE: &str = "SYSTEM 'openioc.dtd'";
+const USED: &str = "[<!ENTITY % e ''> %e;]";
+
+fn typed_under(outside: &str, attributes: &str) -> String {
+    holding(&typed(attributes)).replace("<ioc ", &format!("<!DOCTYPE ioc {outside}>\n<ioc "))
+}
+
+#[test]
+fn an_entity_nobody_declares_is_passed_over_where_its_declaration_may_lie_outside() {
+    let hidden = " type='md5&u;'";
+    for (case, document) in [
+        ("SYSTEM", typed_under(OUTSIDE, hidden)),
+        ("PUBLIC", typed_under("PUBLIC '-//a' 'b'", hidden)),
+        ("a parameter entity", typed_under(USED, hidden)),
+        (
+            "not standalone",
+            typed_under(OUTSIDE, hidden).replace("\"us-ascii\"", "'us-ascii' standalone='no'"),
+        ),
+        (
+            "another instruction says standalone",
+            typed_under(OUTSIDE, hidden).replace("<!DOCTYPE", "<?p standalone='yes'?><!DOCTYPE"),
+        ),
+        (
+            "the value whole",
+            typed_under(OUTSIDE, " type='&u;m&u;d&v;5&u;'"),
+        ),
+        (
+            "within another entity",
+            typed_under(
+                &format!("{OUTSIDE} [<!ENTITY g '&f;'><!ENTITY f '&u;md5&v;'>]"),
+                " type='&g;'",
+            ),
+        ),
+        (
+            "a default",
+            typed_under(
+                &format!("{OUTSIDE} [<!ATTLIST Content type CDATA 'md5&u;'>]"),
+                "",
+            ),
+        ),
+        (
+            "a default of tokens",
+            typed_under(
+                &format!("{OUTSIDE} [<!ATTLIST Content type NMTOKEN 'md5 &u;'>]"),
+                "",
+            ),
+        ),
+        (
+            "tokens with spaces",
+            typed_under(
+                &format!("{OUTSIDE} [<!ATTLIST Content type NMTOKEN #REQUIRED>]"),
+                " type=' &u; md5 &u; '",
+            ),
+        ),
+        (
+            "a context",
+            typed_under(OUTSIDE, "").replace(
+                "<Content>",
+                "<Context document='File&u;Item' search='&u;FileItem/Md5sum'/><Content>",
+            ),
+        ),
+        (
+            "a default whose entity is declared behind it",
+            typed_under(
+                &format!("{OUTSIDE} [<!ATTLIST Content type CDATA 'md5&g;'><!ENTITY g 'x'>]"),
+                "",
+            ),
+        ),
+        (
+            "an entity of one declared behind its first use",
+            typed_under(
+                &format!(
+                    "{OUTSIDE} [<!ENTITY f '&g;d5'><!ATTLIST Content a CDATA '&f;'><!ENTITY g 'm'>]"
+                ),
+                " type='&f;'",
+            ),
+        ),
+        (
+            "a default the first parameter entity holds",
+            typed_under(
+                "[<!ENTITY % e '<!ATTLIST Content type CDATA \"md5&#38;u;\">'> %e;]",
+                "",
+            ),
+        ),
+        (
+            "a parameter entity nobody declares",
+            typed_under(&format!("{OUTSIDE} [%u; <!ENTITY h 'md5'>]"), " type='&h;'"),
+        ),
+    ] {
+        let compiled = compiled("own.ioc", document.as_bytes());
+
+        assert!(compiled.name_reported_for(MD5).is_some(), "{case}");
+        assert_eq!(compiled.account.damaged, [], "{case}");
+    }
+}
+
+#[test]
+fn an_entity_nobody_declares_is_damage_where_nothing_may_declare_it_outside() {
+    let hidden = " type='md5&u;'";
+    let standalone =
+        |document: String| document.replace("\"us-ascii\"", "\"us-ascii\" standalone = 'yes' ");
+    for (case, document) in [
+        (
+            "no definition",
+            holding(&typed(hidden)).replacen('\n', "\n\n", 1),
+        ),
+        ("its own definition", typed_under("[]", hidden)),
+        (
+            "a parameter entity from outside",
+            typed_under("[<!ENTITY % e SYSTEM 'x'> %e;]", hidden),
+        ),
+        (
+            "a parameter entity not used",
+            typed_under("[<!ENTITY % e ''>]", hidden),
+        ),
+        ("standalone", standalone(typed_under(OUTSIDE, hidden))),
+        (
+            "standalone with a parameter entity",
+            standalone(typed_under(USED, hidden)),
+        ),
+        (
+            "PUBLIC without a place",
+            typed_under("PUBLIC '-//a'", hidden),
+        ),
+        ("a type named SYSTEM", typed_under("SYSTEM []", hidden)),
+        (
+            "a default",
+            typed_under("[<!ATTLIST Content type CDATA 'md5&u;'>]", ""),
+        ),
+        ("a prefix", typed_under("[]", " type='md5' xmlns:p='&u;'")),
+    ] {
+        assert_eq!(
+            damage_of(document.as_bytes()),
+            Some((3, DocumentDamage::Markup(MarkupDamage::EntityNotDeclared))),
+            "{case}"
+        );
+        assert!(!is_read(document.as_bytes()), "{case}");
+    }
+    let not_asked_for = typed_under("[<!ATTLIST Content b CDATA '&u;'>]", " type='md5' a='&u;'");
+    assert!(is_read(not_asked_for.as_bytes()));
+}
+
+#[test]
+fn an_attribute_or_a_hash_without_a_value_is_damage() {
+    let used = typed(" type='&h;'");
+    let kept = typed(" type='md5'");
+    for (case, definition, items, damage) in [
+        (
+            "an entity from outside",
+            "<!ENTITY h SYSTEM 'x'>",
+            used.clone(),
+            MarkupDamage::EntityOutside,
+        ),
+        (
+            "one from outside within another",
+            "<!ENTITY h 'md5&x;'><!ENTITY x PUBLIC 'x' 'y'>",
+            used.clone(),
+            MarkupDamage::EntityOutside,
+        ),
+        (
+            "an entity within itself",
+            "<!ENTITY h 'md5&h;'>",
+            used.clone(),
+            MarkupDamage::EntitiesTooDeep,
+        ),
+        (
+            "an entity stated as nothing",
+            "<!ENTITY h md5>",
+            used.clone(),
+            MarkupDamage::DeclarationNotWritten,
+        ),
+        (
+            "an entity of no character",
+            "<!ENTITY h 'md5&#0;'>",
+            used.clone(),
+            MarkupDamage::DeclarationNotWritten,
+        ),
+        (
+            "a parameter entity in the document's own value",
+            "<!ENTITY % t 'd'><!ENTITY h 'm%t;5'>",
+            used.clone(),
+            MarkupDamage::DeclarationNotWritten,
+        ),
+        (
+            "a sign alone in an entity",
+            "<!ENTITY h 'md5& '>",
+            used,
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a sign alone",
+            "",
+            typed(" type='md5& '"),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a name that is none",
+            "<!ENTITY % e ''> %e;",
+            typed(" type='md5&1x;'"),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a sign alone in a prefix",
+            "",
+            typed(" type='md5' xmlns:a='x?a=b&c=d'"),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "no character",
+            "",
+            typed(" type='md5&#x110000;'"),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a character no document may hold",
+            "",
+            typed(" type='md5&#1;'"),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a sign alone in a hash",
+            "",
+            kept.replace(MD5, &format!("{MD5}&")),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+        (
+            "a sign alone in a default",
+            "<!ATTLIST Content type CDATA 'md5&'>",
+            typed(""),
+            MarkupDamage::ReferenceNotWritten,
+        ),
+    ] {
+        let document = with_the_definition(definition, &format!("\n{items}"));
+
+        assert_eq!(
+            damage_of(&document),
+            Some((4, DocumentDamage::Markup(damage))),
+            "{case}"
+        );
+        assert!(!is_read(&document), "{case}");
+    }
+}
+
+#[test]
+fn a_parameter_entity_without_a_text_is_damage_and_an_entity_without_one_is_where_it_is_used() {
+    let kept = typed(" type='md5'");
+    for (case, definition) in [
+        ("a parameter entity nobody declared", "\n%u;"),
+        (
+            "a parameter entity stated as nothing",
+            "<!ENTITY % u x>\n%u;",
+        ),
+        ("one of no character", "<!ENTITY % u '&#0;'>\n%u;"),
+        ("one of another", "<!ENTITY % e ''><!ENTITY % u '%e;'>\n%u;"),
+    ] {
+        let document = with_the_definition(definition, &kept);
+        assert_eq!(
+            damage_of(&document).map(|(line, _)| line),
+            Some(3),
+            "{case}"
+        );
+    }
+    assert!(is_read(&with_the_definition(
+        "<!ENTITY a 'b & c'><!ENTITY d '100%'><!ENTITY e '&#0;'>",
+        &kept
+    )));
+}
+
+#[test]
+fn an_entity_from_outside_is_passed_over_within_one_the_document_has_used_before() {
+    let outside = "<!ENTITY x SYSTEM 'x'><!ENTITY f 'd5&x;'><!ENTITY h 'm&f;'>";
+    let used = typed(" type='&h;'");
+    for (case, definition, items, is_read_on) in [
+        ("in a text", outside, format!("<x>a &h; b</x>{used}"), true),
+        (
+            "in a text, one within it",
+            outside,
+            format!("&h;{}", typed(" type='m&f;'")),
+            true,
+        ),
+        ("not used", outside, used.clone(), false),
+        ("used behind", outside, format!("{used}&h;"), false),
+        ("another used", outside, format!("&x;&amp;{used}"), false),
+        (
+            "the one from outside itself",
+            outside,
+            format!("&h;&x;{}", typed(" type='md5&x;'")),
+            false,
+        ),
+        (
+            "in a comment",
+            outside,
+            format!("<!-- &h; -->{used}"),
+            false,
+        ),
+        (
+            "in a default before the one within it was declared",
+            "<!ENTITY % p ''> %p; <!ENTITY h 'md5&x;'><!ATTLIST Content a CDATA '&h;'><!ENTITY x SYSTEM 'x'>",
+            used.clone(),
+            true,
+        ),
+    ] {
+        let document = with_the_definition(definition, &items);
+
+        assert_eq!(is_read(&document), is_read_on, "{case}");
+        assert_eq!(
+            damage_of(&document).map(|(_, damage)| damage),
+            (!is_read_on).then_some(DocumentDamage::Markup(MarkupDamage::EntityOutside)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_prefix_whose_namespace_is_empty_or_reserved_is_not_declared() {
+    let counts = format!(
+        "<Q:Context document='x' search='y'/><Content type='string'>{MD5}</Content></IndicatorItem>"
+    );
+    let named = "<IndicatorItem><Context document='FileItem' search='FileItem/Md5sum'/>";
+    let tokens = format!("{OUTSIDE} [<!ATTLIST y xmlns:Q NMTOKEN #IMPLIED>]");
+    let entity = format!("{OUTSIDE} [<!ENTITY g ''>]");
+    for (case, definition, namespace, is_declared) in [
+        ("a namespace", OUTSIDE, "u", true),
+        ("nothing", OUTSIDE, "", false),
+        ("an entity nobody declares", OUTSIDE, "&u;", false),
+        ("more than that", OUTSIDE, "&u;x", true),
+        ("an empty entity", &entity, "&g;", true),
+        ("a space", OUTSIDE, " ", true),
+        ("a space for a token", &tokens, " &u;&#32;", false),
+        (
+            "XML's",
+            OUTSIDE,
+            "http://www.w3.org/XML/1998/namespace",
+            false,
+        ),
+        (
+            "XML's with a number",
+            OUTSIDE,
+            "http://www.w3.org/XML/1998/namespac&#101;",
+            false,
+        ),
+        (
+            "that of prefixes",
+            OUTSIDE,
+            "http://www.w3.org/2000/xmlns/",
+            false,
+        ),
+    ] {
+        let items = format!("<y xmlns:Q='{namespace}'>{named}{counts}</y>");
+        let document =
+            holding(&items).replace("<ioc ", &format!("<!DOCTYPE ioc {definition}><ioc "));
+        assert_eq!(is_read(document.as_bytes()), !is_declared, "{case}");
+    }
+    let of_prefixes = format!("<y xmlns:xmlns='u'>{named}{counts}</y>").replace("Q:", "xmlns:");
+    assert!(is_read(holding(&of_prefixes).as_bytes()));
+}
+
+#[test]
+fn an_instruction_that_begins_as_a_declaration_does_is_none() {
+    let hash = typed(" type='md5'");
+    let begun = |start: &str| format!("{start}<ioc><Indicator>{hash}</Indicator></ioc>");
+    for start in [
+        "<?xml-stylesheet encoding=\"UTF-7\"?>",
+        "<?xmlx encoding='UTF-7'?>",
+        "<?p encoding='UTF-7'?>",
+        "<?xml version='1.0'?><?xml-stylesheet encoding='UTF-7'?>",
+        "<?xml version='encoding=\"UTF-7\"'?>",
+        "<?xml\tversion='1.0'\nencoding\n=\n'JOHAB'\r?>",
+    ] {
+        assert!(is_read(begun(start).as_bytes()), "{start}");
+    }
+    for start in [
+        "<?xml version='1.0' encoding=UTF-7?>",
+        "<?xml version='1.0' encoding='UTF-7?>",
+        "<?xml version='1.0' encoding?>",
+        "\u{feff}<?xml version='1.0' standalone=yes?>",
+    ] {
+        let start = format!("{start}\n");
+        assert_eq!(
+            damage_of(begun(&start).as_bytes()),
+            Some((1, DocumentDamage::Text(TextDamage::DeclarationNotWritten))),
+            "{start}"
+        );
+    }
+}
+
+#[test]
+fn what_a_definition_holds_beside_its_declarations_is_passed_over() {
+    let by_entity = typed(" type='&h;'");
+    for (case, definition) in [
+        (
+            "an instruction",
+            "<?p ]> %e; <!ENTITY h 'x'> ?><!ENTITY h 'md5'>",
+        ),
+        (
+            "an instruction in a parameter entity",
+            "<!ENTITY % p \"<?p ' ?><!ENTITY h 'md5'>\"> %p;",
+        ),
+        (
+            "an attribute without a default",
+            "<!ATTLIST Content a CDATA #REQUIRED b CDATA #IMPLIED><!ENTITY h 'md5'>",
+        ),
+        (
+            "a parameter entity declared within another",
+            "<!ENTITY % p '<!ENTITY &#37; q \"<!ENTITY h &#39;md5&#39;>\">'> %p; %q;",
+        ),
+    ] {
+        let compiled = compiled("own.ioc", &with_the_definition(definition, &by_entity));
+
+        assert!(compiled.name_reported_for(MD5).is_some(), "{case}");
+        assert_eq!(compiled.account.damaged, [], "{case}");
+    }
+    let required = "<!ATTLIST Content type CDATA #REQUIRED>";
+    let document = with_the_definition(required, &typed(""));
+    assert!(!is_read(&document));
+    assert_eq!(damage_of(&document), None);
+}
+
+#[test]
+fn damage_within_a_definition_is_named_by_its_own_line() {
+    for (definition, line) in [
+        ("<!ENTITY h 'md5'>\n\n x", 4),
+        ("\n<!ATTLIST Content type\nCDATA\n>", 5),
+        ("\n\n<!-- ", 4),
+        ("<!ENTITY % p '\n\nx'>\n%p;", 5),
+    ] {
+        let document = with_the_definition(definition, &typed(" type='md5'"));
+        assert_eq!(
+            damage_of(&document).map(|(line, _)| line),
+            Some(line),
+            "{definition}"
+        );
+    }
+}
+
+#[test]
+fn a_kind_an_entity_gives_counts_as_the_document_states_it() {
+    let kind = "<!ENTITY kind 'md5'><!ENTITY spaced ' md5 '>";
+    for (case, declared, attributes, is_kind) in [
+        ("a default", "CDATA '&kind;'", "", true),
+        ("a default of a token", "NMTOKEN '&kind;'", "", true),
+        ("a default of a choice", "(md5|x) '&kind;'", "", true),
+        ("a default with spaces", "CDATA '&spaced;'", "", false),
+        (
+            "a token with spaces",
+            "NMTOKEN #IMPLIED",
+            " type='&spaced;'",
+            true,
+        ),
+        (
+            "a choice with spaces",
+            "(md5|x) #IMPLIED",
+            " type='&spaced;'",
+            true,
+        ),
+        (
+            "a text with spaces",
+            "CDATA #IMPLIED",
+            " type='&spaced;'",
+            false,
+        ),
+    ] {
+        let definition = format!("{kind}<!ATTLIST Content type {declared}>");
+        let document = with_the_definition(&definition, &typed(attributes));
+
+        assert_eq!(is_read(&document), is_kind, "{case}");
+        assert_eq!(damage_of(&document), None, "{case}");
+    }
+}
+
+#[test]
+fn a_prefix_is_given_only_while_an_element_that_gives_it_is_open() {
+    let definition = "<!ATTLIST g xmlns:Q CDATA 'u'><!ATTLIST h xmlns:R CDATA 'u'>";
+    let asked = "<Q:x/><R:x/>";
+    let hash = typed(" type='md5'").replace("Content", "Q:Content");
+    for (case, items, is_given) in [
+        ("within it", format!("<g>{hash}</g>"), true),
+        ("behind it", format!("<g>{asked}</g>{hash}"), false),
+        ("asked before", format!("{asked}<g>{asked}{hash}</g>"), true),
+        (
+            "asked in another",
+            format!("<h>{asked}<g>{hash}</g></h>"),
+            true,
+        ),
+        (
+            "closed and opened",
+            format!("<g>{asked}</g><h>{asked}<g>{hash}</g></h>"),
+            true,
+        ),
+        (
+            "another in its place",
+            format!("<h><g>{asked}</g><h>{asked}{hash}</h></h>"),
+            false,
+        ),
+        (
+            "the outer of two",
+            format!("<g><g>{asked}</g><h>{hash}</h></g>"),
+            true,
+        ),
+        (
+            "one closed before",
+            format!("<h>{asked}</h><g>{hash}</g>"),
+            true,
+        ),
+        ("an empty one", format!("<h>{asked}<g/>{hash}</h>"), false),
+    ] {
+        assert_eq!(
+            is_read(&with_the_definition(definition, &items)),
+            is_given,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_is_damage_is_named_at_the_line_its_tag_or_text_begins_in() {
+    let kept = typed(" type='md5'");
+    for (case, item) in [
+        ("an attribute", typed("\n\ntype='md5&#0;'\n")),
+        (
+            "a hash",
+            typed(" type='md5'").replace("</Content>", "\n&#0;\n\n</Content>"),
+        ),
+    ] {
+        let document = with_the_definition("", &format!("{kept}\n\n{item}"));
+
+        assert_eq!(
+            damage_of(&document),
+            Some((5, DocumentDamage::Markup(MarkupDamage::ReferenceNotWritten))),
+            "{case}"
+        );
+    }
 }

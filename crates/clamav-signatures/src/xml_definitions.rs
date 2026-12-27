@@ -2,61 +2,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-pub const MOST_ENTITIES_WITHIN_ONE_ANOTHER: usize = 40;
-const LONGEST_VALUE: usize = 256;
-const SPACES_KEPT_OF_A_RUN: &str = "  ";
-const NAMESPACE_ATTRIBUTE_START: &str = "xmlns:";
+use crate::xml_entities::{
+    Entities, Stated, with_characters_for_references, without_spaces_around,
+};
+use crate::xml_markup::MarkupDamage;
 
-pub enum Reference<'t> {
-    Character(char),
-    Entity(&'t str),
-}
-
-pub fn reference_at_the_start_of(text: &str) -> Option<(Reference<'_>, &str)> {
-    let named = text.strip_prefix('&')?;
-    let end = named.find(|character: char| {
-        matches!(character, ';' | '&' | '<') || character.is_ascii_whitespace()
-    })?;
-    let (name, rest) = named.split_at_checked(end)?;
-    let rest = rest.strip_prefix(';')?;
-    if name.is_empty() {
-        return None;
-    }
-    let reference = match name.strip_prefix('#') {
-        Some(number) => Reference::Character(numbered(number)),
-        None => predefined(name).map_or(Reference::Entity(name), Reference::Character),
-    };
-    Some((reference, rest))
-}
-
-fn numbered(number: &str) -> char {
-    let value = match number.strip_prefix('x') {
-        Some(hexadecimal) => u32::from_str_radix(hexadecimal, 16),
-        None => number.parse(),
-    };
-    value
-        .ok()
-        .and_then(char::from_u32)
-        .unwrap_or(char::REPLACEMENT_CHARACTER)
-}
-
-fn predefined(name: &str) -> Option<char> {
-    match name {
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "amp" => Some('&'),
-        "apos" => Some('\''),
-        "quot" => Some('"'),
-        _ => None,
-    }
-}
-
-enum Entity<'t> {
-    Declared(Cow<'t, str>),
-    External,
-    BeingExpanded,
-    Expanded(Option<String>),
-}
+pub const NAMESPACE_ATTRIBUTE_START: &str = "xmlns:";
+const DECLARES_NO_PREFIX: &str = "xmlns:xmlns";
+const NAMESPACES_OF_NO_OTHER_PREFIX: [&str; 2] = [
+    "http://www.w3.org/XML/1998/namespace",
+    "http://www.w3.org/2000/xmlns/",
+];
 
 pub struct AttributeDeclaration<'t> {
     pub name: Cow<'t, str>,
@@ -64,43 +20,72 @@ pub struct AttributeDeclaration<'t> {
     pub default: Option<Cow<'t, str>>,
 }
 
+enum DefaultValue {
+    None,
+    Stated(Result<String, MarkupDamage>),
+    Read(Result<Option<String>, MarkupDamage>),
+}
+
 struct Attribute {
     is_text: bool,
-    default: Option<String>,
+    default: DefaultValue,
 }
 
-#[derive(Default)]
-struct Element<'t> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ElementNumber(usize);
+
+pub struct Element<'t> {
+    number: ElementNumber,
+    gives_a_prefix: bool,
     attributes: BTreeMap<Cow<'t, str>, Attribute>,
-    given_prefixes: Option<GivenPrefixes>,
 }
 
-pub type GivenPrefixes = Rc<BTreeSet<String>>;
+impl Element<'_> {
+    pub fn as_a_giver_of_prefixes(&self) -> Option<ElementNumber> {
+        self.gives_a_prefix.then_some(self.number)
+    }
+}
 
-#[derive(Default)]
 pub struct Definitions<'t> {
-    entities: BTreeMap<Cow<'t, str>, Entity<'t>>,
-    declarations: BTreeMap<Cow<'t, str>, Option<Rc<str>>>,
+    pub entities: Entities<'t>,
+    declarations: BTreeMap<Cow<'t, str>, Stated<Rc<str>>>,
     elements: BTreeMap<Cow<'t, str>, Element<'t>>,
+    prefix_givers: BTreeMap<String, BTreeSet<ElementNumber>>,
 }
 
 impl<'t> Definitions<'t> {
-    pub fn define_entity(&mut self, name: Cow<'t, str>, literal: Option<Cow<'t, str>>) {
-        self.entities
+    pub const fn of_a_document(is_standalone: bool) -> Self {
+        Self {
+            entities: Entities::of_a_document(is_standalone),
+            declarations: BTreeMap::new(),
+            elements: BTreeMap::new(),
+            prefix_givers: BTreeMap::new(),
+        }
+    }
+
+    pub fn define_parameter_entity(&mut self, name: Cow<'t, str>, stated: Stated<Cow<'t, str>>) {
+        self.declarations
             .entry(name)
-            .or_insert_with(|| literal.map_or(Entity::External, Entity::Declared));
+            .or_insert_with(|| match stated {
+                Stated::Here(literal) => Stated::Here(Rc::from(literal)),
+                Stated::Outside => Stated::Outside,
+                Stated::NotWritten => Stated::NotWritten,
+            });
     }
 
-    pub fn define_parameter_entity(&mut self, name: Cow<'t, str>, literal: Option<&str>) {
-        self.declarations.entry(name).or_insert_with(|| {
-            literal
-                .and_then(with_characters_for_their_numbers)
-                .map(Rc::from)
-        });
-    }
-
-    pub fn declarations_in(&self, parameter_entity: &str) -> Option<Rc<str>> {
-        self.declarations.get(parameter_entity)?.clone()
+    pub fn declarations_in(
+        &mut self,
+        parameter_entity: &str,
+    ) -> Result<Option<Rc<str>>, MarkupDamage> {
+        match self.declarations.get(parameter_entity) {
+            Some(Stated::Here(text)) => {
+                self.entities.expect_definitions_elsewhere();
+                Ok(Some(Rc::clone(text)))
+            }
+            Some(Stated::Outside) => Ok(None),
+            Some(Stated::NotWritten) => Err(MarkupDamage::DeclarationNotWritten),
+            None => self.entities.pass_over_one_not_declared().map(|()| None),
+        }
     }
 
     pub fn define_attributes(
@@ -108,7 +93,12 @@ impl<'t> Definitions<'t> {
         element: Cow<'t, str>,
         declarations: Vec<AttributeDeclaration<'t>>,
     ) {
-        let mut defined = self.elements.remove(&element).unwrap_or_default();
+        let number = ElementNumber(self.elements.len());
+        let defined = self.elements.entry(element).or_insert_with(|| Element {
+            number,
+            gives_a_prefix: false,
+            attributes: BTreeMap::new(),
+        });
         for AttributeDeclaration {
             name,
             is_text,
@@ -121,21 +111,52 @@ impl<'t> Definitions<'t> {
             if default.is_some()
                 && let Some(prefix) = name.strip_prefix(NAMESPACE_ATTRIBUTE_START)
             {
-                Rc::make_mut(defined.given_prefixes.get_or_insert_default())
-                    .insert(prefix.to_owned());
+                defined.gives_a_prefix = true;
+                self.prefix_givers
+                    .entry(prefix.to_owned())
+                    .or_default()
+                    .insert(defined.number);
             }
-            let default = default
-                .and_then(|default| self.normalised(&default, is_text))
-                .filter(|default| is_text || holds_tokens_only(default));
+            let default = default.map_or(DefaultValue::None, |default| {
+                let stated = self.entities.without_the_undeclared(&default);
+                self.entities.use_those_in(&default);
+                DefaultValue::Stated(stated.map(Cow::into_owned))
+            });
             defined
                 .attributes
                 .insert(name, Attribute { is_text, default });
         }
-        self.elements.insert(element, defined);
     }
 
-    pub fn prefixes_given_to(&self, element: &str) -> Option<GivenPrefixes> {
-        self.elements.get(element)?.given_prefixes.clone()
+    pub fn of_the_element(&self, name: &str) -> Option<&Element<'t>> {
+        self.elements.get(name)
+    }
+
+    pub fn declares_a_prefix(
+        &self,
+        element: Option<&Element<'t>>,
+        attribute: &str,
+        written: &str,
+    ) -> Result<bool, MarkupDamage> {
+        let is_text = element
+            .and_then(|element| element.attributes.get(attribute))
+            .is_none_or(|defined| defined.is_text);
+        let literal = self
+            .entities
+            .without_the_undeclared(without_spaces_around(written, is_text))?;
+        let namespace = with_characters_for_references(&literal)?;
+        let namespace = if is_text {
+            &namespace
+        } else {
+            namespace.trim_matches(' ')
+        };
+        Ok(attribute != DECLARES_NO_PREFIX
+            && !namespace.is_empty()
+            && !NAMESPACES_OF_NO_OTHER_PREFIX.contains(&namespace))
+    }
+
+    pub fn givers_of(&self, prefix: &str) -> Option<&BTreeSet<ElementNumber>> {
+        self.prefix_givers.get(prefix)
     }
 
     pub fn attribute_value(
@@ -143,75 +164,29 @@ impl<'t> Definitions<'t> {
         element: &str,
         attribute: &str,
         written: Option<&str>,
-    ) -> Option<String> {
-        let definition = self
+    ) -> Result<Option<String>, MarkupDamage> {
+        let defined = self
             .elements
-            .get(element)
-            .and_then(|element| element.attributes.get(attribute));
-        match written {
-            Some(written) => {
-                let is_text = definition.is_none_or(|definition| definition.is_text);
-                self.normalised(written, is_text)
-            }
-            None => definition?.default.clone(),
+            .get_mut(element)
+            .and_then(|element| element.attributes.get_mut(attribute));
+        let is_text = defined.as_ref().is_none_or(|defined| defined.is_text);
+        if let Some(written) = written {
+            return self.entities.value_a_name_may_have(written, is_text);
         }
-    }
-
-    fn normalised(&mut self, literal: &str, is_text: bool) -> Option<String> {
-        if is_text {
-            return self.expanded(literal, 0);
-        }
-        let trimmed = literal.trim_matches(|character: char| character.is_ascii_whitespace());
-        self.expanded(trimmed, 0)
-            .map(|value| value.trim_matches(' ').to_owned())
-    }
-
-    fn expanded(&mut self, literal: &str, within: usize) -> Option<String> {
-        let mut value = String::new();
-        let mut rest = literal;
-        loop {
-            let at = rest.find('&').unwrap_or(rest.len());
-            let (before, from_the_reference) = rest.split_at_checked(at)?;
-            append(
-                &mut value,
-                before.chars().map(|character| {
-                    if character.is_ascii_whitespace() {
-                        ' '
-                    } else {
-                        character
-                    }
-                }),
-            )?;
-            if from_the_reference.is_empty() {
-                return Some(value);
-            }
-            let (reference, after) = reference_at_the_start_of(from_the_reference)?;
-            match reference {
-                Reference::Character(character) => append(&mut value, [character])?,
-                Reference::Entity(name) => {
-                    let expansion = self.expansion_of(name, within.saturating_add(1))?;
-                    append(&mut value, expansion.chars())?;
-                }
-            }
-            rest = after;
-        }
-    }
-
-    fn expansion_of(&mut self, name: &str, within: usize) -> Option<String> {
-        if within > MOST_ENTITIES_WITHIN_ONE_ANOTHER {
-            return None;
-        }
-        let entity = self.entities.get_mut(name)?;
-        let expansion = match std::mem::replace(entity, Entity::BeingExpanded) {
-            Entity::Declared(literal) => with_characters_for_their_numbers(&literal)
-                .and_then(|literal| self.expanded(&literal, within)),
-            Entity::Expanded(expansion) => expansion,
-            Entity::External | Entity::BeingExpanded => None,
+        let Some(defined) = defined else {
+            return Ok(None);
         };
-        if let Some(entity) = self.entities.get_mut(name) {
-            *entity = Entity::Expanded(expansion.clone());
-        }
-        expansion
+        let value = match &defined.default {
+            DefaultValue::None => return Ok(None),
+            DefaultValue::Read(value) => return value.clone(),
+            DefaultValue::Stated(Err(damage)) => Err(*damage),
+            DefaultValue::Stated(Ok(literal)) => self
+                .entities
+                .value_a_name_may_have(literal, is_text)
+                .map(|value| value.filter(|value| is_text || holds_tokens_only(value))),
+        };
+        defined.default = DefaultValue::Read(value.clone());
+        value
     }
 }
 
@@ -221,62 +196,4 @@ fn holds_tokens_only(value: &str) -> bool {
             || character.is_ascii_alphanumeric()
             || matches!(character, ' ' | '.' | '-' | '_' | ':')
     })
-}
-
-fn append(value: &mut String, characters: impl IntoIterator<Item = char>) -> Option<()> {
-    for character in characters {
-        if character == ' ' && value.ends_with(SPACES_KEPT_OF_A_RUN) {
-            continue;
-        }
-        value.push(character);
-        if value.len() > LONGEST_VALUE {
-            return None;
-        }
-    }
-    Some(())
-}
-
-fn with_characters_for_their_numbers(literal: &str) -> Option<String> {
-    let mut value = String::new();
-    let mut rest = literal;
-    while let Some(at) = rest.find("&#") {
-        let (before, from_the_reference) = rest.split_at_checked(at)?;
-        value.push_str(before);
-        let (reference, after) = reference_at_the_start_of(from_the_reference)?;
-        if let Reference::Character(character) = reference {
-            value.push(character);
-        }
-        rest = after;
-    }
-    value.push_str(rest);
-    Some(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn value_of_entities_doubling(times: usize) -> Option<String> {
-        let mut definitions = Definitions::default();
-        definitions.define_entity("e0".into(), Some("x".into()));
-        for doubling in 1..=times {
-            let inner = doubling.saturating_sub(1);
-            definitions.define_entity(
-                format!("e{doubling}").into(),
-                Some(format!("&e{inner};&e{inner};").into()),
-            );
-        }
-        let written = format!("&e{times};");
-        definitions.normalised(&written, true)
-    }
-
-    #[test]
-    fn entities_that_multiply_give_no_value_longer_than_256_bytes() {
-        assert_eq!(value_of_entities_doubling(8), Some("x".repeat(256)));
-        let mut definitions = Definitions::default();
-        assert_eq!(definitions.normalised(&"x".repeat(257), true), None);
-        for times in 9..=12 {
-            assert_eq!(value_of_entities_doubling(times), None);
-        }
-    }
 }

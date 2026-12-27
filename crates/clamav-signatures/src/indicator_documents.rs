@@ -4,7 +4,7 @@ use debar_image::Digest;
 
 use crate::document_text::{EncodingNotRead, TextDamage, text_of};
 use crate::hash_lines::read_digest;
-use crate::xml_markup::{Markup, MarkupDamage, MarkupReader, StartTag, Stopped, resolved_text};
+use crate::xml_markup::{Markup, MarkupDamage, MarkupReader, StartTag, Stopped};
 
 const INDICATOR: &str = "Indicator";
 const ITEM: &str = "IndicatorItem";
@@ -58,7 +58,7 @@ pub fn read_document(document: &[u8]) -> Result<IndicatorDocument, EncodingNotRe
         .and_then(|(at, _)| whole.get(..at))
         .unwrap_or(whole);
     let mut read = Items::default();
-    let stopped = read.read_all(MarkupReader::of(readable));
+    let stopped = read.read_all(MarkupReader::of(readable, decoded.is_standalone));
     let damage = match (stopped, decoded.damage) {
         (
             Ok(())
@@ -111,7 +111,7 @@ impl Items {
                 if let Markup::Text(text) = markup
                     && let Some(content) = self.contents.last_mut()
                 {
-                    *content = file_hash(text);
+                    *content = file_hash(&document.characters_of(text)?);
                 }
                 continue;
             }
@@ -127,7 +127,7 @@ impl Items {
                     false
                 }
                 Some(Within::AnItem { of_a_files_hash }) => {
-                    self.read_in_an_item(&mut document, &markup, of_a_files_hash)
+                    self.read_in_an_item(&mut document, &markup, of_a_files_hash)?
                 }
             };
         }
@@ -156,21 +156,21 @@ impl Items {
         document: &mut MarkupReader<'t>,
         markup: &Markup<'t>,
         of_a_files_hash: bool,
-    ) -> bool {
+    ) -> Result<bool, Stopped> {
         if ends(markup, ITEM) {
             self.item = None;
-            return false;
+            return Ok(false);
         }
         let Markup::Start(tag) = markup else {
-            return false;
+            return Ok(false);
         };
         match tag.local_name {
             CONTEXT => {
-                self.item = Some(names_a_files_hash(document, *tag));
-                false
+                self.item = Some(names_a_files_hash(document, *tag)?);
+                Ok(false)
             }
-            CONTENT => of_a_files_hash || is_typed_as_a_hash(document, *tag),
-            _ => false,
+            CONTENT => Ok(of_a_files_hash || is_typed_as_a_hash(document, *tag)?),
+            _ => Ok(false),
         }
     }
 }
@@ -183,24 +183,29 @@ fn ends(markup: &Markup<'_>, name: &str) -> bool {
     matches!(markup, Markup::End(local_name) if *local_name == name)
 }
 
-fn names_a_files_hash<'t>(document: &mut MarkupReader<'t>, tag: StartTag<'t>) -> bool {
-    document.attribute(tag, DOCUMENT).as_deref() == Some(FILES)
+fn names_a_files_hash<'t>(
+    document: &mut MarkupReader<'t>,
+    tag: StartTag<'t>,
+) -> Result<bool, Stopped> {
+    Ok(document.attribute(tag, DOCUMENT)?.as_deref() == Some(FILES)
         && document
-            .attribute(tag, SEARCH)
-            .is_some_and(|search| SEARCHES_OF_A_HASH.contains(&search.as_str()))
+            .attribute(tag, SEARCH)?
+            .is_some_and(|search| SEARCHES_OF_A_HASH.contains(&search.as_str())))
 }
 
-fn is_typed_as_a_hash<'t>(document: &mut MarkupReader<'t>, tag: StartTag<'t>) -> bool {
-    document.attribute(tag, TYPE).is_some_and(|written| {
+fn is_typed_as_a_hash<'t>(
+    document: &mut MarkupReader<'t>,
+    tag: StartTag<'t>,
+) -> Result<bool, Stopped> {
+    Ok(document.attribute(tag, TYPE)?.is_some_and(|written| {
         TYPES_OF_A_HASH
             .iter()
             .any(|named| named.eq_ignore_ascii_case(&written))
-    })
+    }))
 }
 
 fn file_hash(text: &str) -> Option<FileHash> {
-    let resolved = resolved_text(text);
-    let written = resolved.trim_matches(is_space_in_c);
+    let written = text.trim_matches(is_space_in_c);
     if written.len() > LONGEST_HASH {
         return None;
     }

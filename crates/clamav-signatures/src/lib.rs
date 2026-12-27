@@ -38,7 +38,10 @@ mod regular_expression_syntax;
 mod top_level_domains;
 mod type_names;
 mod url_lines;
+mod xml_attributes;
+mod xml_declaration;
 mod xml_definitions;
+mod xml_entities;
 mod xml_markup;
 mod xml_type_definition;
 

@@ -426,3 +426,104 @@ const ASCII_EXTENSIONS: [AsciiExtension; 37] = [
         sequences: Sequences::AccentBeforeItsLetter,
     },
 ];
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn read_as(encoding: &str, bytes: &[u8]) -> String {
+        ascii_extension_named(encoding)
+            .unwrap()
+            .ascii_characters_of(bytes)
+            .replace(BEYOND_ASCII, "_")
+    }
+
+    #[test]
+    fn a_pair_begins_and_ends_with_each_byte_of_its_ranges_and_no_other() {
+        let holds = |ranges: &[(u8, u8)], byte: u8| {
+            ranges
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&byte))
+        };
+        for (encodings, leads, trails) in [
+            (
+                ["SHIFT_JIS", "CP932"].as_slice(),
+                [(0x81, 0x9f), (0xe0, 0xfc)].as_slice(),
+                [(0x40, 0x7e), (0x80, 0xfc)].as_slice(),
+            ),
+            (
+                &["BIG5", "GBK", "UHC", "GB18030"],
+                &[(0x81, 0xfe)],
+                &[(0x40, 0x7e), (0x80, 0xfe)],
+            ),
+            (&["JOHAB"], &[(0x84, 0xf9)], &[(0x31, 0x7e), (0x81, 0xfe)]),
+        ] {
+            for encoding in encodings {
+                for lead in 0x80..=0xff {
+                    for trail in 0..=0xff {
+                        let is_pair = holds(leads, lead) && holds(trails, trail);
+                        let read = read_as(encoding, &[lead, trail]);
+                        assert_eq!(
+                            read.chars().count(),
+                            if is_pair { 1 } else { 2 },
+                            "{encoding} {lead:x} {trail:x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_bytes_are_one_character_of_gb_18030() {
+        for (bytes, read) in [
+            (b"a\x81\x30\x81\x30b".as_slice(), "a_b"),
+            (b"a\xfe\x39\xfe\x39b", "a_b"),
+            (b"a\x81\x30\x81\x30\x81\x30\x81\x30b", "a__b"),
+            (b"a\x81\x30\x81b", "a_0_"),
+            (b"a\x81\x30b", "a_0b"),
+        ] {
+            assert_eq!(read_as("GB18030", bytes), read, "{bytes:x?}");
+        }
+    }
+
+    #[test]
+    fn a_byte_stands_for_the_character_its_encoding_gives_it() {
+        for (encoding, bytes, read) in [
+            (
+                "ISIRI-3342",
+                b"\xa0\xa3\xa6\xa8\xa9\xab\xad\xaf\xba\xbc\xbd\xbe\xe2\xe3\xe4\xe5\xe8\xea\xeb"
+                    .as_slice(),
+                " !.)(+-/:<=>][}{*|\\",
+            ),
+            ("ISIRI-3342", b"\xa1\xbb\xe1\xf0", "____"),
+            ("ARMSCII-8", b"\xa4\xa5\xa9\xab\xac\xa3", ")(.,-_"),
+            ("CP1133", b"k\xdf\xde", "kk_"),
+            ("CUBA", b"$[\\]^`{|}~", "___]_`__[_"),
+            ("ISO646-NO2", b"#[\\]{|}~", "_______|"),
+            ("CSN_369103", b"$\xa4", "_$"),
+            ("T.61", b"\xa4\xa6\xa5", "$#_"),
+            ("ISO_6937-2", b"$\xa4\xa6", "_$#"),
+            ("IBM932", b"\x1a\x1c\x7f", "\u{1c}\u{7f}\u{1a}"),
+            ("IBM856", b"\x1a\x1c\x7f", "\u{1c}\u{7f}\u{1a}"),
+        ] {
+            assert_eq!(read_as(encoding, bytes), read, "{encoding}");
+        }
+    }
+
+    #[test]
+    fn an_accent_takes_the_letter_or_space_behind_it() {
+        for letter in 0..=0x7f_u8 {
+            let is_taken = letter == b' ' || letter.is_ascii_alphabetic();
+            for accent in [0xc1, 0xcf] {
+                assert_eq!(
+                    read_as("ISO6937", &[accent, letter]).chars().count(),
+                    if is_taken { 1 } else { 2 },
+                    "{accent:x} {letter:x}"
+                );
+            }
+        }
+        assert_eq!(read_as("ISO6937", b"\xc0a\xd0a"), "_a_a");
+    }
+}

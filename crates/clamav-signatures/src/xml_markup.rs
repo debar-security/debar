@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::xml_definitions::{
-    Definitions, GivenPrefixes, MOST_ENTITIES_WITHIN_ONE_ANOTHER, Reference,
-    reference_at_the_start_of,
+use crate::xml_attributes::{Attributes, is_space, name_at_the_start_of};
+use crate::xml_definitions::{Definitions, Element, ElementNumber, NAMESPACE_ATTRIBUTE_START};
+use crate::xml_entities::{
+    MOST_ENTITIES_WITHIN_ONE_ANOTHER, Piece, reference_at_the_start_of,
+    with_characters_for_references,
 };
 use crate::xml_type_definition::read_type_definition;
 
@@ -15,7 +17,6 @@ const LITERAL_TEXT_END: &str = "]]>";
 pub const INSTRUCTION: &str = "<?";
 pub const INSTRUCTION_END: &str = "?>";
 const TYPE_DEFINITION: &str = "<!DOCTYPE";
-const NAMESPACE_ATTRIBUTE_START: &str = "xmlns:";
 const PREFIX_ALWAYS_DECLARED: &str = "xml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,9 @@ pub enum MarkupDamage {
     AttributeNotWritten,
     EndTagOfAnotherElement,
     DeclarationNotWritten,
+    ReferenceNotWritten,
+    EntityNotDeclared,
+    EntityOutside,
     ElementsTooDeep,
     EntitiesTooDeep,
     EntitiesTooLong,
@@ -42,13 +46,22 @@ impl fmt::Display for MarkupDamage {
             Self::DeclarationNotWritten => {
                 formatter.write_str("a malformed declaration in the document type definition")
             }
+            Self::ReferenceNotWritten => {
+                formatter.write_str("a & that starts no reference to a character or an entity")
+            }
+            Self::EntityNotDeclared => {
+                formatter.write_str("an entity that nothing in the document declares")
+            }
+            Self::EntityOutside => {
+                formatter.write_str("an attribute whose value stands outside the document")
+            }
             Self::ElementsTooDeep => write!(
                 formatter,
                 "an element more than {MOST_ELEMENTS_WITHIN_ONE_ANOTHER} deep"
             ),
             Self::EntitiesTooDeep => write!(
                 formatter,
-                "a parameter entity more than {MOST_ENTITIES_WITHIN_ONE_ANOTHER} deep"
+                "an entity more than {MOST_ENTITIES_WITHIN_ONE_ANOTHER} deep"
             ),
             Self::EntitiesTooLong => formatter
                 .write_str("parameter entities that add more text than the document may take"),
@@ -64,6 +77,7 @@ pub struct Stopped {
 
 #[derive(Clone, Copy)]
 pub struct StartTag<'t> {
+    at: usize,
     pub local_name: &'t str,
     name: &'t str,
     attributes: &'t str,
@@ -79,14 +93,21 @@ pub enum Markup<'t> {
 struct OpenElement<'t> {
     name: &'t str,
     prefixes: u32,
-    is_given_prefixes: bool,
+    gives_prefixes: Option<ElementNumber>,
+}
+
+struct OpenGiver {
+    opened_as: u64,
+    element: ElementNumber,
 }
 
 #[derive(Default)]
 struct Prefixes<'t> {
     declared: Vec<&'t str>,
     in_scope: BTreeMap<&'t str, u32>,
-    given: Vec<GivenPrefixes>,
+    givers: Vec<OpenGiver>,
+    givers_opened: u64,
+    latest_giver_known_not_to_give: BTreeMap<&'t str, u64>,
 }
 
 impl<'t> Prefixes<'t> {
@@ -96,9 +117,17 @@ impl<'t> Prefixes<'t> {
         *declarations = declarations.saturating_add(1);
     }
 
-    fn forget(&mut self, latest: u32, given: bool) {
-        if given {
-            self.given.pop();
+    fn open(&mut self, element: ElementNumber) {
+        self.givers_opened = self.givers_opened.saturating_add(1);
+        self.givers.push(OpenGiver {
+            opened_as: self.givers_opened,
+            element,
+        });
+    }
+
+    fn forget(&mut self, latest: u32, giver: Option<ElementNumber>) {
+        if giver.is_some() {
+            self.givers.pop();
         }
         for _ in 0..latest {
             if let Some(prefix) = self.declared.pop()
@@ -112,16 +141,38 @@ impl<'t> Prefixes<'t> {
         }
     }
 
-    fn is_in_scope(&self, prefix: &str) -> bool {
+    fn is_in_scope(&mut self, prefix: &'t str, definitions: &Definitions<'_>) -> bool {
         prefix == PREFIX_ALWAYS_DECLARED
             || self.in_scope.contains_key(prefix)
-            || self.given.iter().any(|given| given.contains(prefix))
+            || self.is_given(prefix, definitions)
     }
 
-    fn local_name(&self, name: &'t str) -> &'t str {
+    fn is_given(&mut self, prefix: &'t str, definitions: &Definitions<'_>) -> bool {
+        let Some(givers) = definitions.givers_of(prefix) else {
+            return false;
+        };
+        let known = self
+            .latest_giver_known_not_to_give
+            .entry(prefix)
+            .or_insert(0);
+        let not_known = self
+            .givers
+            .partition_point(|giver| giver.opened_as <= *known);
+        for giver in self.givers.iter().skip(not_known) {
+            if givers.contains(&giver.element) {
+                return true;
+            }
+            *known = giver.opened_as;
+        }
+        false
+    }
+
+    fn local_name(&mut self, name: &'t str, definitions: &Definitions<'_>) -> &'t str {
         match name.split_once(':') {
             Some((prefix, local))
-                if !local.is_empty() && !local.contains(':') && self.is_in_scope(prefix) =>
+                if !local.is_empty()
+                    && !local.contains(':')
+                    && self.is_in_scope(prefix, definitions) =>
             {
                 local
             }
@@ -139,13 +190,13 @@ pub struct MarkupReader<'t> {
 }
 
 impl<'t> MarkupReader<'t> {
-    pub fn of(text: &'t str) -> Self {
+    pub fn of(text: &'t str, is_standalone: bool) -> Self {
         Self {
             text,
             at: 0,
             open: Vec::new(),
             prefixes: Prefixes::default(),
-            definitions: Definitions::default(),
+            definitions: Definitions::of_a_document(is_standalone),
         }
     }
 
@@ -182,11 +233,27 @@ impl<'t> MarkupReader<'t> {
         Ok(Some(markup))
     }
 
-    pub fn attribute(&mut self, tag: StartTag<'t>, name: &'static str) -> Option<String> {
-        let written = Attributes(tag.attributes)
+    pub fn attribute(
+        &mut self,
+        tag: StartTag<'t>,
+        name: &'static str,
+    ) -> Result<Option<String>, Stopped> {
+        let mut attributes = Attributes {
+            unread: tag.attributes,
+        };
+        let written = attributes
             .find(|(written, _)| *written == name)
             .map(|(_, value)| value);
-        self.definitions.attribute_value(tag.name, name, written)
+        self.definitions
+            .attribute_value(tag.name, name, written)
+            .map_err(|damage| Stopped { at: tag.at, damage })
+    }
+
+    pub fn characters_of(&self, text: &'t str) -> Result<String, Stopped> {
+        with_characters_for_references(text).map_err(|damage| Stopped {
+            at: self.at.saturating_sub(text.len()),
+            damage,
+        })
     }
 
     fn end(&self) -> Result<Option<Markup<'t>>, Stopped> {
@@ -217,23 +284,32 @@ impl<'t> MarkupReader<'t> {
     }
 
     fn text_or_entity(&mut self, rest: &'t str) -> Markup<'t> {
-        let mut unread = rest;
-        let unread = loop {
+        let mut length = 0_usize;
+        loop {
+            let unread = rest.get(length..).unwrap_or_default();
             let Some(at) = unread.find(['<', '&']) else {
-                break "";
+                length = rest.len();
+                break;
             };
-            unread = unread.get(at..).unwrap_or_default();
-            unread = match reference_at_the_start_of(unread) {
-                Some((Reference::Entity(_), after)) if unread.len() == rest.len() => {
-                    self.move_to(after);
+            length = length.saturating_add(at);
+            let unread = unread.get(at..).unwrap_or_default();
+            if unread.starts_with('<') {
+                break;
+            }
+            match reference_at_the_start_of(unread) {
+                (Piece::Entity(_), reference) => {
+                    if length > 0 {
+                        break;
+                    }
+                    self.definitions
+                        .entities
+                        .use_those_in(unread.get(..reference).unwrap_or_default());
+                    self.move_by(reference);
                     return Markup::Other;
                 }
-                Some((Reference::Character(_), after)) => after,
-                None if unread.starts_with('&') => unread.strip_prefix('&').unwrap_or_default(),
-                Some((Reference::Entity(_), _)) | None => break unread,
-            };
-        };
-        let length = rest.len().saturating_sub(unread.len());
+                (_, reference) => length = length.saturating_add(reference),
+            }
+        }
         self.move_by(length);
         Markup::Text(rest.get(..length).unwrap_or_default())
     }
@@ -257,9 +333,9 @@ impl<'t> MarkupReader<'t> {
         let Some(element) = self.open.pop_if(|element| element.name == name) else {
             return Err(self.damaged(MarkupDamage::EndTagOfAnotherElement));
         };
-        let local_name = self.prefixes.local_name(name);
+        let local_name = self.prefixes.local_name(name, &self.definitions);
         self.prefixes
-            .forget(element.prefixes, element.is_given_prefixes);
+            .forget(element.prefixes, element.gives_prefixes);
         self.move_to(after);
         Ok(Markup::End(local_name))
     }
@@ -273,17 +349,24 @@ impl<'t> MarkupReader<'t> {
         if self.open.len() >= MOST_ELEMENTS_WITHIN_ONE_ANOTHER {
             return Err(self.damaged(MarkupDamage::ElementsTooDeep));
         }
-        let mut attributes = Attributes(from_the_attributes);
+        let defined = self.definitions.of_the_element(name);
+        let gives_prefixes = defined.and_then(Element::as_a_giver_of_prefixes);
+        let mut attributes = Attributes {
+            unread: from_the_attributes,
+        };
         let mut prefixes = 0_u32;
         for (attribute, value) in attributes.by_ref() {
             if let Some(prefix) = attribute.strip_prefix(NAMESPACE_ATTRIBUTE_START)
-                && !value.is_empty()
+                && self
+                    .definitions
+                    .declares_a_prefix(defined, attribute, value)
+                    .map_err(|damage| self.damaged(damage))?
             {
                 self.prefixes.declare(prefix);
                 prefixes = prefixes.saturating_add(1);
             }
         }
-        let after_the_attributes = attributes.0.trim_start_matches(is_space);
+        let after_the_attributes = attributes.unread.trim_start_matches(is_space);
         let (is_empty, after) = if let Some(after) = after_the_attributes.strip_prefix("/>") {
             (true, after)
         } else if let Some(after) = after_the_attributes.strip_prefix('>') {
@@ -295,21 +378,22 @@ impl<'t> MarkupReader<'t> {
                 MarkupDamage::EndsWithin("a tag")
             }));
         };
-        let given = self.definitions.prefixes_given_to(name);
-        let is_given_prefixes = given.is_some();
-        self.prefixes.given.extend(given);
+        if let Some(giver) = gives_prefixes {
+            self.prefixes.open(giver);
+        }
         let tag = StartTag {
-            local_name: self.prefixes.local_name(name),
+            at: self.at,
+            local_name: self.prefixes.local_name(name, &self.definitions),
             name,
             attributes: from_the_attributes,
         };
         if is_empty {
-            self.prefixes.forget(prefixes, is_given_prefixes);
+            self.prefixes.forget(prefixes, gives_prefixes);
         } else {
             self.open.push(OpenElement {
                 name,
                 prefixes,
-                is_given_prefixes,
+                gives_prefixes,
             });
         }
         self.move_to(after);
@@ -329,58 +413,4 @@ impl<'t> MarkupReader<'t> {
             }
         }
     }
-}
-
-struct Attributes<'t>(&'t str);
-
-impl<'t> Iterator for Attributes<'t> {
-    type Item = (&'t str, &'t str);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (name, rest) = name_at_the_start_of(self.0.trim_start_matches(is_space));
-        if name.is_empty() {
-            return None;
-        }
-        let rest = rest.trim_start_matches(is_space).strip_prefix('=')?;
-        let rest = rest.trim_start_matches(is_space);
-        let quote = rest
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '"' | '\''))?;
-        let quoted = rest.strip_prefix(quote)?;
-        let (value, from_the_end) = quoted.split_at_checked(quoted.find([quote, '<'])?)?;
-        self.0 = from_the_end.strip_prefix(quote)?;
-        Some((name, value))
-    }
-}
-
-fn name_at_the_start_of(text: &str) -> (&str, &str) {
-    let end = text
-        .find(|character| {
-            is_space(character) || matches!(character, '/' | '>' | '=' | '<' | '"' | '\'')
-        })
-        .unwrap_or(text.len());
-    text.split_at_checked(end).unwrap_or((text, ""))
-}
-
-pub const fn is_space(character: char) -> bool {
-    matches!(character, ' ' | '\t' | '\n' | '\r')
-}
-
-pub fn resolved_text(text: &str) -> String {
-    let mut resolved = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        resolved.push_str(rest.get(..at).unwrap_or_default());
-        rest = rest.get(at..).unwrap_or_default();
-        if let Some((Reference::Character(character), after)) = reference_at_the_start_of(rest) {
-            resolved.push(character);
-            rest = after;
-        } else {
-            resolved.push('&');
-            rest = rest.strip_prefix('&').unwrap_or_default();
-        }
-    }
-    resolved.push_str(rest);
-    resolved
 }

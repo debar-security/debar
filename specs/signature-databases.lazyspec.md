@@ -146,24 +146,25 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - Without a declaration it is read as UTF-8, UTF-16 or UTF-32, by its first bytes. One that declares an encoding whose bytes include those of ASCII is read in it, under each name the signature format knows for it, in any capitals.
 - A byte that is part of another character is no markup there, though alone it would be: in Shift JIS, Big5, GBK, GB 18030, Unified Hangul and Johab the second byte of a character may be such a one.
-- One that declares any other encoding, such as UTF-7, EBCDIC or ISO-2022-JP, is not supported, and the refusal names it.
+- One that declares any other encoding, such as UTF-7, EBCDIC or ISO-2022-JP, is not supported, behind a byte order mark of UTF-8 too, and the refusal names it.
 
 ## What An .ioc File Declares In Its Document Type Definition Counts And Nothing Outside It Is Fetched
 
 - Entities, defaults of attributes and defaults that declare a prefix are read, those a parameter entity of the document holds among them.
 - A parameter entity that stands outside the document is passed over, and what follows it is read.
+- An entity nobody declared is passed over and the rest of the value read where a declaration outside may exist: in a document that names an outside definition, or uses a parameter entity it declares, and does not say it is standalone. In any other it is damage.
 
 ## Entities In An .ioc File Are Expanded Within Fixed Bounds
 
-- An entity more than 40 deep within others gives no value, and a parameter entity more than 40 deep ends the reading as damage does.
-- Parameter entities that add more text than the document is long, or more than 1 MiB to a shorter one, end it too.
+- An entity, or a parameter entity, more than 40 deep within others ends the reading as damage does.
+- Parameter entities that add more text than the document is long, or more than 64 KiB to a shorter one, end it too.
 - An attribute whose value is longer than 256 bytes, each run of spaces counted as two at most, names no hash; no value that names one is longer than 18.
-- None of these bounds, nor the 257 elements, is a setting. The scanner the format was written for reads no document past 40 or 257, so a higher bound would find nothing more, and it would let a file of a few hundred bytes hold the compile's memory and time.
+- None of these bounds, nor the 257 elements, is a setting. The scanner the format was written for reads no document past 40 or 257, so a higher bound would find nothing more, and it would let a file of a few hundred bytes hold the compile's memory and time. Each document of a folder may add its 64 KiB, so that part of the time grows with the number of documents.
 
 ## A Damaged .ioc File Is Read Up To The Damage And Every Result Says So
 
 - The hashes before the first damage detect, and the compile is not refused.
-- An element with 257 around it is such damage.
+- An element with 257 around it is such damage, and so is an attribute or a hash that decides a detection and has no value Debar can tell, such as one with an entity from outside the document or an `&` that starts no reference.
 - The compiler names the file, the line and the damage, and the account lists them in `damaged`.
 - Every scan result, whatever its verdict, counts the lines not read in `signatures_left_out`, with `cause` `damaged`.
 

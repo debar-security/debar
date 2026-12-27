@@ -1,16 +1,18 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::xml_definitions::{AttributeDeclaration, Definitions, MOST_ENTITIES_WITHIN_ONE_ANOTHER};
-use crate::xml_markup::{
-    COMMENT, COMMENT_END, INSTRUCTION, INSTRUCTION_END, MarkupDamage, is_space,
-};
+use crate::xml_attributes::is_space;
+use crate::xml_definitions::{AttributeDeclaration, Definitions};
+use crate::xml_entities::{MOST_ENTITIES_WITHIN_ONE_ANOTHER, Stated};
+use crate::xml_markup::{COMMENT, COMMENT_END, INSTRUCTION, INSTRUCTION_END, MarkupDamage};
 
 const ENTITY_DECLARATION: &str = "<!ENTITY";
 const ATTRIBUTE_DECLARATION: &str = "<!ATTLIST";
 const OTHER_DECLARATION: &str = "<!";
+const SYSTEM_IDENTIFIER: &str = "SYSTEM";
+const PUBLIC_IDENTIFIER: &str = "PUBLIC";
 const PARAMETER_ENTITY: &str = "%";
-const LEAST_BYTES_ENTITIES_MAY_ADD: usize = 1024 * 1024;
+const LEAST_BYTES_ENTITIES_MAY_ADD: usize = 64 * 1024;
 const THE_DEFINITION: MarkupDamage = MarkupDamage::EndsWithin("the document type definition");
 
 pub struct DefinitionDamage {
@@ -65,13 +67,22 @@ impl Word<'_> {
 
 impl<'t> DefinitionReader<'t, '_> {
     fn read_all(&mut self) -> Result<(), MarkupDamage> {
+        let mut literals_to_name_another = 0_u32;
         loop {
-            let word = self.next_word()?;
-            if matches!(word, Word::End) {
-                return Ok(());
-            }
-            if word.is("[") {
-                self.read_declarations()?;
+            match self.next_word()? {
+                Word::End => return Ok(()),
+                Word::Quoted(_) => {
+                    if literals_to_name_another == 1 {
+                        self.definitions.entities.expect_definitions_elsewhere();
+                    }
+                    literals_to_name_another = literals_to_name_another.saturating_sub(1);
+                }
+                Word::Plain(word) => match word.as_ref() {
+                    "[" => self.read_declarations()?,
+                    SYSTEM_IDENTIFIER => literals_to_name_another = 1,
+                    PUBLIC_IDENTIFIER => literals_to_name_another = 2,
+                    _ => {}
+                },
             }
         }
     }
@@ -166,7 +177,8 @@ impl<'t> DefinitionReader<'t, '_> {
         let (name, after) = parameter_entity_named_at_the_start_of(self.rest())
             .ok_or(MarkupDamage::DeclarationNotWritten)?;
         let length = self.rest().len().saturating_sub(after.len());
-        let declarations = self.definitions.declarations_in(name);
+        let name = name.to_owned();
+        let declarations = self.definitions.declarations_in(&name)?;
         self.move_by(length);
         if let Some(text) = declarations {
             if self.entities.len() >= MOST_ENTITIES_WITHIN_ONE_ANOTHER {
@@ -219,16 +231,20 @@ impl<'t> DefinitionReader<'t, '_> {
         let Word::Plain(name) = self.next_word()? else {
             return Err(MarkupDamage::DeclarationNotWritten);
         };
-        let literal = match self.next_word()? {
-            Word::Quoted(literal) => Some(self.with_parameter_entities(literal, 0)?),
-            Word::Plain(_) => None,
+        let stated = match self.next_word()? {
+            Word::Quoted(literal) => self
+                .with_parameter_entities(literal)?
+                .with_characters_for_numbers(),
+            Word::Plain(word) if matches!(word.as_ref(), SYSTEM_IDENTIFIER | PUBLIC_IDENTIFIER) => {
+                Stated::Outside
+            }
+            Word::Plain(_) => Stated::NotWritten,
             Word::End => return Err(MarkupDamage::DeclarationNotWritten),
         };
         if is_of_parameters {
-            self.definitions
-                .define_parameter_entity(name, literal.as_deref());
+            self.definitions.define_parameter_entity(name, stated);
         } else {
-            self.definitions.define_entity(name, literal);
+            self.definitions.entities.define(name, stated);
         }
         self.pass_over_the_declaration()
     }
@@ -236,30 +252,39 @@ impl<'t> DefinitionReader<'t, '_> {
     fn with_parameter_entities(
         &mut self,
         literal: Cow<'t, str>,
-        within: usize,
-    ) -> Result<Cow<'t, str>, MarkupDamage> {
-        if self.entities.is_empty() || !literal.contains(PARAMETER_ENTITY) {
-            return Ok(literal);
+    ) -> Result<Stated<Cow<'t, str>>, MarkupDamage> {
+        if !literal.contains(PARAMETER_ENTITY) {
+            Ok(Stated::Here(literal))
+        } else if self.entities.is_empty() {
+            Ok(Stated::NotWritten)
+        } else {
+            let value = self.with_those_within(&literal, 0)?;
+            Ok(Stated::Here(Cow::Owned(value)))
+        }
+    }
+
+    fn with_those_within(&mut self, literal: &str, within: usize) -> Result<String, MarkupDamage> {
+        if !literal.contains(PARAMETER_ENTITY) {
+            return Ok(literal.to_owned());
         }
         if within >= MOST_ENTITIES_WITHIN_ONE_ANOTHER {
             return Err(MarkupDamage::EntitiesTooDeep);
         }
         let mut value = String::new();
-        let mut rest: &str = &literal;
+        let mut rest = literal;
         while let Some(at) = rest.find(PARAMETER_ENTITY) {
             let (before, from_the_name) = rest.split_at_checked(at).unwrap_or_default();
             value.push_str(before);
             let (name, after) = parameter_entity_named_at_the_start_of(from_the_name)
                 .ok_or(MarkupDamage::DeclarationNotWritten)?;
-            if let Some(text) = self.definitions.declarations_in(name) {
+            if let Some(text) = self.definitions.declarations_in(name)? {
                 self.count_as_added(text.len())?;
-                let text = Cow::Owned(text.as_ref().to_owned());
-                value.push_str(&self.with_parameter_entities(text, within.saturating_add(1))?);
+                value.push_str(&self.with_those_within(&text, within.saturating_add(1))?);
             }
             rest = after;
         }
         value.push_str(rest);
-        Ok(Cow::Owned(value))
+        Ok(value)
     }
 
     fn read_attributes(&mut self) -> Result<(), MarkupDamage> {

@@ -1,0 +1,3 @@
+<?xml version='1.0' standalone='no'?>
+<!DOCTYPE ioc SYSTEM 'x.dtd' [<!ENTITY % p "<!ENTITY g 'm&#38;v;d5'>"> %p; %q; <!ENTITY x SYSTEM 'x'><!ENTITY f 'md5&x;'><!ATTLIST Content a CDATA '&f;&w;' type NMTOKEN 'md5'>]>
+<ioc xmlns:p='u&u;'><Indicator>&f;<IndicatorItem><p:Content type='&g;&u;'>5d41402abc4b2a76b9719d911017c592</p:Content></IndicatorItem><IndicatorItem><Content type='&f;'>5d41402abc4b2a76b9719d911017c592</Content></IndicatorItem></Indicator></ioc>
