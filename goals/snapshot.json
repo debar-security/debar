@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-27T21:18:13Z",
+ "generatedAt": "2026-12-27T22:13:22Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -696,10 +696,10 @@
    "label": "goal: Detection: executables",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 1,
     "active": 1,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -709,17 +709,17 @@
      "url": "https://github.com/debar-security/debar/issues/1040",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1192,
-      "title": "Report the marks of old file infectors and misshapen animated cursors",
-      "url": "https://github.com/debar-security/debar/pull/1192",
-      "draft": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass-merges",
+       "ci": "pass",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -735,7 +735,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1192,
+     "title": "Report the marks of old file infectors and misshapen animated cursors",
+     "url": "https://github.com/debar-security/debar/pull/1192",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass-merges",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-pictures",
@@ -922,10 +935,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 20,
     "closed14d": 18,
     "active": 3,
-    "waiting": 0
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -975,16 +988,16 @@
      "url": "https://github.com/debar-security/debar/issues/1184",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1191,
-      "title": "Test container signatures on the attachments of a mail message",
-      "url": "https://github.com/debar-security/debar/pull/1191",
-      "draft": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -1006,17 +1019,17 @@
      "url": "https://github.com/debar-security/debar/issues/1201",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1203,
-      "title": "Open a cabinet behind other bytes that declares a length of 0",
-      "url": "https://github.com/debar-security/debar/pull/1203",
-      "draft": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass-merges",
+       "ci": "pass",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1311,7 +1324,31 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1191,
+     "title": "Test container signatures on the attachments of a mail message",
+     "url": "https://github.com/debar-security/debar/pull/1191",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1203,
+     "title": "Open a cabinet behind other bytes that declares a length of 0",
+     "url": "https://github.com/debar-security/debar/pull/1203",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass-merges",
       "harness": "pending"
      }
     }
@@ -1354,9 +1391,9 @@
       "title": "Charge extra content to its own work, and name that limit whenever it is reached",
       "url": "https://github.com/debar-security/debar/pull/1221",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1814,7 +1851,7 @@
     "open": 7,
     "closed14d": 24,
     "active": 4,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1841,9 +1878,9 @@
       "title": "Charge extra content to its own work, and name that limit whenever it is reached",
       "url": "https://github.com/debar-security/debar/pull/1221",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1862,9 +1899,9 @@
       "title": "Charge extra content to its own work, and name that limit whenever it is reached",
       "url": "https://github.com/debar-security/debar/pull/1221",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1893,9 +1930,9 @@
       "title": "Charge extra content to its own work, and name that limit whenever it is reached",
       "url": "https://github.com/debar-security/debar/pull/1221",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1914,9 +1951,9 @@
       "title": "Charge extra content to its own work, and name that limit whenever it is reached",
       "url": "https://github.com/debar-security/debar/pull/1221",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1928,9 +1965,20 @@
      "url": "https://github.com/debar-security/debar/issues/1222",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 672,
@@ -2686,10 +2734,10 @@
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 2,
-    "active": 3,
-    "waiting": 0
+    "active": 2,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2699,18 +2747,18 @@
      "url": "https://github.com/debar-security/debar/issues/738",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 740,
-      "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
-      "url": "https://github.com/debar-security/debar/pull/740",
-      "draft": true,
-      "conflicts": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pass",
        "review": "pass",
-       "harness": "none"
+       "harness": "pending"
       }
      }
     },
@@ -2720,18 +2768,18 @@
      "url": "https://github.com/debar-security/debar/issues/742",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 746,
-      "title": "Publish the documentation as a versioned, searchable site",
-      "url": "https://github.com/debar-security/debar/pull/746",
-      "draft": true,
-      "conflicts": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "stale",
-       "harness": "none"
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -2757,6 +2805,18 @@
     }
    ],
    "pullRequests": [
+    {
+     "number": 746,
+     "title": "Publish the documentation as a versioned, searchable site",
+     "url": "https://github.com/debar-security/debar/pull/746",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "fail",
+      "review": "stale",
+      "harness": "none"
+     }
+    },
     {
      "number": 1212,
      "title": "Publish the documentation, with its reference generated from the program",
@@ -2790,10 +2850,10 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 6,
-    "active": 3,
-    "waiting": 0
+    "active": 2,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2803,18 +2863,18 @@
      "url": "https://github.com/debar-security/debar/issues/238",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1213,
-      "title": "Take serde_json 1.0.157 and cpufeatures 0.3.2",
-      "url": "https://github.com/debar-security/debar/pull/1213",
-      "draft": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass-merges",
-       "harness": "none"
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -2824,18 +2884,18 @@
      "url": "https://github.com/debar-security/debar/issues/391",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 1213,
-      "title": "Take serde_json 1.0.157 and cpufeatures 0.3.2",
-      "url": "https://github.com/debar-security/debar/pull/1213",
-      "draft": true,
+      "number": 1237,
+      "title": "Test container signatures on mail attachments, report old file infectors by default, open cabinets of no stated length, and hold a mail within the stated memory",
+      "url": "https://github.com/debar-security/debar/pull/1237",
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pass-merges",
-       "harness": "none"
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -2930,6 +2990,18 @@
      "gates": {
       "ci": "pending",
       "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1213,
+     "title": "Take serde_json 1.0.157 and cpufeatures 0.3.2",
+     "url": "https://github.com/debar-security/debar/pull/1213",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass-merges",
       "harness": "none"
      }
     }
