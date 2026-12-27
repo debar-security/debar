@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
 use debar_image::{UrlList, UrlPattern, UrlRule, UrlVerdict};
@@ -241,17 +242,59 @@ fn digest_rule(
     })
 }
 
-#[must_use]
-pub fn shadowed_by_an_allowed_digest(stored: &[UrlRule], rule: &UrlRule) -> bool {
-    let UrlPattern::Digest { digest, verdict } = &rule.pattern else {
-        return false;
-    };
-    *verdict != UrlVerdict::Allowed
-        && stored.iter().any(|existing| {
-            existing.list == rule.list
-                && matches!(
-                    &existing.pattern,
-                    UrlPattern::Digest { digest: known, verdict: UrlVerdict::Allowed } if known == digest
-                )
-        })
+#[derive(Default)]
+pub struct UrlRulesInForce {
+    rules: Vec<UrlRule>,
+    allowed_digests: BTreeSet<(UrlList, Vec<u8>)>,
+}
+
+impl UrlRulesInForce {
+    pub fn add_unless_its_digest_is_allowed(&mut self, rule: UrlRule) -> bool {
+        if let UrlPattern::Digest { digest, verdict } = &rule.pattern {
+            let named = (rule.list, digest.clone());
+            if *verdict == UrlVerdict::Allowed {
+                self.allowed_digests.insert(named);
+            } else if self.allowed_digests.contains(&named) {
+                return false;
+            }
+        }
+        self.rules.push(rule);
+        true
+    }
+
+    pub fn into_rules(self) -> Vec<UrlRule> {
+        self.rules
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_allowed_digest_keeps_out_only_later_verdicts_on_it_in_its_own_list() {
+        let rule = |list, digest, verdict| UrlRule {
+            list,
+            pattern: UrlPattern::Digest {
+                digest: vec![digest],
+                verdict,
+            },
+            never_matches: false,
+        };
+        let mut in_force = UrlRulesInForce::default();
+        let added: Vec<bool> = [
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Allowed),
+            rule(UrlList::Monitored, 1, UrlVerdict::Blocked),
+            rule(UrlList::Monitored, 1, UrlVerdict::SuspectedPhishing),
+            rule(UrlList::Monitored, 2, UrlVerdict::Blocked),
+            rule(UrlList::Allowed, 1, UrlVerdict::Blocked),
+        ]
+        .into_iter()
+        .map(|rule| in_force.add_unless_its_digest_is_allowed(rule))
+        .collect();
+        assert_eq!(added, [true, true, true, false, false, true, true]);
+        assert_eq!(in_force.into_rules().len(), 5);
+    }
 }

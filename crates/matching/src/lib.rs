@@ -65,9 +65,10 @@ pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
-    HashDetection, HashSettings, Trust, WholeObjectDigestNeeds, executable_section_detections,
-    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    HashDetection, HashSettings, Trust, WholeObjectDigestNeeds, executable_import_detections,
+    executable_import_digest_need, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 pub use link_check::{Link, LinkCheckError, LinkFinding, LinkFoundIn, LinkRules};
 pub use logical_state::{
@@ -94,8 +95,8 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, CertificateWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
-    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork, PageStep, PictureCounts, RarFilter,
-    ResourceWork, RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
+    ByteWork, CertificateWork, CipherWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
+    INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, ImportWork, LzfseWork, PageStep, PictureCounts,
+    RarFilter, ResourceWork, RichTextWork, SetupWork, SevenZipHeaderWork, TOUCH_MODEL_BYTES,
     UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnpackingStep, UnpackingSteps, WorkMeter, WorkSetAside,
 };

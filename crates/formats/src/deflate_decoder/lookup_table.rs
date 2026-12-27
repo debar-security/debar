@@ -31,6 +31,8 @@ pub struct Looked {
 pub struct LookupTable {
     first: Box<[u32; FIRST_LOOKUP_ENTRIES]>,
     second: Vec<u32>,
+    kind: CodeKind,
+    counts: [u16; LONGEST_CODE + 1],
 }
 
 impl LookupTable {
@@ -68,7 +70,85 @@ impl LookupTable {
             let rest = usize::from(reversed >> FIRST_LOOKUP_BITS);
             fill_every(table, rest, length.checked_sub(FIRST_LOOKUP_BITS)?, entry)?;
         }
-        Some(Self { first, second })
+        Some(Self {
+            first,
+            second,
+            kind,
+            counts,
+        })
+    }
+
+    pub fn bits_looked_at_in_an_installer(&self, bits: u64, available: u32) -> u32 {
+        let lengths = || (1u32..).zip(self.counts.iter().skip(1));
+        let of_a_code = |(length, count): (u32, &u16)| (*count > 0).then_some(length);
+        let shortest = lengths().find_map(of_a_code).unwrap_or(0);
+        let longest = lengths().filter_map(of_a_code).last().unwrap_or(0);
+        let most_at_once = match self.kind {
+            CodeKind::CodeLengths => 7,
+            CodeKind::LiteralsAndLengths => 9,
+            CodeKind::Distances => 6,
+        };
+        let at_first = most_at_once.max(shortest).min(longest);
+        let mut looked_at = at_first;
+        loop {
+            let is_told = available < looked_at
+                || longest <= looked_at
+                || self
+                    .looked_up(bits)
+                    .is_some_and(|looked| looked.bits <= looked_at);
+            if is_told {
+                return looked_at;
+            }
+            let more = self.bits_looked_at_behind(bits, looked_at, longest, at_first);
+            looked_at = looked_at.saturating_add(more.max(1));
+        }
+    }
+
+    fn bits_looked_at_behind(
+        &self,
+        bits: u64,
+        looked_at: u32,
+        longest: u32,
+        most_at_once: u32,
+    ) -> u32 {
+        let prefix = (0..looked_at).fold(0u32, |prefix, at| {
+            (prefix << 1) | u32::from(bits.checked_shr(at).unwrap_or(0) & 1 == 1)
+        });
+        let first_codes = first_codes_of_each_length(&self.counts);
+        let of_each_length = (0u32..).zip(first_codes.into_iter().zip(self.counts));
+        let first = of_each_length
+            .skip(usize::try_from(looked_at).unwrap_or(0).saturating_add(1))
+            .find_map(|(length, (first_code, count))| {
+                let behind = length.saturating_sub(looked_at);
+                let from = u32::from(first_code).max(prefix << behind);
+                let end = u32::from(first_code).saturating_add(u32::from(count));
+                let is_one = from < end.min(prefix.saturating_add(1) << behind);
+                is_one.then_some((length, end.saturating_sub(from)))
+            });
+        let Some((length, codes)) = first else {
+            return longest.saturating_sub(looked_at);
+        };
+        let most = longest.saturating_sub(looked_at).min(most_at_once);
+        let mut behind = length.saturating_sub(looked_at);
+        let mut free = (1u32 << behind).saturating_sub(codes);
+        if free == 0 {
+            return behind;
+        }
+        let longer = self
+            .counts
+            .iter()
+            .skip(usize::try_from(length).unwrap_or(0).saturating_add(1));
+        for count in longer {
+            if behind >= most {
+                break;
+            }
+            behind = behind.saturating_add(1);
+            free = free.saturating_mul(2).saturating_sub(u32::from(*count));
+            if free == 0 {
+                break;
+            }
+        }
+        behind
     }
 
     pub fn looked_up(&self, bits: u64) -> Option<Looked> {

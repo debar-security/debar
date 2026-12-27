@@ -138,6 +138,13 @@ pub fn first_line_of(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u
     Ok(piece)
 }
 
+pub fn as_written_in(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u8>, InputError> {
+    let mut decoding = Decoding::of(object, content);
+    let mut text = Vec::new();
+    while decoding.next_line(&mut text)? {}
+    Ok(text)
+}
+
 pub fn announces_an_encoded_block(
     object: &Object<'_>,
     content: &ContentLeft,
